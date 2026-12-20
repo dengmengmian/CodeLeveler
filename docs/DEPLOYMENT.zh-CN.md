@@ -100,6 +100,7 @@ sudo apparmor_parser -r -W deploy/security/leveler-apparmor
 - Compose 示例要求 **Compose v2 插件**：`systempaths=unconfined` 由 Compose 转换为空的 Docker mask 列表，且相对 seccomp 路径按 Compose 文件目录解析。Compose v1 不支持这些选项。
 - 不要用 `--security-opt seccomp=unconfined` 或 `--privileged` 替代上述组合；前者会移除内核 syscall 过滤，后者会取消容器边界。
 - 该组合已在 Ubuntu 24.04 运行时镜像（Linux x86_64 宿主，AppArmor 启用）上通过真实 sandbox 验收；其它内核/发行版/无 AppArmor 环境需自行完成同等验证后再用于生产。
+- 若 server 进程找不到或无法启动 `bwrap`，非 Full 的 Agent 命令与受约束范围会明确返回 sandbox 策略/工具错误，不会自动降级为无沙箱直接执行。不要通过移除 sandbox 或提升权限绕过该失败。
 
 ## 3. 配置、凭据与 Token
 
@@ -183,6 +184,7 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 ## 7. 持久化与恢复
 
 - `/data` 与 `/workspace` 是唯一业务持久状态；容器重建后同一卷恢复会话历史、记忆/定时/项目状态与工作区文件。不要在容器运行期间删除卷或把卷共享给另一实例。
+- Docker daemon 的 data-root 必须位于持久磁盘存储而非 tmpfs：容器/镜像元数据与 daemon 重启恢复依赖它，`/data` 与 `/workspace` bind mount 则独立持久化。部署方必须针对自己的磁盘环境验证宿主重启与存储故障恢复。
 - SIGTERM 优雅关闭：先 drain，再在 grace 内等待任务与审批结算；退出码 0。
 - SIGKILL/崩溃恢复：下次启动由既有 `prepare_daemon` 恢复流程处理；未完成且没有终态事实的任务投影为 `unknown`/非 `running`，**不会自动重放**未知外部副作用。已成功完成并持久化的结果不因重启重复执行。恢复确认（如 `/recovery/acknowledge`）与继续操作沿用 Server Mode API 契约。
 - 备份/升级：停止实例并等待退出后对 `/data`（含 SQLite/WAL）与 `/workspace` 做一致性备份；升级时停止旧容器（优雅 drain），用新镜像启动相同卷；回滚同理使用旧镜像，不自动迁移或重放任务。
@@ -195,6 +197,7 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 | `readyz` 一直 503，`recovery` 未 settled | 查看 `/readyz` checks 与日志；等待恢复结算或确认卷完好、锁未被其它实例持有 |
 | 启动报 home lock / `already owns this LEVELER_HOME` | 同一 `/data` 卷已有实例运行；每实例必须独立卷，不要并行启动两个进程 |
 | Agent 命令报 `bwrap: ... No permissions to create new namespace` / `Failed to make / slave` / `Can't mount proc` | 未使用仓库的 seccomp + AppArmor + `systempaths=unconfined` 组合，或宿主 AppArmor profile 未加载；按 2.5 节检查，不要改为 privileged |
+| Agent 命令报 `the Linux sandbox launcher bwrap is unavailable` | 在运行时镜像中安装 bubblewrap 或修正 server 的 `PATH`；非 Full Agent/受约束命令会 fail closed，不会无沙箱回退 |
 | `docker compose` 报 `systempaths` / seccomp 路径错误 | 使用 Compose v2 插件；seccomp 文件默认相对 `deploy/compose` 指向 `deploy/security/leveler-seccomp.json` |
 | 命令/文件工具读写被拒绝 | 检查会话权限模式与审批；受限模式下 `.git`、`AGENTS.md`、`.leveler/agents`、控制面路径按契约受保护；`request_approval` 中批准某动作可能在提示所述范围内放开该次执行 |
 | `/v1/info` 401/403 | 检查 Authorization Bearer token 与 scopes；不要用 A 实例 token 访问 B |

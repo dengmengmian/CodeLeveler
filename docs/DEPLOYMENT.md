@@ -100,6 +100,7 @@ Notes:
 - The Compose examples require the **Compose v2 plugin**: it translates `systempaths=unconfined` into empty Docker mask lists and resolves a relative seccomp path against the Compose file directory. Compose v1 does not support these options.
 - Do not substitute `--security-opt seccomp=unconfined` or `--privileged`: the former removes kernel syscall filtering and the latter removes the container boundary.
 - This combination passed real sandbox acceptance on an Ubuntu 24.04 runtime image on a Linux x86_64 host with AppArmor enabled. Other kernels/distributions or hosts without AppArmor require their own equivalent verification before production use.
+- If `bwrap` is unavailable to the server process (`PATH` lacks it or the launcher cannot start), non-Full Agent commands and confined scopes fail explicitly with a sandbox policy path/tool error; they are never downgraded to unconfined direct execution. Do not work around this by removing the sandbox or adding privileges.
 
 ## 3. Configuration, credentials and tokens
 
@@ -183,6 +184,7 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 ## 7. Persistence and recovery
 
 - `/data` and `/workspace` are the only business persistent state; recreating a container on the same volumes restores session history, memory/schedule/project state and workspace files. Do not delete or share a volume between instances while running.
+- Run the Docker daemon's data-root on persistent disk storage, not tmpfs: container/image metadata and daemon restart recovery depend on it, while bind-mounted `/data` and `/workspace` persist independently. The deployment operator must validate host reboot and storage-failure recovery for its own disk setup.
 - Graceful SIGTERM shutdown drains first, settles tasks/approvals within grace, and exits 0.
 - SIGKILL/crash recovery: the next start runs the existing `prepare_daemon` recovery; unfinished tasks without terminal facts project as `unknown`/non-running and **unknown external side effects are never auto-replayed**. Completed, persisted results are not re-executed on restart. Recovery acknowledgement and continuation follow the Server Mode API contract.
 - Backup/upgrade: stop the instance and wait for exit before taking consistent backups of `/data` (including SQLite/WAL) and `/workspace`. Upgrade by stopping the old container (graceful drain) and starting the new image on the same volumes; roll back the same way with the old image. Tasks are never auto-migrated or replayed.
@@ -195,6 +197,7 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 | `readyz` stays 503, `recovery` not settled | Inspect `/readyz` checks and logs; wait for recovery or verify volume/lock ownership |
 | Start fails with home lock / `already owns this LEVELER_HOME` | Another instance uses the same `/data` volume; every instance needs its own volume |
 | Agent command fails with `bwrap: ... No permissions to create new namespace` / `Failed to make / slave` / `Can't mount proc` | Missing the repository seccomp + AppArmor + `systempaths=unconfined` combination or host AppArmor profile not loaded; check 2.5, never switch to privileged |
+| Agent command fails with `the Linux sandbox launcher bwrap is unavailable` | Install bubblewrap in the runtime image or fix the server `PATH`; non-Full Agent/confined commands fail closed without an unconfined fallback |
 | `docker compose` rejects `systempaths` / seccomp path | Use the Compose v2 plugin; the default seccomp path is relative to `deploy/compose` and points at `deploy/security/leveler-seccomp.json` |
 | Command/file tools reject reads or writes | Check session permission mode and approvals; protected `.git`, `AGENTS.md`, `.leveler/agents` and control paths follow the contract; approving an action under `request_approval` may lift the write fence for that execution as the prompt states |
 | `/v1/info` 401/403 | Check Bearer token and scopes; never use A's token on B |
