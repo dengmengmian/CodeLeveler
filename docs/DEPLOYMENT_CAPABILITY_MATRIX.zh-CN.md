@@ -25,7 +25,7 @@
 | Provider / Model（真实 Provider 请求、模型列表/配置） | **PASS** | 真实 Provider 在容器内完成多轮编码任务；`/v1/models` 列出真实模型；Provider key 仅存于容器环境变量/请求头 |
 | 运行中模型切换 | **NOT_TESTED** | 已验 `/v1/models` 与配置模型；运行中切换接口本轮未单独验收；不计 PASS |
 | Execution Host（命令执行宿主、取消、子进程回收、tini PID 1） | **PASS** | 命令工具与 background=true 后台任务经 Execution Host 执行；HTTP cancel 后台任务后快照状态 cancelled 且无副作用；前台工具取消到达非运行终态；PID 1 为 tini；容器停止回收进程 |
-| 后台任务（Background Task/PTY 后台） | **PASS** | 容器探针：background=true 经 Execution Host 并发启动并写工作区；HTTP `POST /v1/sessions/{id}/background/{task_id}/cancel` 两个任务均 202，快照转 cancelled，取消任务副作用未发生；前台命令取消见 P3；PTY 后台交互未在容器单独验收 |
+| 后台任务（Background Task/PTY 后台） | **PASS** | 容器探针：background=true 经 Execution Host 并发启动并写工作区；HTTP `POST /v1/sessions/{id}/background/{task_id}/cancel` 两个任务均 202，快照转 cancelled，取消任务副作用未发生；前台命令取消见 P3；Linux 宿主修复后回归验证 launcher 退出但仍有后代时保持 PID namespace/任务运行，并在进程组仍存活期间报告 launcher 退出；PTY 后台交互未在容器单独验收 |
 | Browser Use | **OPTIONAL** | 标准镜像不含浏览器；`/v1/capabilities` 如实报告 browser unavailable；显式浏览器变体/依赖未在 R3 内验收 |
 | Computer Use | **UNSUPPORTED** | Linux 平台不支持模型工具（`/v1/capabilities` 报告 `supported:false, platform unsupported (linux)`）；不以桌面/外部 CLI 冒充 |
 | Schedule（定时自动化） | **OPTIONAL** | 容器内 `schedule.resident_dispatch=false`，`/v1/capabilities` 报告 backend unsupported；Linux 无 OS wakeup；unattended AutoApprove 与 Server 策略冲突；外部系统通过 HTTP 触发普通任务为 **PASS** 的外部调度路径；进程内常驻派发留待独立任务 |
