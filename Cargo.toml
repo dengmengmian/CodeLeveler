@@ -44,6 +44,7 @@ members = [
     "products/codeleveler/leveler-cli",
     "products/codeleveler/leveler-client-protocol",
     "products/codeleveler/leveler-runtime-host",
+    "products/codeleveler/leveler-server",
     "products/codeleveler/leveler-tui",
     "products/codeleveler/leveler-update",
     "products/codeleveler/leveler-schedule",
@@ -95,6 +96,7 @@ leveler-app = { version = "1.0.30", path = "products/codeleveler/leveler-app" }
 leveler-client-protocol = { version = "1.0.30", path = "products/codeleveler/leveler-client-protocol" }
 leveler-local-transport = { version = "1.0.30", path = "products/codeleveler/leveler-local-transport" }
 leveler-runtime-host = { version = "1.0.30", path = "products/codeleveler/leveler-runtime-host" }
+leveler-server = { version = "1.0.30", path = "products/codeleveler/leveler-server" }
 leveler-media = { version = "1.0.30", path = "capabilities/leveler-media" }
 leveler-foreign-session = { version = "1.0.30", path = "domains/coding/leveler-foreign-session" }
 leveler-browser = { version = "1.0.30", path = "capabilities/leveler-browser" }

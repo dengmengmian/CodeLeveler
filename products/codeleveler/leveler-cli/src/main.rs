@@ -310,7 +310,10 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     // same state through their own surfaces.
     if matches!(
         &args.command,
-        None | Some(Command::Tui { .. }) | Some(Command::Run { .. }) | Some(Command::Serve { .. })
+        None | Some(Command::Tui { .. })
+            | Some(Command::Run { .. })
+            | Some(Command::Serve { .. })
+            | Some(Command::Server { .. })
     ) {
         warn_definition_trust_store(&layout);
     }
@@ -388,6 +391,38 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 ready_json,
             )
             .await
+        }
+        Command::Server {
+            listen,
+            token_file,
+            model,
+            mode,
+            allow_full_access,
+            auto_approve,
+            deny_network,
+            shutdown_grace_secs,
+            ready_file,
+        } => {
+            let options = leveler_server::ServerOptions {
+                listen,
+                token_file,
+                model,
+                mode: mode.map(|mode| match mode {
+                    cli::RunMode::RequestApproval => {
+                        leveler_client_protocol::PermissionProfile::RequestApproval
+                    }
+                    cli::RunMode::Assisted => leveler_client_protocol::PermissionProfile::Assisted,
+                    cli::RunMode::FullAccess => {
+                        leveler_client_protocol::PermissionProfile::FullAccess
+                    }
+                }),
+                allow_full_access,
+                auto_approve,
+                deny_network,
+                shutdown_grace_secs,
+                ready_file,
+            };
+            leveler_server::run(layout, options).await
         }
         Command::Doctor { json } => cmd_doctor(layout, json),
         Command::Runtime { command } => runtime_cmd::run(&layout, command).await,

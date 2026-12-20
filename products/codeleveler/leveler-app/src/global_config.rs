@@ -67,6 +67,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -893,7 +894,14 @@ impl GlobalConfig {
         let Some(path) = Self::path() else {
             return Ok(Self::default());
         };
-        match std::fs::read_to_string(&path) {
+        Self::load_from_file(&path)
+    }
+
+    /// Load the global config from an explicit file path (missing file means
+    /// defaults). Used by product hosts whose home is explicit, so config
+    /// resolution cannot drift from the validated `LEVELER_HOME`.
+    pub fn load_from_file(path: &Path) -> Result<Self, GlobalConfigError> {
+        match std::fs::read_to_string(path) {
             Ok(text) => Self::from_toml_str(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(GlobalConfigError::Parse(format!("{}: {e}", path.display()))),

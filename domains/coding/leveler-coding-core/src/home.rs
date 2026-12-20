@@ -181,6 +181,15 @@ impl LevelerHome {
         self.projects_dir().join(project_id)
     }
 
+    /// Server-mode exclusive home lock: `run/server.lock`.
+    ///
+    /// Held with an exclusive advisory lock for the whole lifetime of a
+    /// `leveler server` instance so two instances can never share a home
+    /// (schedules.db, memory, config, project state).
+    pub fn server_lock(&self) -> PathBuf {
+        self.run_dir().join("server.lock")
+    }
+
     // ── run/ — ephemeral runtime coordination ───────────────────────────────
 
     /// Ephemeral runtime-coordination root: `run/`.
@@ -408,6 +417,7 @@ mod tests {
             h.projects_dir(),
             h.project_state_dir("p"),
             h.run_dir(),
+            h.server_lock(),
             h.sockets_dir(),
             h.locks_dir(),
             h.sandboxes_dir(),

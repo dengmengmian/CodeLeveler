@@ -1542,12 +1542,27 @@ impl Application {
         load_config(layout)
     }
 
+    /// Assemble the application using the validated home's own `config.toml`
+    /// as the global config source (Server Mode). Keeps config resolution
+    /// aligned with the explicit home instead of the ambient process home.
+    pub fn assemble_for_home(layout: Layout) -> Result<Self, AppError> {
+        let config_file = layout.home().config_file();
+        Self::assemble_inner(layout, Some(config_file))
+    }
+
     /// Assemble the application: load config and build the registry.
     ///
     /// Missing API keys do not fail assembly — the provider is registered with
     /// no key so `doctor` can report the gap and probes fail with a clear auth
     /// error, rather than blocking every command.
     pub fn assemble(layout: Layout) -> Result<Self, AppError> {
+        Self::assemble_inner(layout, None)
+    }
+
+    fn assemble_inner(
+        layout: Layout,
+        global_config_file: Option<std::path::PathBuf>,
+    ) -> Result<Self, AppError> {
         let environment = Arc::new(leveler_core::EnvSnapshot::new(
             std::env::vars_os(),
             std::env::current_dir().map_err(|source| AppError::Io {
@@ -1576,7 +1591,10 @@ impl Application {
             );
         }
 
-        let config = ConfigManager::load(layout.clone())?;
+        let config = match global_config_file {
+            Some(path) => ConfigManager::load_with_global_file(layout.clone(), &path)?,
+            None => ConfigManager::load(layout.clone())?,
+        };
         let snapshot = config.snapshot();
 
         // Project config + env (composition root may read env — AGENTS.md).
@@ -2269,6 +2287,12 @@ impl Application {
         &self,
     ) -> Option<leveler_client_protocol::UiStartupRecovery> {
         self.startup_recovery.read().to_wire()
+    }
+
+    /// Public, read-only view of startup recovery for product hosts (the HTTP
+    /// server's `/readyz`). Same structured fact every client snapshot reads.
+    pub fn startup_recovery_status(&self) -> Option<leveler_client_protocol::UiStartupRecovery> {
+        self.startup_recovery_wire()
     }
 
     /// Whether a projection or health reading may ask the Execution Host for

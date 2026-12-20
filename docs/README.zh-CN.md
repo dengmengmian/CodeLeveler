@@ -19,6 +19,7 @@
 | 使用浏览器、搜索或 MCP | [浏览器与搜索](USAGE.zh-CN.md#浏览器与搜索) · [MCP 服务](USAGE.zh-CN.md#mcp-服务) |
 | 管理跨会话记忆 | [跨会话记忆](MEMORY.zh-CN.md) |
 | 创建和配置可复用 Agent | [自定义 Agent](AGENT_EXTENSIBILITY.zh-CN.md) |
+| 以单实例 HTTP/SSE 服务运行 | [Server Mode](SERVER_MODE.zh-CN.md) |
 | 排查配置和运行问题 | [排查问题](USAGE.zh-CN.md#排查问题) |
 
 ## 契约与项目资料

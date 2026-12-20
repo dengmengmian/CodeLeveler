@@ -187,6 +187,8 @@ struct Watcher {
 
 pub struct ConfigManager {
     layout: Layout,
+    /// Optional explicit global config file (Server Mode's validated home).
+    global_config_path: Option<std::path::PathBuf>,
     current: RwLock<Arc<ConfigSnapshot>>,
     /// Serializes reloads so two watchers/commands cannot interleave a load
     /// and publish a generation older than the one already in force.
@@ -204,6 +206,27 @@ impl ConfigManager {
     /// error: there is no previous generation to keep.
     pub fn load(layout: Layout) -> Result<Arc<Self>, AppError> {
         let loaded = crate::load_config(&layout)?;
+        Self::build(layout, loaded, None)
+    }
+
+    /// Load the initial generation using an explicit global config file.
+    /// Used by the Server Host so its validated `LEVELER_HOME/config.toml` is
+    /// the global source regardless of the ambient process home.
+    pub fn load_with_global_file(
+        layout: Layout,
+        config_file: &std::path::Path,
+    ) -> Result<Arc<Self>, AppError> {
+        let global = crate::global_config::GlobalConfig::load_from_file(config_file)
+            .map_err(|error| AppError::GlobalConfig(error.to_string()))?;
+        let loaded = crate::load_config_with_global(&layout, global)?;
+        Self::build(layout, loaded, Some(config_file.to_path_buf()))
+    }
+
+    fn build(
+        layout: Layout,
+        loaded: crate::LoadedConfig,
+        global_config_path: Option<std::path::PathBuf>,
+    ) -> Result<Arc<Self>, AppError> {
         let fingerprint = crate::runtime_config_fingerprint(&layout)
             .map_err(|error| AppError::ConfigFingerprint(error.to_string()))?;
         let (_, registry_digest) = registry_inputs(&loaded);
@@ -213,6 +236,7 @@ impl ConfigManager {
         let (failed, _) = broadcast::channel(16);
         Ok(Arc::new(Self {
             layout,
+            global_config_path,
             current: RwLock::new(Arc::new(ConfigSnapshot {
                 version: 1,
                 fingerprint,
@@ -229,6 +253,17 @@ impl ConfigManager {
         }))
     }
 
+    fn load_generation(&self) -> Result<crate::LoadedConfig, AppError> {
+        match &self.global_config_path {
+            Some(path) => {
+                let global = crate::global_config::GlobalConfig::load_from_file(path)
+                    .map_err(|error| AppError::GlobalConfig(error.to_string()))?;
+                crate::load_config_with_global(&self.layout, global)
+            }
+            None => crate::load_config(&self.layout),
+        }
+    }
+
     /// The configuration generation in force. Consumers capture this once per
     /// turn; holding the `Arc` keeps that generation's provider clients alive
     /// even after a later reload replaces the registry.
@@ -243,7 +278,9 @@ impl ConfigManager {
     /// tell the user where to edit memory settings show this path, never a
     /// hard-coded guess.
     pub fn config_file(&self) -> PathBuf {
-        self.layout.home().config_file()
+        self.global_config_path
+            .clone()
+            .unwrap_or_else(|| self.layout.home().config_file())
     }
 
     /// The last load/validation failure, or `None` when the current generation
@@ -312,7 +349,7 @@ impl ConfigManager {
             };
         }
 
-        let loaded = match crate::load_config(&self.layout) {
+        let loaded = match self.load_generation() {
             Ok(loaded) => loaded,
             Err(error) => {
                 return self.fail(error.to_string(), &previous, origin);
