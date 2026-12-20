@@ -43,6 +43,7 @@ pub use store::{
 };
 pub use view::{DefinitionTrust, DefinitionTrustView, TrustAuditEntry};
 
+use leveler_core::home::resolve_for_trust_comparison as resolve_for_compare;
 use serde::{Deserialize, Serialize};
 
 /// Schema version of the definition trust store.
@@ -247,52 +248,6 @@ pub fn project_domain(root: &std::path::Path) -> String {
 /// The user domain is one global namespace: user agents and user-wide skills
 /// follow the person, not a project.
 pub const USER_DOMAIN: &str = "user";
-
-/// Resolve a possibly relative path against the process cwd before comparing.
-/// A relative `LEVELER_HOME` otherwise compares as "outside" every absolute
-/// project even when it lands inside the current checkout.
-fn resolve_for_compare(path: &std::path::Path) -> std::path::PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    canonicalize_lenient(&absolute)
-}
-
-/// Canonicalize the deepest ancestor that exists and re-append the components
-/// that do not.
-///
-/// `std::fs::canonicalize` refuses a path that has not been created yet. Keeping
-/// the caller's spelling for that case disagrees with every existing root the
-/// result is compared against: on macOS `/var` is a symlink to `/private/var`,
-/// so a missing store inside a temp-rooted project read as outside it, and a
-/// missing snapshot under the trust store read as an ordinary file. Both are
-/// the fail-open direction for the trust and runtime-control boundaries.
-fn canonicalize_lenient(path: &std::path::Path) -> std::path::PathBuf {
-    let mut missing: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = path;
-    loop {
-        if let Ok(canonical) = cursor.canonicalize() {
-            let mut resolved = canonical;
-            for name in missing.iter().rev() {
-                resolved.push(name);
-            }
-            return resolved;
-        }
-        match (cursor.parent(), cursor.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_owned());
-                cursor = parent;
-            }
-            // No component of the path resolves (or this is a filesystem
-            // root): the caller's spelling is the only one available.
-            _ => return path.to_path_buf(),
-        }
-    }
-}
 
 fn normalize_absolute(path: &std::path::Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");

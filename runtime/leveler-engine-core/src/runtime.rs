@@ -285,7 +285,7 @@ impl AgentHarness for DomainHarness<'_> {
         messages: &mut Vec<Message>,
     ) -> Result<Flow<TaskOutcome>, EngineError> {
         self.turn.append(&[assistant]).await?;
-        let pending = self.turn.take_pending().await?;
+        let pending = self.turn.drain_before_completion().await?;
         if pending.is_empty() {
             return Ok(Flow::Continue);
         }

@@ -287,10 +287,11 @@ pub async fn renew_lease(
 ) -> Result<bool, ScheduleError> {
     let result = sqlx::query(
         "UPDATE schedule_occurrences SET lease_expires_at = ? \
-             WHERE id = ? AND state = 'claimed'",
+             WHERE id = ? AND state = 'claimed' AND lease_expires_at > ?",
     )
     .bind(timestamp(lease_until(now, lease)))
     .bind(occurrence_id.as_str())
+    .bind(timestamp(now))
     .execute(pool)
     .await?;
     Ok(result.rows_affected() == 1)
@@ -329,6 +330,12 @@ mod tests {
             .unwrap()
         );
         assert!(!interrupt(&pool, "first", later).await.unwrap());
+        assert!(
+            !renew_lease(&pool, &OccurrenceId::from("first"), later + ttl, ttl)
+                .await
+                .unwrap(),
+            "a stalled owner must not revive an expired lease"
+        );
         assert_eq!(recover_expired(&pool, later + ttl).await.unwrap().len(), 1);
         assert!(
             claim_due(&pool, later + ttl, ttl, 1)

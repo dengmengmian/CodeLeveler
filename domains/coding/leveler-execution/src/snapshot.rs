@@ -8,6 +8,7 @@
 //! because the object lives in `.git/objects`. Non-git workspaces cannot be
 //! snapshotted; callers must say so instead of silently losing rollback.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,21 +182,26 @@ impl WorkspaceSnapshot {
     pub async fn restore(root: &Path, id: &SnapshotId) -> Result<(), SnapshotError> {
         let index = temp_index_path();
         let result = async {
+            let in_snapshot =
+                git_paths(root, &["ls-tree", "-r", "-z", "--name-only", &id.0], None).await?;
+            ensure_restore_scope(root, &in_snapshot).await?;
             git(root, &["read-tree", &id.0], Some(&index)).await?;
             git(root, &["checkout-index", "-a", "-f"], Some(&index)).await?;
 
+            // Checkout can restore an earlier set of ignore rules.
+            ensure_restore_scope(root, &in_snapshot).await?;
             // Delete files that exist now but were not in the snapshot. The
             // current set comes from tracked + untracked (ignored files are
             // left alone, same as capture).
-            let in_snapshot: std::collections::HashSet<String> =
-                git(root, &["ls-tree", "-r", "--name-only", &id.0], None)
-                    .await?
-                    .lines()
-                    .map(str::to_string)
-                    .collect();
-            let current = git(
+            let current = git_paths(
                 root,
-                &["ls-files", "--cached", "--others", "--exclude-standard"],
+                &[
+                    "ls-files",
+                    "-z",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                ],
                 None,
             )
             .await?;
@@ -203,13 +209,11 @@ impl WorkspaceSnapshot {
             // not exist but survives the restore leaves the workspace out of
             // sync with the transcript the caller reports as rolled back.
             let mut failed: Vec<String> = Vec::new();
-            for path in current.lines() {
-                if !in_snapshot.contains(path) {
-                    match std::fs::remove_file(root.join(path)) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => failed.push(format!("{path}: {e}")),
-                    }
+            for path in current.difference(&in_snapshot) {
+                match std::fs::remove_file(root.join(path)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => failed.push(format!("{}: {e}", path.display())),
                 }
             }
             if !failed.is_empty() {
@@ -333,7 +337,7 @@ impl WorkspaceSnapshot {
         }
         let out = git(
             root,
-            &["diff-tree", "-r", "--name-only", &id.0, &now.0],
+            &["diff-tree", "-r", "-z", "--name-only", &id.0, &now.0],
             None,
         )
         .await?;
@@ -342,10 +346,9 @@ impl WorkspaceSnapshot {
         // running a build/test command, not workspace mutations — reporting
         // them breaks scope checks and file budgets with hundreds of paths.
         let mut cache_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-        let changed: Vec<String> = out
-            .lines()
+        let changed: Vec<String> = nul_paths(out)
+            .into_iter()
             .filter(|path| !in_cache_dir(root, Path::new(path), &mut cache_dirs))
-            .map(str::to_string)
             .collect();
         Ok(changed)
     }
@@ -406,16 +409,121 @@ async fn git_dir(root: &Path) -> Option<PathBuf> {
     }
 }
 
+async fn ensure_restore_scope(
+    root: &Path,
+    in_snapshot: &HashSet<PathBuf>,
+) -> Result<(), SnapshotError> {
+    // A legacy empty-index capture could omit a tracked ignored file.
+    // Its absence is insufficient evidence that rollback may delete it.
+    let ignored = ignored_tracked(root, None).await?;
+    for path in ignored.difference(in_snapshot) {
+        match root.join(path).symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {
+                return Err(SnapshotError::Git(format!(
+                    "cannot safely restore: tracked ignored path absent from snapshot: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Stage the working tree in `index` and write its tree object.
 async fn capture_with_index(root: &Path, index: &Path) -> Result<String, SnapshotError> {
+    // git add respects ignore rules only for paths missing from its index.
+    // Reconcile that subset with the real index on both warm and cold captures.
+    let (tracked, cached) = tokio::try_join!(
+        ignored_tracked(root, None),
+        ignored_tracked(root, Some(index))
+    )?;
+    if cached != tracked {
+        use std::io::{Seek, Write};
+        for (flags, paths) in [
+            (&["--force-remove"][..], cached.difference(&tracked)),
+            (&["--add", "--remove"][..], tracked.difference(&cached)),
+        ] {
+            let mut paths = paths.peekable();
+            if paths.peek().is_none() {
+                continue;
+            }
+            let mut input = tempfile::tempfile()?;
+            for path in paths {
+                input.write_all(path.as_os_str().as_encoded_bytes())?;
+                input.write_all(&[0])?;
+            }
+            input.rewind()?;
+            let mut args = vec!["update-index"];
+            args.extend(flags);
+            args.extend(["-z", "--stdin"]);
+            git_output(root, &args, Some(index), Some(input)).await?;
+        }
+    }
     git(root, &["add", "-A", "."], Some(index)).await?;
     git(root, &["write-tree"], Some(index)).await
 }
 
 /// Run git in `root`, optionally against a scratch index, returning stdout.
 async fn git(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String, SnapshotError> {
+    String::from_utf8(git_output(root, args, index, None).await?)
+        .map_err(|_| SnapshotError::Git("git returned a path not representable as UTF-8".into()))
+}
+
+async fn ignored_tracked(
+    root: &Path,
+    index: Option<&Path>,
+) -> Result<HashSet<PathBuf>, SnapshotError> {
+    git_paths(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ],
+        index,
+    )
+    .await
+}
+
+async fn git_paths(
+    root: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<HashSet<PathBuf>, SnapshotError> {
+    let raw = git_output(root, args, index, None).await?;
+    raw.split(|byte| *byte == 0)
+        .filter(|p| !p.is_empty())
+        .map(|bytes| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+            }
+            #[cfg(not(unix))]
+            {
+                std::str::from_utf8(bytes)
+                    .map(PathBuf::from)
+                    .map_err(|_| SnapshotError::Git("invalid Git path".into()))
+            }
+        })
+        .collect()
+}
+
+async fn git_output(
+    root: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: Option<std::fs::File>,
+) -> Result<Vec<u8>, SnapshotError> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(args).current_dir(root);
+    if let Some(input) = input {
+        cmd.stdin(input);
+    }
     scrub_credentials(&mut cmd);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -430,7 +538,7 @@ async fn git(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String,
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
 }
 
 /// Split git's `-z` output (NUL-terminated paths) into owned strings.
@@ -615,6 +723,122 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(first, again, "a fresh index must recover the same tree");
+    }
+
+    #[tokio::test]
+    async fn snapshot_tracks_ignored_index_entries_without_staging_worktree_edits() {
+        let dir = leveler_test_support::git::scratch_repo();
+        let root = dir.path();
+        let known = root.join("known.txt");
+        sh(
+            root,
+            "echo staged > known.txt && git add known.txt && echo '*.txt' > .gitignore",
+        )
+        .await;
+        std::fs::write(root.join("untracked.txt"), "private").unwrap();
+        for stage in ["first", "reuse", "retry"] {
+            if stage == "retry" {
+                std::fs::write(root.join(".git/leveler/snapshot.index"), "damaged").unwrap();
+            }
+            std::fs::write(&known, stage).unwrap();
+            let snap = WorkspaceSnapshot::capture(root).await.unwrap().unwrap();
+            std::fs::write(&known, "later").unwrap();
+            std::fs::write(root.join("untracked.txt"), "keep").unwrap();
+            WorkspaceSnapshot::restore(root, &snap).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&known).unwrap(), stage);
+            assert_eq!(
+                git(root, &["show", ":known.txt"], None).await.unwrap(),
+                "staged\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("untracked.txt")).unwrap(),
+                "keep"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_preserves_special_paths_in_diffs_and_rollback() {
+        let dir = leveler_test_support::git::scratch_repo();
+        let root = dir.path();
+        let snap = WorkspaceSnapshot::capture(root).await.unwrap().unwrap();
+        let names = [
+            "新增.txt",
+            #[cfg(unix)]
+            "quote\"and\nnewline",
+        ];
+        for name in names {
+            std::fs::write(root.join(name), "created").unwrap();
+        }
+        let changed = WorkspaceSnapshot::changed_since(root, &snap).await.unwrap();
+        WorkspaceSnapshot::restore(root, &snap).await.unwrap();
+        for name in names {
+            assert!(changed.iter().any(|path| path == name), "{changed:?}");
+            assert!(!root.join(name).exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn snapshot_never_substitutes_a_lossy_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = leveler_test_support::git::scratch_repo();
+        let root = dir.path();
+        let raw = root.join(std::ffi::OsStr::from_bytes(b"file-\xff"));
+        std::fs::write(root.join("file-�"), "existing").unwrap();
+        let snap = WorkspaceSnapshot::capture(root).await.unwrap().unwrap();
+        std::fs::write(&raw, "new").unwrap();
+        assert!(WorkspaceSnapshot::changed_since(root, &snap).await.is_err());
+        WorkspaceSnapshot::restore(root, &snap).await.unwrap();
+        assert!(!raw.exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("file-�")).unwrap(),
+            "existing"
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_with_ambiguous_missing_ignored_entry_refuses_deletion() {
+        let dir = leveler_test_support::git::scratch_repo();
+        let root = dir.path();
+        sh(
+            root,
+            "echo keep > known.txt && git add known.txt && echo known.txt > .gitignore",
+        )
+        .await;
+        // Simulate a legacy snapshot created from an empty private index.
+        let index = root.join(".git/legacy.index");
+        git(root, &["add", "-A", "."], Some(&index)).await.unwrap();
+        let snap = SnapshotId(
+            git(root, &["write-tree"], Some(&index))
+                .await
+                .unwrap()
+                .trim()
+                .into(),
+        );
+        assert!(WorkspaceSnapshot::restore(root, &snap).await.is_err());
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        assert!(WorkspaceSnapshot::restore(root, &snap).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("known.txt")).unwrap(),
+            "keep\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_drops_now_ignored_untracked_entries_from_a_warm_index() {
+        let dir = leveler_test_support::git::scratch_repo();
+        let root = dir.path();
+        std::fs::write(root.join("local"), "initial").unwrap();
+        WorkspaceSnapshot::capture(root).await.unwrap();
+        std::fs::write(root.join(".gitignore"), "local\n").unwrap();
+        let snap = WorkspaceSnapshot::capture(root).await.unwrap().unwrap();
+        std::fs::write(root.join("local"), "ignored").unwrap();
+        WorkspaceSnapshot::restore(root, &snap).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("local")).unwrap(),
+            "ignored"
+        );
     }
 
     #[tokio::test]

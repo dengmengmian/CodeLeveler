@@ -66,6 +66,8 @@ leveler
 
 Homebrew 安装用 `brew upgrade leveler`。其他安装方式可运行 `leveler update` 获取稳定版。
 
+Windows 自更新会同时暂存主程序和隔离助手。如果更新意外中断且安装目录里的 `leveler.exe` 缺失，确认更新进程已退出后，在该安装目录运行 `.\.leveler-update.pending\leveler.exe update`，可离线恢复上一套程序。仅使用本机更新器在这个目录留下的文件。
+
 ## 文档、帮助与贡献
 
 - [文档索引](docs/README.zh-CN.md) · [日常使用与排查](docs/USAGE.zh-CN.md) · [版本历史](CHANGELOG.zh-CN.md)

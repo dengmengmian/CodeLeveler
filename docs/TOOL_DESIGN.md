@@ -46,6 +46,7 @@ Every tool must satisfy:
 - Search results state matches and truncation; truncation must leave a cursor or line number to continue.
 - A Goal/Scope refusal lists the reason per requirement id; it never rewrites a necessary check into success.
 - Every structured state (complete, refused, waiting, permission) comes from typed facts, never from model text.
+- `view_image` lists session pictures with `{"list":true}`. Continue using the returned `after` message ordinal, plus `picture_offset` when a single message spans pages. For entries available only in the admitted index, continue with `after_ref` alone. Cursors never grant access to another session. The list defaults to 10 entries and caps a page at 30.
 
 ## Safety and state
 

@@ -1685,10 +1685,6 @@ pub(crate) async fn cmd_serve(
     .await?;
     let mut bound = prepared.bound;
     let runtime_id = prepared.runtime_id;
-    // Media objects have no separate ref table; their live set is derived from
-    // durable transcripts/turns/events. Run after ownership is established and
-    // before any transport serves work, so no import can race the sweep.
-    app.sweep_media_store().await;
     let artifact_cleanup_app = Arc::clone(&app);
     tokio::spawn(async move { artifact_cleanup_app.sweep_tool_artifacts().await });
     // Tool caches are shared by workspace daemons. Cleanup keeps the cache

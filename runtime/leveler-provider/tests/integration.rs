@@ -1151,3 +1151,112 @@ async fn malformed_discovery_preserves_manual_model_requests() {
     let request: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
     assert_eq!(request["model"], "mock-model");
 }
+
+#[tokio::test]
+async fn provider_refuses_redirects_for_both_clients() {
+    let other = MockServer::start_one(MockResponse::server_error()).await;
+    let redirect = || MockResponse::StatusWithHeaders {
+        code: 307,
+        body: String::new(),
+        headers: vec![("Location".into(), other.base_url())],
+    };
+    let gateway = MockServer::start(vec![redirect(), redirect()]).await;
+    let mut config = provider_config(gateway.base_url());
+    config
+        .headers
+        .insert("x-gateway-key".into(), "fixture-key".into());
+    config.protocol = ProtocolKind::AnthropicMessages;
+    let mut profile = model_config();
+    profile.protocol = config.protocol;
+    let reg = ProviderRegistry::build(RegistryInputs {
+        providers: vec![(config, Some("fixture-key".into()))],
+        models: vec![profile],
+    })
+    .unwrap();
+    let stream = reg
+        .stream(request(), CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    let mut patient = request();
+    patient.transport = leveler_model::TransportPolicy::LongThinkingNonStreaming;
+    let generate = reg
+        .generate(patient, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(other.request_count(), 0);
+    for head in gateway.request_heads().await {
+        assert!(head.contains("x-api-key: fixture-key"));
+        assert!(head.contains("x-gateway-key: fixture-key"));
+    }
+    for error in [stream, generate] {
+        assert_eq!(error.status, Some(307));
+        assert!(!error.message.contains("fixture-key"));
+        assert!(!error.is_retryable_by_lifecycle());
+    }
+}
+
+#[tokio::test]
+async fn provider_preserves_error_head_when_body_decompression_fails() {
+    for code in [400, 401, 504, 429] {
+        let server = MockServer::start_one(MockResponse::StatusWithHeaders {
+            code,
+            body: "truncated gzip".into(),
+            headers: vec![
+                ("Content-Encoding".into(), "gzip".into()),
+                ("X-Request-Id".into(), "req_cut".into()),
+                ("Retry-After".into(), "17".into()),
+            ],
+        })
+        .await;
+        let error = registry(&server)
+            .stream(request(), CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status, Some(code));
+        assert_eq!(
+            error.delivery_state,
+            leveler_model::DeliveryState::Responded
+        );
+        assert_eq!(error.request_id(), Some("req_cut"));
+        assert_eq!(error.retry_after_ms, Some(17000));
+        assert_eq!(error.is_retryable_by_lifecycle(), code == 429);
+        assert_eq!(error.transport_observation().unwrap().status, Some(code));
+    }
+}
+
+#[tokio::test]
+async fn provider_bounds_non_streaming_body_without_content_length() {
+    let server = MockServer::start_one(MockResponse::Sse {
+        body: " ".repeat(16 * 1024 * 1024 + 1),
+    })
+    .await;
+    let error = registry(&server)
+        .generate(request(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.delivery_state,
+        leveler_model::DeliveryState::Responded
+    );
+    assert_eq!(error.kind, leveler_model::ModelErrorKind::Decode);
+    assert!(error.message.contains("limit"));
+    assert!(!error.is_retryable_by_lifecycle());
+}
+
+#[tokio::test]
+async fn provider_bounds_error_body_before_decoding_it() {
+    let server = MockServer::start_one(MockResponse::Status {
+        code: 401,
+        body: format!(r#"{{"error":{{"message":"{}"}}}}"#, "x".repeat(64 * 1024)),
+    })
+    .await;
+    let error = registry(&server)
+        .generate(request(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, Some(401));
+    assert!(error.message.contains("limit"));
+    assert!(!error.is_retryable_by_lifecycle());
+}

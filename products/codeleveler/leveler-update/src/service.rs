@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use crate::error::UpdateError;
-use crate::install::{download_candidates, download_text, install_from_archive, verify_sha256};
+use crate::install::{download_archive, download_text, install_from_archive, verify_digest};
 use crate::source::{GitHubReleaseSource, Release, ReleaseSource, select_asset};
 use crate::target::host_target_triple;
 use crate::version::{Version, current_version, should_upgrade};
@@ -146,25 +146,32 @@ impl<S: ReleaseSource> UpdateService<S> {
 
         let asset_name = assets.asset_name.clone();
         // The canonical URL, then any mirrors the environment names. A mirror
-        // only rescues the transfer; `verify_sha256` below still decides
+        // only rescues the transfer; `verify_digest` below still decides
         // whether what arrived is the artifact that was published.
         let urls = crate::source::download_candidates(
             &assets.download_url,
             &assets.asset_name,
             &release.version.to_string(),
         );
-        let bytes = download_candidates(&self.download_client, &urls, |received, total| {
-            on_step(UpdateStep::Downloading {
-                asset: asset_name.clone(),
-                received,
-                total,
-            });
-        })
+        let archive_dir = tempfile::tempdir().map_err(|e| UpdateError::Io(e.to_string()))?;
+        let archive_path = archive_dir.path().join(&assets.asset_name);
+        let digest = download_archive(
+            &self.download_client,
+            &urls,
+            &archive_path,
+            |received, total| {
+                on_step(UpdateStep::Downloading {
+                    asset: asset_name.clone(),
+                    received,
+                    total,
+                });
+            },
+        )
         .await?;
 
         on_step(UpdateStep::Verifying);
         let checksum = download_text(&self.client, &assets.checksum_url).await?;
-        verify_sha256(&bytes, &checksum, &assets.asset_name)?;
+        verify_digest(digest, &checksum, &assets.asset_name)?;
 
         on_step(UpdateStep::Installing);
         let current_exe = std::env::current_exe().map_err(|e| UpdateError::Io(e.to_string()))?;
@@ -174,9 +181,6 @@ impl<S: ReleaseSource> UpdateService<S> {
             .map(PathBuf::from)
             .ok_or_else(|| UpdateError::Unsupported("executable has no parent directory".into()))?;
 
-        let archive_dir = tempfile::tempdir().map_err(|e| UpdateError::Io(e.to_string()))?;
-        let archive_path = archive_dir.path().join(&assets.asset_name);
-        std::fs::write(&archive_path, &bytes).map_err(|e| UpdateError::Io(e.to_string()))?;
         install_from_archive(&archive_path, &install_dir, triple, &release.version)?;
 
         on_step(UpdateStep::Installed {

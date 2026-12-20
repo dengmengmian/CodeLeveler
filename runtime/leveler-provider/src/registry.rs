@@ -459,17 +459,10 @@ impl ModelRuntime for ProviderRegistry {
             )
             .await?;
 
-            // Read the head's facts before `bytes()` consumes the response: a
-            // body that cannot be read still leaves the status and the declared
-            // encodings behind. Diagnostic only; `None` bytes read because the
-            // non-streaming read exposes no progress.
-            let head = crate::transport::response_head(&response);
             let body = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(ModelError::cancelled()),
-                result = response.bytes() => result.map_err(|e| {
-                    crate::transport::map_reqwest_error(&e).with_transport_observation(head)
-                })?,
+                result = crate::transport::read_generation(response) => result?,
             };
 
             let mut decoded = provider
@@ -622,6 +615,8 @@ fn build_client(
     // Connection establishment stays bounded either way: a socket that never
     // opens is dead regardless of how long the model would have thought.
     let mut builder = reqwest::Client::builder()
+        // Protocol and custom auth headers must stay at the configured origin.
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(config.timeouts.connect_seconds))
         .default_headers(headers);
     if idle == IdleWatchdog::Configured {

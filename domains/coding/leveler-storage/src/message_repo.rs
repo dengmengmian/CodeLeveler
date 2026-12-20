@@ -63,37 +63,43 @@ impl<'a> MessageRepository<'a> {
     /// could make a live image look unreferenced and get it deleted, while a
     /// false positive only costs a parse. A payload that cannot be parsed must
     /// make the caller skip the sweep, never treat the object as unowned.
-    pub async fn media_reference_payloads(&self) -> Result<Vec<String>, StorageError> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT payload FROM session_messages \
-               WHERE payload LIKE '%\"base64\"%' AND payload LIKE '%\"image\"%' \
-             UNION ALL \
-             SELECT payload FROM turns \
-               WHERE payload LIKE '%\"base64\"%' AND payload LIKE '%\"image\"%' \
-             UNION ALL \
-             SELECT payload FROM events \
-               WHERE type = 'tool_call_images' \
-                  OR (payload LIKE '%\"base64\"%' AND payload LIKE '%\"image\"%')",
+    /// The second field identifies candidate carry messages. Only the app
+    /// interprets the marker and the typed model message inside those rows.
+    pub fn media_reference_payloads(
+        &self,
+    ) -> impl futures_util::Stream<Item = Result<(String, bool), StorageError>> + Unpin + '_ {
+        use futures_util::TryStreamExt;
+        sqlx::query_as::<_, (String, bool)>(
+            r#"SELECT payload, instr(payload, 'Images from earlier folded messages') > 0
+               FROM session_messages
+               WHERE (payload LIKE '%"base64"%' AND payload LIKE '%"image"%')
+                  OR instr(payload, 'Images from earlier folded messages') > 0
+             UNION ALL
+             SELECT payload, 0 FROM turns
+               WHERE payload LIKE '%"base64"%' AND payload LIKE '%"image"%'
+             UNION ALL
+             SELECT payload, 0 FROM events
+               WHERE type = 'tool_call_images'
+                  OR (payload LIKE '%"base64"%' AND payload LIKE '%"image"%')"#,
         )
-        .fetch_all(self.db.pool())
-        .await?;
-        Ok(rows.into_iter().map(|(payload,)| payload).collect())
+        .fetch(self.db.pool())
+        .map_err(StorageError::from)
     }
 
-    /// Every payload that carries a folded-picture reference row.
-    ///
-    /// A manual `/compact` removes the original image rows; the carry row is
-    /// then the only durable reference to those objects. The media sweep must
-    /// treat their refs as live, or a grace-period sweep would delete bytes the
-    /// session can still name.
-    pub async fn carried_picture_payloads(&self) -> Result<Vec<String>, StorageError> {
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT payload FROM session_messages \
-             WHERE instr(payload, 'Images from earlier folded messages') > 0",
+    /// Candidate transcript rows for deduplicating a session's picture list.
+    /// Skip ordinary text and tool rows without materializing their payloads.
+    pub fn session_picture_payloads(
+        &self,
+        session: &SessionId,
+    ) -> impl futures_util::Stream<Item = Result<String, StorageError>> + Unpin + '_ {
+        use futures_util::TryStreamExt;
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT payload FROM session_messages WHERE session_id = ?1 AND
+               (instr(payload, '"image"') > 0 OR instr(payload, 'Images from earlier folded messages') > 0)"#,
         )
-        .fetch_all(self.db.pool())
-        .await?;
-        Ok(rows.into_iter().map(|(payload,)| payload).collect())
+        .bind(session.as_str().to_owned())
+        .fetch(self.db.pool())
+        .map_err(StorageError::from)
     }
 
     /// The payloads of this session's review-settlement notices, in order.
@@ -248,7 +254,13 @@ mod tests {
             .await
             .unwrap();
 
-        let payloads = repo.media_reference_payloads().await.unwrap();
+        use futures_util::TryStreamExt;
+        let payloads: Vec<String> = repo
+            .media_reference_payloads()
+            .map_ok(|(payload, _)| payload)
+            .try_collect()
+            .await
+            .unwrap();
         assert_eq!(payloads.len(), 4, "{payloads:?}");
         assert_eq!(
             payloads

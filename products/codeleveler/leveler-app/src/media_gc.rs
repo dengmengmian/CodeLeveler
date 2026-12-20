@@ -31,6 +31,63 @@ pub(crate) struct MediaReferences {
     pub unreadable: usize,
 }
 
+/// Leave most of the daemon handshake deadline for initialization. A partial
+/// scan is never used for pruning. Finish any active CPU batch before returning.
+pub(crate) async fn scan(
+    db: &leveler_storage::Database,
+    budget: Duration,
+) -> Result<MediaReferences, String> {
+    use futures::{StreamExt, TryStreamExt};
+    use tokio::time::{Instant, timeout_at};
+
+    let deadline = Instant::now() + budget;
+    let repo = leveler_storage::MessageRepository::new(db);
+    let mut batches = repo.media_reference_payloads().try_chunks(4);
+    let mut references = MediaReferences::default();
+    loop {
+        if Instant::now() >= deadline {
+            return Err("media scan exceeded startup budget".into());
+        }
+        let Some(batch) = timeout_at(deadline, batches.next())
+            .await
+            .map_err(|_| "media scan exceeded startup budget")?
+        else {
+            return Ok(references);
+        };
+        let batch = batch.map_err(|error| error.1.to_string())?;
+        let hashes = tokio::task::spawn_blocking(move || {
+            let mut hashes = HashSet::new();
+            for (payload, carry) in batch {
+                if carry {
+                    let message = serde_json::from_str::<leveler_model::Message>(&payload)
+                        .map_err(|_| "unreadable carry message")?;
+                    // Retain even historical label formats the current
+                    // authorization parser does not recognize. A candidate
+                    // here can prevent deletion but never grants access.
+                    if message.role == leveler_model::Role::System {
+                        hashes.extend(
+                            message
+                                .text_content()
+                                .split(|c: char| !c.is_ascii_hexdigit())
+                                .filter(|token| is_sha256_hex(token))
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+                let refs = collect_media_references(std::slice::from_ref(&payload));
+                if refs.unreadable > 0 {
+                    return Err("unreadable media reference");
+                }
+                hashes.extend(refs.hashes);
+            }
+            Ok(hashes)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        references.hashes.extend(hashes);
+    }
+}
+
 /// Collect every media hash a durable payload references.
 pub(crate) fn collect_media_references(payloads: &[String]) -> MediaReferences {
     let mut references = MediaReferences::default();
@@ -132,6 +189,34 @@ mod tests {
 
     fn payload(content: &str) -> String {
         format!(r#"{{"role":"user","content":[{content}]}}"#)
+    }
+
+    #[tokio::test]
+    async fn scan_requires_complete_evidence_within_the_startup_budget() {
+        use leveler_storage::{Database, MessageRepository, SessionRecord, SessionRepository};
+        let db = Database::connect_in_memory().await.unwrap();
+        let session = SessionRecord::new("/repo", "goal", "mock/model", leveler_core::now());
+        SessionRepository::new(&db).create(&session).await.unwrap();
+        let id = leveler_core::SessionId::new(session.id);
+        let rows = (0..12).map(|n| {
+            let data = base64::engine::general_purpose::STANDARD.encode([n]);
+            payload(&format!(r#"{{"type":"image","source":{{"kind":"base64","media_type":"image/png","data":"{data}"}}}}"#))
+        }).collect::<Vec<_>>();
+        let repo = MessageRepository::new(&db);
+        repo.append(&id, &rows, leveler_core::now()).await.unwrap();
+        assert!(scan(&db, Duration::ZERO).await.is_err());
+        let budget = Duration::from_secs(5);
+        assert_eq!(scan(&db, budget).await.unwrap().hashes.len(), rows.len());
+        let unreadable = payload(
+            r#"{"type":"image","source":{"kind":"base64","media_type":"image/png","data":"!"}}"#,
+        );
+        repo.append(&id, &[unreadable], leveler_core::now())
+            .await
+            .unwrap();
+        assert!(
+            scan(&db, budget).await.is_err(),
+            "a corrupt last batch invalidates earlier batches"
+        );
     }
 
     #[test]

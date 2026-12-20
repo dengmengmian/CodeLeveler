@@ -52,6 +52,14 @@ pub(crate) async fn cmd_update(
         println!("{}", Line::warn(HOMEBREW_UPDATE_HINT));
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(windows)]
+    if !check && leveler_update::install::recover_staged_install(&std::env::current_exe()?)? {
+        println!(
+            "{}",
+            Line::ok("Restored the previous CodeLeveler installation.")
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let service = UpdateService::production()?;
     run_manual(&service, check, force, version.as_deref()).await
 }

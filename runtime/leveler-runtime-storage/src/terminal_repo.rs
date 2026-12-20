@@ -8,6 +8,15 @@ use std::{future::Future, pin::Pin};
 use crate::event_repo::EVENT_SCHEMA_VERSION;
 use crate::{Database, EventRecord, StorageError, TaskTerminalCommit, TurnTerminalCommit};
 
+// Keep these predicates in sync with the partial index in both migration catalogs.
+const TASK_TERMINAL_LOOKUP: &str = "SELECT id, session_id, turn_id, sequence, type AS event_type,
+    payload, created_at, schema_version FROM events
+    WHERE session_id = ?1 AND type = ?2 AND json_valid(payload)
+      AND json_extract(payload, '$._terminal_task_id') = ?3
+      AND json_extract(payload, '$._terminal_owner_epoch') = ?4
+      AND json_type(payload, '$._terminal_owner_epoch') = 'integer'
+    ORDER BY sequence DESC LIMIT 1";
+
 #[derive(Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
 struct TurnTerminalFields {
@@ -375,20 +384,15 @@ impl TerminalRepository<'_> {
         // The idempotency key is the durable task ownership epoch, not event
         // adjacency. Audit rows may be appended after a terminal without
         // authorizing a second terminal or charging the goal twice.
-        let prior_terminals = sqlx::query_as::<_, EventRecord>(
-            "SELECT id, session_id, turn_id, sequence, type AS event_type, payload, \
-             created_at, schema_version FROM events WHERE session_id = ?1 AND type = ?2 \
-             ORDER BY sequence DESC",
-        )
-        .bind(session_id.as_str())
-        .bind(event_type)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(StorageError::from)
-        .map_err(crate::OwnershipError::Storage)?;
-        if let Some(event) = prior_terminals.into_iter().find(|event| {
-            crate::terminal_store::task_terminal_payload_matches_epoch(&event.payload, token)
-        }) {
+        if let Some(event) = sqlx::query_as::<_, EventRecord>(TASK_TERMINAL_LOOKUP)
+            .bind(session_id.as_str())
+            .bind(event_type)
+            .bind(token.task_id.as_str())
+            .bind(token.owner_epoch.get() as i64)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(StorageError::from)?
+        {
             if event.payload != payload {
                 let _ = tx.rollback().await;
                 return Err(crate::OwnershipError::Storage(StorageError::InvalidData(
@@ -739,4 +743,28 @@ async fn append_event(
     .bind(&id)
     .fetch_one(&mut **tx)
     .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn terminal_lookup_seeks_the_exact_epoch_without_sorting_history() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let query = format!("EXPLAIN QUERY PLAN {TASK_TERMINAL_LOOKUP}");
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&query)
+            .bind("session")
+            .bind("task_finished")
+            .bind("task")
+            .bind(8_i64)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert!(
+            plan[0].3.contains("idx_events_terminal_epoch") && plan[0].3.matches("=?").count() >= 3,
+            "{plan:?}"
+        );
+    }
 }

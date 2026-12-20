@@ -101,6 +101,7 @@ struct FixtureDomain {
     interactions: HostInteractions,
     receipts: PathBuf,
     requires_label: bool,
+    completing: Option<Arc<tokio::sync::Barrier>>,
 }
 
 #[async_trait]
@@ -177,6 +178,10 @@ impl RuntimeDomain for FixtureDomain {
         Ok(history)
     }
     async fn complete(&self, _: &ActiveTurn<'_>, _: &LoopStop) -> Result<TaskOutcome, EngineError> {
+        if let Some(barrier) = &self.completing {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
         Ok(TaskOutcome::Completed)
     }
 }
@@ -201,6 +206,7 @@ async fn runtime_host_child() {
         interactions: interactions.clone(),
         receipts,
         requires_label: !seed_effect,
+        completing: None,
     };
     if seed_effect {
         seed_unprojected_effect(&runtime.engine, &domain, &data).await;
@@ -603,4 +609,70 @@ async fn process_restart_reports_known_effect_without_transcript_and_blocks_next
         "confirmed\n"
     );
     restarted.stop(&data).await;
+}
+
+#[tokio::test]
+async fn steer_is_rejected_when_domain_is_completing() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimeBuilder::new(root.path().join("runtime"))
+        .build(
+            Agent::new(Arc::new(FixtureModel), ModelRef::new("fixture", "fixture")),
+            ToolMode::FullAccess,
+        )
+        .await
+        .unwrap();
+    let interactions = HostInteractions::default();
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let domain = FixtureDomain {
+        interactions: interactions.clone(),
+        receipts: root.path().join("receipt"),
+        requires_label: false,
+        completing: Some(barrier.clone()),
+    };
+    let runtime = Arc::new(runtime);
+    let session = runtime.engine.create().await.unwrap();
+    let host = RuntimeHost::new(runtime.clone(), Arc::new(domain), interactions);
+    let receipt = host
+        .command(request(
+            "send",
+            HostCommand::Send {
+                session: session.clone(),
+                text: "first".into(),
+            },
+            None,
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(LIMIT, barrier.wait()).await.unwrap();
+    let result = tokio::time::timeout(
+        LIMIT,
+        host.command(request(
+            "steer",
+            HostCommand::Steer {
+                session: session.clone(),
+                text: "late".into(),
+            },
+            Some(receipt.generation),
+        )),
+    )
+    .await
+    .unwrap();
+    barrier.wait().await;
+    assert_eq!(result, Err(HostError::NotActive));
+    until(|| async {
+        let snapshot = host.snapshot(&session).await.unwrap();
+        (snapshot.status == SessionStatus::Completed).then_some(())
+    })
+    .await;
+    host.shutdown().await.unwrap();
+
+    // Starting the next turn drains any leftover journal rows.
+    let next = runtime
+        .engine
+        .start(&session, Message::user_input("second"))
+        .await
+        .unwrap();
+    let history = runtime.engine.history(&session).await.unwrap();
+    assert!(!history.iter().any(|msg| msg.text_content() == "late"));
+    next.finish(TaskOutcome::Completed).await.unwrap();
 }

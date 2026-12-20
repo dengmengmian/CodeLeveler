@@ -28,6 +28,51 @@ use std::path::{Path, PathBuf};
 
 use crate::EnvSnapshot;
 
+/// Resolve a possibly relative path against the process cwd before comparing.
+/// A relative `LEVELER_HOME` otherwise compares as "outside" every absolute
+/// repository even when it lands inside the current checkout.
+pub fn resolve_for_trust_comparison(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    canonicalize_lenient(&absolute)
+}
+
+/// Canonicalize the deepest ancestor that exists and re-append the components
+/// that do not.
+///
+/// `std::fs::canonicalize` refuses a path that has not been created yet. Keeping
+/// the caller's spelling for that case disagrees with the existing repository
+/// root it is compared against: on macOS `/var` is a symlink to `/private/var`,
+/// so a missing home inside a temp-rooted repository read as outside it — the
+/// fail-open direction for the in-repo configuration trust gate.
+fn canonicalize_lenient(path: &Path) -> PathBuf {
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(canonical) = cursor.canonicalize() {
+            let mut resolved = canonical;
+            for name in missing.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        match (cursor.parent(), cursor.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_owned());
+                cursor = parent;
+            }
+            // No component of the path resolves (or this is a filesystem
+            // root): the caller's spelling is the only one available.
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// The resolved global CodeLeveler home and the authority for its sub-paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LevelerHome {
@@ -231,6 +276,24 @@ pub const TOOL_CACHE_LOCK_FILE: &str = ".leveler-cache.lock";
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn trust_comparisons_preserve_the_missing_suffix_of_an_existing_root() {
+        let root = tempfile::tempdir().unwrap();
+        let suffix = Path::new("missing").join("Store");
+        let expected = root.path().canonicalize().unwrap().join(&suffix);
+        assert_eq!(
+            resolve_for_trust_comparison(&root.path().join(&suffix)),
+            expected
+        );
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+            assert_eq!(resolve_for_trust_comparison(&alias.join(&suffix)), expected);
+        }
+        assert!(!expected.exists());
+    }
 
     fn home_at(root: &str) -> LevelerHome {
         LevelerHome::from_root(PathBuf::from(root))

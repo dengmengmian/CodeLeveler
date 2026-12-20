@@ -1052,17 +1052,45 @@ impl Dispatcher {
                 .await;
         }
 
+        // A different dispatcher can recover the claim during preflight.
+        if !self
+            .store
+            .renew_lease(&claim.occurrence.id, leveler_core::now(), self.lease)
+            .await?
+        {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: "the native action lost its claim before execution".into(),
+                    },
+                )
+                .await;
+        }
+        if self.store.cancel_requested(&claim.run_id).await? {
+            return self
+                .settle(&claim.run_id, RunOutcome::Cancelled { error: None })
+                .await;
+        }
+
         let token = CancellationToken::new();
-        let watcher = self.watch_cancel(&claim.run_id, token.clone());
-        let report = executor
-            .execute(NativeExecutionRequest {
-                action: action.clone(),
-                input,
-                timeout: current.timeout,
-                cancellation: token.clone(),
-            })
-            .await;
-        watcher.abort();
+        let _cancel_on_drop = token.clone().drop_guard();
+        let execution = executor.execute(NativeExecutionRequest {
+            action,
+            input,
+            timeout: current.timeout,
+            cancellation: token.clone(),
+        });
+        tokio::pin!(execution);
+        // Keep the observer scoped to the call. Even after cancellation, keep the
+        // lease until the executor can report what actually happened.
+        let report = tokio::select! {
+            result = &mut execution => result,
+            () = self.observe_native(&claim, &token) => {
+                token.cancel();
+                execution.await
+            }
+        };
 
         let report = match report {
             Ok(report) => report,
@@ -1090,14 +1118,14 @@ impl Dispatcher {
             permission_state: report.permission_state.clone(),
             ..RunFacts::default()
         };
-        let cancelled = self.store.cancel_requested(&claim.run_id).await?;
-        let outcome = if cancelled {
+        // Intent is already recorded in cancel_requested_at. Only a positive
+        // no-start report can turn that intent into a cancelled action.
+        let outcome = if !report.executed
+            && report.status == NativeRunStatus::NotStarted
+            && self.store.cancel_requested(&claim.run_id).await?
+        {
             RunOutcome::Cancelled {
-                error: Some(format!(
-                    "cancellation was requested; the native action reported `{}`: {}",
-                    native_status(report.status),
-                    report.detail
-                )),
+                error: Some(report.detail),
             }
         } else {
             match report.status {
@@ -1136,37 +1164,44 @@ impl Dispatcher {
             .unwrap_or(RunState::Unknown))
     }
 
-    /// Cancel a native action while `CommandRunner` owns the child process.
-    /// The watcher is aborted when execution returns; a failure to observe the
-    /// request is logged, never turned into a fake success.
-    fn watch_cancel(
-        &self,
-        run_id: &RunId,
-        token: CancellationToken,
-    ) -> tokio::task::JoinHandle<()> {
-        let store = self.store.clone();
-        let run_id = run_id.clone();
-        tokio::spawn(async move {
-            loop {
-                if token.is_cancelled() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                match store.cancel_requested(&run_id).await {
-                    Ok(true) => {
-                        if let Err(error) = store.mark_cancel_issued(&run_id).await {
-                            tracing::warn!(%error, run = run_id.as_str(), "could not record cancellation");
-                        }
-                        token.cancel();
-                        return;
-                    }
-                    Ok(false) => {}
+    /// Return only on loss of authority. A cancelled user request can still
+    /// have a submitted effect, so it does not stop renewal or observation.
+    async fn observe_native(&self, claim: &Claim, token: &CancellationToken) {
+        let renew_after = (self.lease / 3).max(Duration::from_millis(1));
+        let mut renew_at = Instant::now() + renew_after;
+        loop {
+            let poll_at = Instant::now() + Duration::from_millis(500);
+            tokio::time::sleep_until(poll_at.min(renew_at)).await;
+            if Instant::now() >= renew_at {
+                match self
+                    .store
+                    .renew_lease(&claim.occurrence.id, leveler_core::now(), self.lease)
+                    .await
+                {
+                    Ok(true) => renew_at = Instant::now() + renew_after,
+                    Ok(false) => return,
                     Err(error) => {
-                        tracing::warn!(%error, run = run_id.as_str(), "could not observe cancellation");
+                        tracing::warn!(%error, run = %claim.run_id, "native lease renewal failed");
+                        return;
                     }
                 }
             }
-        })
+            if token.is_cancelled() {
+                continue;
+            }
+            match self.store.cancel_requested(&claim.run_id).await {
+                Ok(true) => {
+                    token.cancel();
+                    if let Err(error) = self.store.mark_cancel_issued(&claim.run_id).await {
+                        tracing::warn!(%error, run = %claim.run_id, "could not record cancellation");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, run = %claim.run_id, "could not observe cancellation");
+                }
+            }
+        }
     }
 
     async fn handoff_agent(&self, claim: Claim) -> Result<RunState, ScheduleError> {

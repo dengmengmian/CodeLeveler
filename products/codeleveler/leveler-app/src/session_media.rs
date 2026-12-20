@@ -31,14 +31,12 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use crate::media_gc;
-
 /// How many picture-bearing messages one `list` call returns by default.
 const LIST_DEFAULT: usize = 10;
 /// Upper bound for one `list` page. The refs are text; a page stays readable.
 const LIST_MAX: usize = 30;
 /// Message rows read per storage page while looking for picture-bearing rows.
-const LIST_SCAN_PAGE: usize = 200;
+const LIST_SCAN_PAGE: usize = 16;
 /// Longest text preview that identifies a message. The full text is in the
 /// transcript; this is enough for the model to recognize its own task.
 const PREVIEW_CHARS: usize = 120;
@@ -108,35 +106,43 @@ fn identity_text(message: &Message) -> String {
 /// is trusted only on a System message (a person cannot author one through
 /// `SubmitMessage`), and only the rightmost bracketed entry is read, so a
 /// preview that happens to contain `[picture …]` cannot smuggle a ref.
-pub(crate) fn carried_refs(message: &Message) -> Vec<String> {
+fn carried_refs(message: &Message) -> Vec<String> {
     if message.role != Role::System {
         return Vec::new();
     }
     let text = message.text_content();
-    if !text.contains(leveler_context::compaction::CARRIED_IMAGES_MARKER) {
+    let mut lines = text.lines();
+    if lines.next() != Some(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
+        || !lines.any(|line| line == leveler_context::compaction::CARRIED_IMAGES_MARKER)
+    {
         return Vec::new();
     }
     let mut refs = Vec::new();
-    for line in text.lines() {
-        let start = match (line.rfind("[picture "), line.rfind("[pictures ")) {
-            (Some(a), Some(b)) => a.max(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => continue,
-        };
-        let inside = line[start..].split(']').next().unwrap_or(&line[start..]);
-        let rest = if let Some(at) = inside.find("refs ") {
-            &inside[at + "refs ".len()..]
-        } else if let Some(at) = inside.find("ref ") {
-            &inside[at + "ref ".len()..]
+    for line in lines.take_while(|line| !line.starts_with("## ")) {
+        let entry = if let Some(label) = line.strip_prefix("· message: ") {
+            label
+                .rsplit_once(" [picture")
+                .and_then(|(_, suffix)| suffix.strip_suffix(']'))
         } else {
+            line.strip_prefix("· (image-only message ")
+                .or_else(|| line.strip_prefix("· (image-only message, pictures "))
+                .and_then(|suffix| suffix.strip_suffix(')'))
+        };
+        let Some((_, suffix)) = entry.and_then(|value| value.rsplit_once(" · ")) else {
             continue;
         };
-        for token in rest.split(|character: char| !character.is_ascii_hexdigit()) {
-            if is_sha256_hex(token) {
-                refs.push(token.to_string());
-            }
-        }
+        let Some(hashes) = suffix
+            .strip_prefix("ref ")
+            .or_else(|| suffix.strip_prefix("refs "))
+        else {
+            continue;
+        };
+        refs.extend(
+            hashes
+                .split_whitespace()
+                .filter(|hash| is_sha256_hex(hash))
+                .map(str::to_owned),
+        );
     }
     refs
 }
@@ -158,34 +164,41 @@ fn carried_entry(message: &Message, content_ref: &str) -> Option<String> {
         })
 }
 
-/// Every image content hash a session's durable transcript carries.
-///
-/// This is the historical half of ownership: a session that already has the
-/// picture may refer to it again. Unreadable rows are not guessed around.
-pub(crate) async fn session_transcript_hashes(
+/// Deduplicate admitted index entries against the transcript. This view
+/// is for listing only. Never use the SQL retention filter for authorization.
+async fn visible_picture_refs(
     db: &Database,
     session: &SessionId,
 ) -> Result<HashSet<String>, String> {
-    let payloads = MessageRepository::new(db)
-        .load(session)
-        .await
-        .map_err(|error| error.to_string())?;
-    let references = media_gc::collect_media_references(&payloads);
-    if references.unreadable > 0 {
-        return Err(format!(
-            "{} session message(s) could not be read; attachment ownership cannot be verified",
-            references.unreadable
-        ));
-    }
-    let mut hashes = references.hashes;
-    // A manual /compact removes the original image rows. Its carry row is the
-    // harness-authored record that survives, and it names the same refs.
-    for payload in &payloads {
-        if let Ok(message) = serde_json::from_str::<Message>(payload) {
-            hashes.extend(carried_refs(&message));
-        }
+    use futures::TryStreamExt;
+    let repository = MessageRepository::new(db);
+    let mut rows = repository.session_picture_payloads(session);
+    let mut hashes = HashSet::new();
+    while let Some(payload) = rows.try_next().await.map_err(|error| error.to_string())? {
+        let message =
+            serde_json::from_str::<Message>(&payload).map_err(|_| "unreadable session picture")?;
+        hashes.extend(message.content.iter().filter_map(image_part_ref));
+        hashes.extend(carried_refs(&message));
     }
     Ok(hashes)
+}
+
+pub(crate) async fn owns_attachment(
+    db: &Database,
+    session: &SessionId,
+    sha256: &str,
+) -> Result<bool, String> {
+    if !is_sha256_hex(sha256) {
+        return Ok(false);
+    }
+    if SessionMediaRepository::new(db)
+        .owns(session, sha256)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(true);
+    }
+    Ok(find_picture_ref(db, session, sha256).await?.is_some())
 }
 
 /// Refuse an image attachment this session does not own.
@@ -207,23 +220,11 @@ pub(crate) async fn authorize_image_attachments(
         return Ok(());
     }
     let repository = SessionMediaRepository::new(db);
-    let mut unowned = Vec::new();
     for attachment in &images {
         if !is_sha256_hex(&attachment.sha256) {
             return Err(format!("附件 {} 的图片标识无效", attachment.name));
         }
-        match repository.owns(session, &attachment.sha256).await {
-            Ok(true) => {}
-            Ok(false) => unowned.push(*attachment),
-            Err(error) => return Err(format!("附件归属校验失败: {error}")),
-        }
-    }
-    if !unowned.is_empty() {
-        let historical = session_transcript_hashes(db, session).await?;
-        if !unowned
-            .iter()
-            .all(|attachment| historical.contains(&attachment.sha256))
-        {
+        if !owns_attachment(db, session, &attachment.sha256).await? {
             return Err(
                 "附件不属于当前会话；请在当前会话重新附加该图片，或从本会话历史中重新选择"
                     .to_string(),
@@ -349,34 +350,29 @@ async fn picture_page(
 
 /// Admitted pictures whose message rows a destructive compact removed and
 /// whose refs are no longer somewhere the model can see.
-async fn index_only_pictures(db: &Database, session: &SessionId) -> Result<Vec<Picture>, String> {
-    let admitted = SessionMediaRepository::new(db)
+async fn index_only_pictures(
+    db: &Database,
+    session: &SessionId,
+    after_ref: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Picture>, String> {
+    let mut admitted = SessionMediaRepository::new(db)
         .admitted_hashes(session)
         .await
-        .map_err(|error| error.to_string())?;
-    if admitted.is_empty() {
+        .map_err(|error| error.to_string())?
+        .into_iter();
+    if let Some(cursor) = after_ref
+        && !admitted.any(|reference| reference == cursor)
+    {
+        return Err("图片索引游标不属于此会话或已失效".into());
+    }
+    if admitted.len() == 0 {
         return Ok(Vec::new());
     }
-    let payloads = MessageRepository::new(db)
-        .load(session)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut visible = HashSet::new();
-    for payload in &payloads {
-        let message = serde_json::from_str::<Message>(payload).map_err(|error| {
-            format!("a session message could not be read; the picture list is incomplete: {error}")
-        })?;
-        for part in &message.content {
-            if let Some(reference) = image_part_ref(part) {
-                visible.insert(reference);
-            }
-        }
-        visible.extend(carried_refs(&message));
-    }
+    let visible = visible_picture_refs(db, session).await?;
     Ok(admitted
-        .into_iter()
         .filter(|reference| !visible.contains(reference))
-        .take(LIST_MAX)
+        .take(limit)
         .enumerate()
         .map(|(index, reference)| Picture {
             ordinal: None,
@@ -499,6 +495,12 @@ struct Input {
     /// `list`: return messages after this transcript ordinal.
     #[serde(default)]
     after: Option<u64>,
+    /// `list`: resume within the `after` message, skipping this many pictures.
+    #[serde(default)]
+    picture_offset: Option<usize>,
+    /// `list`: continue the durable index from the last returned ref, instead of `after`.
+    #[serde(default)]
+    after_ref: Option<String>,
     /// `list`: maximum picture-bearing messages to return.
     #[serde(default)]
     limit: Option<usize>,
@@ -515,13 +517,25 @@ impl Tool for SessionViewImageTool {
          see them, or reopen a picture from this session's durable history. \
          Provide `path`/`paths` for workspace files, `ref` for a content \
          reference from a folded-message carry row, or `list` to enumerate this \
-         session's pictures with their refs. Supports png/jpg/gif/webp."
+         session's pictures with their refs. Use the returned cursor fields \
+         for the next list page. Supports png/jpg/gif/webp."
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        serde_json::to_value(schemars::schema_for!(Input)).unwrap_or_else(
-            |_| serde_json::json!({"type": "object", "properties": {}, "required": []}),
-        )
+        let mut schema = serde_json::json!(schemars::schema_for!(Input));
+        schema["properties"]["after"]["maximum"] = serde_json::json!(i64::MAX);
+        schema["properties"]["after_ref"]["pattern"] = serde_json::json!("^[0-9a-f]{64}$");
+        schema["allOf"] = serde_json::json!([
+            {"oneOf": [
+                {"required":["path"]}, {"required":["paths"]}, {"required":["ref"]},
+                {"required":["list"], "properties":{"list":{"const":true}}}
+            ]},
+            {"if":{"anyOf":[{"required":["after"]},{"required":["after_ref"]},{"required":["limit"]}]},
+             "then":{"required":["list"],"properties":{"list":{"const":true}}}},
+            {"if":{"required":["picture_offset"]},"then":{"required":["after"]}},
+            {"not":{"required":["after","after_ref"]}}
+        ]);
+        schema
     }
 
     fn requires_workspace(&self) -> bool {
@@ -559,6 +573,20 @@ impl Tool for SessionViewImageTool {
                 "请提供 path/paths、ref、list 三种方式之一。".to_string(),
             ));
         }
+        if (!parsed.list
+            && (parsed.after.is_some() || parsed.after_ref.is_some() || parsed.limit.is_some()))
+            || (parsed.picture_offset.is_some() && parsed.after.is_none())
+            || (parsed.after.is_some() && parsed.after_ref.is_some())
+            || parsed.after.is_some_and(|cursor| cursor > i64::MAX as u64)
+            || parsed
+                .after_ref
+                .as_deref()
+                .is_some_and(|cursor| !is_sha256_hex(cursor))
+        {
+            return Ok(ToolOutput::error(
+                "仅 list 支持分页，请使用返回的 after 或 after_ref 游标之一。",
+            ));
+        }
         if let Some(content_ref) = parsed.content_ref {
             return self.load_ref(&content_ref, &context).await;
         }
@@ -566,7 +594,14 @@ impl Tool for SessionViewImageTool {
             // `after` is an exclusive message ordinal; the default is before
             // the first row (ordinal 0).
             let after = parsed.after.map(|value| value as i64).unwrap_or(-1);
-            return self.list(after, parsed.limit).await;
+            return self
+                .list(
+                    after,
+                    parsed.picture_offset.unwrap_or(0),
+                    parsed.after_ref.as_deref(),
+                    parsed.limit,
+                )
+                .await;
         }
         // Path mode keeps the existing implementation: the same confinement,
         // size bound, content sniffing and EXIF strip.
@@ -579,31 +614,57 @@ impl Tool for SessionViewImageTool {
 }
 
 impl SessionViewImageTool {
-    async fn list(&self, after: i64, limit: Option<usize>) -> Result<ToolOutput, ToolError> {
+    async fn list(
+        &self,
+        after: i64,
+        picture_offset: usize,
+        after_ref: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<ToolOutput, ToolError> {
         let limit = limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
-        let mut pictures = picture_page(&self.db, &self.session_id, after, limit)
-            .await
-            .map_err(ToolError::Io)?;
-        let mut index = index_only_pictures(&self.db, &self.session_id)
-            .await
-            .map_err(ToolError::Io)?;
-        pictures.append(&mut index);
+        let mut pictures = if after_ref.is_none() {
+            let cursor = if picture_offset > 0 { after - 1 } else { after };
+            picture_page(&self.db, &self.session_id, cursor, limit + 1)
+                .await
+                .map_err(ToolError::Io)?
+        } else {
+            Vec::new()
+        };
+        if picture_offset > 0 {
+            let Some(first) = pictures.first_mut().filter(|row| {
+                row.ordinal == Some(after as u64) && picture_offset < row.pictures.len()
+            }) else {
+                return Ok(ToolOutput::error("消息内图片游标已失效，请重新列出图片。"));
+            };
+            first.pictures.drain(..picture_offset);
+        }
+        // The durable index follows the transcript. Full transcript pages
+        // never need to scan earlier messages or repeat index-only entries.
+        if pictures.len() <= limit {
+            pictures.extend(
+                index_only_pictures(
+                    &self.db,
+                    &self.session_id,
+                    after_ref,
+                    limit + 1 - pictures.len(),
+                )
+                .await
+                .map_err(ToolError::Io)?,
+            );
+        }
         if pictures.is_empty() {
-            return Ok(ToolOutput::ok(if after < 0 {
+            return Ok(ToolOutput::ok(if after < 0 && after_ref.is_none() {
                 "本会话没有图片。".to_string()
             } else {
-                format!("本会话在消息 {after} 之后没有图片。")
+                "此游标之后没有图片。".to_string()
             }));
         }
-        let mut out = String::new();
-        let indexed = pictures
-            .iter()
-            .filter(|picture| picture.source == PictureSource::Index)
-            .count();
-        out.push_str(&format!(
-            "本会话的历史图片（消息条目最多 {limit} 条，另含 {indexed} 条持久索引；用 ref 调用 view_image 重新查看其中一张）：\n"
-        ));
-        for picture in &pictures {
+        let mut out =
+            String::from("本会话的历史图片（用 ref 调用 view_image 重新查看其中一张）：\n");
+        let mut rendered = 0;
+        let mut next_offset = None;
+        'page: for picture in pictures.iter_mut().take(limit) {
+            let start = out.len();
             let preview = if picture.text.is_empty() {
                 "(no text)".to_string()
             } else {
@@ -616,25 +677,51 @@ impl SessionViewImageTool {
                 preview,
                 picture.pictures.len()
             ));
-            for (index, reference) in &picture.pictures {
+            for (position, (index, reference)) in picture.pictures.iter().enumerate() {
+                let before_ref = out.len();
                 match reference {
                     Some(reference) => {
                         out.push_str(&format!("  · picture {index} ref {reference}\n"));
                     }
                     None => out.push_str(&format!("  · picture {index} ref unreadable\n")),
                 }
+                // Reserve space for the continuation. Prefer whole rows,
+                // but allow a single large message to span multiple pages.
+                if out.len() + 96 > TEXT_BUDGET_BYTES {
+                    if rendered > 0 {
+                        out.truncate(start);
+                    } else {
+                        out.truncate(before_ref);
+                        next_offset = Some(picture_offset + position);
+                        picture.pictures.truncate(position);
+                        rendered += 1;
+                    }
+                    break 'page;
+                }
             }
-            if out.len() >= TEXT_BUDGET_BYTES {
-                out.push_str("· (结果已达到预算上限；用 after=<最后一条消息序号> 继续)\n");
-                break;
+            rendered += 1;
+        }
+        let more = rendered < pictures.len() || next_offset.is_some();
+        pictures.truncate(rendered);
+        let last = pictures
+            .last()
+            .expect("a non-empty list renders at least one picture");
+        let next = last.ordinal;
+        let next_ref = if more && last.source == PictureSource::Index {
+            last.pictures
+                .first()
+                .and_then(|(_, reference)| reference.as_deref())
+        } else {
+            None
+        };
+        if let Some(cursor) = next_ref {
+            out.push_str(&format!("next: after_ref={cursor}"));
+        } else if more && let Some(cursor) = next {
+            out.push_str(&format!("next: after={cursor}"));
+            if let Some(offset) = next_offset {
+                out.push_str(&format!(" picture_offset={offset}"));
             }
         }
-        let next = pictures
-            .iter()
-            .filter_map(|picture| picture.ordinal)
-            .next_back()
-            .unwrap_or(after.max(0) as u64);
-        out.push_str(&format!("next: after={next}"));
         Ok(ToolOutput::ok(out).with_metadata(serde_json::json!({
             "session_id": self.session_id.as_str(),
             "pictures": pictures.iter().map(|picture| serde_json::json!({
@@ -646,6 +733,9 @@ impl SessionViewImageTool {
                     .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "next": next,
+            "next_ref": next_ref,
+            "picture_offset": next_offset,
+            "has_more": more,
         })))
     }
 
@@ -838,6 +928,238 @@ z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     }
 
     #[tokio::test]
+    async fn tool_arguments_are_not_attachment_evidence() {
+        let (db, session) = session_db().await;
+        let hash = ref_of(PNG_A);
+        let payload = serde_json::json!({
+            "role": "assistant",
+            "content": [{"type":"tool_call","call":{
+                "id":"one","name":"describe",
+                "arguments":{"file":{"sha256":hash,"mime_type":"image/png"}}
+            }}]
+        })
+        .to_string();
+        serde_json::from_str::<Message>(&payload).unwrap();
+        MessageRepository::new(&db)
+            .append(&session, &[payload], leveler_core::now())
+            .await
+            .unwrap();
+        let attachment = AttachmentRef {
+            id: leveler_client_protocol::AttachmentId::new("a"),
+            kind: leveler_client_protocol::AttachmentKind::Image,
+            name: "a.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: 1,
+            sha256: hash.clone(),
+            width: Some(1),
+            height: Some(1),
+            source_path: None,
+            preview_path: None,
+        };
+        assert!(
+            authorize_image_attachments(&db, &session, &[attachment])
+                .await
+                .is_err()
+        );
+        assert!(
+            !SessionMediaRepository::new(&db)
+                .owns(&session, &hash)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn real_fold_preserves_attachment_access_and_retention() {
+        use leveler_context::compaction::{CARRIED_IMAGES_MARKER, compact_messages};
+        for (text, data) in [
+            ("", vec![PNG_A]),
+            ("layout", vec![PNG_B]),
+            ("", vec![PNG_A, PNG_B]),
+            ("layout", vec![PNG_B, PNG_A]),
+        ] {
+            let (db, session) = session_db().await;
+            let folded = compact_messages(
+                &[
+                    Message::text(Role::System, "sys"),
+                    Message::user_input("task"),
+                    serde_json::from_str(&picture_message(text, &data)).unwrap(),
+                    Message::text(Role::Assistant, "a"),
+                    Message::text(Role::Assistant, "b"),
+                ],
+                1,
+                0,
+                Some("brief"),
+                None,
+            );
+            let carry = folded
+                .iter()
+                .find(|m| m.text_content().contains(CARRIED_IMAGES_MARKER))
+                .unwrap();
+            MessageRepository::new(&db)
+                .append(
+                    &session,
+                    &[serde_json::to_string(carry).unwrap()],
+                    leveler_core::now(),
+                )
+                .await
+                .unwrap();
+            let gc = crate::media_gc::scan(&db, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+            for bytes in &data {
+                let hash = ref_of(bytes);
+                assert!(
+                    owns_attachment(&db, &session, &hash).await.unwrap(),
+                    "{text}: {carry:?}"
+                );
+                assert!(gc.hashes.contains(&hash), "{text}: {carry:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_fold_labels_prevent_deletion_without_granting_access() {
+        let (db, session) = session_db().await;
+        let hash = ref_of(PNG_A);
+        let legacy = Message::text(
+            Role::System,
+            format!(
+                "{}\n· older label [picture 1 · ref {hash}]",
+                leveler_context::compaction::CARRIED_IMAGES_MARKER
+            ),
+        );
+        MessageRepository::new(&db)
+            .append(
+                &session,
+                &[serde_json::to_string(&legacy).unwrap()],
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        let gc = crate::media_gc::scan(&db, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(gc.hashes.contains(&hash));
+        assert!(!owns_attachment(&db, &session, &hash).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn list_continuation_within_a_large_message_is_bounded_and_complete() {
+        let (db, session) = session_db().await;
+        MessageRepository::new(&db)
+            .append(
+                &session,
+                &[picture_message("many", &[PNG_A; 220])],
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        let tool = SessionViewImageTool::new(db, session);
+        let page = tool.list(-1, 0, None, Some(30)).await.unwrap();
+        assert!(page.content.len() <= TEXT_BUDGET_BYTES);
+        let offset = page.metadata["picture_offset"].as_u64().unwrap() as usize;
+        assert_eq!(
+            page.metadata["pictures"][0]["refs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            offset
+        );
+        let next = tool
+            .list(
+                page.metadata["next"].as_i64().unwrap(),
+                offset,
+                None,
+                Some(30),
+            )
+            .await
+            .unwrap();
+        assert!(
+            next.content
+                .contains(&format!("picture {} ref", offset + 1))
+        );
+        assert_eq!(
+            next.metadata["pictures"][0]["refs"]
+                .as_array()
+                .unwrap()
+                .len()
+                + offset,
+            220
+        );
+        assert_eq!(next.metadata["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn list_cursor_schema_rejects_ambiguous_or_unscoped_cursors() {
+        use std::sync::Arc;
+        let (db, session) = session_db().await;
+        let tool = SessionViewImageTool::new(db, session);
+        let validator = jsonschema::validator_for(&tool.input_schema()).unwrap();
+        for input in [
+            serde_json::json!({"list":true,"after":1,"after_ref":"aa".repeat(32)}),
+            serde_json::json!({"ref":"aa".repeat(32),"after":1}),
+            serde_json::json!({"list":true,"after_ref":"short"}),
+        ] {
+            assert!(!validator.is_valid(&tool.normalize_input(input)));
+        }
+        let input = tool.normalize_input(serde_json::json!({"list":true,"after":1}));
+        assert!(validator.is_valid(&input));
+        let context = ToolContext::without_workspace_with_environment(
+            Default::default(),
+            Arc::new(leveler_core::EnvSnapshot::default()),
+        );
+        let page = tool
+            .execute(input, context, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!page.is_error);
+    }
+
+    #[tokio::test]
+    async fn list_continuation_follows_the_last_rendered_message() {
+        let (db, session) = session_db().await;
+        let messages = (0..30)
+            .map(|n| picture_message(&format!("{n}{}", "图".repeat(119)), &[PNG_A; 5]))
+            .collect::<Vec<_>>();
+        MessageRepository::new(&db)
+            .append(&session, &messages, leveler_core::now())
+            .await
+            .unwrap();
+        let tool = SessionViewImageTool::new(db, session);
+        let page = tool.list(-1, 0, None, Some(30)).await.unwrap();
+        let rendered = page.content.matches("· message ").count();
+        assert!((1..30).contains(&rendered), "{rendered}");
+        assert_eq!(page.metadata["next"], rendered - 1);
+        assert_eq!(
+            page.metadata["pictures"].as_array().unwrap().len(),
+            rendered
+        );
+    }
+
+    #[tokio::test]
+    async fn list_exposes_more_than_thirty_compacted_pictures() {
+        let (db, session) = session_db().await;
+        for n in 0..31 {
+            SessionMediaRepository::new(&db)
+                .confirm(&session, &format!("{n:064x}"), leveler_core::now())
+                .await
+                .unwrap();
+        }
+        let tool = SessionViewImageTool::new(db, session);
+        let page = tool.list(-1, 0, None, Some(30)).await.unwrap();
+        assert_eq!(page.metadata["pictures"].as_array().unwrap().len(), 30);
+        assert_eq!(page.metadata["next_ref"], format!("{:064x}", 29));
+        let next = tool
+            .list(-1, 0, page.metadata["next_ref"].as_str(), Some(30))
+            .await
+            .unwrap();
+        assert_eq!(next.metadata["pictures"].as_array().unwrap().len(), 1);
+        assert!(next.content.contains(&format!("{:064x}", 30)));
+        assert_eq!(next.metadata["has_more"], false);
+    }
+
+    #[tokio::test]
     async fn ownership_accepts_the_import_and_the_transcript_only() {
         let (db, session) = session_db().await;
         let other_record = SessionRecord::new("/repo", "goal", "mock/model", leveler_core::now());
@@ -957,7 +1279,9 @@ z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
             .expect("an admitted picture is recoverable from the index");
         assert_eq!(picture.source, PictureSource::Index);
 
-        let index = index_only_pictures(&db, &session).await.unwrap();
+        let index = index_only_pictures(&db, &session, None, LIST_MAX)
+            .await
+            .unwrap();
         assert_eq!(index.len(), 1);
         assert_eq!(index[0].pictures, vec![(1, Some(hash))]);
     }

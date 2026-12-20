@@ -4,6 +4,7 @@
 pub use leveler_core::*;
 pub mod build_identity;
 pub mod home;
+pub mod shell_probe;
 pub use build_identity::BuildIdentity;
 pub use home::{LevelerHome, TOOL_CACHE_LAST_USED_FILE, TOOL_CACHE_LOCK_FILE};
 pub mod environment;

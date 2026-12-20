@@ -13203,6 +13203,25 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         })
     }
 
+    async fn fetch_session_attachment(
+        &self,
+        session_id: &SessionId,
+        sha256: &str,
+    ) -> Result<leveler_local_transport::AttachmentBytes, ClientError> {
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        if !crate::session_media::owns_attachment(&db, session_id, sha256)
+            .await
+            .map_err(ClientError::Runtime)?
+        {
+            return Err(ClientError::Runtime("attachment not found".into()));
+        }
+        self.fetch_attachment(sha256).await
+    }
+
     async fn fetch_attachment(
         &self,
         sha256: &str,

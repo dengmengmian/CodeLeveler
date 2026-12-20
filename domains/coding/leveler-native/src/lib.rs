@@ -202,6 +202,18 @@ impl NativeActions {
     ) -> Result<NativeRun, NativeError> {
         use crate::{ActionStatus, ExecutionEvidence};
 
+        // Preparation and discovery can outlive the scheduling lease. Never
+        // start a fresh host action on an already cancelled request.
+        let check_start = || {
+            if cancellation.is_cancelled() {
+                return Err(NativeError::Prepare {
+                    action: request.action.as_str(),
+                    detail: "cancelled before execution".into(),
+                });
+            }
+            Ok(())
+        };
+        check_start()?;
         let message_mail = matches!(
             request.action,
             ActionId::MailDraftCreate | ActionId::MailSendOpenUi | ActionId::MailSendSubmit
@@ -300,6 +312,7 @@ impl NativeActions {
             .map(|requested| requested.min(plan.timeout()))
             .unwrap_or_else(|| plan.timeout());
         process.max_output_bytes = max_output_bytes;
+        check_start()?;
         let started = std::time::Instant::now();
         // Mail actions run through the installed helper: it owns the Apple
         // Events consent that a launchd dispatcher cannot prompt for. Every

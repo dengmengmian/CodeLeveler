@@ -66,6 +66,8 @@ Session records stay on your machine. Model requests may include workspace conte
 
 For Homebrew installs, run `brew upgrade leveler`. For other installs, run `leveler update` to get the stable release.
 
+Windows stages the executable and confinement helper together. If an interrupted update leaves the main `leveler.exe` missing, wait for the updater to exit and run `.\.leveler-update.pending\leveler.exe update` from the installation directory to restore the previous pair offline. Use only the files staged there by your own updater.
+
 ## Documentation, help, and contributing
 
 - [Documentation index](docs/README.md) · [Everyday use and troubleshooting](docs/USAGE.md) · [Version history](CHANGELOG.md)

@@ -203,6 +203,82 @@ fn restarting_a_missing_binary_fails_rather_than_succeeding() {
     assert!(matches!(err, leveler_update::UpdateError::Io(_)), "{err}");
 }
 
+#[test]
+fn unix_install_never_moves_the_live_entry_to_a_backup_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    installed_script(tmp.path(), "#!/bin/sh\necho 1.0.0\n");
+    let unrelated = tmp.path().join("leveler.old");
+    std::fs::write(&unrelated, b"user backup").unwrap();
+    let archive = fixture_archive(tmp.path(), "1.0.1", host_triple());
+    install_from_archive(
+        &archive,
+        tmp.path(),
+        host_triple(),
+        &parse_version("1.0.1").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"user backup");
+}
+
+#[test]
+fn a_windows_package_missing_its_helper_leaves_the_old_install_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let triple = "x86_64-pc-windows-msvc";
+    let staging = tmp.path().join("staging");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join("leveler.exe"), "#!/bin/sh\necho 1.0.1\n").unwrap();
+    std::fs::write(tmp.path().join("leveler.exe"), b"old").unwrap();
+    let archive = tmp.path().join("fixture.tar");
+    assert!(
+        Command::new("tar")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&staging)
+            .arg("leveler.exe")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = install_from_archive(
+        &archive,
+        tmp.path(),
+        triple,
+        &parse_version("1.0.1").unwrap(),
+    );
+    assert!(matches!(
+        result,
+        Err(leveler_update::UpdateError::MissingBinary { .. })
+    ));
+    assert_eq!(
+        std::fs::read(tmp.path().join("leveler.exe")).unwrap(),
+        b"old"
+    );
+}
+
+#[tokio::test]
+async fn checksum_reads_bound_the_actual_body_without_a_content_length() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file.sha256", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        assert!(stream.read(&mut buf).unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream.write_all(&vec![b'x'; 65_537]).unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let result = leveler_update::install::download_text(&client, &url).await;
+    server.join().unwrap();
+    assert!(matches!(
+        result,
+        Err(leveler_update::UpdateError::Validation(_))
+    ));
+}
+
 const COMPUTER: &str = "leveler-computer-use";
 const COMPUTER_EXE: &str = "leveler-computer-use.exe";
 const GOOD_COMPUTER: &str =

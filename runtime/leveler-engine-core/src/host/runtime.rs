@@ -486,7 +486,9 @@ impl RuntimeHost {
                 },
                 Some(request) = controls.recv() => match request {
                     Control::Steer { id, text, reply } => {
-                        let result = turn.steer(id.as_str(), &text).await.map(|_| ()).map_err(engine_error);
+                        let result = turn.try_steer(id.as_str(), &text).await
+                            .map_err(engine_error)
+                            .and_then(|record| record.map(|_| ()).ok_or(HostError::NotActive));
                         let _ = reply.send(result);
                     }
                     Control::Cancel { reply } => {

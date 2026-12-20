@@ -560,7 +560,8 @@ pub struct McpClient {
     redactor: Redactor,
     environment: leveler_core::EnvSnapshot,
     unrestricted: bool,
-    stdin: Mutex<ChildStdin>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    disconnected: CancellationToken,
     pending: Pending,
     next_id: AtomicU64,
     /// Set when the server's stdout closed: every discovered tool now points at
@@ -606,7 +607,8 @@ impl McpClient {
         let mut child = cmd
             .spawn()
             .map_err(|e| redactor.redact(&format!("启动 MCP 服务 `{}` 失败:{e}", cfg.name)))?;
-        let stdin = child.stdin.take().ok_or("MCP: 无 stdin")?;
+        let stdin = Arc::new(Mutex::new(Some(child.stdin.take().ok_or("MCP: 无 stdin")?)));
+        let disconnected = CancellationToken::new();
         let stdout = child.stdout.take().ok_or("MCP: 无 stdout")?;
 
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
@@ -616,35 +618,58 @@ impl McpClient {
         {
             let pending = pending.clone();
             let closed = closed.clone();
+            let stdin = stdin.clone();
+            let disconnected = disconnected.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                loop {
+                    let line = tokio::select! {
+                        biased;
+                        _ = disconnected.cancelled() => break,
+                        line = lines.next_line() => match line { Ok(Some(line)) => line, _ => break },
+                    };
                     let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
                         continue;
                     };
-                    // Notifications carry no id — ignore them.
-                    let Some(id) = msg.get("id").and_then(|v| v.as_u64()) else {
-                        continue;
-                    };
-                    if let Some(tx) = pending.lock().await.remove(&id) {
-                        let result = if let Some(err) = msg.get("error") {
-                            Err(err
-                                .get("message")
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("MCP error")
-                                .to_string())
-                        } else {
-                            Ok(msg
-                                .get("result")
-                                .cloned()
-                                .unwrap_or(serde_json::Value::Null))
+                    // Request IDs are scoped to the sender. A reverse request
+                    // may legally reuse an outstanding client-side ID.
+                    if let Some(method) = msg.get("method").and_then(|v| v.as_str()) {
+                        let Some(id) = msg.get("id").filter(|v| v.is_string() || v.is_number())
+                        else {
+                            continue;
                         };
-                        let _ = tx.send(result);
+                        let reply = if msg["jsonrpc"] != "2.0"
+                            || msg.get("result").is_some()
+                            || msg.get("error").is_some()
+                        {
+                            serde_json::json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32600, "message":"Invalid Request"}})
+                        } else if method == "ping" {
+                            serde_json::json!({"jsonrpc":"2.0", "id":id, "result":{}})
+                        } else {
+                            serde_json::json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"Method not found"}})
+                        };
+                        if !matches!(
+                            tokio::time::timeout(
+                                Duration::from_millis(500),
+                                Self::write_line(&stdin, &disconnected, &reply)
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        ) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if let Some(id) = msg.get("id").and_then(|v| v.as_u64())
+                        && let Some(tx) = pending.lock().await.remove(&id)
+                    {
+                        let _ = tx.send(stdio_response(msg));
                     }
                 }
-                for (_, tx) in pending.lock().await.drain() {
-                    let _ = tx.send(Err("MCP 连接已关闭".to_string()));
-                }
+                disconnected.cancel();
+                // Dropping the senders is a transport interruption, not a
+                // server rejection. Every outstanding receiver reports Unknown.
+                pending.lock().await.clear();
                 closed.store(true, Ordering::SeqCst);
             });
         }
@@ -654,7 +679,8 @@ impl McpClient {
             redactor,
             environment: environment.clone(),
             unrestricted,
-            stdin: Mutex::new(stdin),
+            stdin,
+            disconnected,
             pending,
             next_id: AtomicU64::new(1),
             closed,
@@ -700,16 +726,44 @@ impl McpClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.request_cancellable(method, params, &CancellationToken::new())
+            .await
+    }
+
+    async fn request_cancellable(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        cancellation: &CancellationToken,
+    ) -> Result<serde_json::Value, String> {
+        if cancellation.is_cancelled() {
+            return Err("MCP 调用已取消，未发出请求".into());
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         let msg =
             serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if let Err(e) = self.write_line(&msg).await {
+        let deadline = tokio::time::Instant::now() + request_timeout();
+        let write = Self::write_line(&self.stdin, &self.disconnected, &msg);
+        let sent = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => false,
+            result = tokio::time::timeout_at(deadline, write) => matches!(result, Ok(Ok(()))),
+        };
+        if !sent {
             self.pending.lock().await.remove(&id);
-            return Err(e);
+            return Err("UNKNOWN_OUTCOME:MCP 请求写入中断，结果未知，未自动重试".into());
         }
-        match tokio::time::timeout(request_timeout(), rx).await {
+        let response = tokio::select! {
+            biased;
+            r = tokio::time::timeout_at(deadline, rx) => r,
+            _ = cancellation.cancelled() => {
+                self.cancel_request(id, "user cancelled").await;
+                return Err("UNKNOWN_OUTCOME:MCP 调用已取消。请求可能已送达服务端，结果未知，未自动重试。".into());
+            }
+        };
+        match response {
             // The server owns this text. Strip anything it echoed back before
             // the error can become a state fact, a page row or a log line.
             Ok(Ok(r)) => r.map_err(|reason| self.redactor.redact(&reason)),
@@ -719,21 +773,7 @@ impl McpClient {
                     .to_string(),
             ),
             Err(_) => {
-                self.pending.lock().await.remove(&id);
-                // Best effort: the protocol has a cancellation notification.
-                // Sending it does not prove the server stopped; the request
-                // may already have produced a side effect, so the outcome
-                // stays Unknown.
-                let cancelled = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/cancelled",
-                    "params": { "requestId": id, "reason": "timeout" },
-                });
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(500),
-                    self.write_line(&cancelled),
-                )
-                .await;
+                self.cancel_request(id, "timeout").await;
                 Err(format!(
                     "UNKNOWN_OUTCOME:MCP 请求 `{method}` 超时；请求可能已送达服务端并产生副作用，结果未知，未自动重试"
                 ))
@@ -743,18 +783,37 @@ impl McpClient {
 
     async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), String> {
         let msg = serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        self.write_line(&msg).await
+        tokio::time::timeout(
+            request_timeout(),
+            Self::write_line(&self.stdin, &self.disconnected, &msg),
+        )
+        .await
+        .map_err(|_| "MCP 通知写入超时".to_string())?
     }
 
-    async fn write_line(&self, msg: &serde_json::Value) -> Result<(), String> {
+    async fn write_line(
+        stdin: &Mutex<Option<ChildStdin>>,
+        disconnected: &CancellationToken,
+        msg: &serde_json::Value,
+    ) -> Result<(), String> {
         let mut line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
         line.push('\n');
-        let mut stdin = self.stdin.lock().await;
+        let mut slot = tokio::select! {
+            biased;
+            _ = disconnected.cancelled() => return Err("MCP 连接已关闭".into()),
+            slot = stdin.lock() => slot,
+        };
+        // A cancelled write may leave half a JSON line in the pipe. Only
+        // return the pipe to the shared connection after a complete flush.
+        let mut stdin = slot.take().ok_or("MCP 连接已关闭")?;
+        let guard = disconnected.clone().drop_guard();
         stdin
             .write_all(line.as_bytes())
             .await
             .map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
+        *slot = Some(stdin);
+        guard.disarm();
         Ok(())
     }
 
@@ -764,7 +823,12 @@ impl McpClient {
     pub async fn cancel_pending(&self, reason: &str) {
         let ids: Vec<u64> = self.pending.lock().await.keys().copied().collect();
         for id in ids {
-            self.pending.lock().await.remove(&id);
+            self.cancel_request(id, reason).await;
+        }
+    }
+
+    async fn cancel_request(&self, id: u64, reason: &str) {
+        if self.pending.lock().await.remove(&id).is_some() {
             let cancelled = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
@@ -772,7 +836,7 @@ impl McpClient {
             });
             let _ = tokio::time::timeout(
                 std::time::Duration::from_millis(500),
-                self.write_line(&cancelled),
+                Self::write_line(&self.stdin, &self.disconnected, &cancelled),
             )
             .await;
         }
@@ -816,20 +880,54 @@ impl McpClient {
 
     /// Call a tool by its remote name, returning its text content.
     pub async fn call_tool(&self, name: &str, args: serde_json::Value) -> Result<String, String> {
+        self.call_tool_cancellable(name, args, &CancellationToken::new())
+            .await
+    }
+
+    async fn call_tool_cancellable(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+        cancellation: &CancellationToken,
+    ) -> Result<String, String> {
         let result = self
-            .request(
+            .request_cancellable(
                 "tools/call",
                 serde_json::json!({ "name": name, "arguments": args }),
+                cancellation,
             )
             .await?;
+        const INVALID: &str = "UNKNOWN_OUTCOME:MCP 工具结果格式无效，结果未知，未自动重试";
+        if result.get("isError").is_some_and(|flag| !flag.is_boolean())
+            || !result["content"].is_array()
+        {
+            return Err(INVALID.into());
+        }
+        let result: rmcp::model::CallToolResult =
+            serde_json::from_value(result).map_err(|_| INVALID.to_owned())?;
         let content = format_tool_result(&result);
-        if result.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
+        if result.is_error == Some(true) {
             Err(self.redactor.redact(&content))
         } else {
             // The server can echo the environment in a successful result too.
             Ok(self.redactor.redact_known(&content))
         }
     }
+}
+
+fn stdio_response(mut msg: serde_json::Value) -> Result<serde_json::Value, String> {
+    if msg["jsonrpc"] == "2.0" && msg.get("method").is_none() {
+        match (msg.get("result"), msg.get("error")) {
+            (Some(result), None) if result.is_object() => return Ok(msg["result"].take()),
+            (None, Some(error)) if error["code"].is_i64() => {
+                if let Some(message) = error["message"].as_str() {
+                    return Err(message.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("UNKNOWN_OUTCOME:MCP 响应格式无效，结果未知，未自动重试".into())
 }
 
 /// Parse a `tools/list` result into tool descriptors.
@@ -876,24 +974,23 @@ fn annotations_from_json(value: Option<&serde_json::Value>) -> leveler_execution
 }
 
 /// Flatten an MCP `tools/call` result's content array into plain text.
-fn format_tool_result(result: &serde_json::Value) -> String {
-    let Some(items) = result.get("content").and_then(|v| v.as_array()) else {
-        return serde_json::to_string(result).unwrap_or_default();
-    };
+fn format_tool_result(result: &rmcp::model::CallToolResult) -> String {
+    use rmcp::model::ContentBlock;
     let mut out = String::new();
-    for item in items {
-        match item.get("type").and_then(|v| v.as_str()) {
-            Some("text") => {
-                if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                    out.push_str(t);
-                    out.push('\n');
-                }
+    for block in &result.content {
+        match block {
+            ContentBlock::Text(text) => {
+                out.push_str(&text.text);
+                out.push('\n');
             }
-            Some(other) => out.push_str(&format!("[{other} content]\n")),
-            None => {}
+            ContentBlock::Image(_) => out.push_str("[image content]\n"),
+            ContentBlock::Audio(_) => out.push_str("[audio content]\n"),
+            ContentBlock::Resource(_) => out.push_str("[resource content]\n"),
+            ContentBlock::ResourceLink(_) => out.push_str("[resource_link content]\n"),
+            _ => out.push_str("[content]\n"),
         }
     }
-    if let Some(structured) = result.get("structuredContent") {
+    if let Some(structured) = &result.structured_content {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
@@ -1010,15 +1107,18 @@ impl Tool for McpTool {
                     let client = if client.unrestricted == unrestricted {
                         client.clone()
                     } else {
-                        McpClient::connect_with_authority(
-                            &client.config,
-                            &client.environment,
-                            unrestricted,
-                        )
-                        .await?
+                        tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => return Err("MCP 调用已取消，未发出请求".to_string()),
+                            client = McpClient::connect_with_authority(
+                                &client.config,
+                                &client.environment,
+                                unrestricted,
+                            ) => client?,
+                        }
                     };
                     client
-                        .call_tool(&self.remote_name, input)
+                        .call_tool_cancellable(&self.remote_name, input, &cancellation)
                         .await
                         .map_err(stdio_call_error)
                 }
@@ -1033,10 +1133,7 @@ impl Tool for McpTool {
         };
         let out = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => {
-                if let McpLink::Stdio(client) = &self.link {
-                    client.cancel_pending("user cancelled").await;
-                }
+            _ = cancellation.cancelled(), if matches!(self.link, McpLink::Http(_)) => {
                 return Ok(ToolOutput::error(
                     "MCP 调用已取消。请求可能已送达服务端，结果未知，未自动重试。",
                 ));
@@ -1056,9 +1153,6 @@ impl Tool for McpTool {
 fn stdio_call_error(reason: String) -> String {
     match reason.strip_prefix("UNKNOWN_OUTCOME:") {
         Some(unknown) => format!("MCP 调用结果未知:{unknown}"),
-        None if reason.contains("连接已关闭") => {
-            format!("MCP 调用结果未知:{reason}；请求可能在服务端执行，未自动重试")
-        }
         None => format!("MCP 调用失败:{reason}"),
     }
 }
@@ -1195,6 +1289,179 @@ pub async fn connect_all_detailed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    async fn stdio_fixture(script: &str) -> Arc<McpClient> {
+        let cfg = McpServerConfig::stdio(
+            "rpc-test",
+            "/usr/bin/python3",
+            vec!["-u".into(), "-c".into(), script.into()],
+            vec![],
+        );
+        McpClient::connect(&cfg).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_rpc_reverse_ping_and_malformed_frames_never_confirm_success() {
+        let client = stdio_fixture(
+            r#"import json,sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    msg = {'jsonrpc':'2.0','id':req['id']}
+    if req['method']=='initialize':
+        msg['result'] = {}
+    else:
+        name = req['params']['name']
+        if name=='ping':
+            print(json.dumps(dict(msg, method='ping')), flush=True)
+            assert json.loads(sys.stdin.readline()) == dict(msg, result={})
+            msg['result'] = {'content':[{'type':'text','text':'rejected'}], 'isError':True}
+        elif name=='invalid':
+            msg['result'] = {'isError':'false'}
+        elif name=='missing_image':
+            msg['result'] = {'content':[{'type':'image'}]}
+        elif name=='incomplete':
+            msg['result'] = {'content':[], 'resultType':'incomplete'}
+        elif name=='conflict':
+            msg.update(result={},error={'code':-32603,'message':'error'})
+        elif name=='closed':
+            sys.exit(0)
+    print(json.dumps(msg),flush=True)
+"#,
+        )
+        .await;
+        let call = |name| client.call_tool(name, serde_json::json!({}));
+        assert_eq!(call("ping").await.unwrap_err(), "rejected");
+        for name in [
+            "missing",
+            "conflict",
+            "invalid",
+            "missing_image",
+            "incomplete",
+            "closed",
+        ] {
+            let reason = call(name).await.unwrap_err();
+            assert!(stdio_call_error(reason).contains("结果未知"), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_rpc_blocked_pipe_cancellation_prevents_reusing_a_partial_frame() {
+        let client = stdio_fixture(
+            r#"import json,sys,signal
+req = json.loads(sys.stdin.readline())
+print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{}}),flush=True)
+signal.pause()
+"#,
+        )
+        .await;
+        let token = CancellationToken::new();
+        let outstanding = client.call_tool("pending", serde_json::json!({}));
+        let call = client.call_tool_cancellable(
+            "large",
+            serde_json::json!({"text":"x".repeat(1024*1024)}),
+            &token,
+        );
+        let cancel = async {
+            while client.stdin.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            token.cancel();
+        };
+        let run = async {
+            let (other, result, _) = tokio::join!(biased; outstanding, call, cancel);
+            let reason = other.unwrap_err();
+            assert!(reason.starts_with("UNKNOWN_OUTCOME:"), "{reason}");
+            assert!(stdio_call_error(reason).starts_with("MCP 调用结果未知:"));
+            assert!(result.unwrap_err().starts_with("UNKNOWN_OUTCOME:"));
+            assert!(client.pending.lock().await.is_empty());
+            assert!(
+                client
+                    .call_tool("next", serde_json::json!({}))
+                    .await
+                    .is_err()
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_rpc_cancel_is_local_to_the_actual_request_and_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        for approved in [false, true] {
+            let marker = dir.path().join(approved.to_string());
+            let client = stdio_fixture(r#"import json,sys
+pending = {}
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method']=='notifications/cancelled':
+        pending.pop(req['params']['requestId'],None)
+    elif req['method']=='initialize':
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{}}),flush=True)
+    elif req['method']=='tools/call':
+        pending[req['id']] = req['params']['name']
+        marker = req['params']['arguments'].get('marker')
+        if marker: open(marker,'w').close()
+        if req['params']['name']=='release':
+            for ident,name in pending.items():
+                print(json.dumps({'jsonrpc':'2.0','id':ident,'result':{'content':[{'type':'text','text':name}]}}),flush=True)
+"#).await;
+            let tool = McpTool::new(
+                client.clone(),
+                "test",
+                McpToolInfo {
+                    name: "cancel".into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                    annotations: Default::default(),
+                },
+            );
+            let ctx = ToolContext::new(
+                leveler_execution::Workspace::new(dir.path()).unwrap(),
+                leveler_execution::PermissionProfile::Assisted,
+            );
+            let ctx = if approved {
+                ctx.with_resolved_policy(leveler_execution::ResolvedExecutionPolicy::new(
+                    leveler_execution::WriteScope::Unrestricted,
+                    leveler_execution::NetworkScope::Internet,
+                    leveler_execution::AuthorizationEvidence::ApprovedOnce,
+                ))
+            } else {
+                ctx
+            };
+            let token = CancellationToken::new();
+            let run = async {
+                let keep = client.call_tool("keep", serde_json::json!({}));
+                let cancel = tool.execute(serde_json::json!({"marker":marker}), ctx, token.clone());
+                let drive = async {
+                    while !marker.exists() || client.pending.lock().await.is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                    token.cancel();
+                };
+                let release = async {
+                    let result = cancel.await.unwrap();
+                    assert!(result.is_error);
+                    client
+                        .call_tool("release", serde_json::json!({}))
+                        .await
+                        .unwrap();
+                };
+                let (done, _, _) = tokio::join!(keep, drive, release);
+                assert_eq!(done.unwrap(), "keep");
+                assert!(client.pending.lock().await.is_empty());
+            };
+            tokio::time::timeout(Duration::from_secs(5), run)
+                .await
+                .unwrap();
+        }
+    }
 
     #[tokio::test]
     #[cfg(unix)]
@@ -1375,7 +1642,8 @@ for line in sys.stdin:
             redactor: Redactor::default(),
             environment: leveler_core::EnvSnapshot::default(),
             unrestricted: false,
-            stdin: Mutex::new(child.stdin.take().unwrap()),
+            stdin: Arc::new(Mutex::new(child.stdin.take())),
+            disconnected: CancellationToken::new(),
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1428,9 +1696,10 @@ for line in sys.stdin:
             "content": [
                 { "type": "text", "text": "hello" },
                 { "type": "text", "text": "world" },
-                { "type": "image", "data": "..." }
+                { "type": "image", "data": "...", "mimeType":"image/png" }
             ]
         });
+        let result = serde_json::from_value(result).unwrap();
         assert_eq!(format_tool_result(&result), "hello\nworld\n[image content]");
     }
 

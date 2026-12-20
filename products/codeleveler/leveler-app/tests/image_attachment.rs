@@ -410,7 +410,24 @@ async fn uploaded_generic_file_is_stored_and_reported_without_claiming_model_rea
     assert_eq!(attachment.name, "note.txt");
     assert_eq!(attachment.mime_type, "text/plain");
     assert_eq!(attachment.size_bytes, 5);
-    let stored = client.fetch_attachment(&attachment.sha256).await.unwrap();
+    let stored = client
+        .fetch_session_attachment(&session_id, &attachment.sha256)
+        .await
+        .unwrap();
+    assert!(
+        client
+            .fetch_session_attachment(&SessionId::new("unrelated"), &attachment.sha256)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        client
+            .fetch_attachment(&attachment.sha256)
+            .await
+            .unwrap()
+            .bytes,
+        stored.bytes
+    );
     assert_eq!(stored.bytes, b"hello");
     assert_eq!(stored.mime_type, "text/plain");
     // A completed receipt acknowledges replay without re-importing or changing

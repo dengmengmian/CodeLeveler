@@ -92,6 +92,45 @@ fn build_request(
     builder
 }
 
+// Bound decoded bytes, including responses without Content-Length and gzip.
+// Error envelopes need only diagnostic metadata. A generation can also carry
+// long reasoning, tool arguments, and protocol-specific replay data.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+const MAX_GENERATION_BYTES: usize = 16 * 1024 * 1024;
+
+enum BodyError {
+    Limit,
+    Read(reqwest::Error),
+}
+
+async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, BodyError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(BodyError::Read)? {
+        if chunk.len() > limit - body.len() {
+            return Err(BodyError::Limit);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+pub(crate) async fn read_generation(response: reqwest::Response) -> Result<Vec<u8>, ModelError> {
+    let head = response_head(&response);
+    read_body(response, MAX_GENERATION_BYTES)
+        .await
+        .map_err(|error| {
+            match error {
+                BodyError::Limit => ModelError::new(
+                    ModelErrorKind::Decode,
+                    format!("provider response exceeded the {MAX_GENERATION_BYTES}-byte limit"),
+                )
+                .with_delivery_state(DeliveryState::Responded),
+                BodyError::Read(error) => map_reqwest_error(&error),
+            }
+            .with_transport_observation(head)
+        })
+}
+
 /// One physical attempt. Retry admission and durable attempt facts belong to
 /// the caller; transport must never hide another potentially billed request.
 pub(crate) async fn send_once(
@@ -121,21 +160,42 @@ pub(crate) async fn send_once(
     let code = response.status().as_u16();
     let retry_after = parse_retry_after(response.headers());
     let header_request_id = request_id_from_headers(response.headers());
-    let text = tokio::select! {
+    let head = response_head(&response);
+    let body = tokio::select! {
         biased;
         _=cancellation.cancelled()=>return Err(ModelError::cancelled()),
-        result=response.text()=>result.map_err(|error|map_reqwest_error(&error))?,
+        result=read_body(response, MAX_ERROR_BYTES)=>result,
     };
-    let detail = parse_provider_error(&text);
-    let reason = detail
-        .message
-        .clone()
-        .unwrap_or_else(|| truncate(&text, 500));
-    let mut error = ModelError::from_status_and_code(code, reason, detail.code.as_deref());
-    if let Some(code) = detail.code {
-        error = error.with_provider_code(code);
-    }
-    if let Some(id) = header_request_id.or(detail.request_id) {
+    // A failed diagnostic read cannot erase a gateway's actual response or
+    // change which statuses the caller may retry.
+    let mut error = match body {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let detail = parse_provider_error(&text);
+            let reason = detail.message.unwrap_or_else(|| truncate(&text, 500));
+            let mut error = ModelError::from_status_and_code(code, reason, detail.code.as_deref());
+            if let Some(code) = detail.code {
+                error = error.with_provider_code(code);
+            }
+            if let Some(id) = detail.request_id {
+                error = error.with_request_id(id);
+            }
+            error
+        }
+        Err(failure) => {
+            let detail = match failure {
+                BodyError::Limit => {
+                    format!("provider error body exceeded the {MAX_ERROR_BYTES}-byte limit")
+                }
+                BodyError::Read(error) if error.is_timeout() => {
+                    "provider error body timed out".into()
+                }
+                BodyError::Read(_) => "provider error body could not be read".into(),
+            };
+            ModelError::from_status(code, detail).with_transport_observation(head)
+        }
+    };
+    if let Some(id) = header_request_id {
         error = error.with_request_id(id);
     }
     if let Some(ms) = retry_after {

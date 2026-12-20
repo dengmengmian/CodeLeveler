@@ -2,36 +2,6 @@
 
 适用于本仓库的开发代理和贡献者。源码构建见[贡献指南](CONTRIBUTING.zh-CN.md)，按任务从[文档索引](docs/README.zh-CN.md)查阅相关契约。若存在 `lessons.md`，先检索与本任务相关的记录，新增记录只写可复用的纠正、约束和环境陷阱。规则与实现冲突时说明冲突，并在任务范围内修正对应的规则或实现。
 
-## 产品目标
-
-CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验收维度见[产品质量目标](docs/PRODUCT_QUALITY.zh-CN.md)：
-
-| 目标 | 含义 |
-| --- | --- |
-| Reliability | 执行、状态、持久化、安全与交付证据都与事实一致 |
-| Continuity | 对话、任务、上下文、记忆与能力自然衔接，不因内部状态割裂 |
-| Autonomy | 模型自主理解、规划、发现能力、恢复异常并完成业务任务 |
-| Efficiency | 在质量、安全和上下文完整的前提下减少无效消耗 |
-
-模型负责语义理解与执行决策，Harness 负责事实、身份、状态、权限、安全、持久化、执行和证据。底层机制应可靠但尽量不被用户和模型感知；能力服务于同一执行过程，不形成功能孤岛。
-
-## 验证策略
-
-在仓库根目录运行 `./dev help` 查看开发入口。Rust 工具链见 [`rust-toolchain.toml`](rust-toolchain.toml)，窄范围 Cargo alias 见 [`.cargo/config.toml`](.cargo/config.toml)。
-
-| 场景 | 验证方式 |
-| --- | --- |
-| 普通 Rust 改动 | 优先 `cargo test -p <package> --lib <filter>` 或 `cargo test -p <package> --test <target> <filter>`。需要单独验证编译时运行 `cargo check -p <package>` |
-| UI、文档、配置或其他语言 | 用对应工具链运行相关检查。界面验证真实交互或渲染，文档检查链接和公开契约，配置检查语法与实际消费结果 |
-| 目标测试覆盖不足或触及跨层契约 | 扩大到受影响的 crate、target 或运行时边界。依赖、feature 或构建配置变化按实际影响扩大编译范围 |
-| Commit / PR gate 或要求完整验证 | 使用现有 gate。涉及 Rust 时包括 fmt check、workspace check / clippy 和确定性测试 |
-| Release / RC | 通过 `./dev` 走外部实验室的 `release_check.py` 和后续 `rc_check.py`，覆盖 release build、确定性门禁、eval、TUI / dogfood 和必要的性能与完成率检查 |
-
-- 常规开发只做最小充分验证，达到验收条件即停。全 workspace tests、all-features check、全量 clippy、release build 和发布级 dogfood 留给相应门禁或有明确技术原因的任务。
-- `./dev fmt` 只格式化本任务涉及的 Rust 文件。`.leveler/config.yaml` 的 `verify` 服务显式 Gate / Release，真实宿主行为仍需实际观测。
-- 验证应直接观察目标行为。例如终止进程要确认此前存在、操作后消失。区分产品、测试、环境、网络和证据采集失败，记录实际结果及任何未验证项。
-- 本机安装入口是 `/opt/homebrew/bin/leveler`。安装本地构建时保留 Homebrew symlink，用临时文件和原子 rename 替换它指向的二进制。避免用 `cargo install` 创建 `~/.cargo/bin/leveler` 副本。既有进程的重启需要单独授权。
-
 ## 任务与授权
 
 先确定用户目标、预期行为、改动范围和验收条件。已有授权在本任务内继续有效。产品的 Permission Mode 只描述运行时行为，开发操作遵守下表。
@@ -47,6 +17,37 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - Git 提交的 author、committer、message、trailer 和 `Co-Authored-By` 均不得带 Codex / AI 标识。CodeLeveler 产品的 co-author 功能按其自身契约运行。
 - 可拆分真正独立的子任务，各子代理共享同一任务生命周期、权限、所有权和事实来源。若项目已有 OpenSpec，契约与架构变更沿用其流程。
 
+## 产品目标
+
+CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验收维度见[产品质量目标](docs/PRODUCT_QUALITY.zh-CN.md)：
+
+| 目标 | 含义 |
+| --- | --- |
+| Reliability | 执行、状态、持久化、安全与交付证据都与事实一致 |
+| Continuity | 对话、任务、上下文、记忆与能力自然衔接，不因内部状态割裂 |
+| Autonomy | 模型自主理解、规划、发现能力、恢复异常并完成业务任务 |
+| Efficiency | 在质量、安全和上下文完整的前提下减少无效消耗 |
+
+模型负责理解与决策。Harness 提供上下文、能力和可靠反馈，尊重宿主权限与安全边界。不得为缩小模型表现差距、压缩 Token 或降低 SCT 而限制推理、探索、自主执行或必要验收，禁止为降低 SCT 强制结束任务。
+效率归因区分模型必要与冗余工作、Harness 直接与诱发开销、工具摩擦、Provider 与 Driver。模型继续执行本身不能证明额外开销来自模型。
+
+## 验证策略
+
+在仓库根目录运行 `./dev help` 查看开发入口。Rust 工具链见 [`rust-toolchain.toml`](rust-toolchain.toml)，窄范围 Cargo alias 见 [`.cargo/config.toml`](.cargo/config.toml)。
+
+| 场景 | 验证方式 |
+| --- | --- |
+| 普通 Rust 改动 | 优先 `cargo test -p <package> --lib <filter>` 或 `cargo test -p <package> --test <target> <filter>`。需要单独验证编译时运行 `cargo check -p <package>` |
+| UI、文档、配置或其他语言 | 用对应工具链运行相关检查。界面验证真实交互或渲染，文档检查链接和公开契约，配置检查语法与实际消费结果 |
+| 目标测试覆盖不足或触及跨层契约 | 扩大到受影响的 crate、target 或运行时边界。依赖、feature 或构建配置变化按实际影响扩大编译范围 |
+| Commit / PR gate 或要求完整验证 | 使用现有 gate。涉及 Rust 时包括 fmt check、workspace check / clippy 和确定性测试 |
+| Release / RC | 通过 `./dev` 走外部实验室的 `release_check.py` 和后续 `rc_check.py`，覆盖 release build、确定性门禁、eval、TUI / dogfood 和必要的性能与完成率检查 |
+
+- 常规开发只做最小充分验证，达到验收条件即停。全 workspace tests、all-features check、全量 clippy、release build 和发布级 dogfood 留给相应门禁或有明确技术原因的任务。
+- `./dev fmt` 只格式化本任务涉及的 Rust 文件。`.leveler/config.yaml` 的 `verify` 服务显式 Gate / Release，真实宿主行为仍需实际观测。
+- 验证应直接观察目标行为。涉及回滚时，在隔离夹具中验证已有内容、未暂存改动、特殊路径和真实索引。例如终止进程要确认此前存在、操作后消失。区分产品、测试、环境、网络和证据采集失败，记录实际结果及任何未验证项。
+- 本机安装入口是 `/opt/homebrew/bin/leveler`。安装本地构建时保留 Homebrew symlink，用临时文件和原子 rename 替换它指向的二进制。避免用 `cargo install` 创建 `~/.cargo/bin/leveler` 副本。既有进程的重启需要单独授权。
+
 ## TDD 与调试
 
 1. 复现问题，记录环境、输入、触发条件、预期和实际结果，定位到负责该行为的层。
@@ -58,9 +59,7 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 
 ## 核心原则
 
-- Harness 是模型能力放大器，不追求缩小模型之间的能力差距，也不因 Harness 自身设计降低任何模型的上限。消除 Harness 引入的限制、认知负担与执行开销，让模型充分发挥原生能力；模型负责理解与决策，Harness 负责事实、身份、状态、权限、安全、持久化、执行和证据。
 - 模型可见工具契约遵守[工具设计规范](docs/TOOL_DESIGN.zh-CN.md)：Schema、parser、结果、权限与回归测试同源；条件必填由 Schema 表达，parser 复核；不得静默忽略会改变执行语义的参数。
-- 让每个模型尽可能发挥自身能力。Harness 提供上下文、能力与可靠反馈，避免为了让模型表现趋同、压缩 Token 或追求表面稳定而限制推理、探索与自主执行。宿主权限与安全边界照常有效。
 - 优先正确、可证明、简单、可维护。按实际问题选择最直接的方案，改动只服务本次目标。一个持久事实对应一个权威源，在责任归属处修复错误。
 - 用真实观测验收用户关心的行为。模型声明、日志、成功状态和工具结果需要对应验收条件，证据不足时标明未验证、`unknown` 或 `blocked`。
 - 安全拒绝不得让用户输入无声丢失；所有合法输入入口（含 Clarification、运行中追加、Tab / Esc 与 Resume）共用同一套凭据准入与恢复契约。脱敏掩码是展示内容，不是可提交的原始输入；ACK 未送达不等于业务未准入。
@@ -71,12 +70,20 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 运行中追加的图片进入当前 Turn 的下一次请求，不取消在途请求或工具，不重建 Task / Goal / Plan。Agent 提问的图片回答以同一 clarification 身份结算并在恢复后重放。
 - 模型不支持视觉时必须明确拒绝并保留完整草稿；禁止静默丢图、自动切换模型、第三方 OCR，或用文件名 / 描述冒充原始图片。
 - 折叠只把内容移出活跃上下文，不删除 Session 的持久历史：图片保留稳定内容身份与来源，模型可通过受权的 Session 能力按需重开；不自动重放全部历史图片，也不无限扩大 carry。
-- 内容寻址只负责完整性与去重，不是授权。附件归属来自该 Session 的真实导入（含草稿）或已持久化消息；仅知道另一 Session 的 sha256 不构成访问权。
-- 效率归因区分模型必要 / 冗余工作、Harness 直接 / 诱发开销、工具摩擦、Provider 与 Driver；模型继续执行不自动等于模型自身是额外开销的根因，也不得为降低 SCT 强制结束或删减必要验收。
+- 内容寻址只负责完整性与去重，不是授权。附件归属来自该 Session 的真实导入（含草稿）或已持久化消息；仅知道另一 Session 的 sha256 不构成访问权。清理时的保留候选不能作为授权证据。
 
 ## 架构门禁
 
-- 模型负责理解与决策，领域 Harness 负责 Coding / Review 等领域语义和完成判断，Runtime 管理生命周期、机械状态和持久化。能力层提供可复用能力，宿主执行权威拥有真实副作用，客户端投影运行时事实。
+CodeLeveler 与 MuxLayer assistant-host 等产品共用唯一的通用 Agent Runtime 实现。依赖指向通用契约，禁止为产品复制 Runtime、控制面或状态机。目录和职责以[架构契约](docs/ARCHITECTURE.zh-CN.md#目录归属)为准。
+
+| 层 | 职责与约束 |
+| --- | --- |
+| 通用内核 `runtime/` | Agent Loop、回合与任务生命周期、类型化状态、Context、准入与调度、权限表达、执行事实、事件、可观测性、持久化与恢复。禁止依赖产品、Coding 专属工具、提示词、工作流或验收语义，不预设 Git 仓库或工作区 |
+| 可选能力 `capabilities/` | 提供可复用能力和基础设施，避免引入产品策略 |
+| 领域 `domains/coding/` 等 | Harness 负责类型化策略、指令、工具、领域语义和完成判断。Coding 负责工作区、Git、Diff、编程提示词、测试和 Review。其他业务通过自己的 Harness 与 Authority 接入 |
+| 宿主与客户端 `products/codeleveler/` | Host 负责组合、配置和部署。Authority 拥有文件、进程、Git、网络等真实副作用。客户端只投影事实和提交类型化命令，不得绕写持久状态。`desktop/` 为桌面端，`packages/` 为展示组件 |
+| 独立消费者与开发工具 | `consumers/` 验证独立使用，`tools/` 承载工程工具 |
+
 - Provider 差异在协议层适配，按真实能力协商，缺少必要能力时关闭依赖功能。Runtime 的机械语义对不同模型保持一致，规划和下一步动作由模型决定。
 - 工具只将结构化调用转发到能力与宿主权威。文件、进程、权限、审批、sandbox 和写入走唯一宿主路径。通用层保持对领域和产品的独立，持久事实写入其权威状态。
 - 子 Agent 的角色语义属于领域层，生命周期、持久化、所有权、权限、取消和结算与父任务共用运行时边界。
@@ -84,42 +91,12 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 修改 Foundation、Runtime、Capability、Authority 或跨层路径前先确定职责、依赖方向和契约。新增 crate、trait、管理器、注册表或框架须有真实的第二个消费者、依赖倒置、确立安全 / 协议 / 持久化 / 生命周期边界或可证实的耦合问题。重构前查阅生产代码并确认实际问题。Rust 的编译单元是 crate。
 - 生产 `unsafe` 必须经审查。`leveler-execution` 中没有安全等价方案的 OS `unsafe` 保持最小范围并说明理由。保留必要的局部 lint 例外，禁止扩散到其他 crate。
 
-## General-Purpose Agent Runtime Architecture
+### 通用内核复用与验收
 
-CodeLeveler 是基于**通用、领域无关的 Agent Runtime** 建设的生产级 Coding Agent；CodeLeveler 是 Runtime 的消费者，而不是 Runtime 的领域边界。长期定义为：
-
-```text
-CodeLeveler
-= Leveler Core (Generic Agent Runtime)
-+ Coding Harness / Coding Authorities
-+ CodeLeveler Client
-
-Generic Agent Runtime
-  ├── CodeLeveler（Coding Domain）
-  ├── Personal Agent
-  ├── Enterprise Agent
-  └── Other Agent Products
-```
-
-- **分层与依赖方向**：必须分离 Generic Runtime、Optional Capabilities / Infrastructure、Domain Harness / Extensions 与 Product Hosts / UI。依赖方向必须指向通用契约；Generic Runtime **MUST NOT** 依赖 Product App、CLI / TUI / Desktop、Coding 专属工具、提示词、工作流或验证语义，也**MUST NOT** 以存在 Git 仓库或 Coding Workspace 为前提。
-- **职责**：Runtime 提供机制（Agent Loop、回合/任务生命周期、Context、工具执行与准入、权限表达、事件、持久化/恢复、可观测性）；Domain 提供类型化策略、资源 Authority、工具、指令与完成语义；Product Host 提供组合、配置、部署与用户交互。
-- **单一权威**：必须保留唯一权威的 Runtime 实现与唯一事实源；**MUST NOT** 为产品集成复制、Fork Runtime 或维护重复状态机。
-- **抽象纪律**：优先复用既有契约；新增 crate、trait、管理器或框架必须具备真实的第二消费者、依赖倒置、安全/协议/持久化/生命周期边界依据。**MUST NOT** 用模型自由文本硬编码生命周期、调度、恢复、停止、完成或副作用确认。
-- **两种复用形态**：同一份共享实现必须同时支持 Rust Library 嵌入与独立 Runtime Host；外部消费者 **MUST NOT** 依赖完整 CodeLeveler 安装、产品二进制（CLI / TUI / Desktop）或用户数据环境（`~/.leveler`、产品数据库）。Host 不得形成第二份 Runtime 实现。
-- **独立性证明**：以语义归属、直接/传递生产依赖闭包、可选 Feature 组合、独立构建与独立运行证明，不以物理目录名、改名或 Feature 隐藏耦合证明。
-- **渐进迁移**：源码组织、依赖分发方式与部署形态是三个独立决策。**MUST** 先隔离语义与依赖，再移动物理目录；**MUST NOT** 为了目录对称做提前搬迁、提前拆仓或发布未验证的公共 crate。
-- **产品回归消费者**：CodeLeveler 是强制性的生产级回归消费者。Runtime 改动必须保持现有行为、安全契约、数据/wire 兼容、恢复、可靠性与可接受的效率。
-- **证据要求**：按适用范围执行架构门禁（`./dev arch`）、独立 Consumer、真实 Provider 与真实产品回归；仅 Mock / Scripted 证据不能证明生产级 Runtime 就绪。
-
-目录归属见[架构契约](docs/ARCHITECTURE.zh-CN.md#目录归属)。共享内核在 `runtime/`，可选能力在 `capabilities/`，Coding 在 `domains/coding/`，产品入口在 `products/codeleveler/`，其中 `desktop/` 是桌面端，`packages/` 存放产品展示组件。独立消费者在 `consumers/`，开发工具在 `tools/`。移动包时同步核对 `./dev arch`、独立构建与实际生产依赖。
-
-- Runtime Core 负责机械生命周期、类型化状态、工具调度、权限、执行事实、持久化与恢复。
-- Coding Harness 负责工作区、Git、Diff、编程提示词、代码工具、测试、Review 和编程任务完成判断。
-- Authority 拥有文件、进程、Git、网络及其他真实副作用。
-- Client 只投影状态和提交类型化命令，不得绕过 Runtime 修改持久事实。
-- 个人助理和其他垂直业务通过各自的 Domain Harness 与 Authority 接入，不得把业务语义写入共享核心。
-- Leveler Core 是可被 CodeLeveler、MuxLayer assistant-host 及未来其他 AI 产品共同使用的共享内核；共享内核不得反向依赖 CodeLeveler 产品层。
-- 仅因未来可能复用，不足以新增 Crate、trait、manager 或框架；抽象必须对应真实消费者、依赖倒置或已经证实的边界问题。
+- 同一实现同时支持 Rust Library 嵌入和独立 Runtime Host。外部消费者不得依赖 CodeLeveler 安装、CLI / TUI / Desktop、`~/.leveler` 或产品数据库。
+- 源码组织、依赖分发和部署分别决策。先隔离语义与依赖，再移动目录。禁止为了目录对称提前拆仓、搬迁或发布未验证的公共 crate。
+- 独立性由语义归属、生产依赖闭包、可选 feature 组合、独立构建与运行证明。移动包时同步复核 `./dev arch`、直接与传递依赖及独立消费者。改名或隐藏依赖不能证明隔离。
+- CodeLeveler 是必测的生产消费者。保持行为、安全、数据与 wire 兼容、恢复能力和效率。按影响执行架构门禁、独立消费者、真实 Provider 和产品回归。仅有 Mock / Scripted 证据不能宣称生产就绪。
 
 触及 Runtime、Session、Tool、Approval、Memory、Secret、Provider、Persistence、Recovery 或子 Agent 时，必须检查是否把 Coding 或其他产品语义引入共享核心。共享边界变化属于架构职责变更，需先说明方案、影响和替代路径并获得批准。架构边界、目录归属表与门禁配置由版本控制下的 `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE.zh-CN.md` 与 `.leveler/architecture-boundaries.json` 维护；临时进度与实现记录按阶段保留在 `docs/dev/`。
 
@@ -128,13 +105,10 @@ Generic Agent Runtime
 | 模式 | 运行时行为 |
 | --- | --- |
 | Full（`FullAccess`） | 对已实现能力跳过 CodeLeveler 所有权限和 sandbox 限制，审批为 0。覆盖文件、外部路径、HOME、凭据、Git remote、网络、进程控制及未来已实现能力 |
-| Auto（`Assisted`） | 普通开发动作默认允许。危险操作、敏感凭据或控制其他任务等高风险动作在准入阶段 ASK。执行层按该次批准执行明确动作，授权不扩展到后续调用 |
-| Restricted（`RequestApproval`） | 在目的地和资源边界内执行。无法可靠约束时明确返回 ASK、DENY 或 Unsupported |
+| Auto（`Assisted`） | 普通开发动作默认允许。危险操作、敏感凭据或控制其他任务等高风险动作在准入阶段 ASK。批准绑定本次明确动作，执行层不再次拒绝同一动作，也不扩展到后续调用 |
+| Restricted（`RequestApproval`） | 在目的地和资源边界内执行。无法可靠约束时明确返回 ASK、DENY 或 Unsupported，禁止静默扩权 |
 
-- **Full**（`FullAccess`）：完全放开。CodeLeveler MUST NOT ASK、DENY 或施加权限 / sandbox 限制；文件、外部路径、HOME、凭据、Git remote、网络、进程控制及已实现的未来能力均适用，不得逐项补 allow。审批次数必须为 0。
-  - 显式 `--deny-network` 是运行级限制，Full 不撤销；后端无法强制时明确失败。
-- **Auto**（`Assisted`）：普通开发动作默认允许；危险、高风险、敏感凭据或控制其他任务的动作在 admission ASK。批准冻结在本次明确动作上，执行层不再次拒绝同一动作，也不扩大到之后未批准的调用。
-- **Restricted**（`RequestApproval`）：使用目的地和资源边界；无法可靠 enforce 的范围明确 ASK / DENY / Unsupported，永不静默扩权。
+- Full 不得逐项补 allow 或另行 ASK / DENY。显式 `--deny-network` 是运行级限制，Full 不撤销，后端无法强制时明确失败。
 - Full 优先于 NetworkScope、Resource Grant、Credential Broker、Git Effect、进程所有权、只读权限 overlay 与 capability permission。能力不存在、参数无效、OS / 程序 / 外部服务失败仍如实失败；取消、超时、日志持久化和资源回收仍归 Runtime。
 - Once / Session / Project 授权只对可重新绑定并校验的真实 resource 复用；模型声明、客户端状态和描述文本不能创造 authority。常设 Allow 与自动审批保留适用配置的资源范围，详见[安全策略](SECURITY.md#approval-rules-and-resource-boundaries)。
 
@@ -147,11 +121,9 @@ Generic Agent Runtime
 - **Zero Model Execution**：用户命令、交互式终端和系统认证不产生模型请求。普通命令直接执行并显示真实输出与退出状态；需要终端的命令进入 Runtime 持有的 PTY。客户端不能把命令改写成消息、工具调用或自然语言计划来“代执行”。
 - **Approval Integrity**：一次审批绑定请求 ID、所属 Session、实际 tool call、动作指纹和仍有效的生命周期；一次消费后不可重放，跨 Session 不得答复，已取消、已结算或 Runtime 重启后的请求不得重新激活。审批凭据不得由模型、客户端名称或描述文本创造。
 - **Authorization Isolation**：Runtime 连接权限不等于用户直接执行授权。Runtime token 是控制面凭据，Agent 命令在非 Full 模式下不得读取；TCP 对端不得提交直接执行或终端操作，不得创建/切换 FullAccess，也不得退役 Runtime；非 Full 的文件工具与 Agent 命令不得写全局 hooks / permissions，文件工具不得读 `secrets/`；无法可靠证明授权的平台必须 fail closed，而不是依赖客户端名称、`origin` 或 JSON 字段。
-- **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证。交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。TUI 的 `!command` 由 Runtime 创建并持有 PTY，前台客户端只转发按键与终端字节；交互输入和终端输出不进入 Session DB、日志、Memory 或 Provider 请求，只持久化命令、cwd、退出状态等执行事实；退出后客户端必须恢复界面，前台命令同时只允许一个。
-- **Sensitive Input Protection**：交互终端输入不得进入模型、普通 Session DB、日志、Memory 或 Provider 请求；无法可靠辨别敏感内容的交互输出应限制自动持久化与共享。
+- **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证。交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。TUI 的 `!command` 由 Runtime 创建并持有 PTY，前台客户端只转发按键与终端字节；所有交互终端输入不得进入模型。交互输入和终端输出不进入 Session DB、日志、Memory 或 Provider 请求，只持久化命令、cwd、退出状态等执行事实；无法可靠辨别敏感内容时限制共享；退出后客户端必须恢复界面，前台命令同时只允许一个。
 - **Recovery Integrity**：Runtime 崩溃或重启后，没有终态事实的前台执行必须投影为 `unknown`，不得显示为 Running；不得自动重放未知外部副作用。macOS 上非 PTY 用户命令由 Runtime 建立的孤儿清理守卫在 Runtime 被 SIGKILL 时终止其进程组；无法建立守卫时命令不得开始。
 - **End-to-End Efficiency**：保留 BCT、SCT、VCT、Closeout、Provider 区间、缓存、直接与诱发开销；没有真实基线、样本数和口径的收益标记为估计或 `UNKNOWN`。
-- **Model Native**：不通过增加重复控制面、重复状态或自然语言生命周期分类器解决上述问题。
 
 ## 工程与安全
 
@@ -160,7 +132,7 @@ Generic Agent Runtime
 - 在实际访问资源的边界校验身份、过期、撤销及 owner / role / tenant 授权。源码、Git 历史、日志、UI 和错误不得泄露密钥。对外错误隐藏堆栈、SQL 原文和内部路径或主机名。内部诊断保留必要语义并脱敏。触达随机数、加密、TLS、依赖时检查安全性、版本和供应链。
 - 保留用户、环境、内部、不变量、可重试与不可恢复错误的语义。fallback 只用于契约规定或语义等价的路径。并发改动检查所有权、取消、超时、顺序、幂等、共享状态、进程生命周期、迟到事件和资源回收。只在测试时间行为时用 sleep 驱动同步。
 - 明确拒绝不得发布 `Running` 或推进任务所有权，也不得留下"结果未知"的幽灵 receipt。恢复门禁的证据必须能到达客户端；未确认的外部副作用不得自动重放，已确认或已失效的证据不得被迟到事件重新激活。
-- 网络断线或响应丢失时按协议保留未知结果，考虑部分成功、重复、乱序、限流和非法响应。发送成功只证明发送动作。
+- 网络断线或响应丢失时按协议保留未知结果，考虑部分成功、重复、乱序、限流和非法响应。发送成功只证明发送动作。取消请求只表达意图，按实际执行证据结算，取消范围限所属调用。
 
 ## 专项工作
 

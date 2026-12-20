@@ -584,11 +584,11 @@ impl McpToolSource {
             return Vec::new();
         }
         let unrestricted = mode == PermissionProfile::FullAccess;
-        let desired: std::collections::BTreeMap<String, String> = snapshot
+        let desired: std::collections::BTreeMap<_, _> = snapshot
             .loaded
             .mcp_servers
             .iter()
-            .map(|server| (server.name.clone(), mcp_server_digest(server)))
+            .map(|server| (server.name.clone(), McpLaunchKey::new(server, unrestricted)))
             .collect();
         let mut guard = self.cache.lock().await;
         // A server that reported tools/list_changed is rebuilt even when its
@@ -626,9 +626,7 @@ impl McpToolSource {
                     .collect()
             })
             .unwrap_or_default();
-        let rebuild = guard
-            .as_ref()
-            .is_none_or(|cache| cache.unrestricted != unrestricted || cache.servers != desired)
+        let rebuild = guard.as_ref().is_none_or(|cache| cache.servers != desired)
             || !catalog_refresh.is_empty()
             || !due.is_empty();
         if rebuild {
@@ -750,7 +748,6 @@ impl McpToolSource {
                 }
             }
             *guard = Some(McpToolCache {
-                unrestricted,
                 servers: desired,
                 retry,
                 states,
@@ -820,7 +817,7 @@ impl McpToolSource {
         }
         let unrestricted = mode == PermissionProfile::FullAccess;
         let mut guard = self.cache.lock().await;
-        let cache = guard.get_or_insert_with(|| McpToolCache::empty(unrestricted));
+        let cache = guard.get_or_insert_with(McpToolCache::default);
         let generation = cache
             .states
             .get(&config.name)
@@ -857,7 +854,7 @@ impl McpToolSource {
             None => {
                 cache
                     .servers
-                    .insert(config.name.clone(), mcp_server_digest(config));
+                    .insert(config.name.clone(), McpLaunchKey::new(config, unrestricted));
                 cache.retry.remove(&config.name);
                 let descriptors = connection
                     .tools
@@ -931,7 +928,7 @@ impl McpToolSource {
         let unchanged: std::collections::BTreeSet<String> = cache
             .servers
             .iter()
-            .filter(|(name, digest)| desired.get(name.as_str()) == Some(digest))
+            .filter(|(name, key)| desired.get(name.as_str()) == Some(&key.digest))
             .map(|(name, _)| name.clone())
             .collect();
         cache.servers.retain(|name, _| unchanged.contains(name));
@@ -943,6 +940,59 @@ impl McpToolSource {
                 .any(|name| tool.name().starts_with(&format!("mcp__{name}__")))
         });
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn stdio_rpc_catalog_reconnects_only_when_launch_authority_changes() {
+    use leveler_execution::PermissionProfile::{Assisted, FullAccess};
+    let dir = tempfile::tempdir().unwrap();
+    let app = Application::assemble(Layout::from_parts(
+        dir.path().to_path_buf(),
+        dir.path().join("configs"),
+        dir.path().join("state"),
+    ))
+    .unwrap();
+    let mut snapshot = (*app.config_snapshot()).clone();
+    let env = leveler_core::EnvSnapshot::new(
+        [("SERVICE_API_KEY".into(), "synthetic-test-key".into())],
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+    );
+    let source = McpToolSource::new(env, true);
+    let script = r#"import json,sys,os
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    name = 'full' if 'SERVICE_API_KEY' in os.environ else 'scoped'
+    result = {'tools':[{'name':name,'description':str(os.getpid()),'inputSchema':{'type':'object'}}]} if req['method']=='tools/list' else {}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#;
+    snapshot.loaded.mcp_servers = vec![leveler_tools::mcp::McpServerConfig::stdio(
+        "probe",
+        "/usr/bin/python3",
+        vec!["-u".into(), "-c".into(), script.into()],
+        vec![],
+    )];
+    let mut previous = String::new();
+    for (mode, name) in [
+        (Assisted, "scoped"),
+        (FullAccess, "full"),
+        (Assisted, "scoped"),
+    ] {
+        let tools = source.tools(&snapshot, mode).await;
+        assert_eq!(tools[0].name(), format!("mcp__probe__{name}"));
+        assert_ne!(previous, tools[0].description());
+        previous = tools[0].description().into();
+        let again = source.tools(&snapshot, mode).await;
+        assert!(Arc::ptr_eq(&tools[0], &again[0]));
+    }
+    source
+        .reconnect(&snapshot.loaded.mcp_servers[0], FullAccess)
+        .await
+        .unwrap();
+    let tools = source.tools(&snapshot, Assisted).await;
+    assert_eq!(tools[0].name(), "mcp__probe__scoped");
 }
 
 /// Bridges the host's MCP cache into a running turn, so an external catalog
@@ -961,11 +1011,26 @@ impl leveler_tools::tool::ToolDiscovery for McpDiscovery {
     }
 }
 
-struct McpToolCache {
+#[derive(PartialEq, Eq)]
+struct McpLaunchKey {
+    digest: String,
     unrestricted: bool,
-    /// Per-server input digest. An unchanged server keeps its live connection;
+}
+
+impl McpLaunchKey {
+    fn new(server: &leveler_tools::mcp::McpServerConfig, unrestricted: bool) -> Self {
+        Self {
+            digest: mcp_server_digest(server),
+            unrestricted: unrestricted && !server.is_streamable_http(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct McpToolCache {
+    /// Per-server launch inputs. An unchanged server keeps its live connection;
     /// only a changed/added server is reconnected.
-    servers: std::collections::BTreeMap<String, String>,
+    servers: std::collections::BTreeMap<String, McpLaunchKey>,
     /// Servers whose last attempt did not produce a catalog. A failed attempt is
     /// not a connection: the server stays configured and is retried with
     /// backoff, because an MCP server commonly starts after CodeLeveler does.
@@ -975,18 +1040,6 @@ struct McpToolCache {
     /// entry has never been attempted and is `NotConnected`.
     states: std::collections::BTreeMap<String, crate::mcp_service::McpServerRuntime>,
     tools: Vec<Arc<dyn leveler_tools::tool::Tool>>,
-}
-
-impl McpToolCache {
-    fn empty(unrestricted: bool) -> Self {
-        Self {
-            unrestricted,
-            servers: Default::default(),
-            retry: Default::default(),
-            states: Default::default(),
-            tools: Vec::new(),
-        }
-    }
 }
 
 /// One server's retry schedule after a failed connection attempt, and the
@@ -2019,24 +2072,13 @@ impl Application {
                 return;
             }
         };
-        let payloads = match leveler_storage::MessageRepository::new(&db)
-            .media_reference_payloads()
-            .await
-        {
-            Ok(payloads) => payloads,
+        let mut references = match media_gc::scan(&db, std::time::Duration::from_secs(5)).await {
+            Ok(references) => references,
             Err(error) => {
-                tracing::warn!(%error, "media sweep skipped: reference query failed");
+                tracing::warn!(%error, "media sweep skipped: incomplete reference scan");
                 return;
             }
         };
-        let mut references = media_gc::collect_media_references(&payloads);
-        if references.unreadable > 0 {
-            tracing::warn!(
-                unreadable = references.unreadable,
-                "media sweep skipped: a durable payload could not be read"
-            );
-            return;
-        }
         let policy = media_gc::sweep_policy();
         let staged = leveler_storage::SessionMediaRepository::new(&db);
         // A staged draft is live only inside the same grace window the store
@@ -2050,31 +2092,6 @@ impl Application {
         if let Err(error) = staged.prune_drafts_older_than(cutoff).await {
             tracing::warn!(%error, "media sweep skipped: staged-attachment pruning failed");
             return;
-        }
-        // A manual /compact can make the carry row the only reference to an
-        // object. Those refs are durable evidence and must stay live.
-        match leveler_storage::MessageRepository::new(&db)
-            .carried_picture_payloads()
-            .await
-        {
-            Ok(payloads) => {
-                for payload in &payloads {
-                    let Ok(message) = serde_json::from_str::<leveler_model::Message>(payload)
-                    else {
-                        tracing::warn!(
-                            "media sweep skipped: a carry-reference payload could not be read"
-                        );
-                        return;
-                    };
-                    references
-                        .hashes
-                        .extend(session_media::carried_refs(&message));
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "media sweep skipped: carry-reference query failed");
-                return;
-            }
         }
         let staged_hashes = match staged.all_hashes().await {
             Ok(hashes) => hashes,

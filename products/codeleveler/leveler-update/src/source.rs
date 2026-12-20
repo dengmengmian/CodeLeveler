@@ -152,9 +152,9 @@ impl GitHubReleaseSource {
             });
         }
 
-        response
-            .json()
-            .await
+        // This endpoint may return one hundred releases with all their assets.
+        let bytes = crate::install::read_metadata(response, 32 * 1024 * 1024).await?;
+        serde_json::from_slice(&bytes)
             .map_err(|e| UpdateError::Network(format!("decode release JSON: {e}")))
     }
 }

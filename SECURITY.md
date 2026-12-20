@@ -458,7 +458,19 @@ authorization:
 - A sha256 proves the bytes; it does not grant access. A session may use an
   object because it imported it (including an unsubmitted draft) or because its
   durable transcript already contains it. A hash learned from another session
-  is not an authorization source.
+  is not an authorization source. Transcript evidence comes from typed
+  image parts and the host's folded picture section. Tool arguments, arbitrary
+  JSON fields and the broader set of garbage collection candidates never
+  establish ownership.
+- `FetchSessionAttachment` verifies the requested session and content hash.
+  Clients must not retry this request as a hash-only read on an older server.
+  The legacy `FetchAttachment` operation is a local management read for the
+  host and authenticated OS-local clients that already have the user's file
+  authority. It is unavailable to models and to TCP clients, including
+  authenticated loopback peers.
+- The daemon scans retained media in batches while it owns the workspace,
+  before starting recovery continuations or publishing readiness. An
+  incomplete, timed-out or unreadable reference scan skips deletion.
 - A picture folded out of the active context remains in the session's durable
   history. `view_image` resolves a listed content ref only after finding that
   ref in the owning session's transcript, a harness-authored carry row, or the

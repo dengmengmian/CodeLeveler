@@ -132,6 +132,9 @@ pub async fn prepare_daemon(
             "reaped zombie turns before daemon startup"
         );
     }
+    // Hold exclusive ownership through the bounded reference scan and sweep.
+    // Neither an owed continuation nor a connected client may import concurrently.
+    app.sweep_media_store().await;
     // Execution-host reconciliation and owed continuations call out of process
     // and can wait out an Execution Host deadline. They must not decide when the
     // terminal may appear: start them here, publish readiness, and let every
@@ -190,6 +193,49 @@ fn publish_ready_json(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ready_is_not_published_with_the_exclusive_media_sweep_still_pending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let state = root.join("state");
+        for dir in ["configs/providers", "configs/models", "state/media"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let orphan = state.join("media").join("ab".repeat(32));
+        let file = std::fs::File::create(&orphan).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+        drop(file);
+        let app = Arc::new(
+            Application::assemble(leveler_project::Layout::from_parts(
+                root.to_path_buf(),
+                root.join("configs"),
+                state,
+            ))
+            .unwrap(),
+        );
+        let runtime = Arc::new(InProcessRuntimeClient::new_without_model(
+            app.clone(),
+            Default::default(),
+            true,
+            false,
+        ));
+        let ready = root.join("ready");
+        let _bound = prepare_daemon(
+            &app,
+            &runtime,
+            &root.join("s"),
+            None,
+            Some(&ready),
+            LocalWaiters::new(),
+        )
+        .await
+        .unwrap();
+        assert!(ready.exists());
+        assert!(!orphan.exists(), "ready must not precede media cleanup");
+    }
 
     #[test]
     fn idle_timeout_defaults_to_thirty_minutes_and_accepts_positive_overrides() {

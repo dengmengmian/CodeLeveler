@@ -315,6 +315,7 @@ struct ScriptedNative {
     reports: Mutex<VecDeque<NativeExecutionReport>>,
     executions: AtomicUsize,
     classify_hook: Mutex<Option<ClassifyHook>>,
+    gate: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
 }
 
 impl ScriptedNative {
@@ -324,6 +325,7 @@ impl ScriptedNative {
             reports: Mutex::new(reports.into()),
             executions: AtomicUsize::new(0),
             classify_hook: Mutex::new(None),
+            gate: None,
         }
     }
 
@@ -370,6 +372,10 @@ impl NativeActionExecutor for ScriptedNative {
         _request: NativeExecutionRequest,
     ) -> Result<NativeExecutionReport, String> {
         self.executions.fetch_add(1, Ordering::SeqCst);
+        if let Some((started, release)) = &self.gate {
+            started.notify_one();
+            release.notified().await;
+        }
         self.reports
             .lock()
             .unwrap()
@@ -1696,4 +1702,122 @@ fn the_three_kinds_remain_distinct() {
         .kind(),
         ActionKind::Shell
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_cancel_before_dispatch_does_not_start_the_action() {
+    let runtime = Arc::new(AgentRuntime::new(SessionId::new("sess-agent")));
+    let executor = Arc::new(ScriptedNative::new(
+        true,
+        vec![ScriptedNative::report(NativeRunStatus::Completed, "sent")],
+    ));
+    let (fixture, dispatcher) = native_fixture(&runtime, executor.clone(), grant()).await;
+    let store = fixture.store.clone();
+    let id = fixture.definition_id.clone();
+    executor.set_classify_hook(Box::new(move |_| {
+        tokio::task::block_in_place(|| {
+            let cancelled = tokio::runtime::Handle::current()
+                .block_on(store.request_cancel_definition(&id))
+                .unwrap();
+            assert_eq!(cancelled.len(), 1);
+        });
+    }));
+    dispatcher.dispatch_due(1).await.unwrap();
+    assert_eq!(executor.executions.load(Ordering::SeqCst), 0);
+    assert_eq!(only_run(&fixture).await.state, RunState::Cancelled);
+}
+
+#[tokio::test]
+async fn native_cancel_request_preserves_execution_evidence() {
+    for (status, expected) in [
+        (NativeRunStatus::Submitted, RunState::Submitted),
+        (NativeRunStatus::Completed, RunState::Succeeded),
+        (NativeRunStatus::Unknown, RunState::Unknown),
+        (NativeRunStatus::Failed, RunState::Failed),
+    ] {
+        let runtime = Arc::new(AgentRuntime::new(SessionId::new("sess-agent")));
+        let mut executor =
+            ScriptedNative::new(true, vec![ScriptedNative::report(status, "observed")]);
+        executor.gate = Some(Default::default());
+        let executor = Arc::new(executor);
+        let (fixture, dispatcher) = native_fixture(&runtime, executor.clone(), grant()).await;
+        let (started, release) = executor.gate.as_ref().unwrap();
+        let cancel = async {
+            started.notified().await;
+            assert!(
+                fixture
+                    .store
+                    .request_cancel(&only_run(&fixture).await.id)
+                    .await
+                    .unwrap()
+            );
+            release.notify_one();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(dispatcher.dispatch_due(1), cancel);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        let run = only_run(&fixture).await;
+        assert!(run.cancel_requested_at.is_some());
+        assert_eq!(run.state, expected);
+        assert_eq!(executor.executions.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn native_lease_survives_an_overlapping_recovery_pass() {
+    let runtime = Arc::new(AgentRuntime::new(SessionId::new("sess-agent")));
+    let mut executor = ScriptedNative::new(
+        true,
+        vec![ScriptedNative::report(
+            NativeRunStatus::Submitted,
+            "accepted",
+        )],
+    );
+    executor.gate = Some(Default::default());
+    let executor = Arc::new(executor);
+    let (fixture, first) = native_fixture(&runtime, executor.clone(), grant()).await;
+    let first = first.with_lease(Duration::from_secs(1));
+    let second = dispatcher(&runtime, fixture.store.clone()).with_native_executor(executor.clone());
+    let (started, release) = executor.gate.as_ref().unwrap();
+    let overlap = async {
+        started.notified().await;
+        // Advance past the original claim, while the first executor still owns the action.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let summary = second.dispatch_due(1).await.unwrap();
+        release.notify_one();
+        assert_eq!(summary.recovered, 0);
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (result, ()) = tokio::join!(first.dispatch_due(1), overlap);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(only_run(&fixture).await.state, RunState::Submitted);
+    assert_eq!(executor.executions.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_lost_claim_never_reaches_executor() {
+    let runtime = Arc::new(AgentRuntime::new(SessionId::new("sess-agent")));
+    let executor = Arc::new(ScriptedNative::new(
+        true,
+        vec![ScriptedNative::report(NativeRunStatus::Completed, "sent")],
+    ));
+    let (fixture, dispatcher) = native_fixture(&runtime, executor.clone(), grant()).await;
+    let store = fixture.store.clone();
+    executor.set_classify_hook(Box::new(move |_| {
+        tokio::task::block_in_place(|| {
+            let expired = tokio::runtime::Handle::current()
+                .block_on(store.recover_expired(leveler_core::now() + chrono::Duration::minutes(1)))
+                .unwrap();
+            assert_eq!(expired.len(), 1);
+        });
+    }));
+    dispatcher.dispatch_due(1).await.unwrap();
+    assert_eq!(executor.executions.load(Ordering::SeqCst), 0);
+    assert_eq!(only_run(&fixture).await.state, RunState::Unknown);
 }

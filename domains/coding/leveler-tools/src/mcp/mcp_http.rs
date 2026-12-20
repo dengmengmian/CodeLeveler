@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
+    CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
     PaginatedRequestParams, ProtocolVersion, SubscriptionFilterBuilder,
 };
 use rmcp::service::NotificationContext;
@@ -166,7 +166,7 @@ impl HttpSession {
         // A server that asks for either gets one clear failure.
         match tokio::time::timeout(CALL_TIMEOUT, service.call_tool_once(params)).await {
             Ok(Ok(rmcp::model::CallToolResponse::Complete(result))) => {
-                let complete = truncate_text(&format_call(&result));
+                let complete = truncate_text(&super::format_tool_result(&result));
                 if result.is_error == Some(true) {
                     CallOutcome::Failed(self.redact(&complete))
                 } else {
@@ -451,31 +451,6 @@ fn tool_info(tool: rmcp::model::Tool) -> Option<McpToolInfo> {
         input_schema,
         annotations: typed_annotations,
     })
-}
-
-fn format_call(result: &rmcp::model::CallToolResult) -> String {
-    let mut out = String::new();
-    for block in &result.content {
-        match block {
-            ContentBlock::Text(text) => {
-                out.push_str(&text.text);
-                out.push('\n');
-            }
-            ContentBlock::Image(_) => out.push_str("[image content]\n"),
-            ContentBlock::Audio(_) => out.push_str("[audio content]\n"),
-            ContentBlock::Resource(_) => out.push_str("[resource content]\n"),
-            ContentBlock::ResourceLink(_) => out.push_str("[resource_link content]\n"),
-            _ => out.push_str("[content]\n"),
-        }
-    }
-    if let Some(structured) = &result.structured_content {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str("structuredContent: ");
-        out.push_str(&structured.to_string());
-    }
-    out.trim_end().to_string()
 }
 
 fn truncate_text(text: &str) -> String {

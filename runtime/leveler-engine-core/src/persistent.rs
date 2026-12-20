@@ -34,6 +34,7 @@ pub struct ActiveTurn<'a> {
     id: TurnId,
     start: Option<EventId>,
     cancellation: Arc<CancellationToken>,
+    steering_open: Arc<tokio::sync::RwLock<bool>>,
 }
 
 impl PersistentEngine {
@@ -182,6 +183,7 @@ impl PersistentEngine {
             id: TurnId::new(row.id),
             start: None,
             cancellation: Arc::new(CancellationToken::new()),
+            steering_open: Arc::new(tokio::sync::RwLock::new(true)),
         };
         turn.publish_start().await?;
         turn.deliver_pending().await?;
@@ -295,6 +297,7 @@ impl PersistentEngine {
             session: session.clone(),
             id,
             start,
+            steering_open: Arc::new(tokio::sync::RwLock::new(false)),
             cancellation: Arc::new(CancellationToken::new()),
         };
         if turn.start.is_none() {
@@ -422,9 +425,40 @@ impl ActiveTurn<'_> {
 
     /// Admit a steer and return the durable receipt for this input identity.
     pub async fn steer(&self, id: &str, text: &str) -> Result<SessionInputRecord> {
-        Ok(SessionInputRepository::new(&self.engine.db)
+        self.try_steer(id, text)
+            .await?
+            .ok_or_else(|| EngineError::Execution {
+                detail: "turn is no longer accepting steering input".into(),
+                model: None,
+            })
+    }
+
+    pub(crate) async fn try_steer(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> Result<Option<SessionInputRecord>> {
+        let open = self.steering_open.read().await;
+        if !*open {
+            return Ok(None);
+        }
+        let record = SessionInputRepository::new(&self.engine.db)
             .admit(id, &self.session, Some(&self.id), text, now())
-            .await?)
+            .await?;
+        Ok(Some(record))
+    }
+
+    pub(crate) async fn drain_before_completion(&self) -> Result<Vec<Message>> {
+        // Wait for admitted writes, then close before the last journal read.
+        // Do not hold the lock across that read: the host polls control and
+        // the agent on the same task, so an arriving steer must not block it.
+        *self.steering_open.write().await = false;
+        let pending = self.take_pending().await?;
+        if !pending.is_empty() {
+            let mut open = self.steering_open.write().await;
+            *open = !self.cancellation.is_cancelled();
+        }
+        Ok(pending)
     }
 
     pub async fn deliver_pending(&self) -> Result<()> {
@@ -463,15 +497,20 @@ impl ActiveTurn<'_> {
         let session = self.session.clone();
         let token = self.token.clone();
         let cancellation = self.cancellation.as_ref().clone();
+        let steering_open = Arc::clone(&self.steering_open);
         let lease = Arc::clone(&self.lease);
         // SQLite can commit even if the caller stops waiting for the reply.
         // Keep this boot live until the worker has propagated the durable result.
         Ok(tokio::spawn(async move {
             let _lease = lease;
+            // Take the gate before SQLite, as in try_steer. No new admission
+            // may slip between the cancellation commit and its signal.
+            let mut open = steering_open.write().await;
             let accepted = TerminalRepository::new(&db)
                 .request_task_cancel(&token, &session)
                 .await?;
             if accepted {
+                *open = false;
                 cancellation.cancel();
             }
             Ok::<_, OwnershipError>(accepted)
@@ -557,6 +596,74 @@ impl Drop for ActiveTurn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_pending_steer_reopens_admission_for_the_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = PersistentEngine::open(&dir.path().join("state"))
+            .await
+            .unwrap();
+        let session = engine.create().await.unwrap();
+        let turn = engine
+            .start(&session, Message::user_input("seed"))
+            .await
+            .unwrap();
+        for id in ["first", "second"] {
+            turn.steer(id, id).await.unwrap();
+            assert_eq!(
+                turn.drain_before_completion().await.unwrap(),
+                [Message::user_input(id)]
+            );
+        }
+        assert!(turn.drain_before_completion().await.unwrap().is_empty());
+        assert!(turn.steer("late", "late").await.is_err());
+        turn.finish(TaskOutcome::Completed).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn acknowledged_cancellation_seals_steer_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = PersistentEngine::open(&dir.path().join("state"))
+            .await
+            .unwrap();
+        let session = engine.create().await.unwrap();
+        let turn = engine
+            .start(&session, Message::user_input("seed"))
+            .await
+            .unwrap();
+        assert!(turn.cancel().await.unwrap());
+        let late = turn.steer("late", "late").await;
+        let pending = SessionInputRepository::new(&engine.db)
+            .pending(&session)
+            .await
+            .unwrap();
+        assert!(
+            late.is_err() && pending.is_empty(),
+            "late={late:?}, pending={pending:?}"
+        );
+        turn.finish(TaskOutcome::Cancelled).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn draining_previously_admitted_input_cannot_reopen_a_cancelled_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = PersistentEngine::open(&dir.path().join("state"))
+            .await
+            .unwrap();
+        let session = engine.create().await.unwrap();
+        let turn = engine
+            .start(&session, Message::user_input("seed"))
+            .await
+            .unwrap();
+        turn.steer("prior", "prior").await.unwrap();
+        assert!(turn.cancel().await.unwrap());
+        assert_eq!(
+            turn.drain_before_completion().await.unwrap(),
+            [Message::user_input("prior")]
+        );
+        assert!(turn.try_steer("late", "late").await.unwrap().is_none());
+        turn.finish(TaskOutcome::Cancelled).await.unwrap();
+    }
 
     #[tokio::test]
     async fn concurrent_drains_project_a_steer_once() {

@@ -609,78 +609,8 @@ pub(crate) fn update_goal_is_blocked(arguments: &str) -> bool {
 }
 
 fn is_silent_shell_probe(name: &str, arguments: &str) -> bool {
-    if name != "run_command" && name != "shell_command" && name != "command" {
-        return false;
-    }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {
-        return is_silent_program_line(arguments);
-    };
-    // shell_command uses a single `cmd` string.
-    if let Some(cmd) = v
-        .get("cmd")
-        .or_else(|| v.get("command"))
-        .and_then(|c| c.as_str())
-    {
-        return is_silent_program_line(cmd);
-    }
-    let program = v
-        .get("program")
-        .and_then(|p| p.as_str())
-        .unwrap_or("")
-        .trim();
-    let args: Vec<&str> = v
-        .get("args")
-        .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
-        .unwrap_or_default();
-    is_silent_program(program, &args)
-}
-
-fn is_silent_program_line(raw: &str) -> bool {
-    let mut parts = raw.split_whitespace();
-    let Some(program) = parts.next() else {
-        return false;
-    };
-    let args: Vec<&str> = parts.collect();
-    is_silent_program(program, &args)
-}
-
-fn is_silent_program(program: &str, args: &[&str]) -> bool {
-    let base = std::path::Path::new(program)
-        .file_name()
-        .and_then(|p| p.to_str())
-        .unwrap_or(program);
-    match base {
-        "ls" | "tree" | "find" | "pwd" | "stat" | "dirname" | "basename" | "realpath"
-        | "readlink" => true,
-        "test" | "[" => true, // file existence / type probes
-        "which" | "command" | "type" => {
-            // `which cargo` style lookups are internal harness noise.
-            true
-        }
-        "bash" | "sh" | "zsh" | "dash" => {
-            // Only demote trivial one-shot probes: `bash -c 'ls'`, `sh -c pwd`.
-            shell_c_probe(args)
-        }
-        _ => false,
-    }
-}
-
-fn shell_c_probe(args: &[&str]) -> bool {
-    let Some(idx) = args.iter().position(|a| *a == "-c") else {
-        return false;
-    };
-    let Some(script) = args.get(idx + 1).copied() else {
-        return false;
-    };
-    let first = script
-        .split(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&')
-        .find(|s| !s.is_empty())
-        .unwrap_or("");
-    matches!(
-        first,
-        "ls" | "tree" | "find" | "pwd" | "stat" | "test" | "which" | "[" | "dirname" | "basename"
-    )
+    matches!(name, "run_command" | "shell_command" | "command")
+        && leveler_core::shell_probe::is_probe(arguments, serde_json::from_str(arguments).ok())
 }
 
 /// Localized presentation label for a tool name.
@@ -962,8 +892,22 @@ mod tests {
         }
     }
 
-    /// The shell-probe predicate is shared vocabulary, not a presentation
-    /// opinion: the client's copy has to answer exactly what the owner does.
+    #[test]
+    fn compound_probe_commands_are_visible_work() {
+        for raw in [
+            r#"{"cmd":"pwd && cargo test"}"#,
+            r#"{"cmd":"ls | sort"}"#,
+            r#"{"cmd":"pwd > result.txt"}"#,
+            r#"{"program":"bash","args":["-c","pwd; cargo test"]}"#,
+        ] {
+            assert_ne!(
+                activity_visibility("run_command", raw),
+                ActivityVisibility::Silent,
+                "{raw}"
+            );
+        }
+    }
+
     #[test]
     fn the_shell_probe_predicate_matches_the_owner() {
         for (name, arguments) in [

@@ -330,7 +330,19 @@ pub trait LocalRuntimeService: InteractiveRuntimeClient {
         Ok(leveler_client_protocol::RetireDecision::Unsupported)
     }
 
-    /// Load a registered attachment by its content hash.
+    /// Read an attachment only after verifying ownership in this session.
+    /// Older runtimes must refuse rather than falling back to the local reader.
+    async fn fetch_session_attachment(
+        &self,
+        _session_id: &SessionId,
+        _sha256: &str,
+    ) -> Result<AttachmentBytes, ClientError> {
+        Err(ClientError::Runtime(
+            "session attachment reads are unsupported".into(),
+        ))
+    }
+
+    /// Legacy management read for trusted local callers with OS file authority.
     ///
     /// Default: unsupported. Production runtimes override. Callers must not
     /// invent a second store or open workspace paths.
@@ -463,7 +475,12 @@ enum WireRequest {
     TryRetireIfIdle {
         request: leveler_client_protocol::RetireRequest,
     },
-    /// Load a registered attachment by sha256. A read: safe to retry.
+    // A distinct verb prevents an older daemon from silently ignoring the session.
+    FetchSessionAttachment {
+        session_id: SessionId,
+        sha256: String,
+    },
+    /// Legacy local management read. Never available over TCP.
     FetchAttachment {
         sha256: String,
     },
@@ -495,6 +512,7 @@ impl WireRequest {
             | WireRequest::Snapshot { .. }
             | WireRequest::LocalWaiters
             | WireRequest::RuntimeInfo
+            | WireRequest::FetchSessionAttachment { .. }
             | WireRequest::FetchAttachment { .. }
             // Idempotent per-session policy assertion — replaying it after a
             // transport failure converges to the same state.
@@ -531,6 +549,7 @@ impl WireRequest {
             WireRequest::LocalWaiters => "local_waiters",
             WireRequest::RuntimeInfo => "runtime_info",
             WireRequest::TryRetireIfIdle { .. } => "try_retire_if_idle",
+            WireRequest::FetchSessionAttachment { .. } => "fetch_session_attachment",
             WireRequest::FetchAttachment { .. } => "fetch_attachment",
             WireRequest::Subscribe { .. } => "subscribe",
         }
@@ -1257,6 +1276,14 @@ mod transport {
         })?
     }
 
+    fn encode_attachment(blob: AttachmentBytes) -> WireResponse {
+        use base64::Engine as _;
+        WireResponse::Attachment {
+            mime_type: blob.mime_type,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
+        }
+    }
+
     async fn send_result<S: AsyncWrite + Unpin>(
         stream: &mut S,
         result: Result<WireResponse, ClientError>,
@@ -1674,19 +1701,19 @@ mod transport {
                 };
                 send_result(&mut stream, result.map(WireResponse::Terminal)).await
             }
+            WireRequest::FetchSessionAttachment { session_id, sha256 } => {
+                let result = runtime.fetch_session_attachment(&session_id, &sha256).await;
+                send_result(&mut stream, result.map(encode_attachment)).await
+            }
             WireRequest::FetchAttachment { sha256 } => {
-                send_result(
-                    &mut stream,
-                    runtime.fetch_attachment(&sha256).await.map(|blob| {
-                        use base64::Engine as _;
-                        WireResponse::Attachment {
-                            mime_type: blob.mime_type,
-                            data_base64: base64::engine::general_purpose::STANDARD
-                                .encode(&blob.bytes),
-                        }
-                    }),
-                )
-                .await
+                let result = if transport_trusted {
+                    runtime.fetch_attachment(&sha256).await
+                } else {
+                    Err(ClientError::Runtime(
+                        "attachment management requires trusted local access".into(),
+                    ))
+                };
+                send_result(&mut stream, result.map(encode_attachment)).await
             }
             WireRequest::Subscribe {
                 session_id,
@@ -2540,11 +2567,33 @@ mod transport {
             )
         }
 
+        async fn fetch_session_attachment(
+            &self,
+            session_id: &SessionId,
+            sha256: &str,
+        ) -> Result<AttachmentBytes, ClientError> {
+            self.read_attachment(WireRequest::FetchSessionAttachment {
+                session_id: session_id.clone(),
+                sha256: sha256.to_string(),
+            })
+            .await
+        }
+
         async fn fetch_attachment(&self, sha256: &str) -> Result<AttachmentBytes, ClientError> {
+            self.read_attachment(WireRequest::FetchAttachment {
+                sha256: sha256.to_string(),
+            })
+            .await
+        }
+    }
+
+    impl LocalSocketRuntimeClient {
+        async fn read_attachment(
+            &self,
+            request: WireRequest,
+        ) -> Result<AttachmentBytes, ClientError> {
             match self
-                .request(WireRequest::FetchAttachment {
-                    sha256: sha256.to_string(),
-                })
+                .request(request)
                 .await
                 .map_err(transport_client_error)?
             {
@@ -4926,6 +4975,27 @@ mod tests {
 
     #[async_trait]
     impl LocalRuntimeService for TestRuntime {
+        async fn fetch_session_attachment(
+            &self,
+            session: &SessionId,
+            sha256: &str,
+        ) -> Result<AttachmentBytes, ClientError> {
+            if session.as_str() != "owner" || sha256 != "ab".repeat(32) {
+                return Err(ClientError::Runtime("attachment not found".into()));
+            }
+            Ok(AttachmentBytes {
+                mime_type: "image/png".into(),
+                bytes: vec![2],
+            })
+        }
+
+        async fn fetch_attachment(&self, _sha256: &str) -> Result<AttachmentBytes, ClientError> {
+            Ok(AttachmentBytes {
+                mime_type: "image/png".into(),
+                bytes: vec![1],
+            })
+        }
+
         fn has_primary_workspace(&self) -> bool {
             self.snapshot.lock().unwrap().repository.is_some()
         }
@@ -7843,6 +7913,34 @@ mod tests {
         let runtime = Arc::new(TestRuntime::new());
         let result = TcpRuntimeServer::bind(addr, "", runtime).await;
         assert!(result.is_err(), "an empty token must be refused at bind");
+    }
+
+    #[tokio::test]
+    async fn tcp_cannot_use_the_local_attachment_reader() {
+        let (addr, _, shutdown) = tcp_server("test-token").await;
+        let client = LocalSocketRuntimeClient::connect_tcp(addr, "test-token")
+            .await
+            .unwrap();
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            client
+                .fetch_session_attachment(&SessionId::new("owner"), &hash)
+                .await
+                .unwrap()
+                .bytes,
+            vec![2]
+        );
+        assert!(
+            client
+                .fetch_session_attachment(&SessionId::new("other"), &hash)
+                .await
+                .is_err()
+        );
+        let result = client.fetch_attachment(&hash).await;
+        shutdown.cancel();
+        assert!(
+            matches!(result, Err(ClientError::Runtime(reason)) if reason.contains("trusted local"))
+        );
     }
 
     #[tokio::test]

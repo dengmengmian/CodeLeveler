@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use leveler_core::home::resolve_for_trust_comparison as resolve_for_compare;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -150,51 +151,6 @@ fn compare_absolute(path: &Path) -> String {
         text.strip_prefix("//?/").unwrap_or(text).to_string()
     };
     text.to_lowercase()
-}
-
-/// Resolve a possibly relative path against the process cwd before comparing.
-/// A relative `LEVELER_HOME` otherwise compares as "outside" every absolute
-/// repository even when it lands inside the current checkout.
-fn resolve_for_compare(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    canonicalize_lenient(&absolute)
-}
-
-/// Canonicalize the deepest ancestor that exists and re-append the components
-/// that do not.
-///
-/// `std::fs::canonicalize` refuses a path that has not been created yet. Keeping
-/// the caller's spelling for that case disagrees with the existing repository
-/// root it is compared against: on macOS `/var` is a symlink to `/private/var`,
-/// so a missing home inside a temp-rooted repository read as outside it — the
-/// fail-open direction for the in-repo configuration trust gate.
-fn canonicalize_lenient(path: &Path) -> PathBuf {
-    let mut missing: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = path;
-    loop {
-        if let Ok(canonical) = cursor.canonicalize() {
-            let mut resolved = canonical;
-            for name in missing.iter().rev() {
-                resolved.push(name);
-            }
-            return resolved;
-        }
-        match (cursor.parent(), cursor.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_owned());
-                cursor = parent;
-            }
-            // No component of the path resolves (or this is a filesystem
-            // root): the caller's spelling is the only one available.
-            _ => return path.to_path_buf(),
-        }
-    }
 }
 
 impl TrustStore {

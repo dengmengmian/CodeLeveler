@@ -858,6 +858,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_epoch_index_preserves_pre_index_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let mut conn = create_legacy_database(&path, 72).await;
+        sqlx::query("INSERT INTO sessions (id, repository, goal, status, model, state, created_at, updated_at) VALUES ('legacy','/r','history','completed','provider/model','complete','t','t')")
+            .execute(&mut conn).await.unwrap();
+        let payloads = [
+            "malformed legacy payload",
+            r#"{"type":"task_finished"}"#,
+            r#"{"_terminal_task_id":"task","_terminal_owner_epoch":12}"#,
+        ];
+        for (index, payload) in payloads.iter().enumerate() {
+            sqlx::query("INSERT INTO events(id,session_id,sequence,type,payload,created_at) VALUES (?1,'legacy',?2,'task_finished',?3,'t')")
+                .bind(index.to_string()).bind(index as i64+1).bind(payload).execute(&mut conn).await.unwrap();
+        }
+        sqlx::Connection::close(conn).await.unwrap();
+        let db = Database::connect(&path).await.unwrap();
+        let history: Vec<String> =
+            sqlx::query_scalar("SELECT payload FROM events ORDER BY sequence")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(history, payloads);
+        let sequence: i64 = sqlx::query_scalar(
+            "SELECT sequence FROM events INDEXED BY idx_events_terminal_epoch
+            WHERE session_id='legacy' AND type='task_finished' AND json_valid(payload)
+              AND json_extract(payload,'$._terminal_task_id')='task'
+              AND json_extract(payload,'$._terminal_owner_epoch')=12",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(sequence, 3);
+    }
+
+    #[tokio::test]
     async fn append_input_migrations_upgrade_old_stores_without_losing_history() {
         use crate::{
             MessageRepository, SessionInputRepository, SessionInputState, SessionRepository,

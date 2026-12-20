@@ -15,12 +15,13 @@ ignore = [
     # It is only an optional, unreachable sqlx-mysql lockfile edge; this
     # workspace enables sqlite only, so no linked binary contains it:
     #   $ cargo tree --target all -i rsa      # prints nothing
-    # See the matching entry in deny.toml. Expires 2026-10-01: remove when sqlx
-    # drops the edge or a fix ships.
+    # Rechecked 2026-12-19 after the 2026-10-01 review date. cargo-deny
+    # checks the graph without this exception. Recheck by 2027-01-01 or
+    # on graph changes. Remove when the lockfile drops this optional edge.
     "RUSTSEC-2023-0071",
     # libsqlite3-sys 0.30.1 bundles SQLite 3.46.0, before the 3.54.0 fix for
     # RUSTSEC-2026-0459. Expires 2027-01-01. Linked at runtime through
-    # sqlx-sqlite, but only CodeLeveler's own user-owned state databases are
+    # sqlx-sqlite and rusqlite (memory). User-owned state databases are
     # opened; exploitation needs a crafted database plus `-wal` written by a
     # less trusted local party. No sqlx 0.8 release carries the fixed
     # libsqlite3-sys (0.9 is the first); that major upgrade is tracked
