@@ -97,6 +97,53 @@ impl<'a> UserAuthority<'a> {
         texts
     }
 
+    /// Whether `new_quote` is user words newer than the message that
+    /// declared a requirement, so it can authorize lowering that obligation.
+    ///
+    /// A message can authorize additions anywhere in this goal, but lowering
+    /// or retiring an owed requirement needs words spoken after the declaring
+    /// message. Another clause of the same message is not a new instruction:
+    /// accepting it would let a model quote the text that created the
+    /// requirement to delete it. Earlier windows are also not newer, and a
+    /// quote absent from this execution's own words cannot be proven newer.
+    pub(crate) fn authorizes_scope_weakening(
+        &self,
+        declaring_quote: &str,
+        new_quote: &str,
+    ) -> bool {
+        let declaring_quote = declaring_quote.trim();
+        let new_quote = new_quote.trim();
+        if declaring_quote.is_empty() || new_quote.is_empty() {
+            return false;
+        }
+        let sources: Vec<&str> = self
+            .delivered_inputs
+            .iter()
+            .map(String::as_str)
+            .chain(
+                self.answers_after_input
+                    .iter()
+                    .map(|answer| answer.text.as_str()),
+            )
+            .collect();
+        if let Some(declared_at) = sources
+            .iter()
+            .rposition(|text| quote_is_in_input(declaring_quote, text))
+        {
+            return sources
+                .iter()
+                .skip(declared_at + 1)
+                .any(|text| quote_is_in_input(new_quote, text));
+        }
+        sources
+            .iter()
+            .any(|text| quote_is_in_input(new_quote, text))
+            && self
+                .goal_lineage
+                .iter()
+                .any(|text| quote_is_in_input(declaring_quote, text))
+    }
+
     fn delivered_inputs_authorize(&self, quote: &str) -> bool {
         self.delivered_inputs
             .iter()
@@ -212,5 +259,62 @@ mod tests {
         assert!(scope.contains(&"继续"));
         assert!(scope.contains(&"先不要发版"));
         assert!(scope.contains(&"频道使用 beta"));
+    }
+
+    #[test]
+    fn weakening_requires_user_words_newer_than_the_declaration() {
+        let message = "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过";
+        let delivered = inputs(&[message]);
+        let authority = UserAuthority::new(&delivered, &[]);
+        assert!(
+            !authority.authorizes_scope_weakening(message, "确认至少一个非跳过用例实际执行且通过"),
+            "another clause of the declaring message is not new authority"
+        );
+        assert!(
+            !authority.authorizes_scope_weakening("运行 go test -json -count=1", message),
+            "the declaring words cannot authorize their own removal"
+        );
+    }
+
+    #[test]
+    fn a_later_user_message_authorizes_a_weakening() {
+        let declared = "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过";
+        let delivered = inputs(&[declared, "不用确认用例了，只要求命令退出成功"]);
+        let authority = UserAuthority::new(&delivered, &[]);
+        assert!(
+            authority.authorizes_scope_weakening(declared, "不用确认用例了，只要求命令退出成功")
+        );
+        assert!(!authority.authorizes_scope_weakening(declared, "运行 go test -json -count=1"));
+    }
+
+    #[test]
+    fn an_earlier_window_cannot_authorize_a_weakening() {
+        let delivered = inputs(&["继续"]);
+        let lineage = inputs(&[
+            "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过",
+            "只要求退出成功",
+        ]);
+        let authority = UserAuthority::new(&delivered, &[]).with_goal_lineage(&lineage);
+        assert!(
+            !authority.authorizes_scope_weakening(
+                "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过",
+                "只要求退出成功"
+            ),
+            "an old message is still quotable for additions, not for lowering an obligation"
+        );
+        let declared = "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过";
+        let lineage = inputs(&[declared]);
+        let changed_delivered = inputs(&[declared, "不再要求确认用例"]);
+        let changed = UserAuthority::new(&changed_delivered, &[]).with_goal_lineage(&lineage);
+        assert!(changed.authorizes_scope_weakening(declared, "不再要求确认用例"));
+    }
+
+    #[test]
+    fn a_clarification_answer_after_the_declaration_authorizes_a_weakening() {
+        let declared = "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过";
+        let delivered = inputs(&[declared]);
+        let answers = vec![answer("只看退出码就行")];
+        let authority = UserAuthority::new(&delivered, &answers);
+        assert!(authority.authorizes_scope_weakening(declared, "只看退出码就行"));
     }
 }

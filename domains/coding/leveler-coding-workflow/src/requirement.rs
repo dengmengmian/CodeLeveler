@@ -78,7 +78,11 @@ pub enum RequirementKind {
     Content,
     /// The user explicitly required a test run to pass.
     Tests,
-    /// A successful standalone test command must also prove a non-skipped test passed.
+    /// A successful standalone test command must also prove that at least one
+    /// non-skipped test case executed and passed. It counts passing leaf cases
+    /// in a complete, bound report; it does not assert that every case the
+    /// user named individually ran, and skipped cases alongside a passing one
+    /// are allowed.
     TestsExecuted,
     /// The user forbade something.
     Forbidden,
@@ -313,6 +317,25 @@ impl RequirementItem {
     /// Whether the completion gate still owes this item.
     pub fn is_owed(&self) -> bool {
         self.state == RequirementState::Active && self.kind.is_deliverable()
+    }
+
+    /// Whether replacing this requirement with `(kind, verification)` lowers
+    /// its owed obligation or keeps a mechanical contract at equal strength.
+    /// The intake layer uses the same rule as `apply_operation` so a weakened
+    /// replacement can be checked against the user words that authorize it.
+    pub fn replacement_weakens(
+        &self,
+        kind: RequirementKind,
+        verification: Option<&RequirementVerification>,
+    ) -> bool {
+        let current_strength = self.kind.evidence_strength_with(self.verification.as_ref());
+        let replacement_strength = kind.evidence_strength_with(verification);
+        let current_mechanical = matches!(
+            self.kind.evidence_policy(),
+            Some(EvidencePolicy::Mechanical)
+        );
+        replacement_strength < current_strength
+            || (replacement_strength == current_strength && current_mechanical)
     }
 }
 
@@ -1109,16 +1132,7 @@ fn apply_operation(
             // obligation does not lose evidence strength. `amend` is the
             // in-place path for a wrong declaration; a real change in what
             // the user owes must point at different user words.
-            let current_strength = items[index]
-                .kind
-                .evidence_strength_with(items[index].verification.as_ref());
-            let replacement_strength = kind.evidence_strength_with(verification.as_ref());
-            let current_mechanical = matches!(
-                items[index].kind.evidence_policy(),
-                Some(EvidencePolicy::Mechanical)
-            );
-            let weakens = replacement_strength < current_strength
-                || (replacement_strength == current_strength && current_mechanical);
+            let weakens = items[index].replacement_weakens(*kind, verification.as_ref());
             if items[index].is_owed() && weakens && source_quote.trim() == items[index].source_quote
             {
                 return Err(ScopeError::WeakeningRequiresNewSource {

@@ -43,6 +43,13 @@ pub enum VerificationStatus {
     /// declared: that line ran and exited 0 after the last change. This is the
     /// requirement's declared evidence contract, not an independent
     /// observation that the command executed any test.
+    ///
+    /// A `tests_executed` requirement additionally needs a trusted positive
+    /// count of passing non-skipped leaf cases from a complete report bound to
+    /// that execution, directory and workspace version. It proves at least
+    /// one non-skipped case executed and passed; it does not prove that every
+    /// case the user named individually ran, nor that an independent business
+    /// verifier agrees.
     Verified,
     /// Delivered model work remains, and every mechanical check that applies
     /// held. The report's records say which requirements rest on the model's

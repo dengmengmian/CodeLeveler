@@ -1381,6 +1381,112 @@ async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
     );
 }
 
+/// A waiver or weakening replacement must be anchored to user words newer
+/// than the message that declared the requirement. Another clause of the
+/// declaring message cannot retire tests_executed, and neither refusal may
+/// change the recorded requirement set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_waiver_reusing_the_declaring_message_another_clause_is_refused() {
+    let message = "运行 go test -json -count=1 并确认至少一个非跳过用例实际执行且通过";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-add",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "add",
+                            "kind": "tests_executed",
+                            "text": "At least one non-skipped Go test passes",
+                            "target": "go test -json -count=1",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-waive",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "waive",
+                            "requirement_id": "R1",
+                            "source_quote": "确认至少一个非跳过用例实际执行且通过"
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-replace",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "replace",
+                            "requirement_id": "R1",
+                            "kind": "tests",
+                            "text": "Run the test command",
+                            "target": "go test -json -count=1",
+                            "source_quote": "确认至少一个非跳过用例实际执行且通过"
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            blocked_turn(),
+            plain_answer("The requirement remains owed."),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    settled(&f, 1).await;
+
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("cannot waive requirement `R1`")),
+        "the waiver must be refused: {results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("cannot replace requirement `R1`")),
+        "the weakening replacement must be refused: {results:?}"
+    );
+    let goals = goals(&f).await;
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    assert_eq!(goals[0].state, GoalState::Running, "{goals:?}");
+    let db = f.app.open_database().await.unwrap();
+    let requirements = EngineStores::from_database(&db)
+        .goals
+        .requirements(&goals[0].id)
+        .await
+        .unwrap();
+    assert_eq!(requirements.len(), 1, "{requirements:?}");
+    assert_eq!(
+        requirements[0].kind,
+        leveler_coding_workflow::RequirementKind::TestsExecuted
+    );
+    assert_eq!(
+        requirements[0].state,
+        leveler_coding_workflow::RequirementState::Active
+    );
+}
+
 /// A successful scope repair changes the facts the completion gate reads. The
 /// identical-refusal bound must start over; otherwise the round that fixes the
 /// declaration is the round the stale verdict stops the goal with "the facts

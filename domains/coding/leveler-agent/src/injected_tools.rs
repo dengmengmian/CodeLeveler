@@ -846,7 +846,8 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                      command = exact command that checks the current state; effect = one-time \
                      action the user asked to perform; named = outcome with an optional \
                      registered verification; content = literal line in `target`; tests = suite \
-                     run by `target`; tests_executed = prove non-skipped tests ran; others not owed. {target_contract}"
+                     run by `target`; tests_executed = prove at least one non-skipped test \
+                     executed and passed; others not owed. {target_contract}"
                 )
             },
             "text": {

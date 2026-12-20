@@ -3982,31 +3982,83 @@ impl Drive<'_> {
         // failure yields `None` (unknown), which keeps the conservative rule;
         // `record_scope` then performs the authoritative read and surfaces any
         // real storage error.
-        let evidenced = match binder.requirements().await {
-            Ok(items) => {
-                let workspace = self.executor.tool_context.execution.workspace.as_deref();
-                let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
-                let artifact =
-                    |path: &str, check| artifact_state(workspace, path, &recorded, check);
-                let literal = |path: &str, text: &str| literal_state(workspace, path, text);
-                Some(
-                    items
-                        .iter()
+        let requirements = binder.requirements().await.ok();
+        let evidenced = requirements.as_ref().map(|items| {
+            let workspace = self.executor.tool_context.execution.workspace.as_deref();
+            let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
+            let artifact = |path: &str, check| artifact_state(workspace, path, &recorded, check);
+            let literal = |path: &str, text: &str| literal_state(workspace, path, text);
+            items
+                .iter()
+                .filter(|item| {
+                    scope_gate::requirement_has_evidence(
+                        item,
+                        &self.verification_runs,
+                        &self.pending_commands,
+                        &artifact,
+                        &literal,
+                    )
+                })
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>()
+        });
+        if let Some(items) = &requirements {
+            // A waiver or weakening replacement must be authorized by user
+            // words newer than the message that declared the requirement.
+            // Provenance is checked against the same authority used above;
+            // storage still owns identity and transition legality.
+            let mut current = items.clone();
+            for (index, operation) in declaration.operations.iter().enumerate() {
+                use leveler_coding_workflow::ScopeOperation;
+                let active = |id: &str| {
+                    current.iter().find(|item| {
+                        item.id == id
+                            && item.state == leveler_coding_workflow::RequirementState::Active
+                    })
+                };
+                let weakened = match operation {
+                    ScopeOperation::Waive { requirement_id, .. } => active(requirement_id)
+                        .filter(|item| item.is_owed())
+                        .map(|item| (item, "waive")),
+                    ScopeOperation::Replace {
+                        requirement_id,
+                        kind,
+                        verification,
+                        ..
+                    } => active(requirement_id)
                         .filter(|item| {
-                            scope_gate::requirement_has_evidence(
-                                item,
-                                &self.verification_runs,
-                                &self.pending_commands,
-                                &artifact,
-                                &literal,
-                            )
+                            item.is_owed() && item.replacement_weakens(*kind, verification.as_ref())
                         })
-                        .map(|item| item.id.clone())
-                        .collect::<Vec<_>>(),
-                )
+                        .map(|item| (item, "replace")),
+                    _ => None,
+                };
+                if let Some((item, action)) = weakened
+                    && !authority
+                        .authorizes_scope_weakening(&item.source_quote, operation.source_quote())
+                {
+                    return Err(IntentCall::Refused(format!(
+                        "`operations[{index}]` cannot {action} requirement `{}`: the quoted words are not newer user words than the message that declared it. Lowering an obligation needs a user message delivered after the requirement was declared; another clause of that message cannot authorize it. Keep the requirement and finish it, or quote the user's later words.",
+                        item.id
+                    )));
+                }
+                let single = leveler_coding_workflow::ScopeDeclaration {
+                    operations: vec![operation.clone()],
+                };
+                if let Ok(projection) =
+                    leveler_coding_workflow::apply_scope_declaration_with_evidence(
+                        &current,
+                        &single,
+                        evidenced.as_deref(),
+                    )
+                {
+                    current = projection.items;
+                } else {
+                    // Storage re-validates the whole declaration and owns the
+                    // canonical refusal for an invalid transition.
+                    break;
+                }
             }
-            Err(_) => None,
-        };
+        }
         match binder
             .record_scope(&declaration, evidenced.as_deref())
             .await
