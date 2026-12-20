@@ -212,6 +212,9 @@ pub(crate) fn link_blocked_body(
     failure: &leveler_client_protocol::RuntimeLinkFailure,
     t: &UiText,
 ) -> String {
+    if failure.kind == RuntimeLinkFailureKind::BuildMismatch {
+        return t.link_failure_build_mismatch.to_string();
+    }
     format!(
         "{} ({})",
         link_failure_summary(failure.kind, t),

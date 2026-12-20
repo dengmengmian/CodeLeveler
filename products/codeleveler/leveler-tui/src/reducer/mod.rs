@@ -2563,6 +2563,19 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         return Vec::new();
     }
 
+    // Detach from a mismatched runtime without asking it to inspect or stop
+    // work. The normal run-loop exit persists the main composer.
+    if key.code == KeyCode::Char('q')
+        && key.modifiers == KeyModifiers::CONTROL
+        && state.surface == SurfaceFocus::Main
+        && state.link_status.build_mismatch()
+        && state.runtime_outlives_client
+        && state.running_user_shell().is_none()
+    {
+        state.running = false;
+        return Vec::new();
+    }
+
     // The side thread owns its own keys. `Esc` is navigation back to Main and
     // `Ctrl+C` stops only the side answer — both are consumed here, before the
     // overlay gate and before the main cancel path, so one keystroke can never

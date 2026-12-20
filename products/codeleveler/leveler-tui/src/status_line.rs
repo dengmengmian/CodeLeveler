@@ -52,8 +52,7 @@ pub(crate) fn fmt_tokens(n: u32) -> String {
     fmt_tokens_u64(u64::from(n))
 }
 
-/// Exact token count with thousands separators. Settled usage is a `u64`; the
-/// receipt and `/usage` must print every digit the ledger holds.
+/// Exact token count with thousands separators.
 pub(crate) fn fmt_tokens_u64(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -265,43 +264,16 @@ pub(crate) fn fmt_tokens_compact(n: u64) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FooterContextAxis {
-    /// Effective input capacity: the same denominator the fold thresholds use.
-    Capacity,
-    /// Declared model window, or provider usage when no snapshot exists.
-    Window,
-}
-
-/// Project runtime input onto the compaction axis: projected input over the
-/// effective input capacity the fold thresholds live on. The declared model
-/// window is the fallback only when no capacity was resolved (or no snapshot
-/// exists), and every caller names which denominator it is showing.
-fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64, FooterContextAxis)> {
+/// Measure projected input against the declared model window.
+fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64)> {
     if let Some(acc) = state.context.loaded.as_ref() {
-        if acc.context_usage_tokens() == 0 {
+        let used = acc.context_usage_tokens();
+        if used == 0 {
             return None;
         }
-        // A snapshot without a declared model window has no gauge: the window
-        // is the fact the capacity was derived from, and inventing either is
-        // how a stale denominator survives.
-        let window = acc.context_window_tokens.filter(|n| *n > 0)?;
-        if let Some(total) = acc.input_capacity_tokens.filter(|n| *n > 0) {
-            let percent = acc.compaction_utilization_percent()?.min(100);
-            return Some((
-                acc.context_usage_tokens(),
-                total,
-                percent,
-                FooterContextAxis::Capacity,
-            ));
-        }
+        let window = acc.context_window_tokens?;
         let percent = acc.window_utilization_percent()?.min(100);
-        return Some((
-            acc.context_usage_tokens(),
-            window,
-            percent,
-            FooterContextAxis::Window,
-        ));
+        return Some((used, window, percent));
     }
     // Without a snapshot the only honest numerator is the provider's own
     // reported prompt. Nothing here is estimated: the transcript is not a
@@ -312,23 +284,13 @@ fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64, FooterContex
     if used == 0 || total == 0 {
         return None;
     }
-    Some((
-        used,
-        total,
-        (used.saturating_mul(100) / total).min(100),
-        FooterContextAxis::Window,
-    ))
+    Some((used, total, (used.saturating_mul(100) / total).min(100)))
 }
 
-/// Compact context chip on the compaction axis. Hidden until usage and a
-/// denominator are known; the denominator is named so the model window and the
-/// effective input capacity cannot be mistaken for each other.
+/// Compact context chip. Hidden until usage and the model window are known.
 pub(crate) fn footer_ctx_chip(state: &AppState) -> Option<String> {
-    let (_, total, percent, axis) = footer_context_usage(state)?;
-    let label = match axis {
-        FooterContextAxis::Capacity => state.t().footer_context_capacity,
-        FooterContextAxis::Window => state.t().footer_context_window,
-    };
+    let (_, total, percent) = footer_context_usage(state)?;
+    let label = state.t().footer_context_window;
     Some(format!("{percent}%/{} {label}", fmt_tokens_compact(total)))
 }
 
@@ -345,7 +307,7 @@ pub(crate) fn footer_cache_chip(state: &AppState) -> Option<String> {
     Some(state.t().footer_cache.replace("{}", &pct.to_string()))
 }
 
-/// One-row usage chips. The bar yields first, then cache, then capacity;
+/// One-row usage chips. The bar yields first, then cache, then the model window;
 /// the clock's space is reserved by the workbench before passing this budget.
 pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Line<'static>> {
     let dim = Style::default().fg(state.theme.text.secondary);
@@ -357,7 +319,7 @@ pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Li
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-    if let Some((used, total, pct, _)) = footer_context_usage(state) {
+    if let Some((used, total, pct)) = footer_context_usage(state) {
         const CELLS: usize = 8;
         if UnicodeWidthStr::width(text.as_str()) + CELLS < max_width {
             let filled = if used >= total {
@@ -365,9 +327,8 @@ pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Li
             } else {
                 used.saturating_mul(CELLS as u64).div_ceil(total) as usize
             };
-            // The runtime's own pressure classification drives the color on
-            // the compaction axis; the window-only fallback keeps percentage
-            // bands because no fold threshold exists there.
+            // The runtime's pressure classification drives the color when
+            // available. The fallback uses model-window percentage bands.
             let color = match state.context.loaded.as_ref().map(|acc| acc.pressure) {
                 Some(leveler_model::ContextPressure::Critical) => state.theme.status.error,
                 Some(leveler_model::ContextPressure::Warning) => state.theme.status.warning,
@@ -1155,24 +1116,15 @@ mod tests {
         accounting.with_input_budget(Some(capacity), Some(reservation), Some(0))
     }
 
-    /// The footer measures the SAME axis as compaction: projected input over
-    /// the effective input capacity. A 1M model reserving 655k for completion
-    /// can be at 25% of its input capacity while it is only 9% of the model
-    /// window; showing the window percentage would read as "nowhere near a
-    /// fold" exactly when the soft threshold is close.
     #[test]
-    fn footer_ctx_chip_uses_the_effective_input_capacity() {
+    fn footer_ctx_chip_uses_the_declared_window() {
         let mut state = test_state();
         state.context.loaded = Some(accounting_with(
             1_048_576, 393_216, 334_233, 100_000, 655_360,
         ));
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("25%/393k 输入容量")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("9%/1M 模型窗口"));
 
-        // With no resolved capacity the chip names the model window instead
-        // of pretending a compaction axis exists.
+        // The same model window is available without a resolved input capacity.
         state.context.loaded = Some(accounting_with(128_000, 0, 64_000, 40_000, 0));
         // A zero capacity is not a capacity: drop it as the runtime does.
         if let Some(acc) = state.context.loaded.as_mut() {
@@ -1201,10 +1153,7 @@ mod tests {
         assert_eq!(acc.used_tokens, 668_000);
         assert_eq!(acc.context_usage_tokens(), 340_000);
         state.context.loaded = Some(acc);
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("34%/994k 输入容量")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("34%/1M 模型窗口"));
     }
 
     /// The provider's reported prompt tokens are a different measurement
@@ -1216,7 +1165,7 @@ mod tests {
         state.token_input = 20_000;
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
-            Some("10%/96k 输入容量"),
+            Some("7%/128k 模型窗口"),
             "provider input must not change the projected percentage"
         );
 
@@ -1242,10 +1191,8 @@ mod tests {
         assert_eq!(footer_ctx_chip(&state).as_deref(), Some("7%/128k 模型窗口"));
     }
 
-    /// Bar fill and color read the same compaction axis: capacity for the
-    /// share, and the runtime's own pressure classification for the color.
     #[test]
-    fn footer_bar_and_color_follow_the_compaction_axis() {
+    fn footer_bar_uses_the_window_and_keeps_runtime_pressure_colors() {
         let mut state = test_state();
         state.theme = crate::theme::Theme::dark();
         state.token_input = 1000;
@@ -1253,17 +1200,14 @@ mod tests {
         state.context.loaded = Some(accounting_with(
             1_048_576, 655_360, 622_592, 100_000, 393_216,
         ));
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("15%/655k 输入容量")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("9%/1M 模型窗口"));
         assert_eq!(
             footer_usage_line(&state, 80).unwrap().to_string(),
-            "██░░░░░░ 15%/655k 输入容量 · 缓存 97%"
+            "█░░░░░░░ 9%/1M 模型窗口 · 缓存 97%"
         );
         for (used, fold_soft, expected_pct, filled, color) in [
-            (500_000, false, 76, 7, state.theme.status.warning),
-            (630_000, true, 96, 8, state.theme.status.error),
+            (500_000, false, 47, 4, state.theme.status.warning),
+            (630_000, true, 60, 5, state.theme.status.error),
         ] {
             let accounting = accounting_with(1_048_576, 655_360, 622_592, used, 393_216);
             assert_eq!(
@@ -1278,7 +1222,7 @@ mod tests {
             let line = footer_usage_line(&state, 80).unwrap();
             assert_eq!(
                 footer_ctx_chip(&state).unwrap(),
-                format!("{expected_pct}%/655k 输入容量")
+                format!("{expected_pct}%/1M 模型窗口")
             );
             assert_eq!(line.spans[0].content.as_ref(), "█".repeat(filled));
             assert_eq!(line.spans[0].style.fg, Some(color));

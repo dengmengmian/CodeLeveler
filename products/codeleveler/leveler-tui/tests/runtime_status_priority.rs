@@ -606,6 +606,7 @@ fn link_blocked_is_red_error_with_structured_code_and_restores_after_reconnect()
     assert_blocking_chrome_hidden(&blocked);
     assert!(!text(&blocked).contains("运行 cargo test"));
 
+    s.composer.replace("这条草稿还没发送");
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::RuntimeLinkChanged {
@@ -621,8 +622,18 @@ fn link_blocked_is_red_error_with_structured_code_and_restores_after_reconnect()
         }),
     );
     let mismatch = paint(&mut s, 120, 34);
-    let row = row_of(&mismatch, "运行时版本不匹配 (build_mismatch)");
+    let row = row_of(&mismatch, "运行时版本不匹配 · Ctrl+Q 退出后可恢复会话");
     assert_row_color(&mismatch, row, s.theme.status.error);
+    assert!(text(&mismatch).contains("这条草稿还没发送"));
+    assert!(!text(&mismatch).contains("build_mismatch"));
+    let narrow = paint(&mut s, 42, 34);
+    assert!(text(&narrow).contains("运行时版本不匹配"));
+    assert!(
+        narrow.lines.concat().replace(' ', "").contains("恢复会话"),
+        "{}",
+        text(&narrow)
+    );
+    assert!(text(&narrow).contains("这条草稿还没发送"));
 
     reduce(
         &mut s,
@@ -634,8 +645,46 @@ fn link_blocked_is_red_error_with_structured_code_and_restores_after_reconnect()
     s.notification = None;
     let restored = paint(&mut s, 120, 34);
     assert_normal_chrome(&restored, leveler_tui::Locale::Zh);
+    assert!(text(&restored).contains("这条草稿还没发送"));
     assert_eq!((s.elapsed_secs, s.turn_tool_calls), (12, 3));
     assert_eq!((s.token_input, s.token_output), (12_000, 800));
+}
+
+#[test]
+fn build_mismatch_can_close_the_client_with_its_composer_draft_intact() {
+    let mut s = busy_state(leveler_tui::Locale::En);
+    s.runtime_outlives_client = true;
+    s.runtime_connected = true;
+    s.status = RuntimeStatus::Idle;
+    s.composer.replace("keep this draft");
+    let quit = Action::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    assert!(reduce(&mut s, quit.clone()).is_empty());
+    assert!(s.running);
+
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::RuntimeLinkChanged {
+            link: RuntimeLinkState::Incompatible {
+                failure: RuntimeLinkFailure {
+                    kind: RuntimeLinkFailureKind::BuildMismatch,
+                    detail: String::new(),
+                    expected_build: None,
+                    observed_build: None,
+                    observed_protocol: None,
+                },
+            },
+        }),
+    );
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Submit { .. }))
+    );
+    assert_eq!(s.composer.text(), "keep this draft");
+    assert!(reduce(&mut s, quit).is_empty());
+    assert!(!s.running);
+    assert_eq!(s.composer.text(), "keep this draft");
 }
 
 #[test]

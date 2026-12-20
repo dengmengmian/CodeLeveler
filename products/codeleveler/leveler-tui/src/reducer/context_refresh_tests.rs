@@ -131,7 +131,7 @@ fn answer_context(s: &mut AppState, accounting: Option<ContextAccounting>) {
 }
 
 /// Opening (or resuming) a session asks the runtime for its accounting, so the
-/// footer and `/context` show the compaction axis without waiting for a turn.
+/// footer and `/context` can show their usage readings without waiting for a turn.
 #[test]
 fn opening_a_session_asks_the_runtime_for_the_context() {
     let mut s = state();
@@ -148,9 +148,8 @@ fn opening_a_session_asks_the_runtime_for_the_context() {
     );
 }
 
-/// The runtime's answer reaches the gauge on the compaction axis: projected
-/// input over the effective input capacity the fold thresholds use, with the
-/// denominator named.
+/// The runtime's answer reaches the footer gauge with the projected input and
+/// its declared model window.
 #[test]
 fn the_runtime_answer_becomes_the_footer_gauge() {
     let mut s = state();
@@ -165,8 +164,8 @@ fn the_runtime_answer_becomes_the_footer_gauge() {
         s.context.loaded.as_ref().map(|a| a.used_tokens),
         Some(10_000)
     );
-    let chip = crate::status_line::footer_ctx_chip(&s).expect("a known capacity is a gauge");
-    assert_eq!(chip, "10%/96k input", "compaction axis: {chip}");
+    let chip = crate::status_line::footer_ctx_chip(&s).expect("a known window and projected input");
+    assert_eq!(chip, "7%/128k window");
 }
 
 /// A model switch changes the resolved policy, so the previous accounting's

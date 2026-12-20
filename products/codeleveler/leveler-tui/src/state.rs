@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 
 use leveler_client_protocol::{
     AttachmentRef, ClientCommand, CommandId, ModelRef, NotificationLevel, PermissionProfile,
-    RuntimeStatus, SessionId, UiApprovalRequest, UiCheckpoint, UiClarificationRequest, UiDiff,
-    UiPlan, UiReviewReport, UiSessionSummary,
+    RuntimeLinkFailureKind, RuntimeStatus, SessionId, UiApprovalRequest, UiCheckpoint,
+    UiClarificationRequest, UiDiff, UiPlan, UiReviewReport, UiSessionSummary,
 };
 
 use crate::composer::Composer;
@@ -331,9 +331,8 @@ impl Reconnecting {
     }
 }
 
-/// Transport-level link state observed from the runtime connection. This is
-/// presentation state only: the transport owns the reconnect policy and the
-/// runtime owns the session lifecycle.
+/// Transport-level link state observed from the runtime connection. The
+/// transport owns the reconnect policy and the runtime owns the session lifecycle.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum RuntimeLinkView {
     #[default]
@@ -352,6 +351,10 @@ pub enum RuntimeLinkView {
 }
 
 impl RuntimeLinkView {
+    pub(crate) fn build_mismatch(&self) -> bool {
+        matches!(self, Self::Incompatible { failure } if failure.kind == RuntimeLinkFailureKind::BuildMismatch)
+    }
+
     pub fn remaining_secs(&self) -> u64 {
         self.remaining_secs_at(std::time::Instant::now())
     }

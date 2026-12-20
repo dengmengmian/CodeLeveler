@@ -102,10 +102,12 @@ async fn async_main() -> std::process::ExitCode {
         println!("{}", build_provenance());
         return std::process::ExitCode::SUCCESS;
     }
-    // No subcommand or `tui` takes over the terminal (ratatui alternate
-    // screen). Logs written to stderr there paint straight over the UI and
-    // corrupt it, so TUI mode logs to a file instead.
-    let is_tui = matches!(args.command, None | Some(Command::Tui { .. }));
+    // Every interactive session takes over the terminal. Route logs to a
+    // file so they cannot overwrite the alternate screen.
+    let is_tui = matches!(
+        args.command,
+        None | Some(Command::Tui { .. } | Command::Resume { id: Some(_) })
+    );
     let detached = detached_serve(&args.command);
     if !detached {
         let file = is_tui

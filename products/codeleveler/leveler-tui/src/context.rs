@@ -25,6 +25,7 @@ use crate::context_grid::{self, GridShape};
 use crate::i18n::UiText;
 use crate::render::{pad_display, pad_line_to_width, truncate_display};
 use crate::state::AppState;
+use crate::status_line::fmt_tokens_u64;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Default)]
@@ -433,7 +434,7 @@ fn context_screen(
     }
     if let Some(hard) = capacity {
         lines.push(Line::from(Span::styled(
-            format!("◆ {} {}", t.context_hard_capacity, fmt_tokens(hard)),
+            format!("◆ {} {}", t.context_hard_capacity, fmt_tokens_u64(hard)),
             secondary,
         )));
     }

@@ -665,7 +665,11 @@ pub(super) fn queue_for_after_turn(state: &mut AppState) -> Vec<Effect> {
 /// the queue until the user decides, because retrying it automatically would
 /// loop and skipping past it would reorder the user's own messages.
 pub(super) fn drain_pending_input(state: &mut AppState) -> Option<Effect> {
-    if state.quit_pending || !state.runtime_connected || state.is_busy() {
+    if state.quit_pending
+        || !state.runtime_connected
+        || state.link_status.build_mismatch()
+        || state.is_busy()
+    {
         return None;
     }
     // A question the runtime is blocked on means it is not ready for a new
@@ -754,7 +758,7 @@ pub(super) fn delete_pending_input(state: &mut AppState, index: usize) {
 /// from the runtime (it may already be running), or while nothing can reach
 /// the runtime at all. The caller leaves the typed text in place.
 fn turn_input_held(state: &mut AppState) -> bool {
-    let message = if !state.runtime_connected {
+    let message = if !state.runtime_connected || state.link_status.build_mismatch() {
         state.t().input_held_offline
     } else if state.session_deleted {
         state.t().session_deleted_input_held
