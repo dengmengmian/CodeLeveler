@@ -31,3 +31,15 @@ coding = ["dep:leveler-coding-grants", "dep:leveler-coding-workflow"]
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = "3"
+
+[[test]]
+name = "epoch_cut_crash"
+required-features = ["coding"]
+
+[[test]]
+name = "fencing_contract"
+required-features = ["coding"]
+
+[[test]]
+name = "permission_contract_migration"
+required-features = ["coding"]
