@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-#[cfg(feature = "coding")]
+// `compact_session_store` is exported without the `coding` feature, so the
+// SQLite connection types it uses must stay available in that build too.
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 #[cfg(feature = "coding")]
 use sqlx::{Pool, Sqlite};
