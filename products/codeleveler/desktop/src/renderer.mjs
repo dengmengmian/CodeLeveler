@@ -108,6 +108,9 @@ let current = null;
 let currentSource = null;
 let selection = null;
 let history = [];
+// False while an opened session's durable history query is in flight; until
+// it answers, the snapshot's raw context rows are not a transcript projection.
+let historyLoaded = true;
 let loading = false;
 let busy = 0;
 let opening = 0;
@@ -4165,6 +4168,13 @@ function renderConversation() {
     list.replaceChildren(status);
     return;
   }
+  if (current?.historyPending) {
+    document.body.classList.remove('home', 'blank-session');
+    const status = el('div', 'conversation-loading', `正在加载 ${current.session.title || '会话'}…`);
+    status.setAttribute('role', 'status');
+    list.replaceChildren(status);
+    return;
+  }
   if (!current) {
     list.replaceChildren();
     // No session owns a live clock; leaving the old start behind makes the
@@ -7452,6 +7462,7 @@ async function newSession() {
   skillRead = null;
   skillDetail = null;
   history = [];
+  historyLoaded = true;
   uncertain = null;
   pendingSubmit = false;
   activeView = 'chat';
@@ -7485,6 +7496,7 @@ async function createTask() {
   if (validCollaboration(result.session?.collaboration)) pendingCollaboration = result.session.collaboration;
   pendingCreation = null;
   history = [];
+  historyLoaded = true;
   uncertain = null;
   resetSyncState();
   currentSource = result.source_id ?? null;
@@ -7568,14 +7580,16 @@ async function openTask(task) {
   try {
     const result = await api.openTask({ id: task.id, source_id: task.source_id });
     if (version !== opening) return;
-    history = embeddedHistory(result.session) ?? [];
+    const embedded = embeddedHistory(result.session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
     selection = null;
     uncertain = null;
     resetSyncState();
     pendingSubmit = false;
     revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
-    current = attachExtras(projectSnapshot(result.session, history), result.session);
+    current = attachExtras(projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded }), result.session);
     resetScheduleProjection();
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -7596,7 +7610,7 @@ async function openTask(task) {
     loadRightbar(current.session.id);
     render();
     void refreshProviders({ quiet: true });
-    if (embeddedHistory(result.session) === null) await loadHistory();
+    if (!historyLoaded) await loadHistory();
     setTimeout(refreshContextUsage, 80);
     setTimeout(refreshRunTelemetry, 100);
     $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
@@ -7697,8 +7711,11 @@ async function refreshSnapshot() {
   const settledBackgroundTasks = current.settledBackgroundTasks ?? [];
   const priorBackgroundTasks = current.backgroundTasks ?? [];
   const receivedHistory = embeddedHistory(snapshot);
-  history = receivedHistory ?? history;
-  const replayed = projectSnapshot(snapshot, history);
+  if (receivedHistory !== null) {
+    history = receivedHistory;
+    historyLoaded = true;
+  }
+  const replayed = projectSnapshot(snapshot, history, { awaitingHistory: !historyLoaded });
   current = attachExtras(retainInterruptedThoughts(mergeRestoredConversation(replayed, prior), prior), snapshot);
   // The snapshot is the authority for session metadata, status and the plan;
   // the merge only protects the live transcript from a stale replay.
@@ -7726,7 +7743,25 @@ async function refreshSnapshot() {
 
 async function loadHistory() {
   if (!current) return;
-  await deliver({ type: 'query_session_history', session_id: current.session.id, query_id: crypto.randomUUID() });
+  const sessionId = current.session.id;
+  const fallback = () => {
+    if (current?.session?.id !== sessionId || historyLoaded) return;
+    // No authoritative history is coming: do not leave the conversation on
+    // its loading state forever. The snapshot's own rows remain the only
+    // fallback the runtime offered.
+    historyLoaded = true;
+    const replayed = projectSnapshot(current.session, history, { awaitingHistory: false });
+    current = attachExtras(mergeRestoredConversation(replayed, current), current.session);
+    render();
+  };
+  let result;
+  try {
+    result = await deliver({ type: 'query_session_history', session_id: sessionId, query_id: crypto.randomUUID() });
+  } catch (error) {
+    fallback();
+    throw error;
+  }
+  if (!result?.ok) fallback();
 }
 
 // A reconnect snapshot carries messages the old replay buffer never saw.
@@ -15985,9 +16020,11 @@ api.onEvent(frame => {
     const session = result.session;
     if (!session?.id) return;
     currentSource = result.source_id ?? currentSource;
-    history = embeddedHistory(session) ?? [];
+    const embedded = embeddedHistory(session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
     startupRecovery = session.startup_recovery ?? null;
-    current = attachExtras(projectSnapshot(session, history), session);
+    current = attachExtras(projectSnapshot(session, history, { awaitingHistory: !historyLoaded }), session);
     resetScheduleProjection();
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -16006,7 +16043,7 @@ api.onEvent(frame => {
     reconcileUserShellTabs();
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
-    if (embeddedHistory(session) === null) reloadHistory();
+    if (!historyLoaded) reloadHistory();
     refreshRunTelemetry();
     setTimeout(refreshContextUsage, 0);
     // A reconnect is where a settlement this client missed becomes visible.
@@ -16054,8 +16091,12 @@ api.onEvent(frame => {
     const previousModels = prior ? sessionModelState(prior.session) : null;
     const settledBackgroundTasks = current?.settledBackgroundTasks ?? [];
     const priorBackgroundTasks = current?.backgroundTasks ?? [];
-    history = embeddedHistory(frame.data) ?? history;
-    const replayed = projectSnapshot(frame.data, history);
+    const receivedHistory = embeddedHistory(frame.data);
+    if (receivedHistory !== null) {
+      history = receivedHistory;
+      historyLoaded = true;
+    }
+    const replayed = projectSnapshot(frame.data, history, { awaitingHistory: !historyLoaded });
     const nextModels = sessionModelState(replayed.session);
     const modelChanged = Boolean(prior)
       && (!sameModel(previousModels?.configured, nextModels.configured)
@@ -16135,8 +16176,9 @@ api.onEvent(frame => {
   if (typeof event.seq === 'number') lastEventSeq = Math.max(lastEventSeq, event.seq);
   if (event.type === 'session_history_loaded') {
     history = event.entries ?? [];
+    historyLoaded = true;
     liveTrajectory = [];
-    const replayed = projectSnapshot(current.session, history);
+    const replayed = projectSnapshot(current.session, history, { awaitingHistory: false });
     current = retainInterruptedThoughts(mergeRestoredConversation(replayed, current), current);
     // History answers can arrive after a live PlanUpdated. Keep the plan the
     // current snapshot or event stream already projected.
@@ -16161,8 +16203,10 @@ api.onEvent(frame => {
     const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     // The stale replay buffer predates whatever forced the reconnect; the
     // snapshot is the newer truth. Reload the durable log right after.
-    history = embeddedHistory(event.session) ?? [];
-    current = attachExtras(projectSnapshot(event.session, history), event.session);
+    const embedded = embeddedHistory(event.session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
+    current = attachExtras(projectSnapshot(event.session, history, { awaitingHistory: !historyLoaded }), event.session);
     current.contextUsage = priorContext;
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -16172,7 +16216,7 @@ api.onEvent(frame => {
     liveTurnClosed = false;
     reconcileUserShellTabs();
     render();
-    if (embeddedHistory(event.session) === null) reloadHistory();
+    if (!historyLoaded) reloadHistory();
     refreshRunTelemetry();
     setTimeout(refreshContextUsage, 0);
     // A session's durable review index is read when the session is opened:
