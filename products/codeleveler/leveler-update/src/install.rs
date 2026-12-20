@@ -9,6 +9,7 @@ use std::process::Command;
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::error::UpdateError;
 use crate::target::binary_name;
@@ -35,61 +36,136 @@ pub async fn download_candidates(
     Err(last.unwrap_or_else(|| UpdateError::Validation("no download source was configured".into())))
 }
 
-/// Stream a URL, reporting `(received_bytes, total_bytes)` as it arrives.
+const ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
+const CHECKSUM_LIMIT: u64 = 64 * 1024;
+
+/// A failed transfer may still have a file write in flight. Give each mirror
+/// its own file and publish only a complete, flushed archive.
+pub(crate) async fn download_archive(
+    client: &reqwest::Client,
+    urls: &[String],
+    path: &Path,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<String, UpdateError> {
+    let mut last = UpdateError::Validation("no download source was configured".into());
+    let parent = path
+        .parent()
+        .ok_or_else(|| UpdateError::Validation("missing archive directory".into()))?;
+    for url in urls {
+        let response = match fetch(client, url).await {
+            Ok(response) => response,
+            Err(error) => {
+                last = error;
+                continue;
+            }
+        };
+        let (file, attempt) = tempfile::NamedTempFile::new_in(parent)?.into_parts();
+        let mut file = tokio::io::BufWriter::new(tokio::fs::File::from_std(file));
+        let result = transfer(response, ARCHIVE_LIMIT, &mut file, &mut on_progress).await;
+        drop(file);
+        match result {
+            Ok(digest) => {
+                attempt.persist(path).map_err(|err| err.error)?;
+                return Ok(digest);
+            }
+            Err(error @ UpdateError::Network(_)) => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
+}
+
+/// Stream a URL, reporting (received_bytes, total_bytes) as it arrives.
 pub async fn download(
     client: &reqwest::Client,
     url: &str,
-    mut on_progress: impl FnMut(u64, Option<u64>),
+    on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, UpdateError> {
+    let mut bytes = Vec::new();
+    transfer(
+        fetch(client, url).await?,
+        ARCHIVE_LIMIT,
+        &mut bytes,
+        on_progress,
+    )
+    .await?;
+    Ok(bytes)
+}
+
+async fn fetch(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, UpdateError> {
     let token = crate::source::github_token()?;
     let response = crate::source::authorized(client, url, token.as_ref())
         .send()
         .await
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
+        .map_err(|e| UpdateError::Network(e.without_url().to_string()))?;
+    if !response.status().is_success() {
         return Err(UpdateError::Http {
-            status: status.as_u16(),
-            url: url.to_string(),
+            status: response.status().as_u16(),
+            url: url.split(['?', '#']).next().unwrap_or_default().to_string(),
         });
     }
+    Ok(response)
+}
+
+async fn transfer(
+    response: reqwest::Response,
+    limit: u64,
+    sink: &mut (impl AsyncWrite + Unpin),
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<String, UpdateError> {
+    let too_large = || UpdateError::Validation(format!("update response exceeds {limit} bytes"));
     let total = response.content_length();
+    if total.is_some_and(|size| size > limit) {
+        return Err(too_large());
+    }
     let mut received = 0u64;
-    let mut body = Vec::new();
+    let mut digest = Sha256::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| UpdateError::Network(e.to_string()))?;
+        let chunk = chunk.map_err(|e| UpdateError::Network(e.without_url().to_string()))?;
+        if chunk.len() as u64 > limit - received {
+            return Err(too_large());
+        }
         received += chunk.len() as u64;
-        body.extend_from_slice(&chunk);
+        sink.write_all(&chunk).await?;
+        digest.update(&chunk);
         on_progress(received, total);
     }
+    sink.flush().await?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub(crate) async fn read_metadata(
+    response: reqwest::Response,
+    limit: u64,
+) -> Result<Vec<u8>, UpdateError> {
+    let mut body = Vec::new();
+    transfer(response, limit, &mut body, |_, _| {}).await?;
     Ok(body)
 }
 
-/// Fetch a small text body (the `.sha256` sibling).
+/// Fetch a small text body (the .sha256 sibling).
 pub async fn download_text(client: &reqwest::Client, url: &str) -> Result<String, UpdateError> {
-    let token = crate::source::github_token()?;
-    let response = crate::source::authorized(client, url, token.as_ref())
-        .send()
-        .await
-        .map_err(|e| UpdateError::Network(e.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(UpdateError::Http {
-            status: status.as_u16(),
-            url: url.to_string(),
-        });
-    }
-    response
-        .text()
-        .await
-        .map_err(|e| UpdateError::Network(e.to_string()))
+    let bytes = read_metadata(fetch(client, url).await?, CHECKSUM_LIMIT).await?;
+    String::from_utf8(bytes).map_err(|_| UpdateError::Validation("checksum is not UTF-8".into()))
 }
 
 /// Verify downloaded bytes against a `sha256sum`-style checksum file
 /// (`<hex>  <name>`). Refuses on any mismatch — the caller must not install.
 pub fn verify_sha256(
     bytes: &[u8],
+    checksum_file: &str,
+    asset_name: &str,
+) -> Result<(), UpdateError> {
+    verify_digest(
+        format!("{:x}", Sha256::digest(bytes)),
+        checksum_file,
+        asset_name,
+    )
+}
+
+pub(crate) fn verify_digest(
+    actual: String,
     checksum_file: &str,
     asset_name: &str,
 ) -> Result<(), UpdateError> {
@@ -100,7 +176,6 @@ pub fn verify_sha256(
         .ok_or_else(|| UpdateError::MalformedChecksum {
             asset: asset_name.to_string(),
         })?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(UpdateError::ChecksumMismatch {
             asset: asset_name.to_string(),
@@ -147,10 +222,16 @@ fn extract_all(
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_dir() {
+        let kind = std::fs::symlink_metadata(&path)?.file_type();
+        if kind.is_dir() {
             walk(&path, out)?;
-        } else {
+        } else if kind.is_file() {
             out.push(path);
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unexpected link or special file in release",
+            ));
         }
     }
     Ok(())
@@ -390,16 +471,23 @@ pub fn install_from_archive(
 
     let _lock = installation_lock(install_dir)?;
     let main_name = binary_name(triple);
-    let main = extracted
-        .iter()
-        .find(|p| p.file_name().is_some_and(|n| n == main_name))
-        .cloned()
-        .ok_or_else(|| UpdateError::MissingBinary {
+    let executable = |name: &str| -> Result<&Path, UpdateError> {
+        let mut entries = extracted
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == name));
+        let source = entries.next().ok_or_else(|| UpdateError::MissingBinary {
             asset: assets.to_string(),
-            binary: main_name.to_string(),
+            binary: name.to_string(),
         })?;
-    validate_binary(&main, expected)?;
-
+        if entries.next().is_some() || source.metadata()?.len() == 0 {
+            return Err(UpdateError::Validation(format!(
+                "expected one nonempty {name}"
+            )));
+        }
+        Ok(source)
+    };
+    let main = executable(main_name)?;
+    validate_binary(main, expected)?;
     let companion_name = if main_name == WINDOWS_MAIN {
         WINDOWS_COMPUTER
     } else {
@@ -420,86 +508,215 @@ pub fn install_from_archive(
 
     let installed = install_dir.join(main_name);
     if main_name == WINDOWS_MAIN {
-        let confine_source = extracted
-            .iter()
-            .find(|p| p.file_name().is_some_and(|n| n == "leveler-confine.exe"));
-        let confine_destination = install_dir.join("leveler-confine.exe");
-        regular_entry(&installed)?;
-        if confine_source.is_some() {
-            regular_entry(&confine_destination)?;
-        }
-        if companion.is_some() {
-            regular_entry(&install_dir.join(WINDOWS_COMPUTER))?;
-        }
-        if let Some(source) = confine_source {
-            replace_file(source, &confine_destination, install_dir)?;
-        }
-        replace_file(&main, &installed, install_dir)?;
-        if let Some(source) = &companion {
-            replace_file(source, &install_dir.join(WINDOWS_COMPUTER), install_dir)?;
-        }
+        let helper = executable(WINDOWS_HELPER)?;
+        install_windows_bundle(install_dir, main, helper, companion.as_deref())?;
     } else if let Some(source) = companion {
         let destination = install_dir.join(COMPUTER);
         regular_entry(&installed)?;
         regular_entry(&destination)?;
-        publish_unix_bundle(install_dir, &main, &installed, &source, &destination)?;
+        publish_unix_bundle(install_dir, main, &installed, &source, &destination)?;
     } else {
         regular_entry(&installed)?;
-        replace_file(&main, &installed, install_dir)?;
+        replace_file(main, &installed, install_dir)?;
     }
 
     Ok(installed)
 }
 
-/// Atomically-as-possible replace `dest` with `source`, keeping a backup until
-/// the new file is in place.
-///
-/// On Windows a running image can be renamed but not deleted; renaming the
-/// current executable aside first is the supported self-replacement order. Any
-/// rename failure restores the original.
 fn replace_file(source: &Path, dest: &Path, install_dir: &Path) -> Result<(), UpdateError> {
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "leveler".to_string());
-    let staged = install_dir.join(format!(".{}.new-{}", file_name, std::process::id()));
+    let staged = tempfile::NamedTempFile::new_in(install_dir)?.into_temp_path();
+    copy_synced(source, &staged)?;
+    staged.persist(dest).map_err(|e| e.error)?;
+    Ok(())
+}
 
-    std::fs::copy(source, &staged).map_err(|e| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => UpdateError::NotWritable {
-            dir: install_dir.display().to_string(),
-        },
-        _ => UpdateError::Io(e.to_string()),
-    })?;
-    #[cfg(unix)]
+const WINDOWS_HELPER: &str = "leveler-confine.exe";
+const PENDING: &str = ".leveler-update.pending";
+
+/// An interrupted Windows swap can temporarily leave only the staged
+/// executable available. Its explicit update command can restore the pair
+/// offline. Keep this image in place until the next regular update.
+#[cfg(any(windows, test))]
+pub fn recover_staged_install(exe: &Path) -> Result<bool, UpdateError> {
+    let Some(pending) = exe.parent().filter(|path| path.ends_with(PENDING)) else {
+        return Ok(false);
+    };
+    let dir = pending
+        .parent()
+        .ok_or_else(|| UpdateError::Unsupported("missing installation directory".into()))?;
+    let _lock = installation_lock(dir)?;
+    if !exe.ends_with(WINDOWS_MAIN)
+        || !pending.join("previous.exe").is_file()
+        || dir.join(WINDOWS_MAIN).try_exists()?
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&staged)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&staged, perms)?;
+        return Err(UpdateError::Validation(
+            "no interrupted update to restore".into(),
+        ));
     }
+    restore_uncommitted(dir, pending)?;
+    Ok(true)
+}
 
-    if dest.exists() {
-        let backup = install_dir.join(format!("{file_name}.old"));
-        let _ = std::fs::remove_file(&backup);
-        std::fs::rename(dest, &backup).map_err(|e| {
-            let _ = std::fs::remove_file(&staged);
-            match e.kind() {
-                std::io::ErrorKind::PermissionDenied => UpdateError::NotWritable {
-                    dir: install_dir.display().to_string(),
-                },
-                _ => UpdateError::Io(format!("move current binary aside: {e}")),
-            }
-        })?;
-        if let Err(e) = std::fs::rename(&staged, dest) {
-            let _ = std::fs::rename(&backup, dest);
-            return Err(UpdateError::Io(format!("install new binary: {e}")));
+/// Windows can rename a running image, but cannot overwrite it. Keep both
+/// originals until publishing the main entry, which commits the pair. All
+/// paths are fixed relative to the installation, never read from a journal.
+fn install_windows_bundle(
+    dir: &Path,
+    main: &Path,
+    helper: &Path,
+    companion: Option<&Path>,
+) -> Result<(), UpdateError> {
+    use std::fs;
+    let pending = dir.join(PENDING);
+    if pending.try_exists()? {
+        recover_pair(dir, &pending)?;
+    }
+    let stage = tempfile::tempdir_in(dir)?;
+    copy_synced(main, &stage.path().join(WINDOWS_MAIN))?;
+    copy_synced(helper, &stage.path().join(WINDOWS_HELPER))?;
+    if let Some(source) = companion {
+        copy_synced(source, &stage.path().join(WINDOWS_COMPUTER))?;
+    }
+    fs::write(
+        stage.path().join("pair-v1"),
+        if companion.is_some() {
+            b"bundle" as &[u8]
+        } else {
+            b"leveler"
+        },
+    )?;
+    fs::rename(stage.path(), &pending)?;
+    let result = publish_pair(dir, &pending);
+    if let Err(error) = recover_pair(dir, &pending) {
+        if result.is_ok() {
+            // A running previous image can stay locked until this process
+            // exits. The next install will retry cleanup under the lock.
+            tracing::warn!(%error, "update committed, old binaries still in use");
+        } else {
+            return Err(UpdateError::Io(format!(
+                "install failed ({result:?}), rollback pending: {error}"
+            )));
         }
-        // On Windows the just-replaced image may still be locked; a stale
-        // `.old` is harmless and cleaned up by the next install.
-        let _ = std::fs::remove_file(&backup);
-    } else {
-        std::fs::rename(&staged, dest)
-            .map_err(|e| UpdateError::Io(format!("install new binary: {e}")))?;
+    }
+    result.map_err(Into::into)
+}
+
+fn publish_pair(dir: &Path, pending: &Path) -> std::io::Result<()> {
+    use std::fs;
+    let bundled = pending.join(WINDOWS_COMPUTER).try_exists()?;
+    for (name, backup) in [
+        (WINDOWS_MAIN, "previous.exe"),
+        (WINDOWS_HELPER, "previous-confine.exe"),
+        (WINDOWS_COMPUTER, "previous-computer.exe"),
+    ] {
+        if name == WINDOWS_COMPUTER && !bundled {
+            continue;
+        }
+        let entry = dir.join(name);
+        if entry.try_exists()? {
+            if !entry.symlink_metadata()?.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected regular executable",
+                ));
+            }
+            fs::rename(entry, pending.join(backup))?;
+        }
+    }
+    fs::rename(pending.join(WINDOWS_HELPER), dir.join(WINDOWS_HELPER))?;
+    if bundled {
+        fs::rename(pending.join(WINDOWS_COMPUTER), dir.join(WINDOWS_COMPUTER))?;
+    }
+    fs::rename(pending.join(WINDOWS_MAIN), dir.join(WINDOWS_MAIN))
+}
+
+/// Recovery is idempotent across interruptions, including rollback itself.
+/// Never recursively delete an unexpected directory in the install root.
+fn recover_pair(dir: &Path, pending: &Path) -> std::io::Result<()> {
+    use std::fs;
+    if pending.symlink_metadata()?.is_dir() && fs::read_dir(pending)?.next().is_none() {
+        return fs::remove_dir(pending);
+    }
+    restore_uncommitted(dir, pending)?;
+    for name in [
+        WINDOWS_MAIN,
+        WINDOWS_HELPER,
+        WINDOWS_COMPUTER,
+        "previous-computer.exe",
+        "previous.exe",
+        "previous-confine.exe",
+        "pair-v1",
+    ] {
+        match fs::remove_file(pending.join(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    fs::remove_dir(pending)
+}
+
+fn restore_uncommitted(dir: &Path, pending: &Path) -> std::io::Result<()> {
+    use std::fs;
+    if !pending.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid update directory",
+        ));
+    }
+    for entry in fs::read_dir(pending)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !matches!(
+                entry.file_name().to_str(),
+                Some(
+                    "pair-v1"
+                        | WINDOWS_MAIN
+                        | WINDOWS_HELPER
+                        | WINDOWS_COMPUTER
+                        | "previous-computer.exe"
+                        | "previous.exe"
+                        | "previous-confine.exe"
+                )
+            )
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unexpected update entry",
+            ));
+        }
+    }
+    let marker = fs::read(pending.join("pair-v1"))?;
+    if marker != b"leveler" && marker != b"bundle" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unrecognized pending update",
+        ));
+    }
+    let main = pending.join(WINDOWS_MAIN);
+    let helper = pending.join(WINDOWS_HELPER);
+    if main.try_exists()? {
+        if marker == b"bundle" && !pending.join(WINDOWS_COMPUTER).try_exists()? {
+            fs::rename(dir.join(WINDOWS_COMPUTER), pending.join(WINDOWS_COMPUTER))?;
+        }
+        if !helper.try_exists()? {
+            fs::rename(dir.join(WINDOWS_HELPER), &helper)?;
+        }
+        for (backup, name) in [
+            ("previous-computer.exe", WINDOWS_COMPUTER),
+            ("previous-confine.exe", WINDOWS_HELPER),
+            ("previous.exe", WINDOWS_MAIN),
+        ] {
+            let previous = pending.join(backup);
+            if previous.try_exists()? {
+                if dir.join(name).try_exists()? {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "installation changed during recovery",
+                    ));
+                }
+                fs::rename(previous, dir.join(name))?;
+            }
+        }
     }
     Ok(())
 }
@@ -588,5 +805,137 @@ mod tests {
             !request.to_ascii_lowercase().contains("authorization"),
             "a mirror request must not carry the token: {request}"
         );
+    }
+}
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn recover_every_windows_pair_publish_boundary() {
+        for step in 0..=4 {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let pending = dir.join(PENDING);
+            fs::create_dir(&pending).unwrap();
+            fs::write(pending.join("pair-v1"), b"leveler").unwrap();
+            for name in [WINDOWS_MAIN, WINDOWS_HELPER] {
+                fs::write(dir.join(name), b"old").unwrap();
+                fs::write(pending.join(name), b"new").unwrap();
+            }
+            let moves = [
+                (dir.join(WINDOWS_MAIN), pending.join("previous.exe")),
+                (
+                    dir.join(WINDOWS_HELPER),
+                    pending.join("previous-confine.exe"),
+                ),
+                (pending.join(WINDOWS_HELPER), dir.join(WINDOWS_HELPER)),
+                (pending.join(WINDOWS_MAIN), dir.join(WINDOWS_MAIN)),
+            ];
+            for (from, to) in moves.iter().take(step) {
+                fs::rename(from, to).unwrap();
+            }
+            if (1..=3).contains(&step) {
+                assert!(recover_staged_install(&pending.join(WINDOWS_MAIN)).unwrap());
+                assert_eq!(fs::read(dir.join(WINDOWS_MAIN)).unwrap(), b"old");
+                assert_eq!(fs::read(dir.join(WINDOWS_HELPER)).unwrap(), b"old");
+            }
+            recover_pair(dir, &pending).unwrap();
+            for name in [WINDOWS_MAIN, WINDOWS_HELPER] {
+                assert_eq!(
+                    fs::read(dir.join(name)).unwrap(),
+                    if step == 4 { b"new" } else { b"old" }
+                );
+            }
+            assert!(!pending.exists());
+        }
+    }
+
+    #[test]
+    fn interrupted_companion_swap_restores_all_three_programs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pending = dir.join(PENDING);
+        fs::create_dir(&pending).unwrap();
+        fs::write(pending.join("pair-v1"), b"bundle").unwrap();
+        fs::write(pending.join(WINDOWS_MAIN), b"new").unwrap();
+        for backup in [
+            "previous.exe",
+            "previous-confine.exe",
+            "previous-computer.exe",
+        ] {
+            fs::write(pending.join(backup), b"old").unwrap();
+        }
+        for name in [WINDOWS_HELPER, WINDOWS_COMPUTER] {
+            fs::write(dir.join(name), b"new").unwrap();
+        }
+        recover_pair(dir, &pending).unwrap();
+        for name in [WINDOWS_MAIN, WINDOWS_HELPER, WINDOWS_COMPUTER] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"old");
+        }
+    }
+
+    #[test]
+    fn final_cleanup_is_restartable_but_unknown_content_is_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        let pending = temp.path().join(PENDING);
+        fs::create_dir(&pending).unwrap();
+        let unrelated = pending.join("notes");
+        fs::write(&unrelated, b"not ours").unwrap();
+        assert!(recover_pair(temp.path(), &pending).is_err());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"not ours");
+        fs::remove_file(unrelated).unwrap();
+        recover_pair(temp.path(), &pending).unwrap();
+        assert!(!pending.exists());
+    }
+
+    #[test]
+    fn a_helper_replacement_error_restores_the_live_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join(WINDOWS_MAIN), b"old").unwrap();
+        fs::create_dir(dir.join(WINDOWS_HELPER)).unwrap();
+        let new = dir.join("fixture");
+        fs::write(&new, b"new").unwrap();
+        assert!(install_windows_bundle(dir, &new, &new, None).is_err());
+        assert_eq!(fs::read(dir.join(WINDOWS_MAIN)).unwrap(), b"old");
+        assert!(dir.join(WINDOWS_HELPER).is_dir());
+        assert!(!dir.join(PENDING).exists());
+    }
+
+    #[tokio::test]
+    async fn retries_isolate_partial_archives_and_reset_digest() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for data in ["partial content", "ok"] {
+                let (mut conn, _) = listener.accept().unwrap();
+                assert!(conn.read(&mut [0; 4096]).unwrap() > 0);
+                let len = if data == "ok" { 2 } else { 256 };
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{data}"
+                )
+                .unwrap();
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("archive");
+        let mut partial_visible = false;
+        let digest = download_archive(&client, &[url.clone(), url], &path, |_, _| {
+            partial_visible |= path.exists();
+        })
+        .await
+        .unwrap();
+        server.join().unwrap();
+        assert!(
+            !partial_visible,
+            "in-flight writes must not target the returned archive"
+        );
+        assert_eq!(fs::read(path).unwrap(), b"ok");
+        assert_eq!(digest, format!("{:x}", Sha256::digest(b"ok")));
     }
 }
