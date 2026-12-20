@@ -297,6 +297,38 @@ fn reply_digest(
     ))
 }
 
+/// Whether the retained transcript ends in visible assistant prose that a
+/// pre-v1 ledger cannot identify as fragments of one answer. Without that
+/// identity an automatic continuation could deliver only a later suffix as a
+/// complete answer, so the resume refuses before sending any request.
+fn has_unverified_visible_reply_tail(messages: &[Message]) -> bool {
+    for message in messages.iter().rev().filter(|m| m.role != Role::System) {
+        match (message.role, &message.origin, message.content.as_slice()) {
+            (
+                Role::User,
+                Some(
+                    TranscriptOrigin::ProtocolRepair {
+                        repair:
+                            ProtocolRepairKind::LengthContinuation | ProtocolRepairKind::EmptyAnswer,
+                    }
+                    | TranscriptOrigin::RuntimeNotice { .. },
+                ),
+                _,
+            ) => {}
+            (
+                Role::Assistant,
+                Some(TranscriptOrigin::ProtocolRepair {
+                    repair: ProtocolRepairKind::TruncatedToolCall,
+                }),
+                _,
+            ) => return false,
+            (Role::Assistant, _, _) => return !message.text_content().trim().is_empty(),
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Match only the complete confirmed tail, never the last assistant row by
 /// itself. Cut-off tool preambles are also persisted as plain assistant text.
 fn reply_tail(
@@ -1443,6 +1475,18 @@ impl Executor {
             .clone()
             .with_objective_version(objective.version);
         let mut continued_text = String::new();
+        if pending_length_repair.is_some()
+            && progress.length_reply_v1.is_none()
+            && progress.length_continuations.is_some()
+            && has_unverified_visible_reply_tail(&messages)
+        {
+            return Err(AgentError::ContextManagementFailure(
+                "Cannot recover the complete interrupted reply: the saved progress has no \
+                 verified fragment identity for the visible tail."
+                    .into(),
+            )
+            .into());
+        }
         if let Some(reference) = progress.length_reply_v1.take()
             && pending_length_repair.is_some()
         {
@@ -6716,7 +6760,13 @@ impl AgentHarness for Drive<'_> {
                     scrub_model_observation(self.executor.tool_context.session_scope(), text);
                 // History replays canonical AssistantText events OR the
                 // interrupted raw row, so never persist both projections.
-                let partial = Message::text(Role::Assistant, &text);
+                let partial = Message::from_parts(
+                    Role::Assistant,
+                    vec![ContentPart::Text { text: text.clone() }],
+                    Some(TranscriptOrigin::ProtocolRepair {
+                        repair: ProtocolRepairKind::TruncatedToolCall,
+                    }),
+                );
                 self.sink.append(std::slice::from_ref(&partial)).await?;
                 self.truncated_preamble = Some(partial);
                 (self.observer)(AgentEvent::AssistantText {
@@ -7340,6 +7390,13 @@ impl AgentHarness for Drive<'_> {
                     // opaque state or a single call from a cut-off batch.
                     let mut partial = assistant;
                     partial.content = vec![ContentPart::Text { text: text.clone() }];
+                    if !calls.is_empty() {
+                        // Visible prose next to a discarded tool batch is a
+                        // preamble, never a reply fragment to join across turns.
+                        partial.origin = Some(TranscriptOrigin::ProtocolRepair {
+                            repair: ProtocolRepairKind::TruncatedToolCall,
+                        });
+                    }
                     self.sink.append(std::slice::from_ref(&partial)).await?;
                     messages.push(partial);
                     (self.observer)(AgentEvent::AssistantText {

@@ -6089,6 +6089,36 @@ async fn recovery_resume_does_not_deliver_an_orphan_suffix_or_stale_tool_preambl
 }
 
 #[tokio::test]
+async fn recovery_legacy_ledger_without_reply_identity_refuses_an_orphan_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let progress = leveler_coding_workflow::ProgressLedger {
+        length_continuations: Some(1),
+        ..Default::default()
+    };
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text("RIGHT")]));
+    let prior = vec![
+        Message::user_input("answer"),
+        Message::text(Role::Assistant, "LEFT/"),
+    ];
+    let result = recovery_executor(dir.path(), runtime.clone(), 4)
+        .with_seeded_progress(progress)
+        .resume_tracked(prior, &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await;
+    match result {
+        Ok(outcome) => panic!(
+            "a legacy ledger without reply identity must not deliver an orphan suffix: {:?}",
+            outcome.final_text
+        ),
+        Err(aborted) => assert!(
+            matches!(aborted.error, AgentError::ContextManagementFailure(_)),
+            "{:?}",
+            aborted.error
+        ),
+    }
+    assert!(runtime.recorded_requests().is_empty());
+}
+
+#[tokio::test]
 async fn recovery_empty_stop_does_not_deliver_an_unfinished_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Arc::new(MockRuntime::new(vec![
