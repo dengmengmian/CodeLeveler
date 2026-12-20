@@ -114,6 +114,8 @@ TUIs in the same project share a runtime. After the last UI disconnects, the run
 
 During an upgrade, interactive startup waits for a safe handoff if the previous runtime is busy. When the previous runtime reports itself idle with no attached local UI, the new build verifies its process identity and asks it to retire cooperatively: it stops admitting new work and exits after its own work settles. No task is cancelled, no signal is sent, and the decision never depends on the binary path or hash on disk. If work is still owed or a UI is attached, startup states the actual reason and keeps waiting; press Ctrl+C to stop waiting. An instance whose identity cannot be verified is neither adopted nor terminated.
 
+You can keep using the current version while the client and runtime builds match. If the TUI reports a runtime build mismatch while reconnecting, press Ctrl+Q to close that window. Run the `leveler resume <id>` command printed on exit to reopen the session. Different builds of the same version can also trigger this message.
+
 An independent Execution Host reclaims itself after a period with no requests, no live task, and no unresolved spawn intent; a runtime that exits normally also asks it to reclaim. A host that owns a live service does not exit, so the service survives runtime updates. `LEVELER_EXECUTION_HOST_IDLE_TIMEOUT_SECS` sets the reclaim timeout in positive whole seconds (`0` disables it); the default is 30 minutes.
 
 - `leveler runtime status` shows the workspace's runtime identity, build, work counts, and idle eviction status. Use `--json` for structured output. Unavailable fields are `null`.

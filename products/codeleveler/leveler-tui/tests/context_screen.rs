@@ -424,7 +424,7 @@ fn the_screen_separates_the_compaction_axis_from_the_model_window() {
     );
     assert!(joined.contains("Output reservation 32k"), "{joined}");
     assert!(joined.contains("Soft threshold"), "{joined}");
-    assert!(joined.contains("Hard capacity 96k"), "{joined}");
+    assert!(joined.contains("Hard capacity 96,000"), "{joined}");
     assert!(
         joined.contains("Fold state"),
         "the real state is shown:\n{joined}"
@@ -480,6 +480,7 @@ fn dynamic_budget_snapshot_renders_budget_fields_and_anchored_usage() {
         "210k",
         "Output limit",
         "384k",
+        "Hard capacity 994,880",
         "Compaction reserve",
         "208.4k",
         "Safety headroom",

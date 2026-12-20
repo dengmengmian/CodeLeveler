@@ -517,9 +517,7 @@ fn spawn_handover_input() -> Option<tokio::sync::mpsc::UnboundedReceiver<Handove
 /// Render lifecycle observations in the current terminal language. The host
 /// owns the handoff state machine; this shell owns user-visible text and input.
 #[cfg(any(unix, windows))]
-#[derive(Default)]
 struct TuiHandoffUi {
-    startup: bool,
     workspace: Option<String>,
 }
 
@@ -740,7 +738,7 @@ impl leveler_runtime_host::HandoffUi for TuiHandoffUi {
     }
 
     fn waits_for_legacy_exit(&self) -> bool {
-        self.startup && self.interactive()
+        self.interactive()
     }
 
     fn render_ensure_error(&self, error: &leveler_runtime_host::EnsureError) -> String {
@@ -1085,7 +1083,6 @@ async fn ensure_tui_runtime(layout: &Layout) -> anyhow::Result<LocalSocketRuntim
     // hosted tasks before the screen opens) made a busy host a startup blocker.
     let launch = daemon_launch()?;
     let ui = Arc::new(TuiHandoffUi {
-        startup: true,
         workspace: layout.primary_workspace().and_then(|path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -1129,7 +1126,7 @@ async fn observe_retiring_runtime(
         socket_path,
         observed_pid,
         interval,
-        &TuiHandoffUi::default(),
+        &TuiHandoffUi { workspace: None },
     )
     .await
 }
@@ -1288,7 +1285,8 @@ pub(crate) async fn cmd_tui(
             client.set_reviver(Arc::new(leveler_runtime_host::DaemonReviver::new(
                 layout.clone(),
                 daemon_launch()?,
-                Arc::new(TuiHandoffUi::default()),
+                // Revival runs while the TUI owns terminal input and output.
+                leveler_runtime_host::NonInteractiveHandoffUi::new(),
             )));
             Some(client)
         }

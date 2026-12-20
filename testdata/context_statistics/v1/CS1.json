@@ -35,7 +35,7 @@
     "fold_state": "none",
     "provider_actual": 45000,
     "render": {
-      "tui_footer": "41%/96k 输入容量",
+      "tui_footer": "31%/128k 模型窗口",
       "web_label": "40.0k / 96.0k",
       "web_axis_word": "压缩口径"
     }
