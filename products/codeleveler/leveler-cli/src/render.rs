@@ -3,10 +3,82 @@
 use leveler_agent::{AdvisoryKind, AgentEvent};
 
 use crate::cli::OutputFormat;
-pub(crate) fn render_event(event: AgentEvent, output: OutputFormat) {
-    match output {
-        OutputFormat::Text => render_event_text(event),
-        OutputFormat::Jsonl => render_event_jsonl(event),
+
+/// Hold one human-readable message until its boundary is known. A typed
+/// continuation may extend it; tool execution and terminal events cannot.
+/// JSONL consumers still receive the original fragments and injection facts.
+#[derive(Default)]
+pub(crate) struct TextMessage {
+    pending: String,
+    extending: bool,
+    resumed: bool,
+}
+
+impl TextMessage {
+    fn accept(&mut self, event: AgentEvent, mut emit: impl FnMut(AgentEvent)) {
+        use leveler_agent::executor::RuntimeInjectionKind;
+        match &event {
+            AgentEvent::AssistantText { text, .. } => {
+                if !text.is_empty() {
+                    if !self.extending {
+                        self.drain(&mut emit);
+                    }
+                    self.pending.push_str(text);
+                    self.extending = false;
+                }
+                return;
+            }
+            AgentEvent::RuntimeInjection { kind, .. }
+                if kind == RuntimeInjectionKind::LengthContinuation.as_key() =>
+            {
+                // A fresh process has no local copy of the earlier fragments.
+                self.resumed |= self.pending.is_empty();
+                self.extending = true;
+            }
+            AgentEvent::RuntimeInjection { kind, .. }
+                if kind == RuntimeInjectionKind::LengthRecovery.as_key() =>
+            {
+                self.drain(&mut emit);
+            }
+            AgentEvent::DeliveryCommitted { text, .. } => {
+                if self.resumed && !self.pending.is_empty() {
+                    self.pending.clone_from(text);
+                }
+                self.drain(&mut emit);
+            }
+            // Chat announces finalization before committing the delivery.
+            // On failure finish() still prints the observed fragment.
+            AgentEvent::Finished(_) | AgentEvent::FinalizationStarted if self.resumed => {}
+            AgentEvent::ToolCall { .. }
+            | AgentEvent::ToolResult { .. }
+            | AgentEvent::FinalizationStarted
+            | AgentEvent::Finished(_) => self.drain(&mut emit),
+            _ => {}
+        }
+        emit(event);
+    }
+
+    fn drain(&mut self, emit: &mut impl FnMut(AgentEvent)) {
+        self.extending = false;
+        self.resumed = false;
+        if !self.pending.is_empty() {
+            emit(AgentEvent::AssistantText {
+                text: std::mem::take(&mut self.pending),
+                reasoning: Vec::new(),
+            });
+        }
+    }
+
+    pub(crate) fn render(&mut self, event: AgentEvent, output: OutputFormat) {
+        match output {
+            OutputFormat::Text => self.accept(event, render_event_text),
+            OutputFormat::Jsonl => render_event_jsonl(event),
+        }
+    }
+
+    /// An error or cancellation can return without a Finished event.
+    pub(crate) fn finish(&mut self) {
+        self.drain(&mut render_event_text);
     }
 }
 
@@ -50,9 +122,8 @@ fn render_event_text(event: AgentEvent) {
         // Live command output; the finished tool result carries the record.
         AgentEvent::ToolOutput { .. } => {}
         AgentEvent::AssistantText { text, .. } => {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                println!("{} {trimmed}", console::style("»").cyan());
+            if !text.trim().is_empty() {
+                println!("{} {text}", console::style("»").cyan());
             }
         }
         AgentEvent::ToolCall {
@@ -245,6 +316,13 @@ fn render_event_text(event: AgentEvent) {
             model_step,
             forces_continuation,
         } => {
+            use leveler_agent::executor::RuntimeInjectionKind;
+            if kind == RuntimeInjectionKind::LengthContinuation.as_key()
+                || kind == RuntimeInjectionKind::LengthRecovery.as_key()
+            {
+                eprintln!("  {} 正在继续生成", console::style("↺").dim());
+                return;
+            }
             // Headless runs print it so a harness-bought round is visible in
             // a transcript instead of looking like the model's own cadence.
             let forced = if forces_continuation { " forced" } else { "" };
@@ -588,6 +666,43 @@ pub(crate) fn emit_jsonl(value: serde_json::Value) {
 #[cfg(test)]
 mod jsonl_tests {
     use super::*;
+
+    #[test]
+    fn resumed_text_renders_the_committed_reply_instead_of_the_local_suffix() {
+        let mut renderer = TextMessage::default();
+        let mut printed = Vec::new();
+        let mut emit = |event| {
+            if let AgentEvent::AssistantText { text, .. } = event {
+                printed.push(text);
+            }
+        };
+        for event in [
+            AgentEvent::RuntimeInjection {
+                kind: "length_continuation".into(),
+                role: "user".into(),
+                model_step: 1,
+                forces_continuation: true,
+            },
+            AgentEvent::AssistantText {
+                text: "RIGHT".into(),
+                reasoning: vec![],
+            },
+            AgentEvent::Finished("LEFT/RIGHT".into()),
+            AgentEvent::FinalizationStarted,
+            AgentEvent::DeliveryCommitted {
+                text: "LEFT/RIGHT".into(),
+                stop: leveler_lifecycle::StopReason::Answered,
+                model_steps: 1,
+                modified_files: vec![],
+                transcript_ordinal: Some(3),
+                verification: None,
+            },
+        ] {
+            renderer.accept(event, &mut emit);
+        }
+        renderer.drain(&mut emit);
+        assert_eq!(printed, ["LEFT/RIGHT"]);
+    }
 
     #[test]
     fn delivery_fact_crosses_the_headless_bridge_with_exact_jsonl_fields() {

@@ -5721,6 +5721,762 @@ async fn apply_patch_outside_write_allowlist_is_rejected_before_running() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn recovery_executor(dir: &std::path::Path, runtime: Arc<MockRuntime>, steps: u32) -> Executor {
+    Executor::new(
+        runtime,
+        Arc::new(default_registry()),
+        ToolContext::new(Workspace::new(dir).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        steps,
+    )
+}
+
+#[tokio::test]
+async fn recovery_episodes_after_tools_have_independent_limits_and_preserve_results() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data"), "observed").unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("progress", FinishReason::Length),
+        assistant_tool_call("r", "read", serde_json::json!({"path":"data"})),
+        assistant_text_finished("one", FinishReason::Length),
+        assistant_text_finished("two", FinishReason::Length),
+        assistant_text("three"),
+    ]));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 6)
+        .run(
+            "read",
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "onetwothree");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::ToolResult{id,..} if id == "r"))
+            .count(),
+        1
+    );
+    let continuations = events.iter().filter(|event| {
+        matches!(event, AgentEvent::RuntimeInjection { kind, .. } if kind == "length_continuation")
+    });
+    assert_eq!(continuations.count(), 3);
+    let requests = runtime.recorded_requests();
+    assert!(requests[4].messages.iter().flat_map(|m| &m.content).any(|p| {
+        matches!(p, ContentPart::ToolResult { result } if result.content.contains("observed"))
+    }));
+}
+
+#[tokio::test]
+async fn recovery_tool_boundary_keeps_process_text_out_of_final_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data"), "observed").unwrap();
+    let mut call = assistant_tool_call("r", "read", serde_json::json!({"path":"data"}));
+    call.message.content.insert(
+        0,
+        ContentPart::Text {
+            text: "tool narration".into(),
+        },
+    );
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("process", FinishReason::Length),
+        call,
+        assistant_text(""),
+        assistant_text("answer"),
+    ]));
+    let history = Arc::new(Mutex::new(Vec::new()));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime, 6)
+        .run(
+            "read",
+            &mut |e| events.push(e),
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "answer");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AssistantText{text,..} if text=="answer"))
+    );
+    assert!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.text_content() == "process")
+    );
+}
+
+#[tokio::test]
+async fn recovery_stream_truncation_discards_even_a_completed_sibling_before_reissue() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data"), "observed").unwrap();
+    let mut cut = assistant_tool_call("discard", "read", serde_json::json!({"path":"data"}));
+    cut.finish_reason = FinishReason::Length;
+    cut.message.content.insert(
+        0,
+        ContentPart::Text {
+            text: "visible progress".into(),
+        },
+    );
+    let runtime = Arc::new(MockRuntime::with_stream_errors(
+        vec![
+            assistant_tool_call(
+                "effect",
+                "apply_patch",
+                serde_json::json!({"patch":"*** Begin Patch\n*** Add File: marker\n+once\n*** End Patch"}),
+            ),
+            cut,
+            assistant_tool_call("retry", "read", serde_json::json!({"path":"data"})),
+            assistant_text("done"),
+        ],
+        vec![
+            None,
+            Some(ModelError::new(
+                leveler_model::ModelErrorKind::Truncated,
+                "untrusted fragment",
+            )),
+        ],
+    ));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 5)
+        .run(
+            "read",
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "done");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AssistantText{text,..} if text=="visible progress"))
+    );
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolResult { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, ["effect", "retry"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker"))
+            .unwrap()
+            .trim(),
+        "once"
+    );
+    let retry = &runtime.recorded_requests()[2];
+    assert!(retry.messages.last().unwrap().is_protocol_repair());
+    let notice = retry.messages.last().unwrap().text_content();
+    assert!(notice.contains("task model step 2"), "{notice}");
+    assert!(
+        notice.contains("conditions are met for this action"),
+        "{notice}"
+    );
+    assert!(notice.contains("later actions"), "{notice}");
+    assert!(!notice.contains("shorten the arguments"), "{notice}");
+    assert_eq!(
+        retry
+            .messages
+            .iter()
+            .filter(|m| m.text_content() == "visible progress")
+            .count(),
+        1
+    );
+    assert!(!format!("{:?}", retry.messages).contains("untrusted fragment"));
+}
+
+#[tokio::test]
+async fn recovery_distinguishes_a_later_empty_cutoff_from_an_earlier_tool_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data"), "recorded result").unwrap();
+    let mut batch = assistant_tool_call("discard", "read", serde_json::json!({"path":"data"}));
+    batch.finish_reason = FinishReason::Length;
+    let mut empty = assistant_reasoning_then_text("private reasoning", "");
+    empty.finish_reason = FinishReason::Length;
+    let runtime = Arc::new(MockRuntime::new(vec![
+        batch,
+        assistant_tool_call("actual", "read", serde_json::json!({"path":"data"})),
+        empty,
+        assistant_text("answer"),
+    ]));
+    let history = Arc::new(Mutex::new(Vec::new()));
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 5)
+        .with_seeded_progress(leveler_coding_workflow::ProgressLedger {
+            cumulative_model_steps: 7,
+            ..Default::default()
+        })
+        .run(
+            "read and explain",
+            &mut |_| {},
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "answer");
+    let requests = runtime.recorded_requests();
+    let current = &requests[3];
+    let repairs = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| m.is_protocol_repair())
+            .map(Message::text_content)
+            .collect::<Vec<_>>()
+    };
+    let feedback = repairs(&current.messages);
+    assert_eq!(feedback, repairs(&history.lock().unwrap()));
+    assert_eq!(feedback.len(), 2);
+    assert!(
+        feedback[1].contains("no tool call was observed"),
+        "{feedback:?}"
+    );
+    assert!(feedback[1].contains("task model step 10"), "{feedback:?}");
+    assert!(feedback[0].contains("task model step 8"), "{feedback:?}");
+    assert!(!format!("{:?}", current.messages).contains("private reasoning"));
+    assert!(current.messages.iter().flat_map(|m| &m.content).any(|part| {
+        matches!(part, ContentPart::ToolResult { result } if result.content.contains("recorded result"))
+    }));
+}
+
+#[tokio::test]
+async fn recovery_at_window_limit_stops_on_budget_without_claiming_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+        "partial",
+        FinishReason::Length,
+    )]));
+    let history = Arc::new(Mutex::new(Vec::new()));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 1)
+        .run(
+            "answer",
+            &mut |e| events.push(e),
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::BudgetExhausted);
+    assert_eq!(runtime.recorded_requests().len(), 1);
+    assert!(!events.iter().any(
+        |e| matches!(e, AgentEvent::RuntimeInjection{kind,..} if kind=="length_continuation")
+    ));
+    assert!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.text_content().contains("partial"))
+    );
+}
+
+#[tokio::test]
+async fn recovery_resume_reassembles_only_confirmed_reply_fragments_across_windows() {
+    for middle in ["", "\n", "LEFT/"] {
+        let dir = tempfile::tempdir().unwrap();
+        let history = Arc::new(Mutex::new(vec![Message::user_input("answer")]));
+        let mut progress = leveler_coding_workflow::ProgressLedger::default();
+        for fragment in ["LEFT/", middle] {
+            let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+                fragment,
+                FinishReason::Length,
+            )]));
+            let prior = history.lock().unwrap().clone();
+            let outcome = recovery_executor(dir.path(), runtime, 1)
+                .with_seeded_progress(progress)
+                .resume(
+                    prior,
+                    &mut |_| {},
+                    &mut RecordingSink(history.clone()),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome.stop_reason, StopReason::BudgetExhausted);
+            let serialized = serde_json::to_string(&outcome.progress).unwrap();
+            assert!(!serialized.contains("LEFT/"));
+            progress = serde_json::from_str(&serialized).unwrap();
+        }
+        let prior = history.lock().unwrap().clone();
+        let runtime = Arc::new(MockRuntime::new(vec![assistant_text("RIGHT")]));
+        let outcome = recovery_executor(dir.path(), runtime, 1)
+            .with_seeded_progress(progress)
+            .resume(prior, &mut |_| {}, &mut NoopSink, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_text, format!("LEFT/{middle}RIGHT"));
+        assert_eq!(outcome.stop_reason, StopReason::Answered);
+        assert_eq!(outcome.progress.length_continuations, None);
+    }
+}
+
+#[tokio::test]
+async fn recovery_resume_does_not_deliver_an_orphan_suffix_or_stale_tool_preamble() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = Arc::new(Mutex::new(vec![Message::user_input("answer")]));
+    let first = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+        "prefix",
+        FinishReason::Length,
+    )]));
+    let prior = history.lock().unwrap().clone();
+    let outcome = recovery_executor(dir.path(), first, 1)
+        .resume(
+            prior,
+            &mut |_| {},
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let original = history.lock().unwrap().clone();
+    for invalid in [
+        vec![Message::user_input("answer")],
+        vec![Message::text(Role::Assistant, "wrong")],
+    ] {
+        let runtime = Arc::new(MockRuntime::new(vec![assistant_text("suffix")]));
+        let result = recovery_executor(dir.path(), runtime.clone(), 1)
+            .with_seeded_progress(outcome.progress.clone())
+            .resume(
+                invalid,
+                &mut |_| {},
+                &mut NoopSink,
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(AgentError::ContextManagementFailure(_))
+        ));
+        assert!(runtime.recorded_requests().is_empty());
+    }
+    let mut cut = assistant_tool_call("discard", "read", serde_json::json!({"path":"data"}));
+    cut.finish_reason = FinishReason::Length;
+    cut.message.content.insert(
+        0,
+        ContentPart::Text {
+            text: "preamble".into(),
+        },
+    );
+    let outcome = recovery_executor(dir.path(), Arc::new(MockRuntime::new(vec![cut])), 1)
+        .with_seeded_progress(outcome.progress)
+        .resume(
+            original,
+            &mut |_| {},
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let prior = history.lock().unwrap().clone();
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text("standalone")]));
+    let outcome = recovery_executor(dir.path(), runtime, 1)
+        .with_seeded_progress(outcome.progress)
+        .resume(prior, &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "standalone");
+}
+
+#[tokio::test]
+async fn recovery_legacy_ledger_without_reply_identity_refuses_an_orphan_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let progress = leveler_coding_workflow::ProgressLedger {
+        length_continuations: Some(1),
+        ..Default::default()
+    };
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text("RIGHT")]));
+    let prior = vec![
+        Message::user_input("answer"),
+        Message::text(Role::Assistant, "LEFT/"),
+    ];
+    let result = recovery_executor(dir.path(), runtime.clone(), 4)
+        .with_seeded_progress(progress)
+        .resume_tracked(prior, &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await;
+    match result {
+        Ok(outcome) => panic!(
+            "a legacy ledger without reply identity must not deliver an orphan suffix: {:?}",
+            outcome.final_text
+        ),
+        Err(aborted) => assert!(
+            matches!(aborted.error, AgentError::ContextManagementFailure(_)),
+            "{:?}",
+            aborted.error
+        ),
+    }
+    assert!(runtime.recorded_requests().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_empty_stop_does_not_deliver_an_unfinished_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("first", FinishReason::Length),
+        assistant_text(""),
+        assistant_text("last"),
+    ]));
+    let outcome = recovery_executor(dir.path(), runtime, 4)
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "firstlast");
+}
+
+#[tokio::test]
+async fn recovery_resume_inherits_spent_attempts_and_manual_input_can_still_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let cutoff = || assistant_text_finished("", FinishReason::Length);
+    let runtime = Arc::new(MockRuntime::new(vec![cutoff(), cutoff()]));
+    let outcome = recovery_executor(dir.path(), runtime, 2)
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::BudgetExhausted);
+    let persisted = serde_json::to_vec(&outcome.progress).unwrap();
+    let retry = Arc::new(MockRuntime::new(vec![
+        cutoff(),
+        cutoff(),
+        assistant_text("not reached"),
+    ]));
+    let error = recovery_executor(dir.path(), retry.clone(), 8)
+        .with_seeded_progress(serde_json::from_slice(&persisted).unwrap())
+        .run("继续", &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AgentError::Model(e)
+            if e.kind == leveler_model::ModelErrorKind::Truncated
+                && e.delivery_state == leveler_model::DeliveryState::Responded
+                && e.message.contains("attempts: 2")));
+    assert_eq!(retry.recorded_requests().len(), 2);
+    let manual = Arc::new(MockRuntime::new(vec![assistant_text("done")]));
+    let resumed = recovery_executor(dir.path(), manual, 8)
+        .with_seeded_progress(serde_json::from_slice(&persisted).unwrap())
+        .run("继续", &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(resumed.final_text, "done");
+}
+
+#[tokio::test]
+async fn recovery_does_not_replay_truncated_reasoning_or_duplicate_streamed_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = assistant_reasoning_then_text("private reasoning", "first");
+    first.finish_reason = FinishReason::Length;
+    let runtime = Arc::new(MockRuntime::new(vec![first, assistant_text("last")]));
+    let mut events = Vec::new();
+    let switch = Arc::new(leveler_agent::LiveModelSwitch::new());
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 4)
+        .with_live_model_switch(Some(switch.clone()))
+        .run(
+            "answer",
+            &mut |e| {
+                if matches!(&e,AgentEvent::AssistantText{text,..} if text=="first") {
+                    switch.offer(leveler_agent::ModelSwitchRequest {
+                        model: ModelRef::new("alternate", "b"),
+                        overrides: None,
+                    });
+                }
+                events.push(e);
+            },
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let parts: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parts, ["first", "last"]);
+    assert_eq!(
+        runtime.recorded_requests()[1].model,
+        ModelRef::new("alternate", "b")
+    );
+    assert_eq!(outcome.final_text, "firstlast");
+    assert!(
+        !format!("{:?}", runtime.recorded_requests()[1].messages).contains("private reasoning")
+    );
+}
+
+#[tokio::test]
+async fn recovery_unproven_stream_start_cannot_consume_unlimited_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(ExhaustedTimeoutRuntime {
+        fails_left: Mutex::new(6),
+        kind: leveler_model::ModelErrorKind::Truncated,
+    });
+    let result = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        ToolContext::new(
+            Workspace::new(dir.path()).unwrap(),
+            PermissionProfile::Assisted,
+        )
+        .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        5,
+    )
+    .run(
+        "answer",
+        &mut |_| {},
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(result, Err(AgentError::Model(e))
+            if e.delivery_state == leveler_model::DeliveryState::NotSent));
+    assert_eq!(*runtime.fails_left.lock().unwrap(), 5);
+}
+
+#[tokio::test]
+async fn recovery_steer_supersedes_a_partial_answer_without_rewriting_user_input() {
+    #[derive(Default)]
+    struct Steer(std::sync::atomic::AtomicUsize);
+    impl leveler_agent::SteeringSource for Steer {
+        fn take_pending(&self) -> Vec<String> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                vec!["new input".into()]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("old fragment", FinishReason::Length),
+        assistant_text("new answer"),
+    ]));
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 4)
+        .with_steering(Arc::new(Steer::default()))
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.final_text, "new answer");
+    assert_eq!(
+        runtime.recorded_requests()[1]
+            .messages
+            .last()
+            .unwrap()
+            .text_content(),
+        "new input"
+    );
+}
+
+#[tokio::test]
+async fn recovery_mid_number_supplies_the_exact_json_quoted_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = format!("{}\n\"2534\"\n253", "文".repeat(120));
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished(&prefix, FinishReason::Length),
+        assistant_text("5\n2536"),
+    ]));
+    let outcome = recovery_executor(dir.path(), runtime.clone(), 4)
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = runtime.recorded_requests();
+    let prompt = requests[1].messages.last().unwrap().text_content();
+    assert!(prompt.ends_with(r#"\n\"2534\"\n253""#), "{prompt}");
+    assert!(!prompt.contains(&"文".repeat(100)));
+    assert_eq!(outcome.final_text, format!("{prefix}5\n2536"));
+}
+
+#[tokio::test]
+async fn recovery_never_commits_an_empty_answer_after_the_nudge() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("data"), "sample").unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("prefix", FinishReason::Length),
+        assistant_tool_call("r", "read", serde_json::json!({"path":"data"})),
+        assistant_text(""),
+        assistant_text(""),
+    ]));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime, 6)
+        .run(
+            "read",
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::Incomplete);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::DeliveryCommitted { .. }))
+    );
+}
+
+#[tokio::test]
+async fn recovery_scrubs_a_credential_before_quoting_a_partial_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = format!("DEMO_API_KEY={}CANARYTAIL", "XyZ1".repeat(42));
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished(&input, FinishReason::Length),
+        assistant_text("done"),
+    ]));
+    let history = Arc::new(Mutex::new(Vec::new()));
+    recovery_executor(dir.path(), runtime.clone(), 4)
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut RecordingSink(history.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let leaks = |m: &Message| m.text_content().contains("CANARYTAIL");
+    assert!(!runtime.recorded_requests()[1].messages.iter().any(leaks));
+    assert!(!history.lock().unwrap().iter().any(leaks));
+}
+
+#[tokio::test]
+async fn recovery_cancel_at_partial_projection_retains_text_without_another_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+        "partial",
+        FinishReason::Length,
+    )]));
+    let cancel = CancellationToken::new();
+    let history = Arc::new(Mutex::new(Vec::new()));
+    let result = recovery_executor(dir.path(), runtime.clone(), 4)
+        .run(
+            "answer",
+            &mut |e| {
+                if matches!(e, AgentEvent::AssistantText { .. }) {
+                    cancel.cancel()
+                }
+            },
+            &mut RecordingSink(history.clone()),
+            cancel.clone(),
+        )
+        .await;
+    assert!(matches!(result, Err(AgentError::Cancelled)));
+    assert_eq!(runtime.recorded_requests().len(), 1);
+    assert!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.text_content() == "partial")
+    );
+}
+
+#[tokio::test]
+async fn recovery_goal_plan_and_delivery_are_distinct_from_tool_narration() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished("planning", FinishReason::Length),
+        assistant_tool_call(
+            "p",
+            "update_plan",
+            serde_json::json!({"plan":[{"step":"inspect","status":"completed"}]}),
+        ),
+        assistant_text_finished("", FinishReason::Length),
+        assistant_tool_call(
+            "g",
+            "update_goal",
+            serde_json::json!({"status":"complete","summary":"complete"}),
+        ),
+        assistant_text_finished("part", FinishReason::Length),
+        assistant_text(" two"),
+    ]));
+    let mut events = Vec::new();
+    let outcome = recovery_executor(dir.path(), runtime, 10)
+        .with_goal_mode(true)
+        .run(
+            "inspect",
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::Completed);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PlanUpdated { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,AgentEvent::DeliveryCommitted{text,..} if text == "part two"))
+    );
+}
+
+#[tokio::test]
+async fn recovery_during_compaction_preserves_checkpoint_and_delivery() {
+    let (dir, tool_context) = compaction_fixture("continuation", 16);
+    let mut rounds = read_rounds(16);
+    rounds.insert(16, assistant_text_finished("prefix ", FinishReason::Length));
+    let runtime = Arc::new(CheckpointProbeRuntime {
+        responses: Mutex::new(rounds),
+        saw_block: Arc::default(),
+        folded: Mutex::new(Vec::new()),
+    });
+    let outcome = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        tool_context,
+        ModelRef::new("mock", "m"),
+        20,
+    )
+    .with_context_budget(1000)
+    .with_compaction_checkpoint(Arc::new(RecordingCheckpoint {
+        calls: Arc::default(),
+        fail: false,
+    }))
+    .run("read", &mut |_| {}, &mut NoopSink, CancellationToken::new())
+    .await
+    .unwrap();
+    assert_eq!(outcome.final_text, "prefix done reading");
+    assert!(runtime.folded.lock().unwrap().iter().any(|request| {
+        request
+            .messages
+            .iter()
+            .any(|m| m.text_content() == "prefix ")
+            && request.messages.iter().any(Message::is_protocol_repair)
+    }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn length_finished_text_is_continued_before_the_turn_finishes() {
     let dir = std::env::temp_dir().join(format!(
@@ -5841,7 +6597,7 @@ async fn reasoning_only_length_continuations_are_bounded() {
     );
 
     let error = executor
-        .run(
+        .run_tracked(
             "give a complete answer",
             &mut |_| {},
             &mut NoopSink,
@@ -5850,8 +6606,9 @@ async fn reasoning_only_length_continuations_are_bounded() {
         .await
         .unwrap_err();
 
+    assert_eq!(error.facts.model_steps, 3);
     assert!(matches!(
-        error,
+        error.error,
         leveler_agent::AgentError::Model(ref error)
             if error.kind == leveler_model::ModelErrorKind::Truncated
     ));
@@ -13356,4 +14113,239 @@ async fn resumed_plan_request_bounds_encoded_data_and_skips_visible_or_unseeded_
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn recovery_bare_resume_charges_one_attempt_per_window_and_stops_at_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished(
+            "",
+            FinishReason::Length
+        );
+        4
+    ]));
+    let mut progress = leveler_coding_workflow::ProgressLedger::default();
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        let outcome = recovery_executor(dir.path(), runtime.clone(), 1)
+            .with_seeded_progress(progress)
+            .resume(
+                vec![Message::user_input("answer")],
+                &mut |e| events.push(e),
+                &mut NoopSink,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.stop_reason, StopReason::BudgetExhausted);
+        progress = outcome.progress;
+    }
+    let error = recovery_executor(dir.path(), runtime.clone(), 1)
+        .with_seeded_progress(progress)
+        .resume_tracked(
+            vec![Message::user_input("answer")],
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error.error,AgentError::Model(e) if e.kind==leveler_model::ModelErrorKind::Truncated)
+    );
+    assert_eq!(error.facts.model_steps, 0);
+    assert_eq!(runtime.recorded_requests().len(), 3);
+    let repairs = events
+        .iter()
+        .filter(|e| matches!(e,AgentEvent::RuntimeInjection{kind,..} if kind=="length_recovery"));
+    assert_eq!(repairs.count(), 2);
+}
+
+#[derive(Default)]
+struct RecoveryJournal {
+    latest: Mutex<leveler_coding_workflow::ProgressLedger>,
+    durable: Mutex<leveler_coding_workflow::ProgressLedger>,
+}
+
+#[async_trait]
+impl leveler_engine::EventBarrier for RecoveryJournal {
+    async fn flush(&self) -> Result<(), leveler_engine::PortError> {
+        *self.durable.lock().unwrap() = self.latest.lock().unwrap().clone();
+        Ok(())
+    }
+    fn record_child_tool_event(&self, _: leveler_engine::ChildToolEvent) {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn recovery_crash_at_fragment_append_has_a_durable_expected_ordinal() {
+    struct InterruptedAppend;
+    #[async_trait]
+    impl leveler_agent::TranscriptSink for InterruptedAppend {
+        async fn watermark(&mut self) -> Result<Option<u64>, leveler_engine::PortError> {
+            Ok(Some(1))
+        }
+        async fn append(&mut self, messages: &[Message]) -> Result<(), leveler_engine::PortError> {
+            if messages[0].role == Role::Assistant {
+                return Err(leveler_engine::PortError::Persistence("interrupted".into()));
+            }
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Arc::new(RecoveryJournal::default());
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+        "LEFT/",
+        FinishReason::Length,
+    )]));
+    let prior = vec![Message::user_input("answer")];
+    let result = recovery_executor(dir.path(), runtime, 2)
+        .with_event_barrier(journal.clone())
+        .resume(
+            prior.clone(),
+            &mut |e| {
+                if let AgentEvent::ProgressUpdated { ledger } = e {
+                    *journal.latest.lock().unwrap() = ledger;
+                }
+            },
+            &mut InterruptedAppend,
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(result, Err(AgentError::Persistence(_))));
+    let progress = journal.durable.lock().unwrap().clone();
+    assert_eq!(
+        progress
+            .length_reply_v1
+            .as_ref()
+            .and_then(|r| r.transcript_ordinal),
+        Some(2)
+    );
+    let retry = Arc::new(MockRuntime::new(vec![assistant_text("RIGHT")]));
+    let result = recovery_executor(dir.path(), retry.clone(), 1)
+        .with_seeded_progress(progress)
+        .resume(
+            prior,
+            &mut |_| {},
+            &mut InterruptedAppend,
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::ContextManagementFailure(_))
+    ));
+    assert!(retry.recorded_requests().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_crash_before_stream_headers_does_not_grant_a_free_continuation() {
+    use leveler_coding_workflow::ProgressLedger;
+
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Arc::new(RecoveryJournal::default());
+    let seed = ProgressLedger {
+        length_continuations: Some(0),
+        ..Default::default()
+    };
+    *journal.durable.lock().unwrap() = seed.clone();
+    *journal.latest.lock().unwrap() = seed.clone();
+    let mut snapshot = None;
+    let mut proved_sent = false;
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text("late response")]));
+    recovery_executor(dir.path(), runtime, 1)
+        .with_seeded_progress(seed)
+        .with_event_barrier(journal.clone())
+        .resume(
+            vec![Message::user_input("answer")],
+            &mut |e| match e {
+                AgentEvent::ProgressUpdated { ledger } => *journal.latest.lock().unwrap() = ledger,
+                AgentEvent::RuntimeInjection { kind, .. } if kind == "length_recovery" => {
+                    proved_sent = true;
+                }
+                // A crash while awaiting HTTP headers leaves only this durable prefix.
+                AgentEvent::StreamAttemptStarted => {
+                    assert!(!proved_sent);
+                    let ledger = journal.durable.lock().unwrap();
+                    assert_eq!(ledger.length_continuations, Some(0));
+                    snapshot = Some(serde_json::to_vec(&*ledger).unwrap());
+                }
+                _ => {}
+            },
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(proved_sent);
+    let resume = Arc::new(MockRuntime::new(vec![
+        assistant_text_finished(
+            "",
+            FinishReason::Length
+        );
+        2
+    ]));
+    let error = recovery_executor(dir.path(), resume.clone(), 4)
+        .with_seeded_progress(serde_json::from_slice(&snapshot.unwrap()).unwrap())
+        .resume(
+            vec![Message::user_input("answer")],
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(resume.recorded_requests().len(), 1);
+    assert!(matches!(error, AgentError::Model(e)
+        if e.kind == leveler_model::ModelErrorKind::Truncated
+            && e.message.contains("confirmed: 1")
+            && e.message.contains("unknown: 1")));
+}
+
+#[tokio::test]
+async fn recovery_not_sent_releases_only_the_current_hold_without_claiming_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(ExhaustedTimeoutRuntime {
+        fails_left: Mutex::new(1),
+        kind: leveler_model::ModelErrorKind::Truncated,
+    });
+    let mut progress = leveler_coding_workflow::ProgressLedger {
+        length_continuations: Some(0),
+        unconfirmed_length_continuations: 1,
+        ..Default::default()
+    };
+    let mut reserved = false;
+    let result = Executor::new(
+        runtime,
+        Arc::new(default_registry()),
+        ToolContext::new(
+            Workspace::new(dir.path()).unwrap(),
+            PermissionProfile::Assisted,
+        )
+        .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        2,
+    )
+    .with_seeded_progress(progress.clone())
+    .resume(
+        vec![Message::user_input("answer")],
+        &mut |event| match event {
+            AgentEvent::ProgressUpdated { ledger } => {
+                reserved |= ledger.unconfirmed_length_continuations == 2;
+                progress = ledger;
+            }
+            AgentEvent::RuntimeInjection { kind, .. } => assert_ne!(kind, "length_recovery"),
+            _ => {}
+        },
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(result, Err(AgentError::Model(e))
+            if e.delivery_state == leveler_model::DeliveryState::NotSent));
+    assert!(reserved);
+    assert_eq!(progress.length_continuations, Some(0));
+    assert_eq!(progress.unconfirmed_length_continuations, 1);
 }

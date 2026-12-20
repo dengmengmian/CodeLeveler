@@ -21,6 +21,9 @@ use crate::AppError;
 pub struct RuntimeEventSender(std::sync::Arc<std::sync::Mutex<Publication>>);
 
 struct Publication {
+    /// Generation of user instructions consumed by the running turn.
+    /// A duplicate ACK for an old command cannot change this boundary.
+    input_generation: u64,
     sender: Option<broadcast::Sender<RuntimeEvent>>,
     project: Option<(
         std::sync::Arc<crate::live_view::LiveViews>,
@@ -32,6 +35,7 @@ struct Publication {
 impl From<broadcast::Sender<RuntimeEvent>> for RuntimeEventSender {
     fn from(sender: broadcast::Sender<RuntimeEvent>) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(Publication {
+            input_generation: 0,
             sender: Some(sender),
             project: None,
             compatibility: None,
@@ -40,6 +44,10 @@ impl From<broadcast::Sender<RuntimeEvent>> for RuntimeEventSender {
 }
 
 impl RuntimeEventSender {
+    pub(crate) fn note_consumed_input(&self) {
+        self.0.lock().unwrap().input_generation += 1;
+    }
+
     pub(crate) fn projected(
         sender: broadcast::Sender<RuntimeEvent>,
         compatibility: broadcast::Sender<RuntimeEvent>,
@@ -146,6 +154,23 @@ pub(crate) fn ui_plan(steps: Vec<leveler_coding_workflow::PlanStep>) -> UiPlan {
     }
 }
 
+const OUTPUT_LIMIT_DETAIL: &str = "已达到模型输出上限";
+
+const CONTEXT_LIMIT_DETAIL: &str = "模型上下文容量不足";
+
+fn model_limit_terminal(error: &leveler_model::ModelError) -> Option<RuntimeEvent> {
+    use leveler_model::ModelErrorKind;
+    match error.kind {
+        ModelErrorKind::Truncated => Some(RuntimeEvent::TurnTruncated {
+            error: OUTPUT_LIMIT_DETAIL.to_owned(),
+        }),
+        ModelErrorKind::ContextLengthExceeded => Some(RuntimeEvent::TurnIncomplete {
+            reason: CONTEXT_LIMIT_DETAIL.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) fn turn_runtime_event(result: Result<AgentOutcome, AppError>) -> RuntimeEvent {
     match result {
         Ok(outcome) => turn_end_event(
@@ -154,13 +179,6 @@ pub(crate) fn turn_runtime_event(result: Result<AgentOutcome, AppError>) -> Runt
             outcome.budget_exhaustion.as_ref(),
         ),
         Err(AppError::Agent(AgentError::Cancelled)) => RuntimeEvent::TurnCancelled,
-        Err(AppError::Agent(AgentError::Model(error)))
-            if error.kind == leveler_model::ModelErrorKind::Truncated =>
-        {
-            RuntimeEvent::TurnTruncated {
-                error: error.to_string(),
-            }
-        }
         Err(AppError::UnclosedTerminalBoundary(error)) => RuntimeEvent::Notification {
             level: NotificationLevel::Error,
             message: format!("任务终态尚未发布：收尾证据无法持久化，需要恢复后重新结算（{error}）"),
@@ -170,6 +188,11 @@ pub(crate) fn turn_runtime_event(result: Result<AgentOutcome, AppError>) -> Runt
             message: format!("任务终态尚未发布：权威终态提交失败，需要恢复后重新结算（{error}）"),
         },
         Err(error) => {
+            if let AppError::Agent(AgentError::Model(model)) | AppError::Model(model) = &error
+                && let Some(terminal) = model_limit_terminal(model)
+            {
+                return terminal;
+            }
             // The message borrows nothing after this point, so the recovery
             // facts can be cloned out of the same error without a second match
             // arm.
@@ -215,14 +238,15 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
         match error.kind {
             ModelErrorKind::Auth => FailureCategory::Authentication,
             ModelErrorKind::InvalidRequest
-            | ModelErrorKind::ContextLengthExceeded
             | ModelErrorKind::UnsupportedCapability
-            | ModelErrorKind::Decode
-            | ModelErrorKind::Truncated => FailureCategory::InvalidRequest,
+            | ModelErrorKind::Decode => FailureCategory::InvalidRequest,
+            // The terminal uses the existing turn_truncated wire variant.
+            // A bounded continuation stop is local to the runtime.
+            ModelErrorKind::Truncated => FailureCategory::Runtime,
             ModelErrorKind::RateLimit => FailureCategory::RateLimit,
-            ModelErrorKind::ProviderUnavailable | ModelErrorKind::ContentFiltered => {
-                FailureCategory::Provider
-            }
+            ModelErrorKind::ProviderUnavailable
+            | ModelErrorKind::ContextLengthExceeded
+            | ModelErrorKind::ContentFiltered => FailureCategory::Provider,
             ModelErrorKind::Transport | ModelErrorKind::StreamInterrupted => {
                 FailureCategory::Network
             }
@@ -234,15 +258,15 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
         }
     };
     // Source follows the same fact: a locally refused request is the local
-    // execution's failure, a refused tool exchange is the runtime's, and every
-    // other kind came back from the provider call.
+    // execution's failure. A refused tool exchange or exhausted continuation
+    // is the runtime's. The remaining failures came from the provider call.
     let source = if local_resolution {
         FailureSource::Local
     } else {
         match error.kind {
-            ModelErrorKind::ConversationProtocol | ModelErrorKind::SupersededBySteer => {
-                FailureSource::Runtime
-            }
+            ModelErrorKind::ConversationProtocol
+            | ModelErrorKind::SupersededBySteer
+            | ModelErrorKind::Truncated => FailureSource::Runtime,
             _ => FailureSource::Provider,
         }
     };
@@ -276,6 +300,9 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
             FailureCategory::InvalidRequest => "模型服务拒绝了当前请求。",
             FailureCategory::LocalConfiguration => "本地模型配置无效，请求未发送。",
             FailureCategory::RateLimit => "模型服务繁忙，请稍后重试。",
+            FailureCategory::Provider if error.kind == ModelErrorKind::ContextLengthExceeded => {
+                CONTEXT_LIMIT_DETAIL
+            }
             FailureCategory::Provider => "模型服务暂时不可用。",
             FailureCategory::Network => match error.delivery_state {
                 DeliveryState::NotSent => "无法连接模型服务。",
@@ -285,6 +312,7 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
             },
             FailureCategory::Timeout => "模型服务未及时响应。",
             FailureCategory::Cancelled => "请求已取消。",
+            _ if error.kind == ModelErrorKind::Truncated => "模型输出未完成",
             _ if error.kind == ModelErrorKind::ConversationProtocol => {
                 "内部会话协议错误，请求未发送给模型服务。"
             }
@@ -305,7 +333,11 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
         retryability,
         delivery,
         summary,
-        detail: error.message.clone(),
+        detail: if error.kind == ModelErrorKind::Truncated {
+            format!("{OUTPUT_LIMIT_DETAIL} · {}", error.message)
+        } else {
+            error.message.clone()
+        },
     }
 }
 
@@ -389,6 +421,15 @@ fn budget_exhausted_reason(
         .map(|budget| (budget.dimension.as_str(), budget.spent, budget.cap))
         .or_else(|| detail.and_then(parse_budget_detail));
     let Some((dimension, spent, cap)) = facts else {
+        // A host-pinned execution window is recorded as a separate machine
+        // field, without a resource budget. Do not suggest changing modes.
+        if let Some(limit) = detail
+            .and_then(|s| s.strip_prefix("model_step_window_limit="))
+            .and_then(|s| s.split(';').next())
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            return format!("已达到模型执行步数上限（{limit} 步）");
+        }
         return "预算用尽 · 说「继续」或 /goal 接着做".to_string();
     };
     let suffix = " · 说「继续」或 /goal 接着做";
@@ -558,11 +599,14 @@ fn task_finished_event(
         leveler_lifecycle::TaskOutcome::Interrupted => RuntimeEvent::TurnInterrupted,
         // Explicit task cancellation is terminal, not a resumable pause.
         leveler_lifecycle::TaskOutcome::Cancelled => RuntimeEvent::TaskCancelled,
-        leveler_lifecycle::TaskOutcome::Failed => RuntimeEvent::TurnFailed {
-            error: reason.unwrap_or_else(|| "任务执行失败".to_string()),
-            failure: failure.as_ref().map(ui_failure_from_model),
-            recovery: None,
-        },
+        leveler_lifecycle::TaskOutcome::Failed => failure
+            .as_ref()
+            .and_then(model_limit_terminal)
+            .unwrap_or_else(|| RuntimeEvent::TurnFailed {
+                error: reason.unwrap_or_else(|| "任务执行失败".to_string()),
+                failure: failure.as_ref().map(ui_failure_from_model),
+                recovery: None,
+            }),
         leveler_lifecycle::TaskOutcome::BudgetLimited => RuntimeEvent::TurnIncomplete {
             reason: reason.unwrap_or_else(|| "执行预算已用尽".to_string()),
         },
@@ -598,6 +642,10 @@ pub struct EventBridge {
     tool_starts: HashMap<String, Instant>,
     /// The in-flight assistant message id, open while deltas stream (spec §16).
     open_assistant: Option<MessageId>,
+    /// A completed fragment can be extended only by a typed text continuation.
+    last_assistant: Option<MessageId>,
+    assistant_input_generation: u64,
+    continuing_assistant: Option<MessageId>,
     /// Whether the CURRENT round already streamed reasoning as live deltas.
     /// Live rounds set this from the transient reasoning events, so the
     /// durable assistant-message event must NOT re-emit the same reasoning as
@@ -803,6 +851,9 @@ impl EventBridge {
             events,
             tool_starts: HashMap::new(),
             open_assistant: None,
+            last_assistant: None,
+            assistant_input_generation: 0,
+            continuing_assistant: None,
             reasoning_streamed: false,
             recent_assistant_texts: std::collections::VecDeque::new(),
             round_after_closeout_nudge: false,
@@ -835,6 +886,30 @@ impl EventBridge {
 
     pub fn terminal_published(&self) -> bool {
         self.terminal_published
+    }
+
+    pub(crate) fn user_input_boundary(&mut self) {
+        self.last_assistant = None;
+        self.continuing_assistant = None;
+    }
+
+    fn begin_assistant(&mut self) -> MessageId {
+        // An empty continuation can leave its join pending across physical
+        // attempts. Only an input actually delivered since the previous
+        // message supersedes it. Transient attempt events may be dropped.
+        let input = self.events.0.lock().unwrap().input_generation;
+        if input != self.assistant_input_generation {
+            self.user_input_boundary();
+            self.assistant_input_generation = input;
+        }
+        if let Some(id) = self.continuing_assistant.take() {
+            return id;
+        }
+        let id = MessageId::new(leveler_core::new_uuid_string());
+        let _ = self.events.send(RuntimeEvent::AssistantMessageStarted {
+            message_id: id.clone(),
+        });
+        id
     }
 
     pub fn forward(&mut self, event: EngineEvent) {
@@ -881,11 +956,7 @@ impl EventBridge {
             }
             EngineEvent::AssistantDelta { text: delta } => {
                 if self.open_assistant.is_none() {
-                    let id = MessageId::new(leveler_core::new_uuid_string());
-                    let _ = self.events.send(RuntimeEvent::AssistantMessageStarted {
-                        message_id: id.clone(),
-                    });
-                    self.open_assistant = Some(id);
+                    self.open_assistant = Some(self.begin_assistant());
                 }
                 if let Some(id) = &self.open_assistant {
                     let _ = self.events.send(RuntimeEvent::AssistantTextDelta {
@@ -930,12 +1001,27 @@ impl EventBridge {
                 }
             }
             EngineEvent::RuntimeInjection { kind, .. } => {
+                use leveler_agent::executor::RuntimeInjectionKind;
+                let extends_text = kind == RuntimeInjectionKind::LengthContinuation.as_key();
+                if extends_text || kind == RuntimeInjectionKind::LengthRecovery.as_key() {
+                    self.continuing_assistant = if extends_text {
+                        self.last_assistant.clone()
+                    } else {
+                        None
+                    };
+                    let _ = self.events.send(RuntimeEvent::AgentActivity {
+                        label: "正在继续生成".into(),
+                        kind: Some(leveler_client_protocol::UiActivityKind::Recovery),
+                    });
+                }
                 // The ONE lifecycle opening that scopes the fold below: the
                 // harness re-drove a quiet round, so the next assistant text
                 // re-states what the nudge answered.
                 self.round_after_closeout_nudge = opens_from_closeout_nudge(&kind);
             }
             EngineEvent::TurnStarted { .. } => {
+                self.last_assistant = None;
+                self.continuing_assistant = None;
                 // A nudge whose round never produced a message must not follow
                 // the reader into the next turn.
                 self.round_after_closeout_nudge = false;
@@ -1004,14 +1090,17 @@ impl EventBridge {
                 // Streamed path: close the open message. Non-streamed fallback:
                 // synthesize the whole message as one delta.
                 if let Some(id) = self.open_assistant.take() {
+                    self.last_assistant = Some(id.clone());
                     let _ = self
                         .events
                         .send(RuntimeEvent::AssistantMessageCompleted { message_id: id });
-                } else if !text.trim().is_empty() {
-                    let id = MessageId::new(leveler_core::new_uuid_string());
-                    let _ = self.events.send(RuntimeEvent::AssistantMessageStarted {
-                        message_id: id.clone(),
-                    });
+                } else if !text.trim().is_empty()
+                    || (self.continuing_assistant.is_some() && !text.is_empty())
+                {
+                    // A separator can be the entire continuation fragment.
+                    // Replay it only inside an existing answer.
+                    let id = self.begin_assistant();
+                    self.last_assistant = Some(id.clone());
                     let _ = self.events.send(RuntimeEvent::AssistantTextDelta {
                         message_id: id.clone(),
                         delta: text,
@@ -1061,6 +1150,8 @@ impl EventBridge {
                 agent_id: None,
                 model_step,
             } => {
+                self.last_assistant = None;
+                self.continuing_assistant = None;
                 // A tool call ends the current assistant thought. Close any open
                 // streamed message so the next round's text opens a fresh block
                 // instead of being concatenated onto this one.
@@ -3045,6 +3136,218 @@ mod bridge_tests {
             turn_runtime_event(Ok(outcome(StopReason::Completed))),
             RuntimeEvent::TurnCompleted
         );
+    }
+
+    #[test]
+    fn execution_window_limit_names_the_actual_model_step_cap() {
+        let event = turn_end_event(StopReason::BudgetExhausted,
+            Some("model_step_window_limit=1; host-pinned bounded unit of work, not a resource budget".into()), None);
+        assert!(
+            matches!(event, RuntimeEvent::TurnIncomplete { reason } if reason == "已达到模型执行步数上限（1 步）")
+        );
+    }
+
+    #[test]
+    fn context_limit_does_not_report_an_output_limit_or_an_invalid_request() {
+        let model = leveler_model::ModelError::new(
+            leveler_model::ModelErrorKind::ContextLengthExceeded,
+            "context too large",
+        );
+        let direct = turn_runtime_event(Err(AppError::Model(model.clone())));
+        let replay = task_finished_event(
+            leveler_lifecycle::TaskOutcome::Failed,
+            None,
+            Some(model.clone()),
+            None,
+            Vec::new(),
+            None,
+            false,
+        );
+        assert_eq!(direct, replay);
+        assert!(
+            matches!(direct, RuntimeEvent::TurnIncomplete { reason } if reason == "模型上下文容量不足")
+        );
+        assert_eq!(ui_failure_from_model(&model).summary, "模型上下文容量不足");
+    }
+
+    #[test]
+    fn output_limit_durable_failure_and_live_error_share_a_wire_terminal() {
+        let model =
+            leveler_model::ModelError::new(leveler_model::ModelErrorKind::Truncated, "diagnostic");
+        let failure = ui_failure_from_model(&model);
+        assert_eq!(failure.category, FailureCategory::Runtime);
+        assert_eq!(failure.source, FailureSource::Runtime);
+        assert_eq!(failure.summary, "模型输出未完成");
+        let direct = turn_runtime_event(Err(AppError::Model(model.clone())));
+        let (tx, mut rx) = broadcast::channel(4);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::TaskFinished {
+            outcome: leveler_lifecycle::TaskOutcome::Failed,
+            reason: Some("ignored legacy diagnostic".into()),
+            failure: Some(model),
+            stop: None,
+            warnings: Vec::new(),
+            verification: None,
+        });
+        let replay = rx.try_recv().unwrap();
+        assert_eq!(direct, replay);
+        let json = serde_json::to_value(replay).unwrap();
+        assert_eq!(json["type"], "turn_truncated");
+        assert_eq!(json["error"], "已达到模型输出上限");
+        assert_eq!(
+            serde_json::from_value::<RuntimeEvent>(json).unwrap(),
+            direct
+        );
+    }
+
+    #[test]
+    fn output_limit_chunks_form_one_answer_in_live_and_replay() {
+        for (streamed, middle) in [(true, "B"), (false, "B"), (true, "\n"), (false, "\n")] {
+            let (tx, mut rx) = broadcast::channel(64);
+            let mut bridge = EventBridge::new(tx);
+            for (index, chunk) in ["A", middle, "C"].into_iter().enumerate() {
+                if streamed {
+                    bridge.forward(EngineEvent::StreamAttemptStarted);
+                }
+                if index > 0 {
+                    bridge.forward(EngineEvent::RuntimeInjection {
+                        kind: "length_continuation".into(),
+                        role: "user".into(),
+                        model_step: index as u32 + 1,
+                        forces_continuation: true,
+                    });
+                }
+                if streamed {
+                    bridge.forward(EngineEvent::AssistantDelta { text: chunk.into() });
+                }
+                bridge.forward(EngineEvent::AssistantMessage {
+                    text: chunk.into(),
+                    reasoning: Vec::new(),
+                });
+            }
+            let mut messages = HashMap::<MessageId, String>::new();
+            for event in drain(&mut rx) {
+                match event {
+                    RuntimeEvent::AssistantTextDelta { message_id, delta } => {
+                        messages.entry(message_id).or_default().push_str(&delta)
+                    }
+                    RuntimeEvent::AssistantAttemptReset {
+                        message_id: Some(id),
+                    } => {
+                        messages.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert_eq!(messages.values().next().unwrap(), &format!("A{middle}C"));
+        }
+    }
+
+    #[test]
+    fn delivered_steer_ends_an_empty_continuation_before_the_next_answer() {
+        use leveler_client_protocol::UiInputState;
+        for delivered in [true, false] {
+            let (tx, mut rx) = broadcast::channel(64);
+            let events = RuntimeEventSender::from(tx);
+            let mut bridge = EventBridge::new(events.clone());
+            bridge.forward(EngineEvent::AssistantMessage {
+                text: "old".into(),
+                reasoning: Vec::new(),
+            });
+            bridge.forward(EngineEvent::RuntimeInjection {
+                kind: "length_continuation".into(),
+                role: "user".into(),
+                model_step: 2,
+                forces_continuation: true,
+            });
+            // The continuation produced no text. Only a delivered user
+            // instruction supersedes it. Retries can still append.
+            if delivered {
+                events.note_consumed_input();
+            } else {
+                events
+                    .send(RuntimeEvent::InputSettled {
+                        message_id: MessageId::new("steer"),
+                        state: UiInputState::Cancelled,
+                        reason: String::new(),
+                        ordinal: None,
+                    })
+                    .unwrap();
+            }
+            bridge.forward(EngineEvent::StreamAttemptStarted);
+            bridge.forward(EngineEvent::AssistantDelta { text: "new".into() });
+            let ids: Vec<_> = drain(&mut rx)
+                .into_iter()
+                .filter_map(|event| match event {
+                    RuntimeEvent::AssistantTextDelta { message_id, .. } => Some(message_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids.len(), 2);
+            assert_eq!(ids[0] != ids[1], delivered);
+        }
+    }
+
+    #[test]
+    fn output_limit_recovery_never_extends_a_pre_tool_message() {
+        let (tx, mut rx) = broadcast::channel(32);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::AssistantMessage {
+            text: "partial".into(),
+            reasoning: Vec::new(),
+        });
+        bridge.forward(EngineEvent::RuntimeInjection {
+            kind: "length_continuation".into(),
+            role: "user".into(),
+            model_step: 2,
+            forces_continuation: true,
+        });
+        forward_agent(
+            &mut bridge,
+            leveler_agent::AgentEvent::ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: "{}".into(),
+                parallel: false,
+                model_step: Some(2),
+            },
+        );
+        bridge.forward(EngineEvent::RuntimeInjection {
+            kind: "length_recovery".into(),
+            role: "user".into(),
+            model_step: 4,
+            forces_continuation: true,
+        });
+        bridge.forward(EngineEvent::AssistantMessage {
+            text: "final".into(),
+            reasoning: Vec::new(),
+        });
+        let ids: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::AssistantTextDelta { message_id, .. } => Some(message_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn output_limit_repair_emits_progress_without_ending_the_turn() {
+        let (tx, mut rx) = broadcast::channel(4);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::RuntimeInjection {
+            kind: "length_continuation".into(),
+            role: "user".into(),
+            model_step: 2,
+            forces_continuation: true,
+        });
+        assert!(
+            matches!(rx.try_recv(), Ok(RuntimeEvent::AgentActivity { label, .. }) if label == "正在继续生成")
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

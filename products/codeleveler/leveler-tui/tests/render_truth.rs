@@ -1228,6 +1228,14 @@ fn reply_copy_does_not_offer_cancelled_or_truncated_output() {
         RuntimeEvent::TurnTruncated {
             error: "truncated".into(),
         },
+        RuntimeEvent::TurnIncomplete {
+            reason: "budget".into(),
+        },
+        RuntimeEvent::TurnFailed {
+            error: "network".into(),
+            failure: None,
+            recovery: None,
+        },
     ] {
         for message_finished in [false, true] {
             let mut state = boot(100, 30);
@@ -1239,6 +1247,13 @@ fn reply_copy_does_not_offer_cancelled_or_truncated_output() {
                 reduce(&mut state, Action::Runtime(event));
             }
             reduce(&mut state, Action::Runtime(end.clone()));
+            if !matches!(end, RuntimeEvent::TurnCancelled) {
+                assert!(state.transcript.items().iter().any(|item| matches!(
+                    item, TranscriptItem::Assistant(block)
+                    if block.kind == leveler_tui::transcript::AssistantKind::Progress
+                        && block.text == "Only partial output."
+                )));
+            }
             assert!(reply_rows(&mut Painted::new(state, 100, 30)).is_empty());
         }
     }
@@ -1370,4 +1385,27 @@ fn reply_copy_replays_goal_delivery_and_prior_replies_independently() {
         copy_reply_at(&mut painted, copy[1], "[复制 Markdown]"),
         "Goal delivery (two pieces)"
     );
+}
+
+#[test]
+fn output_recovery_stays_visible_until_the_model_resumes_public_work() {
+    let mut state = boot(110, 32);
+    for event in [
+        RuntimeEvent::AgentActivity {
+            label: "正在继续生成".into(),
+            kind: Some(leveler_client_protocol::UiActivityKind::Recovery),
+        },
+        RuntimeEvent::ReasoningStarted,
+        RuntimeEvent::ReasoningDelta {
+            delta: "work".into(),
+        },
+    ] {
+        reduce(&mut state, Action::Runtime(event));
+    }
+    let mut painted = Painted::new(state, 110, 32);
+    assert!(painted.draw().join("\n").contains("正在继续生成"));
+    for event in answer_events("continued", &["resumed"]) {
+        reduce(&mut painted.state, Action::Runtime(event));
+    }
+    assert!(!painted.draw().join("\n").contains("正在继续生成"));
 }

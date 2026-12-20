@@ -598,7 +598,11 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         }
         RuntimeEvent::ReasoningStarted => {
             mark_turn_busy(state);
-            clear_medium_activity(state);
+            // Reasoning alone can consume another entire response. Keep the
+            // recovery status until an answer, a tool, or a terminal arrives.
+            if state.activity_kind != Some(leveler_client_protocol::UiActivityKind::Recovery) {
+                clear_medium_activity(state);
+            }
         }
         RuntimeEvent::ReasoningDelta { delta } => {
             mark_turn_busy(state);
@@ -1238,6 +1242,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                     },
                 }
             };
+            state.transcript.abandon_unsettled_reply();
             state.transcript.push_failure(block);
             let summary = turn_end_summary(state, TurnEndStatus::Failed);
             archive_active_plan(state);
@@ -2243,6 +2248,10 @@ fn finish_turn(state: &mut AppState, status: TurnEndStatus, detail: Option<Strin
     // §12: a clean outcome still needs an answer behind it. Only the two
     // outcomes that render as done are rewritten — an Incomplete or Failed turn
     // already says something went wrong.
+    if matches!(status, TurnEndStatus::Truncated | TurnEndStatus::Incomplete) {
+        // A finished display fragment is not a committed answer.
+        state.transcript.abandon_unsettled_reply();
+    }
     let answered = state.transcript.settle_final_answer();
     let unregistered = matches!(status, TurnEndStatus::AnsweredUnregistered);
     let status = match status {

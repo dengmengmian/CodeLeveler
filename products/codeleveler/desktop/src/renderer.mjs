@@ -108,6 +108,19 @@ let current = null;
 let currentSource = null;
 let selection = null;
 let history = [];
+// False while an opened session's durable history query is in flight; until
+// it answers, the snapshot's raw context rows are not a transcript projection.
+let historyLoaded = true;
+// Display continuity for still-running sessions after an in-app switch. Only
+// deltas this window already received are kept; durable history remains the
+// authority and replaces them once a session settles.
+const suspendedSessions = new Map();
+function suspendRunningState(state) {
+  if (!state?.session?.id || state.historyPending) return;
+  if (!['running', 'waiting_user'].includes(state.status)) return;
+  suspendedSessions.set(state.session.id, state);
+  while (suspendedSessions.size > 4) suspendedSessions.delete(suspendedSessions.keys().next().value);
+}
 let loading = false;
 let busy = 0;
 let opening = 0;
@@ -4165,6 +4178,13 @@ function renderConversation() {
     list.replaceChildren(status);
     return;
   }
+  if (current?.historyPending) {
+    document.body.classList.remove('home', 'blank-session');
+    const status = el('div', 'conversation-loading', `正在加载 ${current.session.title || '会话'}…`);
+    status.setAttribute('role', 'status');
+    list.replaceChildren(status);
+    return;
+  }
   if (!current) {
     list.replaceChildren();
     // No session owns a live clock; leaving the old start behind makes the
@@ -4269,8 +4289,7 @@ function maxTokensNode() {
   row.dataset.key = 'max-tokens';
   const copy = el('div', 'turn-max-tokens-copy');
   copy.append(
-    el('span', 'turn-max-tokens-title', '已达到输出 token 上限'),
-    el('span', 'turn-max-tokens-text', '回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。'),
+    el('span', 'turn-max-tokens-text', '发送“继续”可让模型继续处理。'),
   );
   row.append(el('span', 'turn-max-tokens-dot'), copy);
   return row;
@@ -7453,6 +7472,7 @@ async function newSession() {
   skillRead = null;
   skillDetail = null;
   history = [];
+  historyLoaded = true;
   uncertain = null;
   pendingSubmit = false;
   activeView = 'chat';
@@ -7486,6 +7506,7 @@ async function createTask() {
   if (validCollaboration(result.session?.collaboration)) pendingCollaboration = result.session.collaboration;
   pendingCreation = null;
   history = [];
+  historyLoaded = true;
   uncertain = null;
   resetSyncState();
   currentSource = result.source_id ?? null;
@@ -7560,6 +7581,7 @@ async function openTask(task) {
   closeFind();
   stashDraft();
   const version = ++opening;
+  const priorSession = current;
   openingTask = task;
   activeView = 'chat';
   renderHeader();
@@ -7569,14 +7591,27 @@ async function openTask(task) {
   try {
     const result = await api.openTask({ id: task.id, source_id: task.source_id });
     if (version !== opening) return;
-    history = embeddedHistory(result.session) ?? [];
+    const embedded = embeddedHistory(result.session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
     selection = null;
     uncertain = null;
     resetSyncState();
     pendingSubmit = false;
     revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
-    current = attachExtras(projectSnapshot(result.session, history), result.session);
+    if (priorSession && priorSession.session?.id !== result.session.id) suspendRunningState(priorSession);
+    const replayed = projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded });
+    const suspended = suspendedSessions.get(result.session.id);
+    suspendedSessions.delete(result.session.id);
+    current = attachExtras(suspended && !replayed.historyPending
+      ? mergeRestoredConversation(replayed, suspended) : replayed, result.session);
+    current.session = replayed.session;
+    current.status = replayed.status;
+    current.plan = replayed.plan ?? current.plan;
+    current.approvals = replayed.approvals;
+    current.clarifications = replayed.clarifications;
+    current.definitionTrust = replayed.definitionTrust;
     resetScheduleProjection();
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -7597,7 +7632,7 @@ async function openTask(task) {
     loadRightbar(current.session.id);
     render();
     void refreshProviders({ quiet: true });
-    if (embeddedHistory(result.session) === null) await loadHistory();
+    if (!historyLoaded) await loadHistory();
     setTimeout(refreshContextUsage, 80);
     setTimeout(refreshRunTelemetry, 100);
     $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
@@ -7698,8 +7733,11 @@ async function refreshSnapshot() {
   const settledBackgroundTasks = current.settledBackgroundTasks ?? [];
   const priorBackgroundTasks = current.backgroundTasks ?? [];
   const receivedHistory = embeddedHistory(snapshot);
-  history = receivedHistory ?? history;
-  const replayed = projectSnapshot(snapshot, history);
+  if (receivedHistory !== null) {
+    history = receivedHistory;
+    historyLoaded = true;
+  }
+  const replayed = projectSnapshot(snapshot, history, { awaitingHistory: !historyLoaded });
   current = attachExtras(retainInterruptedThoughts(mergeRestoredConversation(replayed, prior), prior), snapshot);
   // The snapshot is the authority for session metadata, status and the plan;
   // the merge only protects the live transcript from a stale replay.
@@ -7727,7 +7765,25 @@ async function refreshSnapshot() {
 
 async function loadHistory() {
   if (!current) return;
-  await deliver({ type: 'query_session_history', session_id: current.session.id, query_id: crypto.randomUUID() });
+  const sessionId = current.session.id;
+  const fallback = () => {
+    if (current?.session?.id !== sessionId || historyLoaded) return;
+    // No authoritative history is coming: do not leave the conversation on
+    // its loading state forever. The snapshot's own rows remain the only
+    // fallback the runtime offered.
+    historyLoaded = true;
+    const replayed = projectSnapshot(current.session, history, { awaitingHistory: false });
+    current = attachExtras(mergeRestoredConversation(replayed, current), current.session);
+    render();
+  };
+  let result;
+  try {
+    result = await deliver({ type: 'query_session_history', session_id: sessionId, query_id: crypto.randomUUID() });
+  } catch (error) {
+    fallback();
+    throw error;
+  }
+  if (!result?.ok) fallback();
 }
 
 // A reconnect snapshot carries messages the old replay buffer never saw.
@@ -15986,9 +16042,11 @@ api.onEvent(frame => {
     const session = result.session;
     if (!session?.id) return;
     currentSource = result.source_id ?? currentSource;
-    history = embeddedHistory(session) ?? [];
+    const embedded = embeddedHistory(session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
     startupRecovery = session.startup_recovery ?? null;
-    current = attachExtras(projectSnapshot(session, history), session);
+    current = attachExtras(projectSnapshot(session, history, { awaitingHistory: !historyLoaded }), session);
     resetScheduleProjection();
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -16007,7 +16065,7 @@ api.onEvent(frame => {
     reconcileUserShellTabs();
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
-    if (embeddedHistory(session) === null) reloadHistory();
+    if (!historyLoaded) reloadHistory();
     refreshRunTelemetry();
     setTimeout(refreshContextUsage, 0);
     // A reconnect is where a settlement this client missed becomes visible.
@@ -16043,6 +16101,17 @@ api.onEvent(frame => {
       renderAttachments();
     }
   }
+  if (frame.event === 'runtime' && frame.session_id !== current?.session.id) {
+    // A suspended running session keeps only its already-received live
+    // projection for display continuity. A terminal event discards it; the
+    // durable history query owns the settled transcript.
+    const cached = suspendedSessions.get(frame.session_id);
+    if (cached && frame.data?.type) {
+      if (terminalEvents.has(frame.data.type)) suspendedSessions.delete(frame.session_id);
+      else suspendedSessions.set(frame.session_id, applyEvent(cached, frame.data));
+    }
+    return;
+  }
   if (frame.session_id !== current?.session.id) return;
   if (frame.event === 'snapshot') {
     if (staleSequence(frame.data.last_sequence)) { setStateSyncing(false); return; }
@@ -16055,8 +16124,12 @@ api.onEvent(frame => {
     const previousModels = prior ? sessionModelState(prior.session) : null;
     const settledBackgroundTasks = current?.settledBackgroundTasks ?? [];
     const priorBackgroundTasks = current?.backgroundTasks ?? [];
-    history = embeddedHistory(frame.data) ?? history;
-    const replayed = projectSnapshot(frame.data, history);
+    const receivedHistory = embeddedHistory(frame.data);
+    if (receivedHistory !== null) {
+      history = receivedHistory;
+      historyLoaded = true;
+    }
+    const replayed = projectSnapshot(frame.data, history, { awaitingHistory: !historyLoaded });
     const nextModels = sessionModelState(replayed.session);
     const modelChanged = Boolean(prior)
       && (!sameModel(previousModels?.configured, nextModels.configured)
@@ -16136,8 +16209,9 @@ api.onEvent(frame => {
   if (typeof event.seq === 'number') lastEventSeq = Math.max(lastEventSeq, event.seq);
   if (event.type === 'session_history_loaded') {
     history = event.entries ?? [];
+    historyLoaded = true;
     liveTrajectory = [];
-    const replayed = projectSnapshot(current.session, history);
+    const replayed = projectSnapshot(current.session, history, { awaitingHistory: false });
     current = retainInterruptedThoughts(mergeRestoredConversation(replayed, current), current);
     // History answers can arrive after a live PlanUpdated. Keep the plan the
     // current snapshot or event stream already projected.
@@ -16162,8 +16236,10 @@ api.onEvent(frame => {
     const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     // The stale replay buffer predates whatever forced the reconnect; the
     // snapshot is the newer truth. Reload the durable log right after.
-    history = embeddedHistory(event.session) ?? [];
-    current = attachExtras(projectSnapshot(event.session, history), event.session);
+    const embedded = embeddedHistory(event.session);
+    history = embedded ?? [];
+    historyLoaded = embedded !== null;
+    current = attachExtras(projectSnapshot(event.session, history, { awaitingHistory: !historyLoaded }), event.session);
     current.contextUsage = priorContext;
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -16173,7 +16249,7 @@ api.onEvent(frame => {
     liveTurnClosed = false;
     reconcileUserShellTabs();
     render();
-    if (embeddedHistory(event.session) === null) reloadHistory();
+    if (!historyLoaded) reloadHistory();
     refreshRunTelemetry();
     setTimeout(refreshContextUsage, 0);
     // A session's durable review index is read when the session is opened:
@@ -16464,7 +16540,7 @@ api.onEvent(frame => {
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
   if (event.type === 'turn_failed') {
-    showTurnError(event.failure?.message || event.error || 'Runtime 执行失败');
+    showTurnError(event.failure?.summary || event.error || 'Runtime 执行失败');
   }
   // A later successful turn supersedes the previous turn's error. Connection
   // and source errors are not turn errors and stay until their own owner

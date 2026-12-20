@@ -559,12 +559,13 @@ pub enum RuntimeInjectionKind {
     /// The unified closeout nudge (executor/closeout.rs).
     CloseoutNudge(closeout::CloseoutReason),
     /// A provider-response repair that re-prompts the model: an invalid
-    /// tool-call payload, a declared-but-missing call, or output cut off
-    /// while emitting a call.
+    /// tool-call payload or a declared-but-missing call.
     ProtocolRepair,
     /// The response hit its token limit mid-prose and the model is asked to
     /// continue from the cutoff.
     LengthContinuation,
+    /// Output was truncated without a prose prefix to join (e.g. a tool batch).
+    LengthRecovery,
     /// The wall-clock finalization request.
     Finalization,
     /// The model-step mechanical ceiling note.
@@ -601,6 +602,7 @@ impl RuntimeInjectionKind {
             }
             Self::ProtocolRepair => "protocol_repair",
             Self::LengthContinuation => "length_continuation",
+            Self::LengthRecovery => "length_recovery",
             Self::Finalization => "finalization",
             Self::ModelStepCeiling => "model_step_ceiling",
             Self::ChildSettlement => "child_settlement",
@@ -629,7 +631,10 @@ impl RuntimeInjectionKind {
     pub fn forces_continuation(self) -> bool {
         matches!(
             self,
-            Self::CloseoutNudge(_) | Self::ProtocolRepair | Self::LengthContinuation
+            Self::CloseoutNudge(_)
+                | Self::ProtocolRepair
+                | Self::LengthContinuation
+                | Self::LengthRecovery
         )
     }
 }
@@ -3918,6 +3923,7 @@ impl Executor {
             cancellation,
             &mut facts,
             references,
+            None,
         )
         .await
     }
@@ -4143,6 +4149,7 @@ impl Executor {
             cancellation,
             &mut facts,
             references,
+            None,
         )
         .await
     }
@@ -4221,6 +4228,21 @@ impl Executor {
             self.turn_control_context_with_rules(request, &procedure_request, true);
         observer(AgentEvent::RuleDelivery { audit: rule_audit });
         observer(AgentEvent::SkillDelivery { audit: skill_audit });
+        // Reopening a window without user input is another automatic
+        // continuation. Charge it at the same send boundary as an in-drive
+        // repair, including a cutoff that used the previous window's last step.
+        let pending_length_repair = (instruction.is_none()
+            && self.seeded_progress.length_continuations.is_some())
+        .then(|| {
+            Message::user(
+                "The previous response reached the output limit. Continue from the recorded \
+                 results without repeating earlier text or successful actions. If a tool batch \
+                 was cut off, follow the user's fallback or re-issue smaller complete calls.",
+                TranscriptOrigin::ProtocolRepair {
+                    repair: leveler_model::ProtocolRepairKind::LengthContinuation,
+                },
+            )
+        });
         self.drive(
             prior,
             control,
@@ -4230,6 +4252,7 @@ impl Executor {
             cancellation,
             &mut facts,
             references,
+            pending_length_repair,
         )
         .await
     }

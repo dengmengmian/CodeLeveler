@@ -534,6 +534,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     auto_approve,
                     confirm_recovery,
                     output,
+                    max_model_steps,
                     allow_plaintext_secrets,
                 )
                 .await;
@@ -739,6 +740,19 @@ mod error_chain_tests {
     }
 
     impl std::error::Error for Terse {}
+
+    #[test]
+    fn output_limit_is_not_a_rejected_request() {
+        let model = leveler_model::ModelError::new(
+            leveler_model::ModelErrorKind::Truncated,
+            "continuation attempts: 2",
+        );
+        let err = leveler_app::AppError::Agent(leveler_agent::AgentError::Model(model));
+        let rendered = render_error_chain(&err.into());
+        assert!(rendered.starts_with("模型输出未完成"), "{rendered}");
+        assert!(rendered.contains("已达到模型输出上限"), "{rendered}");
+        assert!(rendered.contains("continuation attempts: 2"), "{rendered}");
+    }
 
     #[test]
     fn a_source_already_quoted_by_its_parent_is_not_repeated() {

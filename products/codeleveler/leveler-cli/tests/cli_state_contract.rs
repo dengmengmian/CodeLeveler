@@ -195,6 +195,73 @@ async fn sessions_delete_removes_the_session_and_refuses_a_missing_id() {
 }
 
 #[test]
+fn models_show_never_describes_an_unset_ceiling_as_zero_output_capacity() {
+    let home = scratch("model-zero");
+    std::fs::create_dir_all(home.join("leveler")).unwrap();
+    std::fs::write(
+        home.join("leveler/config.toml"),
+        r#"default_model = "gateway/alias"
+[providers.gateway]
+base_url = "https://example.com/v1"
+[models.alias]
+provider = "gateway"
+max_output_tokens = 0
+"#,
+    )
+    .unwrap();
+    let shown = leveler(&home, &["models", "show", "gateway/alias"]);
+    let rendered = text(&shown);
+    assert!(shown.status.success(), "{rendered}");
+    assert!(rendered.contains("no model ceiling"), "{rendered}");
+    assert!(!rendered.contains("0 max tokens"), "{rendered}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn models_show_distinguishes_unknown_capacity_and_unavailable_thinking() {
+    let home = scratch("model-budget");
+    std::fs::create_dir_all(home.join("leveler")).unwrap();
+    std::fs::write(
+        home.join("leveler/config.toml"),
+        r#"default_model = "gateway/alias"
+thinking = "medium"
+[providers.gateway]
+base_url = "https://example.com/v1"
+[models.alias]
+provider = "gateway"
+reasoning = true
+reasoning_style = "thinking_flag"
+supported_efforts = ["low", "high", "max"]
+reasoning_effort = "max"
+"#,
+    )
+    .unwrap();
+    let shown = leveler(&home, &["models", "show", "gateway/alias"]);
+    let rendered = text(&shown);
+    assert!(shown.status.success(), "{rendered}");
+    for expected in [
+        "8192",
+        "SAFE_DEFAULT",
+        "canonical_model",
+        "max_output_tokens",
+        "user seat:  auto",
+        "configured medium",
+        "harness default: max",
+        "thinking off: disabled",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected} in {rendered}"
+        );
+    }
+    let doctor = text(&leveler(&home, &["doctor", "--json"]));
+    for expected in ["harness effective=max", "user seat=auto", "USER_OVERRIDE"] {
+        assert!(doctor.contains(expected), "missing {expected} in {doctor}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn models_show_prints_the_configured_profile_and_refuses_an_unknown_model() {
     let home = scratch("model-show");
     minimal_config(&home);

@@ -39,7 +39,7 @@ use crate::common::{
     spawn_interrupt_handler, wire_mode,
 };
 use crate::output::Line;
-use crate::render::{emit_jsonl, render_event};
+use crate::render::{TextMessage, emit_jsonl};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_run(
@@ -108,6 +108,7 @@ pub(crate) async fn cmd_run(
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
 
+    let mut message = TextMessage::default();
     let result = app
         .run_in_session(
             &session_id,
@@ -116,11 +117,12 @@ pub(crate) async fn cmd_run(
             &task,
             approver,
             sandbox,
-            &mut |e| render_event(e, output),
+            &mut |e| message.render(e, output),
             cancellation.clone(),
         )
         .await;
 
+    message.finish();
     let ship_result = if ship.any()
         && let Ok(outcome) = &result
         && (outcome.stop_reason == StopReason::Completed
@@ -1922,6 +1924,7 @@ pub(crate) async fn cmd_run_resume(
     auto_approve: bool,
     confirm_recovery: bool,
     output: OutputFormat,
+    max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     if let Some(instruction) = &instruction {
@@ -1938,7 +1941,7 @@ pub(crate) async fn cmd_run_resume(
             .map_err(anyhow::Error::msg)?;
     }
     // Resume reloads collaboration and active capabilities from durable state.
-    let mut app = Application::assemble(layout)?;
+    let mut app = Application::assemble(layout)?.with_model_step_ceiling(max_model_steps);
     // The same eval-only seams a fresh `run` reads must apply to the resumed
     // turn; otherwise the resumed session runs under a different context
     // policy than the run that produced it. Production env is unset.
@@ -1994,6 +1997,7 @@ pub(crate) async fn cmd_run_resume(
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
 
+    let mut message = TextMessage::default();
     let result = match instruction.filter(|text| !text.trim().is_empty()) {
         Some(text) => {
             // The same production continuation path the interactive client
@@ -2008,7 +2012,7 @@ pub(crate) async fn cmd_run_resume(
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 &mut |event| {
-                    leveler_app::forward_engine_event(event, &mut |e| render_event(e, output))
+                    leveler_app::forward_engine_event(event, &mut |e| message.render(e, output))
                 },
                 cancellation,
                 // Headless resume: no human surface for a mid-turn trust
@@ -2023,13 +2027,14 @@ pub(crate) async fn cmd_run_resume(
             app.resume_session(
                 &session_id,
                 approver,
-                &mut |e| render_event(e, output),
+                &mut |e| message.render(e, output),
                 cancellation,
             )
             .await
         }
     };
 
+    message.finish();
     finish(result, &id, output, execution)
 }
 

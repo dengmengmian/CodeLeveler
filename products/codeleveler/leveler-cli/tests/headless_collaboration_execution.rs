@@ -425,3 +425,201 @@ async fn requested_pr_failure_does_not_become_a_successful_shipping_note() {
         read_log(&log)
     );
 }
+
+#[tokio::test]
+async fn headless_resume_enforces_the_requested_step_ceiling_during_recovery() {
+    let server = MockServer::start_one(MockResponse::sse(&[
+        r#"{"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}"#,
+    ]))
+    .await;
+    let env = test_env(&server.base_url());
+    let log = env.tmp.path().join("run.log");
+    let child = spawn_run(&env, &["--max-model-steps", "1", "budget smoke"], &log);
+    let status = wait_for(child, &log, Duration::from_secs(120)).await;
+    let first = read_stdout(&log);
+    assert!(!status.success(), "{}", read_log(&log));
+    assert!(first.contains("ceiling after 1 model step"), "{first}");
+    assert_eq!(server.request_count(), 1);
+    let id = first
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("session: "))
+        .expect("session id");
+    let child = spawn_run(&env, &["--resume", id, "--max-model-steps", "1"], &log);
+    let status = wait_for(child, &log, Duration::from_secs(120)).await;
+    let rendered = read_log(&log);
+    assert!(!status.success(), "{rendered}");
+    assert_eq!(server.request_count(), 2, "{rendered}");
+    assert!(
+        rendered.contains("ceiling after 1 model step"),
+        "{rendered}"
+    );
+}
+
+#[tokio::test]
+async fn headless_resume_commits_the_entire_interrupted_reply_once() {
+    let server = MockServer::start(vec![
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"LEFT/"},"finish_reason":"length"}]}"#,
+        ]),
+        text_response("RIGHT"),
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let log = env.tmp.path().join("run.log");
+    let child = spawn_run(&env, &["--max-model-steps", "1", "answer smoke"], &log);
+    let status = wait_for(child, &log, Duration::from_secs(30)).await;
+    assert_eq!(status.code(), Some(3), "{}", read_log(&log));
+    let first = read_stdout(&log);
+    let id = first
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("session: "))
+        .expect("session id");
+    let child = spawn_run(&env, &["--resume", id, "--output", "jsonl"], &log);
+    let status = wait_for(child, &log, Duration::from_secs(30)).await;
+    assert!(status.success(), "{}", read_log(&log));
+    assert_eq!(server.request_count(), 2);
+    let request: serde_json::Value =
+        serde_json::from_str(&server.request_bodies().await[1]).unwrap();
+    assert!(
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| { message["role"] == "assistant" && message["content"] == "LEFT/" })
+    );
+    let deliveries: Vec<_> = read_stdout(&log)
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["type"] == "delivery_committed")
+        .map(|event| event["text"].clone())
+        .collect();
+    assert_eq!(deliveries, ["LEFT/RIGHT"]);
+}
+
+#[tokio::test]
+async fn headless_continuation_prints_one_answer_with_original_spacing() {
+    let server = MockServer::start(vec![
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"first "},"finish_reason":"length"}]}"#,
+        ]),
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"second"},"finish_reason":"length"}]}"#,
+        ]),
+        text_response(" last"),
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let log = env.tmp.path().join("run.log");
+    let child = spawn_run(&env, &["answer smoke"], &log);
+    let status = wait_for(child, &log, Duration::from_secs(120)).await;
+    let rendered = read_log(&log);
+    assert!(status.success(), "{rendered}");
+    assert_eq!(server.request_count(), 3, "{rendered}");
+    let stdout = read_stdout(&log);
+    assert_eq!(stdout.matches('»').count(), 1, "{rendered}");
+    assert!(stdout.contains("» first second last"), "{rendered}");
+    assert!(!stdout.contains("正在继续生成"), "{rendered}");
+    assert_eq!(rendered.matches("正在继续生成").count(), 2, "{rendered}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn headless_sigkill_after_continuation_send_preserves_the_episode_budget() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let length = MockResponse::sse(&[
+        r#"{"choices":[{"delta":{"content":"visible prefix"},"finish_reason":"length"}]}"#,
+    ]);
+    let server = MockServer::start(vec![
+        length.clone(),
+        MockResponse::NeverResponds,
+        length.clone(),
+        length,
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let log = env.tmp.path().join("run.log");
+    let mut child = spawn_run(&env, &["--collaboration", "chat", "answer smoke"], &log);
+    // The peer has drained the continuation request but sent no response
+    // headers. Waiting for a client event would miss this crash window.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while server.request_count() < 2 && Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "run exited before the continuation ({status}): {}",
+                read_log(&log)
+            );
+        }
+        tokio::task::yield_now().await;
+    }
+    child.kill().unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(9));
+    assert_eq!(server.request_count(), 2, "{}", read_log(&log));
+    assert!(server.request_bodies().await[1].contains("visible prefix"));
+    let first = read_stdout(&log);
+    let id = first
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("session: "))
+        .expect("session id");
+    let child = spawn_run(&env, &["--resume", id], &log);
+    let status = wait_for(child, &log, Duration::from_secs(30)).await;
+    let rendered = read_log(&log);
+    assert_eq!(server.request_count(), 3, "{rendered}");
+    assert_eq!(status.code(), Some(1), "{rendered}");
+    assert!(!rendered.contains("Answered"), "{rendered}");
+    assert!(rendered.contains("模型输出未完成"), "{rendered}");
+    assert_eq!(rendered.matches("正在继续生成").count(), 1, "{rendered}");
+    assert!(
+        rendered.contains("continuation delivery confirmed: 1, unknown: 1"),
+        "{rendered}"
+    );
+}
+
+#[tokio::test]
+async fn headless_continuation_keeps_a_whitespace_only_fragment_inside_an_answer() {
+    for middle in [
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"\n"},"finish_reason":"length"}]}"#,
+        ]),
+        text_response("\n"),
+    ] {
+        let server = MockServer::start(vec![
+            MockResponse::sse(&[
+                r#"{"choices":[{"delta":{"content":"a"},"finish_reason":"length"}]}"#,
+            ]),
+            middle,
+            text_response("b"),
+        ])
+        .await;
+        let env = test_env(&server.base_url());
+        let log = env.tmp.path().join("run.log");
+        let child = spawn_run(&env, &["--output", "jsonl", "answer smoke"], &log);
+        let status = wait_for(child, &log, Duration::from_secs(30)).await;
+        assert!(status.success(), "{}", read_log(&log));
+        assert_eq!(server.request_count(), 3);
+        let events: Vec<serde_json::Value> = read_stdout(&log)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let parts = |kind: &str, field: &str| {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .map(|event| event[field].as_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parts("assistant_delta", "delta").concat(), "a\nb");
+        assert_eq!(parts("assistant_text", "text"), ["a", "\n", "b"]);
+        assert_eq!(parts("delivery_committed", "text"), ["a\nb"]);
+        let last: serde_json::Value =
+            serde_json::from_str(&server.request_bodies().await[2]).unwrap();
+        let history: String = last["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(history, "a\n");
+    }
+}

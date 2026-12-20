@@ -1307,6 +1307,7 @@ impl leveler_agent::SteeringSource for SessionSteering {
         self.app
             .plaintext_disclosures()
             .remove_input(self.session_id.as_str(), id);
+        self.events.note_consumed_input();
         let _ = self.events.send(RuntimeEvent::InputSettled {
             message_id: MessageId::new(id),
             state: UiInputState::Delivered,
@@ -1402,7 +1403,10 @@ impl leveler_agent::SteeringSource for SessionSteering {
         if goal.pending.is_empty() {
             None
         } else {
-            Some(goal.pending.remove(0))
+            let declaration = goal.pending.remove(0);
+            drop(goal);
+            self.events.note_consumed_input();
+            Some(declaration)
         }
     }
 

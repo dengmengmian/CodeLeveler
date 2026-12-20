@@ -13,6 +13,7 @@ import {
   committedFinalAnswer,
   toolStatusFromOutcome,
   turnTerminalFromEvent,
+  turnAllowsAnswer,
   messageTime,
 } from './presentation.mjs';
 
@@ -49,8 +50,8 @@ export function sessionModelState(session) {
   return {executing, configured, waiting, rejected};
 }
 
-export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? []) {
-  let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null};
+export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? [], { awaitingHistory = false } = {}) {
+  let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null,historyPending:false};
   if (history.length > 0) {
     // The durable log is the conversation; the snapshot's `messages` are the
     // ACTIVE MODEL CONTEXT (`/compact` leaves one summary row there). Replaying
@@ -72,6 +73,12 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
         if (message && time) message.time = time;
       }
     }
+  } else if (awaitingHistory) {
+    // The snapshot has no embedded history yet and the durable query is in
+    // flight. Its `messages` are raw persisted context rows (a resumed reply
+    // is split across them), not a transcript projection; painting them as a
+    // placeholder would briefly duplicate the answer once the query answers.
+    state.historyPending = true;
   } else {
     // No durable turn: the snapshot is all there is (a brand-new session).
     // These rows are a snapshot's ACTIVE MODEL CONTEXT, not a transcript; a
@@ -230,7 +237,8 @@ export function mergeRestoredConversation(restored, live) {
     const restoredText = String(message.text ?? '');
     const sameText = liveText === restoredText
       || (message.role === 'assistant' && liveText !== '' && restoredText !== ''
-        && (liveText.startsWith(restoredText) || restoredText.startsWith(liveText)));
+        && (liveText.startsWith(restoredText) || restoredText.startsWith(liveText)
+          || restoredText.endsWith(liveText)));
     if (sameKind && sameText) { matched.add(candidate.id); cursor += 1; }
   }
   const messages = restored.messages.map(message => {
@@ -306,6 +314,9 @@ export function mergeRestoredConversation(restored, live) {
   }
   return {
     ...live,
+    // Authoritative history ends (or starts) the pending window; a replay that
+    // answered the query always owns this flag over the prior state.
+    historyPending: restored.historyPending ?? false,
     deliveryText: live.deliveryText ?? restored.deliveryText ?? null,
     deliverySeq: live.deliverySeq ?? restored.deliverySeq ?? null,
     messages,
@@ -357,7 +368,7 @@ export function applyEvent(state,event) {
     next.deliverySeq=event.seq??next.nextSeq;
   }
   if(event.type==='turn_failed'){
-    const text=event.failure?.message||event.error||'Runtime 执行失败';
+    const text=event.failure?.summary||event.error||'Runtime 执行失败';
     const anchor=event.anchor??[...next.messages].reverse().find(message=>message.role==='user')?.id??null;
     const seq=event.seq??next.nextSeq++;
     // A stable turn identity: the count of user messages consumed so far is
@@ -432,6 +443,10 @@ export function applyEvent(state,event) {
     next.reasoningSeq=null;
     next.reasoning='';next.reasoningSuperseded=false;
   }
+  if(event.type==='tool_call_started'||event.type==='assistant_message_started'||event.type==='assistant_text_delta'){
+    next.activity='';
+    next.activityElapsedMs=null;
+  }
   if(event.type==='tool_call_started'||event.type==='assistant_message_started'){
     // An action ends the reasoning segment. A segment the runtime never
     // completed is INTERRUPTED — kept and folded, never presented as finished —
@@ -458,10 +473,10 @@ export function applyEvent(state,event) {
     next.activityElapsedMs = null;
     // The turn's committed answer, recorded on its own message: a frozen turn
     // must not look like it never answered.
-    const answer=committedFinalAnswer(next.messages,next.tools,next.deliveryText);
-    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
     const status=turnTerminalFromEvent(event.type,next.messages,next.tools,next.deliveryText);
-    let detail = event.reason ?? event.error ?? event.failure?.message ?? null;
+    const answer=turnAllowsAnswer(status)?committedFinalAnswer(next.messages,next.tools,next.deliveryText):null;
+    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
+    let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
     if (status === 'completed_partially_unverified') {
       const [first, ...remaining] = event.requirements;
       const chars = Array.from(first?.trim().replace(/\s+/g, ' ') ?? '');

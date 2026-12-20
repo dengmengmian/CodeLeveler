@@ -729,6 +729,9 @@ async fn a_completion_is_withdrawn_when_admitted_input_is_still_pending() {
             },
             text("consumed the steer before completing"),
             update_goal_complete("settled after the steer"),
+            // The second resolution has no delivery declaration. Give it
+            // a final answer instead of repeating the bookkeeping call.
+            text("final delivery after the steer"),
         ],
         leveler_agent::CollaborationMode::Goal,
     )
@@ -741,18 +744,27 @@ async fn a_completion_is_withdrawn_when_admitted_input_is_still_pending() {
     release.notify_one();
     settled(&f, 1).await;
     wait_for(&mut rx, |event| {
-        matches!(
-            event,
-            RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered
-        )
+        if !is_turn_terminal(event) {
+            return None;
+        }
+        assert!(matches!(event, RuntimeEvent::TurnCompleted), "{event:?}");
+        Some(())
+    })
+    .await;
+    // The terminal precedes the final route snapshot. Let its database
+    // reads finish before the test runtime shuts down.
+    wait_for(&mut rx, |event| {
+        matches!(event, RuntimeEvent::SessionUpdated { session }
+            if session.collaboration.as_deref() == Some("chat"))
         .then_some(())
     })
     .await;
 
     let bodies = f.server.request_bodies().await;
-    assert!(
-        bodies.len() >= 2,
-        "the completion was withdrawn and another round ran: {bodies:#?}"
+    assert_eq!(
+        bodies.len(),
+        4,
+        "the new input required a fresh resolution and delivery"
     );
     assert!(
         bodies[1].contains("STEER_MUST_BE_SEEN"),
@@ -763,6 +775,21 @@ async fn a_completion_is_withdrawn_when_admitted_input_is_still_pending() {
         input(&rows, "steer-before-complete").state,
         SessionInputState::Consumed
     );
+    wait_for_goal_state(&f, GoalState::Settled).await;
+    let deliveries = f
+        .app
+        .open_database()
+        .await
+        .unwrap()
+        .load_by_types(&f.session, &["delivery_committed"])
+        .await
+        .unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert!(matches!(
+        leveler_engine::EngineEvent::from_payload(&deliveries[0].payload).unwrap(),
+        leveler_engine::EngineEvent::DeliveryCommitted { text, .. }
+            if text == "final delivery after the steer"
+    ));
     let goals = goals(&f).await;
     assert_eq!(goals.len(), 1, "{goals:?}");
 }

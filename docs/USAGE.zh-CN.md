@@ -17,6 +17,10 @@ api_key = "sk-..."
 
 自定义网关只需再写 `base_url`（协议默认 `openai_chat`，也接受 `openai`）；模型 ID 精确命中内置预设时会继承预设事实，未命中的模型也能直接接入并使用保守的安全默认值。任何字段都可以在 `[models."<id>"]` 中显式覆盖，没写的字段继续继承，`false`、空列表和数值按字面生效。
 
+如果 `models show` 将 `max_output_tokens` 标为 `SAFE_DEFAULT`，显示的数值是保守的请求预算，网关实际输出上限仍未知。可在 `[models."<id>"]` 下设置该路由已验证的 `max_output_tokens`。自定义别名只有在网关确认能力一致时，才适合用 `canonical_model` 指定内置模型的精确 ID。这样可以继承预设，同时保留发往网关的模型 ID。
+
+主对话依次采用会话 `/thinking`、模型 `thinking`、全局 `thinking` 和默认值 `high`。模型的 `reasoning_effort` 只供选择该默认档位的 Harness 调用使用。用 `models show` 查看会话覆盖前的实际档位，用 `doctor` 排查不可用的选择。
+
 模型能力优先级：用户显式配置 > 当前端点 `/models` 返回的能力（缓存在 `~/.leveler/cache/model_capabilities.json`）> 内置预设 > 安全默认值。远端元数据不会改写 Harness 的兼容性/回放契约。用 `leveler models show <provider/model>` 查看最终配置及每个字段的来源；`leveler models refresh` 手动刷新能力缓存；旧版 login 复制进配置的模型事实可用 `leveler config migrate` 预览，加 `--apply` 才会迁移并自动备份（`--restore <备份路径>` 恢复）。
 
 改完配置后，下一轮对话会使用新配置，也可以输入 `/reload` 立即重读。正在执行的回合仍用开始时的模型和服务商。用过 `/model` 手动选模型的会话会保留选择，其他会话跟随默认模型。

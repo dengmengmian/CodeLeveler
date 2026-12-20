@@ -4196,6 +4196,13 @@ impl CodingRuntime {
                 && (spec.runtime.limits.max_model_tokens.is_some() || spec.runtime.limits.max_cost_usd_micros.is_some()) {
                 return Err(EngineError::Config("cannot reconstruct capped legacy task budget: request scope attribution is unavailable".into()));
             }
+            // A window checkpoint summarizes the task but not an unfinished
+            // response or its preceding tool exchange. During output recovery
+            // use the normal measured snapshot + delta path, which still folds
+            // oversized history and honors any committed compaction boundary.
+            let checkpoint_scope = checkpoint_scope.as_ref().filter(|_| {
+                scoped.as_ref().is_none_or(|progress| progress.length_continuations.is_none())
+            });
             self
             .assembled_prior(
                 &log,
@@ -4204,7 +4211,7 @@ impl CodingRuntime {
                 Some(lineage.objective.text()),
                 Some(lineage.objective.text()),
                 true,
-                checkpoint_scope.as_ref(),
+                checkpoint_scope,
                 spec.coding.repository.as_deref().map(GitWorkspace::new).as_ref().map(|workspace| workspace as &dyn crate::coding::checkpoint::WorkspaceFacts),
                 &self.context_summarizer(session_id, lineage.goal_id.as_ref().map(|id| id.as_str()).unwrap_or(lineage.root_turn_id.as_str()), spec.runtime.limits, &cancellation),
                 &cancellation,

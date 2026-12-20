@@ -651,3 +651,58 @@ test('the current edit and write tool names own their confirmed diff group', () 
     assert.deepEqual(execution.editTools, [`e-${name}`]);
   }
 });
+
+test('a truncated response keeps visible prose without promoting a final answer', () => {
+  const partial = assistant(state(), 'partial', '一半');
+  const live = send(partial, 'agent_activity', { label: '正在继续生成' });
+  assert.equal(live.activity, '正在继续生成');
+  const stopped = send(live, 'turn_truncated', { error: '已达到模型输出上限' });
+  assert.equal(stopped.activity, '');
+  assert.equal(stopped.lastTerminal, 'truncated');
+  assert.equal(receiptMarker(stopped.lastTerminal).label, '模型输出未完成');
+  assert.equal(stopped.turnTerminals.at(-1).detail, '已达到模型输出上限');
+  assert.equal(stopped.messages.at(-1).final, undefined);
+  const items = conversationItems(stopped);
+  assert.ok(items.some(item => item.kind === 'narration' && item.text === '一半'));
+  assert.ok(!items.some(item => item.kind === 'final'));
+});
+
+test('turn failure uses product summary before technical and legacy diagnostics', () => {
+  const failure = { summary: '用户提示', detail: 'technical' };
+  const event = { type: 'turn_failed', failure, error: 'legacy' };
+  const failed = applyEvent(state(), event);
+  assert.equal(failed.turnErrors.at(-1).text, failure.summary);
+  assert.equal(failed.turnTerminals.at(-1).detail, failure.summary);
+});
+
+test('recovery progress gives way to the next response or tool', () => {
+  const live = send(state(), 'agent_activity', { label: '正在继续生成' });
+  assert.equal(assistant(live, 'm', '已回答').activity, '');
+  assert.equal(send(live, 'tool_call_started', { id: 't', name: 'read', arguments: '{}' }).activity, '');
+});
+
+test('a continued assistant message stays one answer and has distinct trajectory segments', () => {
+  const entries = [
+    { type: 'assistant_message_started', message_id: 'm' },
+    { type: 'assistant_text_delta', message_id: 'm', delta: 'A' },
+    { type: 'assistant_message_completed', message_id: 'm' },
+    { type: 'agent_activity', kind: 'recovery', label: '正在继续生成' },
+    { type: 'assistant_text_delta', message_id: 'm', delta: 'B' },
+    { type: 'assistant_message_completed', message_id: 'm' },
+    { type: 'delivery_committed', text: 'AB' },
+    { type: 'turn_answered' },
+  ];
+  const result = entries.reduce(applyEvent, state());
+  assert.deepEqual(conversationItems(result).filter(item => item.kind === 'final').map(item => item.text), ['AB']);
+  const texts = projectTrajectory(entries.map(event => ({ event }))).records.filter(record => record.subtype === 'text');
+  assert.deepEqual(texts.map(record => record.text), ['A', 'B']);
+  assert.equal(new Set(texts.map(record => record.id)).size, texts.length);
+});
+
+test('a budget stop or provider failure cannot promote a partial response', () => {
+  for (const type of ['turn_incomplete', 'turn_failed', 'turn_cancelled', 'turn_interrupted']) {
+    const stopped = send(assistant(state(), 'm', 'partial'), type, { error: 'stopped' });
+    assert.equal(stopped.messages.at(-1).final, undefined, type);
+    assert.ok(!conversationItems(stopped).some(item => item.kind === 'final'), type);
+  }
+});

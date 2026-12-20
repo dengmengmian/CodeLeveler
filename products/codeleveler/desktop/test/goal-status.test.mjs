@@ -33,7 +33,7 @@ test('terminal labels require an explicit event linked to the current goal', () 
   assert.equal(goalStatus(view(), { terminal }).phase, 'completed');
   assert.equal(goalStatus(view(), { terminal: { ...terminal, goalId: 'older-goal' } }).phase, 'queued');
   assert.deepEqual(goalTerminalFromEvent({ type: 'turn_cancelled' }), { state: 'cancelled' });
-  assert.deepEqual(goalTerminalFromEvent({ type: 'turn_failed', failure: { message: 'transport' } }), { state: 'failed', detail: 'transport' });
+  assert.deepEqual(goalTerminalFromEvent({ type: 'turn_failed', failure: { summary: 'transport', detail: 'technical' }, error: 'legacy' }), { state: 'failed', detail: 'transport' });
   assert.equal(goalTerminalFromEvent({ type: 'turn_completed_with_warnings', unregistered_task: true }), null);
   assert.equal(goalTerminalFromEvent({ type: 'turn_answered', reason: '已完成，需要审批' }), null);
   assert.equal(goalTerminalFromEvent({ type: 'turn_yielded', reason: '已完成' }), null);

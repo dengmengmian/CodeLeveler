@@ -200,7 +200,9 @@ export function projectTrajectory(entries, options = {}) {
       if (!assistant) {
         const id = String(event.message_id ?? '');
         assistant = {
-          id: `assistant:${id || index}`,
+          // Continued chunks share a message id in Conversation. Trajectory
+          // keeps each generation segment addressable.
+          id: `assistant:${id}:${index}`,
           turn, request: Math.max(request, lastModelStep + 1),
           kind: 'assistant', label: LABELS.assistant, subtype: 'text', text: '',
           startedMs: at, endedMs: at, firstDeltaMs: at, durationMs: null,
@@ -302,7 +304,7 @@ export function projectTrajectory(entries, options = {}) {
       record.exitCode = Number.isFinite(Number(event.exit_code)) ? Number(event.exit_code) : null;
     } else if (terminalEvents.has(type)) {
       const status = type.replace(/^(turn|task)_/, '');
-      const detail = textOf(event.failure?.message) || textOf(event.reason) || textOf(event.error);
+      const detail = textOf(event.failure?.summary) || textOf(event.reason) || textOf(event.error);
       const requirements = Array.isArray(event.requirements) ? event.requirements.filter(value => typeof value === 'string') : [];
       const elapsedMs = number(entry.turn_elapsed_ms, null);
       const stats = receiptStats({ elapsedMs, rounds: request, toolCalls: turnCalls.size });
