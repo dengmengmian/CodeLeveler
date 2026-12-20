@@ -11,6 +11,7 @@
 //! responses are scripted; nothing here inspects the model's words.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -325,6 +326,102 @@ async fn run_goal_for_with(
         .await
         .expect("the scripted goal run must complete");
     Run { outcome, events }
+}
+
+struct ThirdRoundInput {
+    round: AtomicUsize,
+    journalled: bool,
+}
+impl leveler_agent::SteeringSource for ThirdRoundInput {
+    fn take_pending(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn take_pending_inputs(&self) -> Vec<leveler_agent::PendingUserInput> {
+        if self.round.fetch_add(1, Ordering::Relaxed) != 2 {
+            return Vec::new();
+        }
+        vec![leveler_agent::PendingUserInput {
+            // NoopSink returns no consumed ordinal for journalled input.
+            id: self.journalled.then(|| "withdrawn".to_string()),
+            text: "new input".to_string(),
+            images: Vec::new(),
+            model_text: None,
+        }]
+    }
+}
+
+#[tokio::test]
+async fn a_new_input_retires_a_previously_refused_answer_candidate() {
+    let run = run_goal_with(
+        vec![
+            assistant_tool_call(
+                "probe",
+                "command",
+                serde_json::json!({"command": "git --version"}),
+            ),
+            assistant_says_and_calls(
+                "g1",
+                "old answer",
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete", "summary": "first",
+                    "verification": {"status":"passed","detail":"git status"},
+                    "deliver_answer": true,
+                }),
+            ),
+            assistant_says_and_calls(
+                "g2",
+                ANSWER,
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete", "summary": "second",
+                    "verification": {"status":"passed","detail":"call_id:probe"},
+                    "deliver_answer": true,
+                }),
+            ),
+        ],
+        |executor| {
+            executor.with_steering(Arc::new(ThirdRoundInput {
+                round: AtomicUsize::new(0),
+                journalled: false,
+            }))
+        },
+    )
+    .await;
+    assert_eq!(run.outcome.stop_reason, StopReason::Completed);
+    assert_eq!(deliveries_of(&run), [ANSWER]);
+}
+
+#[tokio::test]
+async fn a_goal_delivery_cutoff_cannot_settle_newly_consumed_input() {
+    for (steer, expected) in [
+        (None, "left/right"),
+        (Some(true), "left/right"),
+        (Some(false), ANSWER),
+    ] {
+        let mut cutoff = assistant_text("left/");
+        cutoff.finish_reason = FinishReason::Length;
+        let run = run_goal_with(
+            vec![
+                goal_complete("first", None),
+                cutoff,
+                assistant_text("right"),
+                goal_complete("second", None),
+                assistant_text(ANSWER),
+            ],
+            |executor| match steer {
+                Some(journalled) => executor.with_steering(Arc::new(ThirdRoundInput {
+                    round: AtomicUsize::new(0),
+                    journalled,
+                })),
+                None => executor,
+            },
+        )
+        .await;
+        assert_eq!(run.outcome.stop_reason, StopReason::Completed);
+        assert_eq!(run.final_text(), expected);
+        assert_eq!(run.finished_texts(), [expected]);
+    }
 }
 
 /// The goal is settled without a delivery declaration, so the transition text

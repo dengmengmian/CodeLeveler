@@ -1194,7 +1194,8 @@ pub(crate) fn turn_end_marker(
             format!("⚠ {}", t.turn_end_answered_unregistered),
             theme.status.warning,
         ),
-        TurnEndStatus::CompletedWithWarnings | TurnEndStatus::Truncated => (
+        TurnEndStatus::Truncated => (t.turn_truncated.to_string(), theme.status.warning),
+        TurnEndStatus::CompletedWithWarnings => (
             format!("⚠ {}", t.final_completed_warnings),
             theme.status.warning,
         ),
@@ -3666,7 +3667,8 @@ mod tests {
             "the receipt is not a section rule: {answered}"
         );
         let truncated = turn_end_text(TurnEndStatus::Truncated, Some("context limit"));
-        assert!(truncated.contains("⚠ 已完成，但有警告"), "{truncated}");
+        assert!(truncated.contains("⚠ 模型输出未完成"), "{truncated}");
+        assert!(!truncated.contains("已完成"), "{truncated}");
         // Budget/loop/stall incompletes read as "未完成", not the old "被阻塞".
         let incomplete = turn_end_text(TurnEndStatus::Incomplete, Some("预算已耗尽"));
         assert!(incomplete.contains("⚠ 未完成"), "{incomplete}");

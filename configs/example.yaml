@@ -92,8 +92,8 @@
 #     max_parallel_tool_calls = 1
 #     reasoning = true              # model can reason (drives UI rendering)
 #     reasoning_style = "thinking_flag"   # HOW to ask for it — see below
-#     reasoning_effort = "max"      # harness default for CodeLeveler-initiated calls (compaction,
-#                                   # recap, memory). The session's main seat is `thinking` above,
+#     reasoning_effort = "max"      # harness default for callers that opt in, such as a summary
+#                                   # without its own effort. The main seat uses `thinking` above,
 #                                   # default high; `/thinking` overrides it for one session.
 #     context_window = 1048576      # official: 1M
 #     reliable_context = 786432     # optional explicit compaction threshold

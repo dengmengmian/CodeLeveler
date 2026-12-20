@@ -4692,6 +4692,73 @@ async fn an_uncited_failed_verification_is_reported_before_a_later_block() {
     assert!(verification.notes.is_empty());
 }
 
+/// A completion can precede a scope change in the same batch or in its
+/// delivery round. In either case the new requirement outlives a step limit.
+#[tokio::test]
+async fn a_scope_change_before_delivery_reopens_the_goal() {
+    for (same_batch, interrupt) in [(true, false), (false, false), (false, true)] {
+        let complete = |id| {
+            tool_call(
+                id,
+                "update_goal",
+                serde_json::json!({"status":"complete", "summary":"done"}),
+            )
+        };
+        let mut script = vec![
+            declare_requirements("d1", &[("artifact", "library", "src/lib.rs", "src/lib.rs")]),
+            complete("g1"),
+        ];
+        let change =
+            declare_requirements("d2", &[("artifact", "report", "report.txt", "report.txt")]);
+        if same_batch {
+            script[1].message.content.extend(change.message.content);
+        } else {
+            script.push(change);
+        }
+        if !interrupt {
+            script.push(text("initial delivery"));
+        }
+        script.extend([
+            tool_call(
+                "w1",
+                "write",
+                serde_json::json!({"path":"report.txt","content":"ready"}),
+            ),
+            complete("g2"),
+            text("both delivered"),
+        ]);
+        let h = harness(script).await;
+        let mut s = spec(&h);
+        s.runtime.goal = "Ensure src/lib.rs and report.txt exist.".to_string();
+        let session = h.engine.create_task(&s).await.unwrap();
+        if interrupt {
+            s.runtime.limits.max_model_steps = Some(3);
+        }
+        let mut report = h
+            .engine
+            .run(&session, &s, &mut |_| {}, CancellationToken::new())
+            .await
+            .unwrap();
+        if interrupt {
+            assert_eq!(report.stop_reason, StopReason::TurnLimitReached);
+            assert!(!h.dir.path().join("report.txt").exists());
+            s.runtime.limits.max_model_steps = Some(8);
+            report = h
+                .engine
+                .resume(&session, &s, &mut |_| {}, CancellationToken::new())
+                .await
+                .unwrap();
+        }
+        assert_eq!(report.outcome, TaskOutcome::Completed, "{report:?}");
+        let verification = report.verification.unwrap();
+        assert_eq!(verification.records.len(), 2, "{verification:?}");
+        assert_eq!(
+            std::fs::read_to_string(h.dir.path().join("report.txt")).unwrap(),
+            "ready"
+        );
+    }
+}
+
 /// A `/goal` turn (not a Chat `commit_task`) is bound to the same scope
 /// contract: the model declares the three deliverables from the objective, and
 /// a completion that claims all three while only one exists is refused.
@@ -6068,4 +6135,43 @@ async fn a_compacted_context_still_owes_the_users_full_scope() {
         goals.is_empty(),
         "the goal is settled only after full delivery"
     );
+}
+
+#[tokio::test]
+async fn recovery_goal_checkpoint_keeps_visible_cutoff_and_tool_results_on_resume() {
+    for ceiling in [2, 3] {
+        let mut cutoff = text("visible prefix");
+        cutoff.finish_reason = FinishReason::Length;
+        let mut responses = vec![read_call_named("inspect", "src/lib.rs")];
+        responses.extend(vec![cutoff; ceiling - 1]);
+        responses.push(tool_call(
+            "g",
+            "update_goal",
+            serde_json::json!({"status":"complete","summary":"done"}),
+        ));
+        let h = harness(responses).await;
+        let mut s = spec(&h);
+        s.runtime.limits.max_model_steps = Some(ceiling as u32);
+        let session = h.engine.create_task(&s).await.unwrap();
+        let first = h
+            .engine
+            .run(&session, &s, &mut |_| {}, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(first.stop_reason, StopReason::TurnLimitReached);
+        s.runtime.limits.max_model_steps = Some(5);
+        h.engine
+            .resume(&session, &s, &mut |_| {}, CancellationToken::new())
+            .await
+            .unwrap();
+        let requests = h.requests.lock().unwrap();
+        let resumed = &requests[ceiling];
+        assert!(
+            resumed
+                .messages
+                .iter()
+                .any(|m| m.text_content() == "visible prefix")
+        );
+        assert!(resumed.messages.iter().any(|m| m.role == Role::Tool));
+    }
 }

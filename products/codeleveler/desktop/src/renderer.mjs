@@ -4269,8 +4269,7 @@ function maxTokensNode() {
   row.dataset.key = 'max-tokens';
   const copy = el('div', 'turn-max-tokens-copy');
   copy.append(
-    el('span', 'turn-max-tokens-title', '已达到输出 token 上限'),
-    el('span', 'turn-max-tokens-text', '回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。'),
+    el('span', 'turn-max-tokens-text', '发送“继续”可让模型继续处理。'),
   );
   row.append(el('span', 'turn-max-tokens-dot'), copy);
   return row;
@@ -16464,7 +16463,7 @@ api.onEvent(frame => {
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
   if (event.type === 'turn_failed') {
-    showTurnError(event.failure?.message || event.error || 'Runtime 执行失败');
+    showTurnError(event.failure?.summary || event.error || 'Runtime 执行失败');
   }
   // A later successful turn supersedes the previous turn's error. Connection
   // and source errors are not turn errors and stay until their own owner

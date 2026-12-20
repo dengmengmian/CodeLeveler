@@ -13,6 +13,7 @@ import {
   committedFinalAnswer,
   toolStatusFromOutcome,
   turnTerminalFromEvent,
+  turnAllowsAnswer,
   messageTime,
 } from './presentation.mjs';
 
@@ -357,7 +358,7 @@ export function applyEvent(state,event) {
     next.deliverySeq=event.seq??next.nextSeq;
   }
   if(event.type==='turn_failed'){
-    const text=event.failure?.message||event.error||'Runtime 执行失败';
+    const text=event.failure?.summary||event.error||'Runtime 执行失败';
     const anchor=event.anchor??[...next.messages].reverse().find(message=>message.role==='user')?.id??null;
     const seq=event.seq??next.nextSeq++;
     // A stable turn identity: the count of user messages consumed so far is
@@ -432,6 +433,10 @@ export function applyEvent(state,event) {
     next.reasoningSeq=null;
     next.reasoning='';next.reasoningSuperseded=false;
   }
+  if(event.type==='tool_call_started'||event.type==='assistant_message_started'||event.type==='assistant_text_delta'){
+    next.activity='';
+    next.activityElapsedMs=null;
+  }
   if(event.type==='tool_call_started'||event.type==='assistant_message_started'){
     // An action ends the reasoning segment. A segment the runtime never
     // completed is INTERRUPTED — kept and folded, never presented as finished —
@@ -458,10 +463,10 @@ export function applyEvent(state,event) {
     next.activityElapsedMs = null;
     // The turn's committed answer, recorded on its own message: a frozen turn
     // must not look like it never answered.
-    const answer=committedFinalAnswer(next.messages,next.tools,next.deliveryText);
-    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
     const status=turnTerminalFromEvent(event.type,next.messages,next.tools,next.deliveryText);
-    let detail = event.reason ?? event.error ?? event.failure?.message ?? null;
+    const answer=turnAllowsAnswer(status)?committedFinalAnswer(next.messages,next.tools,next.deliveryText):null;
+    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
+    let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
     if (status === 'completed_partially_unverified') {
       const [first, ...remaining] = event.requirements;
       const chars = Array.from(first?.trim().replace(/\s+/g, ' ') ?? '');

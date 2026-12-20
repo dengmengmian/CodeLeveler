@@ -323,6 +323,9 @@ async fn run_model_round_observed_with<O: ModelRoundObserver>(
             });
         let error = match &outcome {
             Err(AgentCoreError::Model(error)) => Some(error.clone()),
+            Err(AgentCoreError::Cancelled) if !diagnostics.stream_entered => {
+                Some(ModelError::cancelled().with_delivery_state(DeliveryState::NotSent))
+            }
             Err(AgentCoreError::Cancelled) => Some(ModelError::cancelled()),
             Err(error) => Some(ModelError::new(ModelErrorKind::Other, error.to_string())),
             Ok(_) => None,
@@ -549,6 +552,7 @@ fn close_reasoning_segment<O: ModelRoundObserver>(
 /// stream that ends without a terminal event is never treated as success.
 #[derive(Default)]
 struct AttemptDiagnostics {
+    stream_entered: bool,
     observed_text: String,
     finish_reason: Option<FinishReason>,
     connect_ms: Option<u64>,
@@ -620,7 +624,12 @@ async fn stream_round<O: ModelRoundObserver>(
         _ = cancellation.cancelled() => return Err(AgentCoreError::Cancelled),
         _ = wait_for_deadline(deadline) => return Err(ModelError::new(ModelErrorKind::Timeout, "model request deadline elapsed").into()),
         _ = wait_for_steer(interrupt) => return Err(steer_superseded(DeliveryState::Unknown)),
-        result = runtime.stream(request, attempt_cancellation) => result,
+        result = async {
+            // Cancellation can win before this branch is polled. Once the
+            // runtime has control, cancellation alone cannot prove NotSent.
+            diagnostics.stream_entered = true;
+            runtime.stream(request, attempt_cancellation).await
+        } => result,
     };
     let mut stream = match started_stream {
         Ok(s) => {
@@ -679,6 +688,7 @@ async fn stream_round<O: ModelRoundObserver>(
     // After completion we only accept UsageUpdated / terminal errors until
     // the stream ends.
     let mut completed = false;
+    let mut truncation = None;
     let connect_ms = round_started.elapsed().as_millis() as u64;
     diagnostics.connect_ms = Some(connect_ms);
     let mut first_event_ms: Option<u64> = None;
@@ -804,6 +814,16 @@ async fn stream_round<O: ModelRoundObserver>(
                 diagnostics.finish_reason = Some(reason);
                 completed = true;
             }
+            // A decoder can signal an incomplete tool batch before the
+            // terminal finish and usage events. Seal the batch immediately,
+            // but settle the physical attempt with the provider's accounting.
+            Ok(ModelEvent::Error { error }) | Err(error)
+                if error.kind == ModelErrorKind::Truncated
+                    && error.delivery_state != DeliveryState::NotSent =>
+            {
+                completed = true;
+                truncation.get_or_insert(error.with_delivery_state(DeliveryState::Responded));
+            }
             Ok(ModelEvent::Error { error }) => {
                 // Bytes were flowing, so this is a stream interruption with
                 // whatever had been produced so far attached.
@@ -849,6 +869,10 @@ async fn stream_round<O: ModelRoundObserver>(
                 )));
             }
         }
+    }
+
+    if let Some(error) = truncation {
+        return Err(AgentCoreError::Model(error));
     }
 
     let finish_reason = finish_reason.ok_or_else(|| {
@@ -2791,6 +2815,52 @@ mod attempt_contract_tests {
         }
     }
 
+    #[tokio::test]
+    async fn truncated_tool_stream_keeps_terminal_usage_without_returning_a_round() {
+        let order = Arc::new(Mutex::new(vec![]));
+        let runtime = Runtime {
+            scripts: Mutex::new(vec![vec![
+                ModelEvent::TextDelta {
+                    delta: "partial".into(),
+                },
+                ModelEvent::Error {
+                    error: ModelError::new(ModelErrorKind::Truncated, "cut"),
+                },
+                ModelEvent::MessageCompleted {
+                    finish_reason: FinishReason::Length,
+                },
+                cached_usage(100, 16, 90),
+            ]]),
+            order: order.clone(),
+        };
+        let mut observer = Observer {
+            attempts: vec![],
+            order,
+            reject: false,
+        };
+        let result = run_model_round_observed(
+            &runtime,
+            request(),
+            &CancellationToken::new(),
+            &mut observer,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AgentCoreError::Model(e)) if e.kind == ModelErrorKind::Truncated)
+        );
+        assert_eq!(observer.attempts.len(), 1);
+        let attempt = &observer.attempts[0];
+        assert_eq!(attempt.partial_text.as_deref(), Some("partial"));
+        assert_eq!(
+            attempt.error.as_ref().unwrap().delivery_state,
+            DeliveryState::Responded
+        );
+        assert_eq!(attempt.finish_reason, Some(FinishReason::Length));
+        assert_eq!(attempt.usage.unwrap().cached_input_tokens, 90);
+        assert_eq!(attempt.usage.unwrap().output_tokens, 16);
+        assert!(attempt.estimated_tokens.is_none());
+    }
+
     /// The provider's final word wins; a zero report after a real one is
     /// "unreported", never "zero".
     #[tokio::test]
@@ -2922,7 +2992,7 @@ mod attempt_contract_tests {
     }
     #[tokio::test]
     async fn observed_text_survives_error_eof_and_cancel_without_reasoning_or_tools() {
-        for ending in ["error", "eof", "cancel", "complete"] {
+        for ending in ["error", "eof", "cancel", "cancel_before_send", "complete"] {
             let cancellation = CancellationToken::new();
             let order = Arc::new(Mutex::new(vec![]));
             let mut events = vec![
@@ -2952,14 +3022,18 @@ mod attempt_contract_tests {
             struct Capture {
                 attempts: Vec<ModelAttempt>,
                 cancel: Option<CancellationToken>,
+                before_send: bool,
             }
             #[async_trait::async_trait]
             impl ModelRoundObserver for Capture {
                 type Error = AgentCoreError;
                 fn on_event(&mut self, event: AgentEvent) {
-                    if matches!(event, AgentEvent::AssistantDelta(_))
-                        && let Some(token) = &self.cancel
-                    {
+                    let at_boundary = if self.before_send {
+                        matches!(event, AgentEvent::StreamAttemptStarted)
+                    } else {
+                        matches!(event, AgentEvent::AssistantDelta(_))
+                    };
+                    if at_boundary && let Some(token) = &self.cancel {
                         token.cancel();
                     }
                 }
@@ -2970,7 +3044,9 @@ mod attempt_contract_tests {
             }
             let mut observer = Capture {
                 attempts: vec![],
-                cancel: (ending == "cancel").then(|| cancellation.clone()),
+                cancel: matches!(ending, "cancel" | "cancel_before_send")
+                    .then(|| cancellation.clone()),
+                before_send: ending == "cancel_before_send",
             };
             let result =
                 run_model_round_observed(&runtime, request(), &cancellation, &mut observer).await;
@@ -2979,6 +3055,21 @@ mod attempt_contract_tests {
                 1,
                 "{ending}: output must not be replayed"
             );
+            if observer.cancel.is_some() {
+                assert!(matches!(result, Err(AgentCoreError::Cancelled)));
+                let attempt = &observer.attempts[0];
+                let delivery = attempt.error.as_ref().unwrap().delivery_state;
+                if observer.before_send {
+                    assert!(order.lock().unwrap().is_empty());
+                    assert_eq!(delivery, DeliveryState::NotSent);
+                    assert_eq!(attempt.cost_usd_micros, Some(0));
+                    assert!(attempt.estimated_tokens.is_none());
+                    assert!(attempt.partial_text.is_none());
+                    continue;
+                }
+                assert_eq!(delivery, DeliveryState::Unknown);
+                assert!(attempt.cost_usd_micros.is_none());
+            }
             assert_eq!(
                 observer.attempts[0].partial_text.as_deref(),
                 if ending == "complete" {
@@ -3290,6 +3381,30 @@ mod usage_emission_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn stream_item_truncation_records_a_response_and_final_usage() {
+        let runtime = Scripted {
+            scripts: Mutex::new(vec![vec![
+                usage_event(100, 16),
+                Err(ModelError::new(ModelErrorKind::Truncated, "cut")),
+            ]]),
+        };
+        let mut events = Vec::new();
+        let err = run_model_round_with(
+            &runtime,
+            request(),
+            &CancellationToken::new(),
+            &mut |event| events.push(event),
+            policy(0),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, AgentCoreError::Model(e) if e.kind == ModelErrorKind::Truncated && e.delivery_state == DeliveryState::Responded)
+        );
+        assert_eq!(usage_signals(&events).len(), 1);
     }
 
     #[tokio::test]

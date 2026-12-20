@@ -1067,6 +1067,7 @@ compatibility:
     let bodies = server.request_bodies().await;
     let body: serde_json::Value =
         serde_json::from_str(bodies.last().expect("the fake provider was never called")).unwrap();
+    assert_eq!(body["max_tokens"], 2048);
     assert_eq!(
         body.get("reasoning_effort")
             .and_then(|value| value.as_str()),

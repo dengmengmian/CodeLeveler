@@ -1683,7 +1683,8 @@ pub fn turn_status_label(status: TurnEndStatus, t: &UiText) -> String {
         TurnEndStatus::CompletedPartiallyUnverified => {
             format!("· {}", t.final_completed_partially_unverified)
         }
-        TurnEndStatus::CompletedWithWarnings | TurnEndStatus::Truncated => {
+        TurnEndStatus::Truncated => t.turn_truncated.to_string(),
+        TurnEndStatus::CompletedWithWarnings => {
             format!("⚠ {}", t.final_completed_warnings)
         }
         TurnEndStatus::Answered => format!("✓ {}", t.turn_end_answered),

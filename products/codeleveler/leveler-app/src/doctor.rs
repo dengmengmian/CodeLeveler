@@ -625,7 +625,7 @@ fn check_reasoning(config: &LoadedConfig) -> Vec<DiagnosticFinding> {
             }
         }
         let resolved = resolve_reasoning_effort(None, &profile.reasoning);
-        let evidence = match profile.reasoning.style {
+        let mut evidence = match profile.reasoning.style {
             ReasoningStyle::None => {
                 vec!["always-on (no effort knob); CodeLeveler default n/a".to_string()]
             }
@@ -649,7 +649,7 @@ fn check_reasoning(config: &LoadedConfig) -> Vec<DiagnosticFinding> {
                     .unwrap_or("missing");
                 match resolved.effective {
                     Some(effective) => vec![format!(
-                        "supported=[{supported}] default={default} effective={}",
+                        "supported=[{supported}] default={default} harness effective={}",
                         effective.as_wire()
                     )],
                     None => {
@@ -669,6 +669,17 @@ fn check_reasoning(config: &LoadedConfig) -> Vec<DiagnosticFinding> {
                 }
             }
         };
+        if let Some(state) = crate::ui_thinking_state(Some(profile), None) {
+            let source = config
+                .model_provenance
+                .get(&subject)
+                .map(|p| p.source("thinking").label())
+                .unwrap_or("unknown");
+            evidence.push(format!(
+                "user seat={} configured={} source={source}",
+                state.effective, state.configured
+            ));
+        }
         results.push(pass(
             finding_id::MODEL_REASONING,
             Some(&subject),

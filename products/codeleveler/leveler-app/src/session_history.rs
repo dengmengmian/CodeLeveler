@@ -379,6 +379,8 @@ pub async fn load_session_history(
         _ => true,
     });
 
+    project_resumed_deliveries(&mut facts);
+
     // A turn is everything from one TurnStarted to the next.
     //
     // A context epoch cut (`/compact`) is not part of the turn it follows: it
@@ -410,6 +412,72 @@ pub async fn load_session_history(
         replay_turn(turn, &mut entries);
     }
     Ok((entries, omitted_before_load.saturating_add(omitted) as u32))
+}
+
+/// A resumed delivery can span several turns, each with a fresh bridge.
+/// Fold only a confirmed chain into its settling turn. This changes the
+/// display copy, preserving all reasoning, terminals and durable messages.
+fn project_resumed_deliveries(facts: &mut [(Option<Timestamp>, Fact)]) {
+    use leveler_agent::executor::RuntimeInjectionKind;
+
+    let mut parts: Vec<&mut String> = Vec::new();
+    let mut continuing = false;
+    let mut crossed_turn = false;
+    for (_, fact) in facts {
+        let event = match fact {
+            Fact::Event(event) => event.as_mut(),
+            Fact::User(..) | Fact::PartialAssistant(..) => {
+                parts.clear();
+                continuing = false;
+                continue;
+            }
+            _ => continue,
+        };
+        match event {
+            EngineEvent::TurnStarted { .. } => {
+                crossed_turn = !parts.is_empty();
+                continuing = false;
+            }
+            EngineEvent::RuntimeInjection { kind, .. }
+                if kind == RuntimeInjectionKind::LengthContinuation.as_key() =>
+            {
+                continuing = true;
+            }
+            EngineEvent::AssistantMessage { text, .. } if !text.is_empty() => {
+                if !continuing {
+                    parts.clear();
+                    crossed_turn = false;
+                }
+                parts.push(text);
+                continuing = false;
+            }
+            EngineEvent::DeliveryCommitted { text, .. } => {
+                if crossed_turn
+                    && parts.len() > 1
+                    && parts.iter().flat_map(|part| part.bytes()).eq(text.bytes())
+                    && let Some(last) = parts.pop()
+                {
+                    for part in parts.drain(..) {
+                        part.clear();
+                    }
+                    last.clone_from(text);
+                }
+                parts.clear();
+                continuing = false;
+            }
+            EngineEvent::RuntimeInjection { kind, .. }
+                if kind == RuntimeInjectionKind::LengthRecovery.as_key() =>
+            {
+                parts.clear();
+                continuing = false;
+            }
+            EngineEvent::ToolCallStarted { .. } | EngineEvent::ToolCallFinished { .. } => {
+                parts.clear();
+                continuing = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The reason a model declared when it called `update_goal(status=blocked)`.
@@ -445,6 +513,7 @@ fn replay_turn(turn: Vec<(Option<Timestamp>, Fact)>, entries: &mut Vec<UiHistory
         };
         let produced = match fact {
             Fact::User(text, images, image_refs, input_id) => {
+                bridge.user_input_boundary();
                 vec![RuntimeEvent::UserMessageAdded {
                     message: UiMessage {
                         // An accepted append keeps the identity its admission
@@ -948,6 +1017,99 @@ mod tests {
         SessionRecord, SessionRepository, TurnRepository,
     };
     use sha2::Digest;
+
+    #[test]
+    fn replayed_steer_ends_an_empty_continuation_before_the_next_answer() {
+        let assistant = |text: &str| {
+            Fact::Event(Box::new(EngineEvent::AssistantMessage {
+                text: text.to_string(),
+                reasoning: Vec::new(),
+            }))
+        };
+        let mut entries = Vec::new();
+        replay_turn(
+            vec![
+                (None, assistant("old")),
+                (
+                    None,
+                    Fact::Event(Box::new(EngineEvent::RuntimeInjection {
+                        kind: "length_continuation".into(),
+                        role: "user".into(),
+                        model_step: 2,
+                        forces_continuation: true,
+                    })),
+                ),
+                (
+                    None,
+                    Fact::User(
+                        "new instruction".into(),
+                        0,
+                        Vec::new(),
+                        Some(MessageId::new("steer")),
+                    ),
+                ),
+                (None, assistant("new")),
+            ],
+            &mut entries,
+        );
+        let ids: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                RuntimeEvent::AssistantTextDelta { message_id, .. } => Some(message_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[tokio::test]
+    async fn resumed_delivery_replays_as_one_answer_in_its_settling_turn() {
+        let (db, sid) = session().await;
+        let start = || EngineEvent::TurnStarted {
+            turn_id: TurnId::generate(),
+            kind: TurnKind::Chat,
+        };
+        let assistant = |text: &str| EngineEvent::AssistantMessage {
+            text: text.into(),
+            reasoning: vec![],
+        };
+        let continuation = || EngineEvent::RuntimeInjection {
+            kind: "length_continuation".into(),
+            role: "user".into(),
+            model_step: 1,
+            forces_continuation: true,
+        };
+        for fact in [
+            start(),
+            assistant("LEFT/"),
+            start(),
+            continuation(),
+            assistant("\n"),
+            start(),
+            continuation(),
+            assistant("RIGHT"),
+            EngineEvent::DeliveryCommitted {
+                text: "LEFT/\nRIGHT".into(),
+                stop: StopReason::Answered,
+                model_steps: 1,
+                modified_files: vec![],
+                verification: None,
+                transcript_ordinal: Some(6),
+            },
+        ] {
+            event(&db, &sid, now(), fact).await;
+        }
+        let (history, _) = load_session_history(&db, &sid).await.unwrap();
+        let visible: Vec<_> = history
+            .iter()
+            .filter_map(|row| match &row.event {
+                RuntimeEvent::AssistantTextDelta { delta, .. } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visible, ["LEFT/\nRIGHT"]);
+    }
 
     #[tokio::test]
     async fn a_legacy_turn_terminal_rebuilds_usage_from_the_request_ledger() {

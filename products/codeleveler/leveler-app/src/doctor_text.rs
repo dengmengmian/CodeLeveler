@@ -116,13 +116,19 @@ fn translate_parameterized(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix("explicit thinking budget=") {
         return Some(format!("显式 thinking 预算={rest}"));
     }
+    if let Some(rest) = line.strip_prefix("user seat=") {
+        return Some(format!(
+            "主对话={}",
+            rest.replace(" configured=", " 配置=")
+                .replace(" source=", " 来源=")
+        ));
+    }
     if let Some(rest) = line.strip_prefix("supported=[") {
-        // `supported=[…] default=… effective=…` — labels are language,
-        // values are the provider's wire facts.
+        // Translate the labels and preserve native effort names.
         return Some(format!(
             "支持=[{}",
             rest.replace(" default=", " 默认=")
-                .replace(" effective=", " 实际=")
+                .replace(" harness effective=", " Harness 实际=")
         ));
     }
     if let Some(rest) =

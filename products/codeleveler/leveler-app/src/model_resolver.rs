@@ -330,8 +330,6 @@ pub(crate) fn resolve_bundle(
     repo_models: Vec<ModelConfigFile>,
     cache: &CapabilityCache,
 ) -> Result<ResolvedBundle, String> {
-    let default_thinking = thinking_default.unwrap_or(ThinkingLevel::High);
-
     // ── Providers ──────────────────────────────────────────────────────────
     let mut providers: BTreeMap<String, ProviderConfig> = BTreeMap::new();
     for provider in repo_providers {
@@ -468,7 +466,7 @@ pub(crate) fn resolve_bundle(
             Some(provider),
             &provider_keys,
             cache,
-            default_thinking,
+            thinking_default,
         )?;
         profile.protocol = provider.protocol;
         resolved.insert(
@@ -494,7 +492,7 @@ pub(crate) fn resolve_bundle(
             provider,
             &provider_keys,
             cache,
-            default_thinking,
+            thinking_default,
         )?;
         // Fill protocol from the resolved provider when the model entry did
         // not declare one.
@@ -520,16 +518,17 @@ pub(crate) fn resolve_bundle(
     // 3. Repository bundle models win over both.
     for model in repo_models {
         let mut profile = model.profile.clone();
-        if profile.thinking.is_none() {
-            profile.thinking = Some(thinking_level_for(
-                model_overlays,
-                &profile.id,
-                default_thinking,
-            ));
-        }
         let mut provenance = ModelProvenance::default();
         all_builtin_preset(&mut provenance, &profile.id);
-        provenance.set("thinking", FieldSource::SafeDefault);
+        let configured = profile
+            .thinking
+            .or_else(|| {
+                model_overlays
+                    .get(&profile.id)
+                    .and_then(|overlay| overlay.thinking)
+            })
+            .or(thinking_default);
+        apply_thinking(&mut profile, &mut provenance, configured);
         resolved.insert(
             (profile.provider.clone(), profile.id.clone()),
             (
@@ -567,7 +566,7 @@ pub(crate) fn resolve_bundle(
                 provider,
                 &provider_keys,
                 cache,
-                default_thinking,
+                thinking_default,
             )?;
             if overlay.protocol.is_none()
                 && let Some(provider) = provider
@@ -600,15 +599,20 @@ pub(crate) fn resolve_bundle(
     })
 }
 
-fn thinking_level_for(
-    overlays: &BTreeMap<String, ModelOverlay>,
-    id: &str,
-    default: ThinkingLevel,
-) -> ThinkingLevel {
-    overlays
-        .get(id)
-        .and_then(|overlay| overlay.thinking)
-        .unwrap_or(default)
+fn apply_thinking(
+    profile: &mut ModelProfile,
+    provenance: &mut ModelProvenance,
+    configured: Option<ThinkingLevel>,
+) {
+    profile.thinking = Some(configured.unwrap_or(ThinkingLevel::High));
+    provenance.set(
+        "thinking",
+        if configured.is_some() {
+            FieldSource::UserOverride
+        } else {
+            FieldSource::SafeDefault
+        },
+    );
 }
 
 fn resolve_one(
@@ -617,7 +621,7 @@ fn resolve_one(
     provider: Option<&ProviderConfig>,
     provider_keys: &BTreeMap<String, Option<String>>,
     cache: &CapabilityCache,
-    default_thinking: ThinkingLevel,
+    thinking_default: Option<ThinkingLevel>,
 ) -> Result<(ModelProfile, ModelProvenance), String> {
     let wire_model_id = overlay
         .model_id
@@ -637,7 +641,7 @@ fn resolve_one(
         provider,
         provider_keys,
         cache,
-        default_thinking,
+        thinking_default,
         builtin,
     )
 }
@@ -649,7 +653,7 @@ fn resolve_one_with_builtin(
     provider: Option<&ProviderConfig>,
     provider_keys: &BTreeMap<String, Option<String>>,
     cache: &CapabilityCache,
-    default_thinking: ThinkingLevel,
+    thinking_default: Option<ThinkingLevel>,
     builtin: Option<&leveler_model_catalog::ModelConfigFile>,
 ) -> Result<(ModelProfile, ModelProvenance), String> {
     let wire_model_id = overlay
@@ -1068,17 +1072,25 @@ fn resolve_one_with_builtin(
         }
     };
 
-    profile.thinking = Some(overlay.thinking.unwrap_or(default_thinking));
-    provenance.set(
-        "thinking",
-        if overlay.thinking.is_some() {
-            FieldSource::UserOverride
-        } else {
-            FieldSource::SafeDefault
-        },
+    apply_thinking(
+        &mut profile,
+        &mut provenance,
+        overlay.thinking.or(thinking_default),
     );
     if let Some(level) = overlay.thinking {
         validate_thinking_level(table_id, &profile, level)?;
+    }
+
+    // An inherited (preset or safe-default) output limit that does not fit the
+    // effective window is not a user misdeclaration: clamp it to the documented
+    // conservative output budget instead of rejecting the route. An explicit
+    // user max_output_tokens above the window is still an error below.
+    if profile.limits.context_window > 0
+        && profile.limits.max_output_tokens >= profile.limits.context_window
+        && provenance.source("max_output_tokens") != FieldSource::UserOverride
+    {
+        profile.limits.max_output_tokens = 8_192.min((profile.limits.context_window / 2).max(1));
+        provenance.set("max_output_tokens", FieldSource::SafeDefault);
     }
 
     // Capability fields that still run on the safe default are surfaced as
@@ -1094,7 +1106,7 @@ fn resolve_one_with_builtin(
         "context_window",
         "max_output_tokens",
     ] {
-        if provenance.source(field) == FieldSource::SafeDefault && provenance.preset.is_none() {
+        if provenance.is_safe_default(field) {
             unknown.push(field.to_string());
         }
     }
@@ -1131,18 +1143,6 @@ fn resolve_one_with_builtin(
     }
     provenance.unknown = unknown;
     provenance.conflicts = conflicts;
-
-    // An inherited (preset or safe-default) output limit that does not fit the
-    // effective window is not a user misdeclaration: clamp it to the documented
-    // conservative output budget instead of rejecting the route. An explicit
-    // user max_output_tokens above the window is still an error below.
-    if profile.limits.context_window > 0
-        && profile.limits.max_output_tokens >= profile.limits.context_window
-        && provenance.source("max_output_tokens") != FieldSource::UserOverride
-    {
-        profile.limits.max_output_tokens = 8_192.min((profile.limits.context_window / 2).max(1));
-        provenance.set("max_output_tokens", FieldSource::SafeDefault);
-    }
 
     // ── Validation ─────────────────────────────────────────────────────────
     leveler_model::validate_reasoning_config(profile.capabilities.reasoning, &profile.reasoning)
@@ -1264,6 +1264,77 @@ mod tests {
             .model_provenance
             .get(&format!("{provider}/{id}"))
             .unwrap_or_else(|| panic!("provenance for {provider}/{id} missing"))
+    }
+
+    #[test]
+    fn every_official_route_preserves_its_preset_budget_and_reasoning() {
+        let config = leveler_model_catalog::builtin_providers()
+            .iter()
+            .map(|p| format!("[providers.{}]", p.config.id))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let bundle = resolve(&config, &CapabilityCache::default()).unwrap();
+        for preset in builtin_models() {
+            let expected = &preset.profile;
+            let actual = model(&bundle, &expected.provider, &expected.id);
+            let provenance = prov(&bundle, &expected.provider, &expected.id);
+            assert_eq!(actual.limits, expected.limits, "{}", expected.id);
+            assert_eq!(actual.reasoning, expected.reasoning, "{}", expected.id);
+            assert_eq!(
+                actual.capabilities.reasoning,
+                expected.capabilities.reasoning
+            );
+            assert_eq!(actual.protocol, expected.protocol);
+            assert_eq!(actual.model_id, expected.model_id);
+            for field in [
+                "context_window",
+                "max_input_tokens",
+                "max_output_tokens",
+                "reasoning",
+                "reasoning_style",
+                "supported_efforts",
+                "reasoning_effort",
+            ] {
+                assert_eq!(
+                    provenance.source(field),
+                    FieldSource::BuiltinPreset,
+                    "{} {field}",
+                    expected.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_global_thinking_and_clamped_output_are_traceable() {
+        let bundle = resolve(
+            r#"
+            thinking = "high"
+            [providers.gateway]
+            base_url = "https://example.com/v1"
+            [models.alias]
+            provider = "gateway"
+            canonical_model = "deepseek-flash"
+            context_window = 65536
+            "#,
+            &CapabilityCache::default(),
+        )
+        .unwrap();
+        let profile = model(&bundle, "gateway", "alias");
+        let provenance = prov(&bundle, "gateway", "alias");
+        assert_eq!(profile.thinking, Some(ThinkingLevel::High));
+        assert_eq!(provenance.source("thinking"), FieldSource::UserOverride);
+        assert_eq!(profile.limits.max_output_tokens, 8192);
+        assert_eq!(
+            provenance.source("max_output_tokens"),
+            FieldSource::SafeDefault
+        );
+        assert!(
+            provenance
+                .unknown
+                .iter()
+                .any(|field| field == "max_output_tokens")
+        );
     }
 
     #[test]
@@ -1558,6 +1629,16 @@ mod tests {
         .unwrap();
         let profile = model(&bundle, "custom", "ds-flash-2026");
         assert_eq!(profile.model_id, "ds-flash-2026");
+        let preset = &builtin_model_by_id("deepseek-flash").unwrap().profile;
+        assert_eq!(
+            profile.limits.max_output_tokens,
+            preset.limits.max_output_tokens
+        );
+        assert_eq!(profile.reasoning, preset.reasoning);
+        assert_eq!(
+            prov(&bundle, "custom", "ds-flash-2026").source("max_output_tokens"),
+            FieldSource::BuiltinPreset
+        );
         assert_eq!(profile.limits.context_window, 1_048_576);
         assert!(profile.capabilities.vision);
     }
@@ -1629,6 +1710,7 @@ mod tests {
             [models."deepseek-flash"]
             provider = "deepseek"
             context_window = 200_000
+            max_output_tokens = 16384
             vision = true
             "#,
             &cache,
@@ -1636,6 +1718,11 @@ mod tests {
         .unwrap();
         let profile = model(&overridden, "deepseek", "deepseek-flash");
         assert_eq!(profile.limits.context_window, 200_000);
+        assert_eq!(profile.limits.max_output_tokens, 16384);
+        assert_eq!(
+            prov(&overridden, "deepseek", "deepseek-flash").source("max_output_tokens"),
+            FieldSource::UserOverride
+        );
         assert!(profile.capabilities.vision);
         let provenance = prov(&overridden, "deepseek", "deepseek-flash");
         assert_eq!(
@@ -2284,7 +2371,7 @@ mod tests {
             None,
             &providers,
             &cache,
-            ThinkingLevel::High,
+            None,
             Some(&old_cfg),
         )
         .unwrap();
@@ -2294,7 +2381,7 @@ mod tests {
             None,
             &providers,
             &cache,
-            ThinkingLevel::High,
+            None,
             Some(&old_cfg),
         )
         .unwrap();
@@ -2304,7 +2391,7 @@ mod tests {
             None,
             &providers,
             &cache,
-            ThinkingLevel::High,
+            None,
             Some(&new_cfg),
         )
         .unwrap();
@@ -2327,7 +2414,7 @@ mod tests {
             None,
             &providers,
             &cache,
-            ThinkingLevel::High,
+            None,
             Some(&new_cfg),
         )
         .unwrap();

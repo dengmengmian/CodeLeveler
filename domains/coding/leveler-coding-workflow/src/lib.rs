@@ -41,7 +41,7 @@ pub use findings::{
 pub use ledger::{EvidenceLedger, InterceptRecord, MutationRecord, MutationScope};
 pub use objective::{ObjectiveAnchor, ObjectiveSource};
 pub use plan::{ABANDONED, PlanOrigin, PlanState, PlanStep};
-pub use progress::{ProgressCaps, ProgressLedger, TurnPhase};
+pub use progress::{LengthReplyV1, ProgressCaps, ProgressLedger, TurnPhase};
 pub use requirement::{
     AppliedRequirementEvent, EvidencePolicy, REQUIREMENT_REASON_MAX_CHARS,
     REQUIREMENT_TARGET_MAX_CHARS, REQUIREMENT_TEXT_MAX_CHARS, RequirementItem, RequirementKind,

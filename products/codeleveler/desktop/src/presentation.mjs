@@ -304,7 +304,7 @@ export function goalStatus(state, {connected = true, stop = null, terminal = nul
 }
 
 /** Terminal events observed while this Goal owns the turn.
- * @param {{type:string, reason?:string, unregistered_task?:boolean, failure?:{message?:string}, error?:string}} event
+ * @param {{type:string, reason?:string, unregistered_task?:boolean, failure?:{summary?:string}, error?:string}} event
  */
 export function goalTerminalFromEvent(event) {
   switch (event.type) {
@@ -313,7 +313,8 @@ export function goalTerminalFromEvent(event) {
     case 'turn_completed_with_warnings': return event.unregistered_task ? null : {state: 'completed', detail: event.reason};
     case 'task_cancelled':
     case 'turn_cancelled': return {state: 'cancelled'};
-    case 'turn_failed': return {state: 'failed', detail: event.failure?.message ?? event.error};
+    case 'turn_truncated': return {state: 'queued', detail: event.error};
+    case 'turn_failed': return {state: 'failed', detail: event.failure?.summary ?? event.error};
     case 'turn_paused':
     case 'turn_blocked': return {state: 'queued', detail: event.reason};
     case 'turn_interrupted': return {state: 'unknown'};
@@ -733,6 +734,12 @@ export function turnTerminalFromEvent(type,messages,tools,deliveredText=null){
  return null;
 }
 
+/** A stopped turn may retain prose without a delivered answer.
+ * @param {string|null} status */
+export function turnAllowsAnswer(status) {
+  return status !== null && !['no_final_answer', 'truncated', 'incomplete', 'failed', 'cancelled', 'interrupted'].includes(status);
+}
+
 export { explorationEntries } from '../../packages/conversation-presentation/conversation.mjs';
 
 
@@ -830,7 +837,7 @@ const RECEIPT_LABELS = {
   completed: ['✓', '任务已完成'],
   completed_partially_unverified: ['·', '已完成 · 部分未验证'],
   completed_with_warnings: ['⚠', '已完成，但有警告'],
-  truncated: ['⚠', '已完成，但有警告'],
+  truncated: ['⚠', '模型输出未完成'],
   incomplete: ['⚠', '未完成'],
   no_final_answer: ['⚠', '执行已结束，但未提交最终回答'],
   paused: ['◐', '已暂停'],
@@ -1167,7 +1174,7 @@ export function conversationItems(state) {
     const turnFilePaths = [...new Set(confirmedChangeFiles(turnTools.map(tool => tool.id), turnTools).map(file => file.path))];
     const terminalRecord = terminals.filter(inSegment).at(-1) ?? null;
     const terminalStatus = terminalRecord?.status ?? null;
-    const endedWithAnswer = terminalStatus !== null && terminalStatus !== 'no_final_answer';
+    const endedWithAnswer = turnAllowsAnswer(terminalStatus);
     const segmentDelivery = state.deliveryText != null
       && typeof state.deliverySeq === 'number'
       && state.deliverySeq >= segment.start && state.deliverySeq < segment.end

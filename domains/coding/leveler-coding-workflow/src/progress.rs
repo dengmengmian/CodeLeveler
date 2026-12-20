@@ -54,6 +54,15 @@ impl Default for ProgressCaps {
     }
 }
 
+/// A bounded reference to an unfinished visible answer. Text lives only in
+/// the transcript. The digest binds it to the current task epoch and route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LengthReplyV1 {
+    pub fragments: u32,
+    pub transcript_ordinal: Option<u64>,
+    pub sha256: String,
+}
+
 /// Cross-round progress bookkeeping for one drive (and optionally continue).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProgressLedger {
@@ -66,6 +75,18 @@ pub struct ProgressLedger {
     pub round: u32,
     pub last_progress_round: u32,
     pub no_progress_streak: u32,
+    /// Logical output continuations started since the last recovered response.
+    /// Some(0) means a cutoff with no confirmed recovery request yet. None means
+    /// no open episode, including historical ledgers predating this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_continuations: Option<u32>,
+    /// Reserved continuations whose delivery is still unknown. A crash
+    /// before response headers cannot prove whether the request was sent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unconfirmed_length_continuations: u32,
+    /// Absent for pre-v1 ledgers, reasoning-only episodes and tool preambles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_reply_v1: Option<Box<LengthReplyV1>>,
     pub closing: bool,
     pub phase: TurnPhase,
     pub objective_version: u32,
@@ -141,7 +162,18 @@ pub struct ProgressLedger {
     pub denied_unrestricted_fs: bool,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 impl ProgressLedger {
+    /// A complete response or executed tools close the whole recovery episode.
+    pub fn finish_length_recovery(&mut self) -> bool {
+        self.length_reply_v1 = None;
+        self.unconfirmed_length_continuations = 0;
+        self.length_continuations.take().is_some()
+    }
+
     pub fn with_objective_version(mut self, version: u32) -> Self {
         self.objective_version = version;
         self

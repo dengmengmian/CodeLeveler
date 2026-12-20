@@ -4,7 +4,7 @@
 use tokio_util::sync::CancellationToken;
 
 use leveler_app::Application;
-use leveler_model::{ModelRuntime, ThinkingLevel};
+use leveler_model::ModelRuntime;
 use leveler_project::Layout;
 use leveler_provider::probe_basic;
 
@@ -265,10 +265,20 @@ pub(crate) async fn cmd_models_show(
     };
     println!("  tools:     {tools}");
     println!("  vision:    {}", effective.vision);
-    println!(
-        "  output:    {} max tokens",
-        profile.limits.max_output_tokens
-    );
+    match profile.limits.max_output_tokens {
+        0 => println!("  output:    no model ceiling configured (0), runtime budget applies"),
+        limit => println!("  output:    {limit} max tokens"),
+    }
+    if provenance.is_some_and(|p| p.is_safe_default("max_output_tokens")) {
+        println!(
+            "             SAFE_DEFAULT request budget. The route's output capacity is unknown."
+        );
+        println!(
+            "             Set a verified max_output_tokens in [models.{:?}]",
+            profile.id
+        );
+        println!("             or use canonical_model for a confirmed equivalent preset.");
+    }
     let reliable_basis = match &profile.context_quality {
         Some(quality) => format!("measured at {}", quality.measured_at),
         None => "nominal quality bound, not measured".to_string(),
@@ -392,8 +402,7 @@ pub(crate) async fn cmd_models_show(
         );
         println!(
             "  thinking off: {}",
-            profile
-                .reasoning
+            effective
                 .thinking_off
                 .map(|mode| mode.as_wire().to_string())
                 .unwrap_or_else(|| {
@@ -404,18 +413,19 @@ pub(crate) async fn cmd_models_show(
                     }
                 })
         );
-        println!("  requested:  (none)");
         println!(
-            "  harness:    {}  (CodeLeveler-initiated calls: compaction, recap, memory)",
+            "  harness default: {}  (when the caller requests the model default)",
             resolved
                 .effective
                 .map(|e| e.as_wire().to_string())
                 .unwrap_or_else(|| "n/a".into())
         );
-        println!(
-            "  user seat:  {}  (Thinking Level; /thinking overrides)",
-            profile.thinking.unwrap_or(ThinkingLevel::Auto).as_str()
-        );
+        if let Some(state) = leveler_app::ui_thinking_state(Some(&profile), None) {
+            println!(
+                "  user seat:  {}  (configured {}, /thinking overrides for this session)",
+                state.effective, state.configured
+            );
+        }
     }
     // Curated catalog evidence behind a built-in preset (official source,
     // verification date, lifecycle and what remains unverified). Prefer the
