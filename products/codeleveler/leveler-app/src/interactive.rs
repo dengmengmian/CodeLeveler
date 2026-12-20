@@ -2185,6 +2185,17 @@ impl InProcessRuntimeClient {
         self.finish_shutdown(false).await
     }
 
+    /// Read the persisted permission mode for a session without opening a
+    /// snapshot. Product hosts (Server Mode) use this to enforce a deployment
+    /// permission ceiling on sessions that predate the host process.
+    pub async fn persisted_permission_mode(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<leveler_client_protocol::PermissionProfile, ClientError> {
+        let config = self.runtime_config(session_id).await?;
+        Ok(protocol_mode(config.mode))
+    }
+
     async fn finish_shutdown(&self, cancel_owned_work: bool) -> Result<(), ClientError> {
         if cancel_owned_work {
             self.active.cancel_all();

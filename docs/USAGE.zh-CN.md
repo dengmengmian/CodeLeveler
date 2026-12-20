@@ -275,6 +275,28 @@ X-API-Key = "DEVORDER_MCP_API_KEY"
 
 「审查完成」表示审查过程已结束。「已审查」和「未发现问题」记录的是审查者给出的范围和结论。要判断还有哪些地方没查到，可以看报告里的覆盖范围和限制。如果审查停止或取消，已经确认的内容和停止原因仍会保留。
 
+## Server Mode
+
+`leveler server` 以单个独立进程提供版本化的 HTTP REST + SSE 接口，复用现有 Application、Runtime、Session/Turn 状态机、Provider、Tool、权限审批、Execution Host、SQLite 持久化与恢复体系。它不会改变 `leveler serve` 的本地 Runtime Host 行为，也不引入集群控制面、Worker Registry、Gateway 或外部数据库。
+
+```bash
+export LEVELER_HOME=/data
+leveler server \
+  --repo /workspace \
+  --listen 0.0.0.0:8080 \
+  --token-file /data/secrets/server-tokens.json \
+  --model deepseek/deepseek-flash \
+  --ready-file /data/ready.json
+```
+
+- `LEVELER_HOME` 必须显式且为绝对路径，不再回退到临时目录；`--home` 也有效。一实例独占一个 `LEVELER_HOME`（`<home>/run/server.lock` 独占锁，重复启动快速失败）、一个可写 workspace 根、一个监听地址和一组 token。同一可写 workspace 不能同时挂给两个实例，外部调度系统必须保证独占写入。
+- Token 文件必须位于 `<LEVELER_HOME>/secrets/`（非 Full Agent 沙箱遮蔽该目录），权限 0600、属主为当前用户、非符号链接；JSON 格式 `{"tokens":[{"name":"...","scopes":["read"|"write"|"admin"],"token":"<>=32 可见 ASCII 字符>"}]}`。Token 不打印、不写入日志或 ready 文件；轮换需替换文件并重启。SIGHUP 被记录并忽略。
+- 默认策略：`FullAccess` 与进程级 `AutoApprove` 关闭；只有部署者显式 `--allow-full-access` / `--auto-approve` 才允许。HTTP 不暴露直连 shell/终端、`Quit`/`ShutdownWhenIdle`、`SetDefaultModel`、诊断/设置/原始工具输出、MCP/定时任务管理、按宿主路径导入附件或明文凭据捕获；`approve_always`/`approve_project` 与 `trust_current_version` 需要 `admin` 作用域。
+- 端点、错误码、幂等与版本语义、SSE 重连、drain 行为和兼容策略见 [Server Mode 契约](SERVER_MODE.zh-CN.md)。`GET /healthz` 与 `GET /readyz` 无需认证；其余全部需要 `Authorization: Bearer <token>`，写请求必须携带 `Idempotency-Key`。
+- 生命周期：启动先取得 home 锁与单 daemon Unix socket 所有权，完成既有的重启结算、媒体清扫并启动异步 startup recovery，再绑定 HTTP 并原子写 ready 文件（不含 token）。不启用空闲回收。SIGTERM/SIGINT 进入 drain：`/readyz` 立即 503，拒绝创建 Session 与启动新任务（503 `draining`），但继续允许已有任务的审批、澄清、取消、状态查询与 SSE 重连；超过 `--shutdown-grace-secs`（默认 25）后强制 `Quit` 并以非零退出码退出，下一次启动按既有恢复契约收敛，不重放未知外部副作用。
+- 定时任务：现有 `leveler-schedule` Dispatcher 的进程内复用评估见 [Server Mode 契约](SERVER_MODE.zh-CN.md) 的「定时任务承载」一节；`/v1/capabilities` 如实报告 `schedule.resident_dispatch=false`，容器内不启动常驻派发，外部系统通过 HTTP API 触发普通任务。详见[容器部署](DEPLOYMENT.zh-CN.md)与[部署能力矩阵](DEPLOYMENT_CAPABILITY_MATRIX.zh-CN.md)。
+- Server 启动时拒绝 `config.toml` 中非空的 Provider 或 `[web.search]` 明文 `api_key` 且不回显密钥；部署必须使用 `api_key_env` + 环境变量注入（本地 CLI/TUI 配置行为不变）。HTTP 明文仅用于私网或入口网关终止 TLS 的后端，不提供内建 TLS。
+
 ## 排查问题
 
 先运行 `leveler doctor` 检查模型、终端和系统能力；`leveler trace` 查看会话记录。分享记录前请检查是否含有私密内容。

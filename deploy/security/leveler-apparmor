@@ -1,0 +1,65 @@
+#include <tunables/global>
+
+# CodeLeveler Server container profile.
+#
+# Docker's default AppArmor profile denies mount(), which unprivileged bwrap
+# needs for its user/mount/PID namespaces. Load this profile on the host:
+#
+#   sudo apparmor_parser -r -W deploy/security/leveler-apparmor
+#
+# and start the container with:
+#
+#   --security-opt apparmor=leveler-container
+#   --security-opt seccomp=deploy/security/leveler-seccomp.json
+#   --security-opt systempaths=unconfined
+#
+# The container remains non-root and non-privileged. Docker's default /proc
+# and /sys write denials are kept, and its default masked paths are denied
+# explicitly because systempaths=unconfined disables the runtime's own masks.
+profile leveler-container flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  mount,
+  pivot_root,
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=leveler-container,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  # Docker default masked paths, denied explicitly because
+  # systempaths=unconfined removes the runtime masks.
+  deny @{PROC}/acpi/** rwklx,
+  deny @{PROC}/asound/** rwklx,
+  deny @{PROC}/bus/** rwklx,
+  deny @{PROC}/fb rwklx,
+  deny @{PROC}/fs/** rwklx,
+  deny @{PROC}/irq/** rwklx,
+  deny @{PROC}/keys rwklx,
+  deny @{PROC}/latency_stats rwklx,
+  deny @{PROC}/sched_debug rwklx,
+  deny @{PROC}/scsi/** rwklx,
+  deny @{PROC}/timer_list rwklx,
+  deny @{PROC}/timer_stats rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+
+  # The protected-path seccomp supervisor inspects the sandboxed child in the
+  # same profile; this is the only ptrace-class access granted.
+  ptrace (trace,read,tracedby,readby) peer=leveler-container,
+}

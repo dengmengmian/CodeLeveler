@@ -269,6 +269,28 @@ The `report` field of `report_review` is the **formal report body**: complete, s
 
 `Completed` means the reviewer reached a clean end, not that no defects exist. A declared coverage of `reviewed` is the reviewer's statement about its own scope, not a runtime proof. `No findings` is not proof of correctness or security. An incomplete or cancelled review keeps whatever it had already established and says what stopped it.
 
+## Server Mode
+
+`leveler server` runs a single standalone process exposing a versioned HTTP REST + SSE API over the existing Application, Runtime, Session/Turn state machines, Provider, tools, permission approvals, Execution Host, SQLite persistence and recovery. It leaves the local `leveler serve` runtime host unchanged and introduces no cluster control plane, worker registry, gateway or external datastore.
+
+```bash
+export LEVELER_HOME=/data
+leveler server \
+  --repo /workspace \
+  --listen 0.0.0.0:8080 \
+  --token-file /data/secrets/server-tokens.json \
+  --model deepseek/deepseek-flash \
+  --ready-file /data/ready.json
+```
+
+- `LEVELER_HOME` must be explicit and absolute (no temp-dir fallback); `--home` also works. One instance owns one `LEVELER_HOME` (exclusive `<home>/run/server.lock`; a second instance fails fast), one writable workspace root, one listen address and one token set. Never mount the same writable workspace into concurrent instances; external orchestration must guarantee exclusive write access.
+- The token file must live under `<LEVELER_HOME>/secrets/` (masked from the non-Full agent sandbox), mode 0600, owned by the current user, and not a symlink. JSON shape: `{"tokens":[{"name":"...","scopes":["read"|"write"|"admin"],"token":"<>=32 visible ASCII characters>"}]}`. Tokens are never printed, logged, or written to the ready file; rotation requires replacing the file and restarting. SIGHUP is logged and ignored.
+- Defaults: `FullAccess` and process-wide `AutoApprove` are off; only explicit deployment flags `--allow-full-access` / `--auto-approve` enable them. HTTP does not expose direct shell/terminal execution, `Quit`/`ShutdownWhenIdle`, `SetDefaultModel`, diagnostics/settings/raw tool output, MCP or schedule management, path-based attachment import, or plaintext credential capture. `approve_always`/`approve_project` and `trust_current_version` require the `admin` scope.
+- Endpoints, error codes, idempotency and expected-version semantics, SSE reconnect behavior, draining and compatibility rules are in the [Server Mode contract](SERVER_MODE.md). `GET /healthz` and `GET /readyz` are public; everything else requires `Authorization: Bearer <token>` and every mutating request requires `Idempotency-Key`.
+- Lifecycle: startup takes the home lock and the single-daemon Unix socket ownership, runs the existing restart reap, media sweep and asynchronous startup recovery, then binds HTTP and atomically writes the ready file (no token). Idle eviction is never enabled. SIGTERM/SIGINT begin draining: `/readyz` returns 503 immediately and new sessions/tasks are refused with 503 `draining`, while approvals, clarifications, cancellations, status reads and SSE reconnects for existing work remain available. After `--shutdown-grace-secs` (default 25) the runtime is forced to `Quit` and the process exits non-zero; the next boot converges under the existing recovery contract and never replays unknown external side effects.
+- Scheduled tasks: see the scheduling evaluation in the [Server Mode contract](SERVER_MODE.md); `/v1/capabilities` truthfully reports `schedule.resident_dispatch=false`, there is no resident dispatcher in containers, and external systems schedule ordinary tasks through the HTTP API. See [Deployment](DEPLOYMENT.md) and the [deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md).
+- Server refuses a non-blank plaintext Provider or `[web.search]` `api_key` in `config.toml` at startup without echoing it; deployment must inject keys through `api_key_env` and environment variables (local CLI/TUI config behavior is unchanged). HTTP is plaintext and belongs behind a private network or a TLS-terminating ingress gateway; no built-in TLS.
+
 ## Troubleshooting
 
 Run `leveler doctor` to check models, terminal support, and system capabilities. Use `leveler trace` to inspect session records. Check for private content before sharing them.

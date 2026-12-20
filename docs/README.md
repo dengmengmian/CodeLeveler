@@ -19,6 +19,7 @@
 | Connect a browser, search, or MCP server | [Browser and search](USAGE.md#browser-and-search) · [MCP servers](USAGE.md#mcp-servers) |
 | Manage cross-session memory | [Memory](MEMORY.md) |
 | Create and configure reusable agents | [Custom agents](AGENT_EXTENSIBILITY.md) |
+| Run as a single-instance HTTP/SSE server | [Server Mode](SERVER_MODE.md) · [Container deployment](DEPLOYMENT.md) · [Deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md) |
 | Diagnose setup and runtime issues | [Troubleshooting](USAGE.md#troubleshooting) |
 
 ## Reference and project resources

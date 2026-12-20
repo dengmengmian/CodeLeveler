@@ -40,7 +40,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 ### 允许与禁止的依赖方向
 
-- Generic Runtime crate 只能依赖通用契约与可插拔基础设施，**不得**触达 Product Host（`leveler-app`、`leveler-cli`、`leveler-tui`、`leveler-runtime-host`、`leveler-update`）、Coding/Domain（`leveler-agent`、`leveler-coding-workflow`、`leveler-project`、`leveler-vcs`、`leveler-lsp`、`leveler-definition-trust`、`leveler-foreign-session`、`leveler-coding-context`、`leveler-skills`、`leveler-tools`、`leveler-execution`）或 Evaluation crate。
+- Generic Runtime crate 只能依赖通用契约与可插拔基础设施，**不得**触达 Product Host（`leveler-app`、`leveler-cli`、`leveler-tui`、`leveler-runtime-host`、`leveler-server`、`leveler-update`）、Coding/Domain（`leveler-agent`、`leveler-coding-workflow`、`leveler-project`、`leveler-vcs`、`leveler-lsp`、`leveler-definition-trust`、`leveler-foreign-session`、`leveler-coding-context`、`leveler-skills`、`leveler-tools`、`leveler-execution`）或 Evaluation crate。
 - Optional Capability（如共享 Model Catalog）可以依赖通用 Runtime/Infrastructure crate，**不得**依赖 Product Host 或 Domain crate。
 - Domain crate 可以依赖通用契约和其他 Domain crate，但不得被通用 crate 引入。
 - Product Host 可以组合 Runtime、Optional Capability 与 Domain crate；下层绝不得反向依赖。
@@ -82,14 +82,14 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `runtime/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
 | `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
-| `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | 产品组合、客户端协议、调度和本地传输 |
+| `products/codeleveler/` | app, cli, client-protocol, runtime-host, server, tui, update, schedule, local-transport | 产品组合、客户端协议、Server Mode HTTP/SSE 宿主、调度和本地传输 |
 | `products/leveler-computer-use/` | leveler-computer-use | 本地 CLI 和 stdio MCP 入口。复用可选原生能力和固定版本的 Driver SDK，独立构建，也随 CLI 与 Desktop 分发。无 Runtime 依赖 |
 | `products/codeleveler/` | desktop | 桌面客户端 |
 | `products/codeleveler/packages/` | conversation-presentation | 桌面端使用的会话展示规则，与 TUI 共用测试样例 |
 | `tools/` | test-support, xtask | 开发与测试 |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
-通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
+通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。`products/codeleveler/leveler-server` 是 Server Mode 的产品 Host 层：在现有 `Application`、`InProcessRuntimeClient`、`prepare_daemon`、本地 Unix socket 所有权与客户端协议之上提供独立的 HTTP REST + SSE 适配、Bearer 作用域认证、命令 allowlist 与部署策略、home 独占锁和 drain-first 生命周期；不复制 Runtime/Agent Loop/状态机，不依赖集群控制面、Worker Registry 或外部数据库。契约见 [Server Mode](SERVER_MODE.zh-CN.md)。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 
 Computer Use 保持单一权威引擎：固定版本、受控 vendor 的 Cua Driver SDK。`capabilities/leveler-cua` 只拥有 Leveler 的类型化契约（元素引用、`capture_id`、准入、结果如实性），`products/leveler-computer-use` 只拥有独立 CLI/stdio 宿主；二者都不得重复实现引擎已有的平台观察、输入、截图和窗口操作。独立 CLI / MCP 与 CodeLeveler 模型工具共用同一引擎实现，通用 Runtime 不依赖 Computer Use crate。
 

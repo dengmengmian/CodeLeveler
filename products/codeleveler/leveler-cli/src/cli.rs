@@ -130,6 +130,41 @@ pub enum Command {
         ready_json: Option<PathBuf>,
     },
 
+    /// Run the standalone single-instance HTTP/SSE server (Server Mode).
+    ///
+    /// Requires an explicit absolute `LEVELER_HOME` and a token file inside
+    /// `<LEVELER_HOME>/secrets/`. Existing local `serve` behavior is unchanged.
+    Server {
+        /// HTTP listen address (default 127.0.0.1:8787; env LEVELER_SERVER_LISTEN).
+        #[arg(long, value_name = "ADDR")]
+        listen: Option<String>,
+        /// API token JSON file (env LEVELER_SERVER_TOKEN_FILE).
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+        /// Default model reference for newly created sessions.
+        #[arg(long)]
+        model: Option<String>,
+        /// Default permission profile: request-approval | assisted | full-access.
+        #[arg(long = "permission", value_enum)]
+        mode: Option<RunMode>,
+        /// Allow requests/sessions to use full_access (default off).
+        #[arg(long)]
+        allow_full_access: bool,
+        /// Deployment-level auto-approval bypass (default off; highly privileged).
+        #[arg(long)]
+        auto_approve: bool,
+        /// Deny network access to command processes and network tools.
+        #[arg(long = "deny-network", alias = "sandbox")]
+        deny_network: bool,
+        /// Shutdown drain grace in seconds (default 25; env
+        /// LEVELER_SERVER_SHUTDOWN_GRACE_SECS). 0 forces immediate quit.
+        #[arg(long, value_name = "SECS")]
+        shutdown_grace_secs: Option<u64>,
+        /// Optional readiness JSON output (no token).
+        #[arg(long, value_name = "PATH")]
+        ready_file: Option<PathBuf>,
+    },
+
     /// Inspect or safely stop the local runtime for this workspace.
     Runtime {
         #[command(subcommand)]

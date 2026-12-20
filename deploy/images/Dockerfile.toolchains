@@ -1,0 +1,24 @@
+# Optional CodeLeveler Server image variant with a local build/test toolchain.
+#
+# The standard runtime image (`Dockerfile`) deliberately ships only the
+# `leveler` binary, its shell/git runtime and bubblewrap; it does not bake in
+# language toolchains or browsers. Build this explicit variant when the
+# business workload must compile and test code inside the same container with
+# no host toolchain or mounted toolchain volume:
+#
+#   docker build -f deploy/images/Dockerfile.toolchains \
+#     --build-arg BASE_IMAGE=codeleveler-server:local \
+#     -t codeleveler-server:toolchains deploy/images
+#
+# The variant inherits the standard image's non-root user, volumes, entrypoint,
+# security requirements and OCI labels. It does not add browsers.
+ARG BASE_IMAGE=codeleveler-server:local
+FROM ${BASE_IMAGE}
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        python3 \
+    && rm -rf /var/lib/apt/lists/*
+USER 10001:10001

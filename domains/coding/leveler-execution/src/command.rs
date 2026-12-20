@@ -1638,8 +1638,9 @@ fn linux_sandbox_command(
 
 /// Assemble the `bwrap` argument vector for the given writable roots. Pure so it
 /// can be tested on any platform. `/` is bound read-only, each writable root is
-/// re-bound read-write, protected paths (e.g. `.git`) re-bound read-only, and
-/// the real command is appended last.
+/// re-bound read-write, then `/dev` and `/proc` are mounted inside the new
+/// namespace, protected paths (e.g. `.git`) are re-bound read-only, and the real
+/// command is appended last.
 #[cfg(any(target_os = "linux", test))]
 fn bwrap_args(
     program: &str,
@@ -1649,21 +1650,22 @@ fn bwrap_args(
     protected: &[PathBuf],
     runtime_control_roots: &[PathBuf],
 ) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "--ro-bind".to_string(),
-        "/".to_string(),
-        "/".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-    ];
+    let mut a: Vec<String> = vec!["--ro-bind".to_string(), "/".to_string(), "/".to_string()];
     for r in roots {
         let p = r.display().to_string();
         a.push("--bind".to_string());
         a.push(p.clone());
         a.push(p);
     }
+    // Mount these after the writable root binds: EffectAuto re-binds `/`
+    // read-write, and mounting before that would replace the fresh PID-
+    // namespace `/proc` (and `/dev`) with the outer host's mounts.
+    a.extend([
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+    ]);
     // After writable binds, re-lock .git and every policy/definition path as
     // read-only. bwrap can mount only an existing destination; a missing path
     // is left absent rather than materialized. Creating it here would change
@@ -2063,6 +2065,131 @@ pub(crate) fn child_working_directory(path: &Path) -> PathBuf {
     }
 }
 
+/// The user command's own exit, reported by the Linux background launcher
+/// wrapper while it keeps the PID namespace (and the task's process group)
+/// alive for descendants the launcher left behind.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BackgroundLauncherExit {
+    pub(crate) exit_code: i32,
+    /// Whether another process in the sandbox PID namespace existed when the
+    /// command exited. A report with no descendants is a soon-terminal fact;
+    /// the task must wait for the namespace to finish instead of publishing a
+    /// transient running failure.
+    pub(crate) left_descendants: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+const BACKGROUND_LAUNCHER_FD: i32 = 9;
+
+/// Runs the requested command inside the sandbox PID namespace, reports its
+/// exit and whether it left descendants, then stays alive until the namespace
+/// contains no process besides PID 1 (the bubblewrap reaper) and the wrapper.
+/// Bubblewrap kills the whole PID namespace when its main process exits, so a
+/// background launcher that exits while leaving a service behind needs this
+/// keeper to preserve the process-group lifetime contract.
+#[cfg(any(target_os = "linux", test))]
+const BACKGROUND_WRAPPER_SCRIPT: &str = r#"
+"$@" 9>&-
+code=$?
+# The keeper outlives its host: a dead reader must not SIGPIPE the keeper
+# and tear down the PID namespace with the workload still inside it.
+trap '' 13
+me=$$
+others=0
+for dir in /proc/[0-9]*; do
+    pid=${dir#/proc/}
+    case "$pid" in
+        1|"$me") continue ;;
+    esac
+    if [ -d "$dir" ]; then
+        others=1
+        break
+    fi
+done
+if [ "$others" -eq 0 ]; then
+    printf '%s 0\n' "$code" >&9 2>/dev/null || true
+    exec 9>&-
+    exit "$code"
+fi
+printf '%s 1\n' "$code" >&9 2>/dev/null || true
+exec 9>&-
+while :; do
+    sleep 0.05 2>/dev/null || true
+    others=0
+    for dir in /proc/[0-9]*; do
+        pid=${dir#/proc/}
+        case "$pid" in
+            1|"$me") continue ;;
+        esac
+        if [ -d "$dir" ]; then
+            others=1
+            break
+        fi
+    done
+    [ "$others" -eq 0 ] && break
+done
+exit "$code"
+"#;
+
+/// Replace the trailing requested program/args in a bubblewrap argv with the
+/// background launcher wrapper. Returns `None` when the argv does not have the
+/// expected shape so the caller can keep the unwrapped behavior rather than
+/// guess. Pure so it is testable on every platform.
+#[cfg(any(target_os = "linux", test))]
+fn wrap_background_bwrap_args(
+    argv: Vec<String>,
+    original_program: &str,
+    original_args: &[String],
+) -> Option<Vec<String>> {
+    let trailing = 1 + original_args.len();
+    if argv.len() < trailing {
+        return None;
+    }
+    let start = argv.len() - trailing;
+    if argv[start] != original_program || &argv[start + 1..] != original_args {
+        return None;
+    }
+    let mut wrapped = argv[..start].to_vec();
+    wrapped.push("/bin/sh".to_string());
+    wrapped.push("-c".to_string());
+    wrapped.push(BACKGROUND_WRAPPER_SCRIPT.to_string());
+    wrapped.push("leveler-background".to_string());
+    wrapped.push(original_program.to_string());
+    wrapped.extend_from_slice(original_args);
+    Some(wrapped)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_background_exit_reader(
+    stream: std::os::unix::net::UnixStream,
+) -> tokio::sync::oneshot::Receiver<BackgroundLauncherExit> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("leveler-bg-exit".to_string())
+        .spawn(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                let mut fields = line.split_whitespace();
+                let parsed = fields
+                    .next()
+                    .and_then(|code| code.parse::<i32>().ok())
+                    .zip(fields.next().and_then(|flag| flag.parse::<u8>().ok()));
+                if let Some((exit_code, flag)) = parsed {
+                    let _ = sender.send(BackgroundLauncherExit {
+                        exit_code,
+                        left_descendants: flag != 0,
+                    });
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "background launcher exit reader could not start");
+    }
+    receiver
+}
+
 /// Runs external commands.
 #[derive(Debug, Clone)]
 pub struct CommandRunner {
@@ -2097,7 +2224,9 @@ impl CommandRunner {
     }
 
     /// Keep a supervised child alive when its spawning process dies. See the
-    /// field note; background supervision is the only caller.
+    /// field note; background supervision is the only caller. On Linux this
+    /// also enables the background launcher wrapper that preserves the
+    /// launcher-exit/descendant contract inside the PID-namespace sandbox.
     pub fn without_parent_death_signal(mut self) -> Self {
         self.parent_death_signal = false;
         self
@@ -2920,7 +3049,29 @@ impl CommandRunner {
         if matches!(network_scope, crate::NetworkScope::Loopback) {
             args[1].push_str("\n(allow network-outbound (remote ip \"localhost:*\"))\n");
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let (mut background_write, mut background_read) = (None, None);
+        #[cfg(target_os = "linux")]
+        if !self.parent_death_signal && request.pty.is_none() && program == "bwrap" {
+            if let Some(wrapped) =
+                wrap_background_bwrap_args(args.clone(), &request.program, &request.args)
+            {
+                let (read, write) =
+                    std::os::unix::net::UnixStream::pair().map_err(|source| ProcessError::Io {
+                        program: request.program.clone(),
+                        source,
+                    })?;
+                args = wrapped;
+                background_read = Some(read);
+                background_write = Some(write);
+            } else {
+                tracing::warn!(
+                    program = %request.program,
+                    "bubblewrap argv did not end with the requested command; background launcher wrapper was not installed"
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         let _ = &mut args;
 
         let mut cmd = Command::new(&program);
@@ -3039,6 +3190,25 @@ impl CommandRunner {
             if pty.is_none() {
                 cmd.process_group(0);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(write) = background_write.as_ref() {
+                use std::os::fd::AsRawFd;
+                let source = write.as_raw_fd();
+                // SAFETY: the closure runs in the forked child before exec and
+                // only dup2s an already-inherited descriptor to a fixed slot.
+                // The source descriptor is CLOEXEC, so after exec only the
+                // wrapper's status slot remains; the requested command closes
+                // it explicitly before running.
+                #[allow(unsafe_code)]
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if libc::dup2(source, BACKGROUND_LAUNCHER_FD) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
             if self.parent_death_signal {
                 set_parent_death_signal(&mut cmd);
             }
@@ -3058,6 +3228,7 @@ impl CommandRunner {
                 match crate::linux_fence::prepare(
                     &request.write_scope,
                     &roots,
+                    &runtime_control_roots,
                     self.environment.var_os("PATH"),
                 ) {
                     Ok(Some(spec)) => Some(
@@ -3082,6 +3253,8 @@ impl CommandRunner {
                 source,
             })?;
             #[cfg(target_os = "linux")]
+            drop(background_write.take());
+            #[cfg(target_os = "linux")]
             let fence = match fence_launcher {
                 Some(launcher) => match launcher.activate() {
                     Ok(fence) => Some(fence),
@@ -3102,6 +3275,8 @@ impl CommandRunner {
             let stderr = child.stderr.take();
             let lifecycle_guard = lifecycle_token
                 .map(|token| crate::lifecycle::LifecycleGuard::start(token, pid as i32));
+            #[cfg(target_os = "linux")]
+            let background_exit = background_read.take().map(spawn_background_exit_reader);
             Ok(ManagedProcess {
                 pty,
                 child,
@@ -3115,6 +3290,8 @@ impl CommandRunner {
                 lifecycle_guard,
                 #[cfg(target_os = "linux")]
                 fence,
+                #[cfg(target_os = "linux")]
+                background_exit,
             })
         }
         #[cfg(windows)]
@@ -3421,6 +3598,10 @@ pub struct ManagedProcess {
     /// Read-only role only: the token and descendant ledger used to kill a
     /// process that left the process group.
     lifecycle_guard: Option<crate::lifecycle::LifecycleGuard>,
+    /// Linux only: the background launcher wrapper's early report of the
+    /// requested command's exit while the sandbox still hosts descendants.
+    #[cfg(target_os = "linux")]
+    background_exit: Option<tokio::sync::oneshot::Receiver<BackgroundLauncherExit>>,
 }
 
 impl Drop for ManagedProcess {
@@ -3440,6 +3621,21 @@ impl ManagedProcess {
     }
     pub fn identity(&self) -> ProcessIdentity {
         self.identity
+    }
+
+    /// Linux background tasks: take the wrapper's early launcher-exit report,
+    /// if this process was spawned under background supervision.
+    pub(crate) fn take_background_exit(
+        &mut self,
+    ) -> Option<tokio::sync::oneshot::Receiver<BackgroundLauncherExit>> {
+        #[cfg(target_os = "linux")]
+        {
+            self.background_exit.take()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 
     pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
@@ -4980,6 +5176,80 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(4),
             "cancel must complete within 4s (term + post-kill wait), took {elapsed:?}"
+        );
+    }
+
+    /// The PID namespace must own `/proc`: a writable `/` bind (EffectAuto)
+    /// otherwise shadows the fresh `--proc /proc` mount with the outer
+    /// process table, exposing host PIDs and their command lines to the
+    /// bounded command. `/dev` has the same requirement for the device mount.
+    #[test]
+    fn bwrap_pseudo_mounts_survive_writable_root_binds() {
+        let roots = vec![PathBuf::from("/")];
+        let a = bwrap_args("sh", &[], false, &roots, &[], &[]);
+        let bind_at = a
+            .windows(3)
+            .position(|w| w[0] == "--bind" && w[1] == "/" && w[2] == "/")
+            .expect("writable root bind present");
+        let proc_at = a
+            .windows(2)
+            .position(|w| w[0] == "--proc" && w[1] == "/proc")
+            .expect("proc mount present");
+        let dev_at = a
+            .windows(2)
+            .position(|w| w[0] == "--dev" && w[1] == "/dev")
+            .expect("dev mount present");
+        assert!(
+            proc_at > bind_at,
+            "proc must be mounted after writable root binds: {a:?}"
+        );
+        assert!(
+            dev_at > bind_at,
+            "dev must be mounted after writable root binds: {a:?}"
+        );
+    }
+
+    /// The Linux background keeper wraps the requested command in a shell that
+    /// reports its exit while the PID namespace stays alive for descendants.
+    /// The bubblewrap options (including --unshare-pid) must remain intact and
+    /// the requested program/args must move into the wrapper's positional args.
+    #[test]
+    fn background_wrapper_preserves_bwrap_options_and_requested_program() {
+        let original_args = vec!["-c".to_string(), "sleep 30 & exit 0".to_string()];
+        let bwrap = bwrap_args("sh", &original_args, false, &[PathBuf::from("/")], &[], &[]);
+        let wrapped = wrap_background_bwrap_args(bwrap.clone(), "sh", &original_args)
+            .expect("bwrap argv ends with the requested command");
+        let expected_tail = [
+            "/bin/sh",
+            "-c",
+            BACKGROUND_WRAPPER_SCRIPT,
+            "leveler-background",
+            "sh",
+            "-c",
+            "sleep 30 & exit 0",
+        ];
+        assert_eq!(
+            &wrapped[wrapped.len() - expected_tail.len()..],
+            &expected_tail
+        );
+        let prefix_len = bwrap.len() - 1 - original_args.len();
+        assert_eq!(
+            &wrapped[..prefix_len],
+            &bwrap[..prefix_len],
+            "bubblewrap namespace/mount options must be preserved"
+        );
+        assert!(
+            BACKGROUND_WRAPPER_SCRIPT.contains(&format!(">&{BACKGROUND_LAUNCHER_FD}")),
+            "wrapper status fd must match the descriptor installed before exec"
+        );
+        assert!(
+            wrapped[..prefix_len]
+                .iter()
+                .any(|arg| arg == "--unshare-pid")
+        );
+        assert!(
+            wrap_background_bwrap_args(vec!["bwrap".to_string()], "sh", &original_args).is_none(),
+            "an argv without the requested command must not be wrapped"
         );
     }
 

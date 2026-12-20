@@ -209,6 +209,24 @@ impl Harness {
         })
         .await
         .expect("all generations must start");
+        #[cfg(target_os = "linux")]
+        {
+            // The sandbox's PID namespace gives the shells namespace-local
+            // pids; the host observes the real tree through the task's
+            // process group (its leader pid is the host bubblewrap pid).
+            let group = self
+                .registry
+                .get(&id)
+                .await
+                .unwrap()
+                .pid
+                .expect("task exposes its host process-group leader");
+            assert!(
+                process_group_alive(group),
+                "real process tree must exist before stop: {pids:?} group={group}"
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
         assert!(
             pids.iter().all(|pid| alive(*pid)),
             "real process tree must exist before stop: {pids:?}"
@@ -242,10 +260,52 @@ fn alive(pid: u32) -> bool {
         .success()
 }
 
+/// Linux: whether any live process still belongs to the host-side process
+/// group that owns a sandboxed task tree. Namespace-local pids from the
+/// sandbox cannot be probed from the host with `kill -0`.
+#[cfg(target_os = "linux")]
+fn process_group_alive(pgid: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, tail)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = tail.split_whitespace();
+        let state = fields.next();
+        let _parent = fields.next();
+        let Some(group) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        if group == pgid && state != Some("Z") {
+            return true;
+        }
+    }
+    false
+}
+
 #[tokio::test]
 async fn later_main_agent_turn_observes_and_stops_owned_tree_without_file_write_scope() {
     let h = Harness::new();
     let (id, pids, saved) = h.spawn_tree().await;
+    #[cfg(target_os = "linux")]
+    let task_group = h.registry.get(&id).await.unwrap().pid;
+    #[cfg(target_os = "linux")]
+    assert!(
+        task_group.is_some_and(process_group_alive),
+        "real host process group must exist before stop"
+    );
     let mut events = Vec::new();
     // A new Executor with prior dialogue models a later turn. File scope is
     // intentionally empty: process control must not require claiming files.
@@ -286,7 +346,11 @@ async fn later_main_agent_turn_observes_and_stops_owned_tree_without_file_write_
         loop {
             let terminal =
                 h.registry.get(&id).await.unwrap().status == BackgroundTaskStatus::Killed;
-            if terminal && pids.iter().all(|pid| !alive(*pid)) {
+            #[cfg(target_os = "linux")]
+            let gone = task_group.is_some_and(|group| !process_group_alive(group));
+            #[cfg(not(target_os = "linux"))]
+            let gone = pids.iter().all(|pid| !alive(*pid));
+            if terminal && gone {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
