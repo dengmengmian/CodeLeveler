@@ -169,6 +169,20 @@ Acceptance-infrastructure rules:
 - A model's own tests are self-verification, not independent acceptance.
 - Remaining failures attributed to model capability are recorded honestly. They are not repaired with natural-language completion checkers, leaked acceptance criteria, or weaker validation.
 
+## Acceptance attribution and deterministic correctness
+
+Acceptance must distinguish three kinds of facts; one never substitutes for another:
+
+| Kind | What is judged | Failure owner |
+| --- | --- | --- |
+| Deterministic Runtime / Harness correctness | Content and persistence integrity, tool-call integrity, effect preservation, recovery budget, lifecycle, Goal obligations, verification evidence and client projection | Product defect; zero tolerance, any confirmed defect blocks closure |
+| Completion correctness of an existing verifiable business contract | Structured obligations such as registered requirements, file effects and verification evidence | Settling while an obligation is unmet is deterministic false completion |
+| Real model generation quality | Semantics, formatting, skipped numbers or extra characters in free model output | `SEMANTIC_ANSWER_ERROR` or `MODEL_GENERATED_INVALID_ACTION`, disclosed in the original false-completion count and attributed separately |
+
+The original strict false-completion count (Answered but independent business acceptance failed) must be preserved, together with its attribution: `RUNTIME_FALSE_COMPLETION`, `HARNESS_FALSE_COMPLETION`, `GOAL_FALSE_COMPLETION`, `EFFECT_FALSE_COMPLETION`, `SEMANTIC_ANSWER_ERROR`, `MODEL_GENERATED_INVALID_ACTION`, `PROVIDER_FAILURE`, `UNRESOLVED`. When ordinary Chat faithfully delivered the model's output and violated no registered verifiable task contract, skipped numbers, missing newlines or extra characters are model semantic quality, not an automatic Runtime false completion; deterministic product defects are likewise never blamed on model randomness. Announcing success from stale verification results, settling a Goal with unmet registered obligations, settling an incompletely delivered response as a complete delivery, or entering normal completion after user cancellation are deterministic false completions.
+
+Real-model business quality uses a pre-registered paired study: identical model, route, Thinking and budget configuration, a fixed task set, an independent verifier, interleaved or randomized paired order, repeated live runs, pre-registered sample size, resource caps and stopping rules, and a paired-binary non-inferiority confidence interval or equivalent test. Initial non-inferiority margins are business pass rate and autonomy pass rate no worse than baseline by more than 5 percentage points, and strict semantic false-completion rate no higher than baseline by more than 3 percentage points; margins are reviewed and frozen before the experiment and never relaxed post hoc. Confirmed deterministic Runtime false completions, execution of incomplete tool calls and replay of successful effects must be 0. Every P→F transition is still disclosed and attributed; an ordinary Chat Answered status alone is not a Runtime false completion. No significant difference does not prove non-inferiority; insufficient evidence is recorded as `INCONCLUSIVE` and never forced to PASS for closure or integration. Historical failure conclusions are not rewritten by later contract revisions.
+
 ## Unified acceptance gates
 
 | Gate | Scope |
