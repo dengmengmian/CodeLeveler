@@ -26,8 +26,36 @@ impl ElementActions {
 pub fn wire_name<'a>(advertised: &'a [String], action: &str) -> anyhow::Result<&'a str> {
     match crate::input::ax_actions::map_action(action) {
         Ok(standard) => Ok(standard),
-        Err(error) => custom_wire_name(advertised, action).ok_or(error),
+        Err(error) => custom_wire_name(advertised, action)
+            .or_else(|| advertised_standard_wire_name(advertised, action))
+            .ok_or(error),
     }
+}
+
+/// An advertised standard AX action outside the closed spelling table
+/// (AXIncrement, AXScrollDownByPage, ...), matched by its normalized name so
+/// `perform_action` keeps working for every action the element itself lists.
+fn advertised_standard_wire_name<'a>(advertised: &'a [String], action: &str) -> Option<&'a str> {
+    fn key(value: &str) -> String {
+        let compact: String = value
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .map(|character| character.to_ascii_lowercase())
+            .collect();
+        compact
+            .strip_prefix("ax")
+            .map(str::to_owned)
+            .unwrap_or(compact)
+    }
+    let wanted = key(action);
+    if wanted.is_empty() {
+        return None;
+    }
+    advertised
+        .iter()
+        .filter(|raw| raw.starts_with("AX"))
+        .find(|raw| key(raw) == wanted)
+        .map(String::as_str)
 }
 
 fn custom_wire_name<'a>(advertised: &'a [String], action: &str) -> Option<&'a str> {

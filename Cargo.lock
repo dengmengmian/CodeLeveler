@@ -3361,9 +3361,11 @@ dependencies = [
 name = "leveler-cua"
 version = "1.0.30"
 dependencies = [
+ "base64 0.22.1",
  "cc",
  "core-foundation-sys",
  "cua-driver-core",
+ "cua-driver-sdk",
  "image",
  "libc",
  "platform-macos",
@@ -3373,6 +3375,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "uuid",
  "windows 0.61.3",

@@ -4,7 +4,7 @@ description = "Leveler Computer Use — local native desktop control over standa
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND MIT"
 authors.workspace = true
 repository.workspace = true
 

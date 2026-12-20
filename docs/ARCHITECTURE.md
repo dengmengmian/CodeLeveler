@@ -92,6 +92,8 @@ Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler
 
 The reusable host protocol and driver live in `runtime/leveler-engine-core`. The standalone process in `consumers/sales-agent` supplies domain tools and configuration. The product process `leveler-runtime-host` serves CodeLeveler clients. Follow the [standalone build](../consumers/sales-agent/README.md) to verify versions, lockfile and minimal sources outside this repository. Source distributions preserve workspace inheritance and relative dependency paths. Registry publication requires compatible internal packages to be available first.
 
+Computer Use has one authoritative engine: the pinned, vendored Cua Driver SDK. `capabilities/leveler-cua` owns the typed Leveler contract (element references, `capture_id`, admission, outcome honesty), and `products/leveler-computer-use` owns the standalone CLI/stdio host; neither may reimplement platform observation, input, screenshot or window operations already provided by that engine. The general Runtime never depends on Computer Use crates.
+
 `configs/` remains the repository-local config bundle location (for developers' per-repo `configs/{providers,models}` overrides). The canonical shipped model/provider presets now live with their owner in `capabilities/leveler-model-catalog/assets/{models,providers}` and are embedded from there. `configs/example.yaml` remains reference documentation.
 
 ## Source organization, dependency distribution, and deployment

@@ -21,10 +21,12 @@ for product in leveler leveler-computer-use; do
   fi
   (
     cd "$destination"
-    tar -caf "$name.tar.xz" "$name"
+    # macOS bsdtar otherwise stores extended attributes as AppleDouble `._*`
+    # members; the archives must carry only the named payload files.
+    COPYFILE_DISABLE=1 tar -caf "$name.tar.xz" "$name"
     shasum -a 256 "$name.tar.xz" >"$name.tar.xz.sha256"
     if [ "$product" = leveler ]; then
-      tar -czf "$name.tar.gz" "$name"
+      COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
       shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256"
     fi
   )

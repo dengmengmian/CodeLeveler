@@ -1101,6 +1101,10 @@ fn launch_args(profile_dir: &Path) -> Vec<String> {
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-search-engine-choice-screen".into(),
+        // Driver-owned isolated profiles must not touch the user's login
+        // keychain; with an isolated HOME macOS Chrome otherwise stalls
+        // navigation waiting for keychain access.
+        "--use-mock-keychain".into(),
     ]
 }
 
@@ -1195,6 +1199,12 @@ mod tests {
         let args = launch_args(Path::new("/tmp/p"));
         assert!(args.iter().any(|a| a == "--remote-debugging-port=0"));
         assert!(args.iter().any(|a| a == "--user-data-dir=/tmp/p"));
+    }
+
+    #[test]
+    fn launch_args_keep_the_driver_owned_profile_off_the_login_keychain() {
+        let args = launch_args(Path::new("/tmp/p"));
+        assert!(args.iter().any(|a| a == "--use-mock-keychain"));
     }
 
     #[test]

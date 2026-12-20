@@ -45,6 +45,69 @@ fn stopping_recording_does_not_require_desktop_input() {
     assert!(result.status.success());
 }
 
+#[cfg(unix)]
+#[test]
+fn non_desktop_writes_and_reads_do_not_take_the_desktop_input_lock() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".leveler-computer-use"), b"unavailable").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_leveler-computer-use"))
+            .args(args)
+            .env("HOME", home.path())
+            .env("CUA_DRIVER_RS_HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    // A configuration write and a read are not physical desktop input and
+    // must not wait on (or fail because of) the input lock.
+    let config = run(&["call", "--raw", "set_config", r#"{"cursor.float":"off"}"#]);
+    assert!(
+        config.status.success(),
+        "{}",
+        String::from_utf8_lossy(&config.stdout)
+    );
+    let config: serde_json::Value = serde_json::from_slice(&config.stdout).unwrap();
+    assert!(config["structuredContent"].is_object(), "{config}");
+    let read = run(&["call", "--raw", "get_config"]);
+    assert!(read.status.success());
+    // Desktop input tools still take the lock; a broken lock path fails
+    // closed before any input can be delivered.
+    for args in [
+        vec![
+            "call",
+            "--raw",
+            "click",
+            r#"{"scope":"desktop","x":5,"y":5}"#,
+        ],
+        vec![
+            "call",
+            "--raw",
+            "run_steps",
+            r#"{"steps":[{"tool":"press_key","key":"escape"}]}"#,
+        ],
+    ] {
+        let refused = run(&args);
+        assert!(!refused.status.success(), "{args:?}");
+        let stream = if refused.stdout.is_empty() {
+            &refused.stderr
+        } else {
+            &refused.stdout
+        };
+        let stderr = String::from_utf8_lossy(stream);
+        let line = stderr
+            .lines()
+            .find(|line| line.trim_start().starts_with('{'))
+            .unwrap_or_else(|| panic!("no JSON error for {args:?}: {stderr}"));
+        let body: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("desktop lock")),
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn inspect_and_call_local_tools_from_a_clean_home() {
     let exe = env!("CARGO_BIN_EXE_leveler-computer-use");

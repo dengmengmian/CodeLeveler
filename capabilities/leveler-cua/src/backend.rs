@@ -21,9 +21,10 @@ use crate::types::{
 pub(crate) trait Backend: Send {
     fn availability(&mut self) -> CuaResult<Availability>;
     fn apps(&mut self) -> CuaResult<Vec<AppInfo>>;
-    fn windows(&mut self, app: Option<&str>) -> CuaResult<Vec<WindowInfo>>;
+    fn windows(&mut self, session: &str, app: Option<&str>) -> CuaResult<Vec<WindowInfo>>;
     fn tree(
         &mut self,
+        session: &str,
         window: u64,
         depth: u32,
         max_nodes: u32,
@@ -31,14 +32,21 @@ pub(crate) trait Backend: Send {
     ) -> CuaResult<(WindowInfo, Node, bool)>;
     fn screenshot(
         &mut self,
+        session: &str,
         window: Option<u64>,
         expected: Option<&crate::state::ObservedWindow>,
         admission: &Admission,
     ) -> CuaResult<Screenshot>;
-    fn act(&mut self, action: &ResolvedAction, admission: &Admission) -> CuaResult<ActOutcome>;
+    fn act(
+        &mut self,
+        session: &str,
+        action: &ResolvedAction,
+        admission: &Admission,
+    ) -> CuaResult<ActOutcome>;
 }
 
-/// A backend that can only answer why it is not there. Linux uses it today.
+/// A backend that can only answer why it is not there. Non-supported targets
+/// use it, and tests construct it to exercise admission without a desktop.
 #[cfg(any(all(test, target_os = "macos"), not(any(target_os = "macos", windows))))]
 pub(crate) struct Unavailable {
     detail: String,
@@ -72,11 +80,12 @@ impl Backend for Unavailable {
     fn apps(&mut self) -> CuaResult<Vec<AppInfo>> {
         Err(self.error())
     }
-    fn windows(&mut self, _app: Option<&str>) -> CuaResult<Vec<WindowInfo>> {
+    fn windows(&mut self, _session: &str, _app: Option<&str>) -> CuaResult<Vec<WindowInfo>> {
         Err(self.error())
     }
     fn tree(
         &mut self,
+        _session: &str,
         _window: u64,
         _depth: u32,
         _max_nodes: u32,
@@ -86,13 +95,19 @@ impl Backend for Unavailable {
     }
     fn screenshot(
         &mut self,
+        _session: &str,
         _window: Option<u64>,
         _expected: Option<&crate::state::ObservedWindow>,
         _admission: &Admission,
     ) -> CuaResult<Screenshot> {
         Err(self.error())
     }
-    fn act(&mut self, _action: &ResolvedAction, _admission: &Admission) -> CuaResult<ActOutcome> {
+    fn act(
+        &mut self,
+        _session: &str,
+        _action: &ResolvedAction,
+        _admission: &Admission,
+    ) -> CuaResult<ActOutcome> {
         Err(self.error())
     }
 }
@@ -228,8 +243,8 @@ impl Admission {
 
     // Only the worker can start a mutation. The waiter can revoke it
     // concurrently; once STOPPED wins, no subsequent event can be sent.
-    #[cfg(any(target_os = "macos", windows, test))]
-    pub fn send(&self, mutation: impl FnOnce() -> CuaResult<()>) -> CuaResult<()> {
+    #[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+    pub fn send<T>(&self, mutation: impl FnOnce() -> CuaResult<T>) -> CuaResult<T> {
         self.check()?;
         let previous = self
             .progress
@@ -239,7 +254,7 @@ impl Admission {
             .map_err(|_| CuaError::Cancelled)?;
         let result = mutation();
         let next = match &result {
-            Ok(()) => ACCEPTED,
+            Ok(_) => ACCEPTED,
             Err(CuaError::Backend { .. }) => IN_FLIGHT,
             Err(_) => previous,
         };
@@ -263,107 +278,26 @@ impl Admission {
     }
 }
 
-// The release is armed only after the OS accepted the press. Cleanup must
-// bypass cancellation, even if a native check fails or unwinds mid-gesture.
-#[cfg(any(target_os = "macos", windows, test))]
-pub(crate) fn drag(
-    admission: &Admission,
-    start: crate::Point,
-    end: crate::Point,
-    press: impl FnOnce() -> CuaResult<()>,
-    check: impl Fn(crate::Point, crate::Point) -> CuaResult<()>,
-    move_to: impl Fn(crate::Point) -> CuaResult<()>,
-    release: impl FnOnce(crate::Point) -> CuaResult<()>,
-) -> CuaResult<()> {
-    struct Held<F: FnOnce(crate::Point) -> CuaResult<()>> {
-        last: crate::Point,
-        release: Option<F>,
-    }
-    impl<F: FnOnce(crate::Point) -> CuaResult<()>> Drop for Held<F> {
-        fn drop(&mut self) {
-            if let Some(release) = self.release.take()
-                && release(self.last).is_err()
-            {
-                tracing::error!("could not release the drag button during unwind");
-            }
-        }
-    }
-    check(start, start)?;
-    admission.send(press)?;
-    let mut held = Held {
-        last: start,
-        release: Some(release),
-    };
-    let result = (|| {
-        for step in 1..=12 {
-            // Pace events for applications which coalesce drag updates.
-            std::thread::sleep(Duration::from_millis(8));
-            admission.check()?;
-            let t = f64::from(step) / 12.;
-            let next = if step == 12 {
-                end
-            } else {
-                crate::Point {
-                    x: start.x + (end.x - start.x) * t,
-                    y: start.y + (end.y - start.y) * t,
-                }
-            };
-            check(held.last, next)?;
-            admission.send(|| move_to(next))?;
-            held.last = next;
-        }
-        Ok(())
-    })();
-    let release = held.release.take().expect("press armed release");
-    release(held.last)
-        .map_err(|error| CuaError::Partial(format!("drag release failed: {error}")))?;
-    result
-}
-
+/// Whether a capture still describes the window observed before and after it.
+/// Pixel identity and target identity travel together; a moved, closed or
+/// swapped window never yields unrelated pixels.
 #[cfg(any(test, target_os = "macos", windows))]
-pub(crate) fn capture_checked(
-    window: Option<u64>,
-    expected: Option<&crate::state::ObservedWindow>,
-    mut lookup: impl FnMut(u64) -> CuaResult<WindowInfo>,
-    capture: impl FnOnce(Option<&WindowInfo>) -> CuaResult<Screenshot>,
-) -> CuaResult<Screenshot> {
-    let info = window.map(&mut lookup).transpose()?;
-    if let Some(observed) = expected
-        && !info.as_ref().is_some_and(|before| {
-            before.pid == observed.pid
-                && before.app == observed.app
-                && before.bounds == observed.bounds
-        })
-    {
-        return Err(CuaError::ElementChanged(
-            "capture target changed since observation".into(),
-        ));
-    }
-    let result = capture(info.as_ref())?;
-    if let Some(before) = info {
-        let after = lookup(before.id)?;
-        if before.id != after.id
-            || before.pid != after.pid
-            || before.app != after.app
-            || before.bounds != after.bounds
-            || result.window.as_ref() != Some(&before)
-            || result.bounds != before.bounds
-        {
-            return Err(CuaError::ElementChanged(
-                "capture target changed during capture".into(),
-            ));
-        }
-    } else if result.window.is_some() {
-        return Err(CuaError::ElementChanged("unexpected capture target".into()));
-    }
-    Ok(result)
+pub(crate) fn capture_result_matches(
+    before: &WindowInfo,
+    after: &WindowInfo,
+    result: &Screenshot,
+) -> bool {
+    before.id == after.id
+        && before.pid == after.pid
+        && before.app == after.app
+        && before.bounds == after.bounds
+        && result.window.as_ref() == Some(before)
+        && result.bounds == before.bounds
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Point;
-    use std::cell::Cell;
 
     fn admission() -> Admission {
         Admission::new(
@@ -383,75 +317,14 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(gate.send(|| panic!("unexpected second mutation")).is_err());
+        assert!(
+            gate.send(|| -> CuaResult<()> { panic!("unexpected second mutation") })
+                .is_err()
+        );
         assert!(matches!(
             gate.stop(CuaError::Cancelled),
             CuaError::EffectUnknown(_)
         ));
-    }
-
-    #[test]
-    fn drag_loss_of_focus_or_cancellation_releases_once_at_last_safe_position() {
-        for cancel in [true, false] {
-            let gate = admission();
-            let start = Point { x: -200., y: -100. };
-            let end = Point { x: -80., y: -40. };
-            let position = Cell::new(start);
-            let pressed = Cell::new(false);
-            let result = drag(
-                &gate,
-                start,
-                end,
-                || {
-                    pressed.set(true);
-                    Ok(())
-                },
-                |prev, _| {
-                    if prev != start {
-                        Err(CuaError::ElementChanged("focus lost".into()))
-                    } else {
-                        Ok(())
-                    }
-                },
-                |point| {
-                    assert!(pressed.get());
-                    assert_eq!(position.replace(point), start);
-                    gate.cancel.store(cancel, Ordering::Release);
-                    Ok(())
-                },
-                |point| {
-                    assert!(pressed.replace(false));
-                    assert_eq!(point, position.get());
-                    assert_ne!(point, start);
-                    assert_ne!(point, end);
-                    Ok(())
-                },
-            );
-            assert!(!pressed.get());
-            assert!(matches!(
-                gate.stop(result.unwrap_err()),
-                CuaError::Partial(_)
-            ));
-        }
-    }
-
-    #[test]
-    fn a_revoked_or_expired_action_cannot_press_or_release_a_button() {
-        for cancel in [true, false] {
-            let gate = Admission::new(Instant::now(), Arc::new(AtomicBool::new(cancel)));
-            assert!(
-                drag(
-                    &gate,
-                    Point { x: 1., y: 1. },
-                    Point { x: 2., y: 2. },
-                    || panic!("pressed"),
-                    |_, _| Ok(()),
-                    |_| panic!("moved"),
-                    |_| panic!("released")
-                )
-                .is_err()
-            );
-        }
     }
 
     #[test]
@@ -470,41 +343,43 @@ mod tests {
             on_screen: true,
             focused: true,
         };
-        for changed in ["pid", "geometry", "closed", "wrong_surface"] {
+        for changed in ["pid", "geometry", "wrong_surface"] {
             let mut after = before.clone();
             match changed {
                 "pid" => after.pid += 1,
                 "geometry" => after.bounds.x += 1.,
                 _ => {}
             }
-            let mut snapshots = [before.clone(), after].into_iter();
-            let result = capture_checked(
-                Some(before.id),
-                None,
-                |id| {
-                    if changed == "closed" && snapshots.len() == 1 {
-                        return Err(CuaError::WindowNotFound(id));
-                    }
-                    Ok(snapshots.next().unwrap())
+            let result = Screenshot {
+                capture_id: None,
+                bounds: before.bounds,
+                png: vec![1],
+                width: 100,
+                height: 60,
+                scale: 1.,
+                target: "sample".into(),
+                window: if changed == "wrong_surface" {
+                    None
+                } else {
+                    Some(before.clone())
                 },
-                |target| {
-                    Ok(Screenshot {
-                        capture_id: None,
-                        bounds: before.bounds,
-                        png: vec![1],
-                        width: 100,
-                        height: 60,
-                        scale: 1.,
-                        target: "sample".into(),
-                        window: if changed == "wrong_surface" {
-                            None
-                        } else {
-                            target.cloned()
-                        },
-                    })
-                },
+            };
+            assert!(
+                !capture_result_matches(&before, &after, &result),
+                "{changed}: unrelated pixels returned"
             );
-            assert!(result.is_err(), "{changed}: unrelated pixels returned");
         }
+        let after = before.clone();
+        let result = Screenshot {
+            capture_id: None,
+            bounds: before.bounds,
+            png: vec![1],
+            width: 100,
+            height: 60,
+            scale: 1.,
+            target: "sample".into(),
+            window: Some(before.clone()),
+        };
+        assert!(capture_result_matches(&before, &after, &result));
     }
 }

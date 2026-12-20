@@ -18,23 +18,21 @@
 
 mod backend;
 mod capture_registry;
+#[cfg(any(target_os = "macos", windows))]
+mod engine;
 mod error;
 pub mod recording;
 mod state;
 mod types;
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(windows)]
-mod windows;
-
+#[cfg(any(target_os = "macos", windows))]
 mod platform {
-    #[cfg(target_os = "macos")]
-    pub(crate) use crate::macos as imp;
-    #[cfg(not(any(target_os = "macos", windows)))]
+    pub(crate) use crate::engine as imp;
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod platform {
     pub(crate) use crate::unsupported as imp;
-    #[cfg(windows)]
-    pub(crate) use crate::windows as imp;
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -70,7 +68,7 @@ pub use types::{
     MouseButton, Observation, PermissionState, Point, Screenshot, WindowInfo, validate_app_id,
     validate_frame, validate_menu_path,
 };
-use types::{ActionKind, Expectation, Node, ResolvedAction};
+use types::{ActionKind, Node, ResolvedAction};
 
 const APPS_TIMEOUT: Duration = Duration::from_secs(10);
 const TREE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,16 +77,23 @@ const ACT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ComputerUse {
     inner: Mutex<Inner>,
+    instance: u64,
 }
 
 struct Inner {
     input_lock: Option<PathBuf>,
     tx: Option<Sender<Request>>,
     sessions: HashMap<String, ObservationState>,
+    /// Leveler session scopes mapped to process-unique engine session labels.
+    scope_sessions: HashMap<String, String>,
+    /// Per-instance prefix so labels never collide across `ComputerUse` instances
+    /// sharing the process-wide driver.
+    session_prefix: String,
 }
 
 struct Request {
     input_lock: Option<PathBuf>,
+    session: String,
     kind: RequestKind,
     admission: Arc<Admission>,
     reply: SyncSender<CuaResult<Response>>,
@@ -133,13 +138,22 @@ impl Default for ComputerUse {
 
 impl ComputerUse {
     pub fn new() -> Self {
+        static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let instance = NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             inner: Mutex::new(Inner {
                 input_lock: None,
                 tx: None,
                 sessions: HashMap::new(),
+                scope_sessions: HashMap::new(),
+                session_prefix: format!("lv-{instance:x}-"),
             }),
+            instance,
         }
+    }
+
+    fn util_session(&self) -> String {
+        format!("lv-{}-util", self.instance)
     }
 
     /// Share the input lock with other local hosts, even with distinct product homes.
@@ -174,14 +188,19 @@ impl ComputerUse {
     }
 
     pub fn availability(&self) -> CuaResult<Availability> {
-        match self.call_read(RequestKind::Availability, APPS_TIMEOUT, None)? {
+        match self.call_read(
+            self.util_session(),
+            RequestKind::Availability,
+            APPS_TIMEOUT,
+            None,
+        )? {
             Response::Availability(value) => Ok(value),
             _ => Err(unexpected("availability")),
         }
     }
 
     pub fn apps(&self) -> CuaResult<Vec<AppInfo>> {
-        match self.call_read(RequestKind::Apps, APPS_TIMEOUT, None)? {
+        match self.call_read(self.util_session(), RequestKind::Apps, APPS_TIMEOUT, None)? {
             Response::Apps(value) => Ok(value),
             _ => Err(unexpected("apps")),
         }
@@ -191,7 +210,9 @@ impl ComputerUse {
         let cancel = Arc::new(AtomicBool::new(false));
         let admission = Arc::new(Admission::new(Instant::now() + APPS_TIMEOUT, cancel));
         let mut inner = admission.lock(&self.inner)?;
+        let session = inner.vendor_session(scope);
         let windows = match inner.call_admitted(
+            session,
             RequestKind::Windows {
                 app: app.map(str::to_string),
             },
@@ -218,7 +239,9 @@ impl ComputerUse {
         let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let admission = Arc::new(Admission::new(Instant::now() + TREE_TIMEOUT, cancel));
         let mut inner = admission.lock(&self.inner)?;
+        let session = inner.vendor_session(scope);
         let (window, root, truncated) = match inner.call_admitted(
+            session,
             RequestKind::Tree {
                 window,
                 depth: depth.clamp(1, 8),
@@ -268,6 +291,10 @@ impl ComputerUse {
     ) -> CuaResult<Screenshot> {
         let admission = Arc::new(Admission::new(Instant::now() + SCREENSHOT_TIMEOUT, cancel));
         let mut inner = admission.lock(&self.inner)?;
+        let session = match scope {
+            Some(scope) => inner.vendor_session(scope),
+            None => self.util_session(),
+        };
         let expected = match (scope, window) {
             (Some(scope), Some(id)) => Some(
                 inner
@@ -283,6 +310,7 @@ impl ComputerUse {
             _ => None,
         };
         match inner.call_admitted(
+            session,
             RequestKind::Screenshot { window, expected },
             admission.clone(),
         )? {
@@ -350,6 +378,7 @@ impl ComputerUse {
     ) -> CuaResult<ActOutcome> {
         let mut admission = Admission::new(Instant::now() + ACT_TIMEOUT, cancel);
         let mut inner = admission.lock(&self.inner)?;
+        let session = inner.vendor_session(scope);
         let state = inner.state(scope);
         if let Some(id) = capture_id {
             let expires_at = state.project_capture(id, &mut request)?;
@@ -358,7 +387,7 @@ impl ComputerUse {
         let action = resolve_action(state, request, activate)?;
         admission.check()?;
         state.capture = None;
-        match inner.call_admitted(RequestKind::Act(action), Arc::new(admission))? {
+        match inner.call_admitted(session, RequestKind::Act(action), Arc::new(admission))? {
             Response::Act(value) => Ok(value),
             _ => Err(unexpected("act")),
         }
@@ -398,6 +427,7 @@ impl ComputerUse {
 
     fn call_read(
         &self,
+        session: String,
         kind: RequestKind,
         timeout: Duration,
         cancel: Option<Arc<AtomicBool>>,
@@ -405,7 +435,7 @@ impl ComputerUse {
         let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let admission = Arc::new(Admission::new(Instant::now() + timeout, cancel));
         let mut inner = admission.lock(&self.inner)?;
-        inner.call_admitted(kind, admission)
+        inner.call_admitted(session, kind, admission)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -420,6 +450,20 @@ impl Inner {
         self.sessions.entry(scope.to_string()).or_default()
     }
 
+    fn vendor_session(&mut self, scope: &str) -> String {
+        if let Some(session) = self.scope_sessions.get(scope) {
+            return session.clone();
+        }
+        let session = format!(
+            "{}scope-{}",
+            self.session_prefix,
+            self.scope_sessions.len() + 1
+        );
+        self.scope_sessions
+            .insert(scope.to_string(), session.clone());
+        session
+    }
+
     #[cfg(test)]
     fn call(
         &mut self,
@@ -429,6 +473,7 @@ impl Inner {
     ) -> CuaResult<Response> {
         let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         self.call_admitted(
+            "test".into(),
             kind,
             Arc::new(Admission::new(Instant::now() + timeout, cancel)),
         )
@@ -436,6 +481,7 @@ impl Inner {
 
     fn call_admitted(
         &mut self,
+        session: String,
         kind: RequestKind,
         admission: Arc<Admission>,
     ) -> CuaResult<Response> {
@@ -444,6 +490,7 @@ impl Inner {
         let (reply, receiver) = sync_channel(1);
         let request = Request {
             input_lock: self.input_lock.clone(),
+            session,
             kind,
             admission: admission.clone(),
             reply,
@@ -523,33 +570,50 @@ fn dispatch(backend: &mut dyn backend::Backend, request: &Request) -> CuaResult<
     match &request.kind {
         RequestKind::Availability => backend.availability().map(Response::Availability),
         RequestKind::Apps => backend.apps().map(Response::Apps),
-        RequestKind::Windows { app } => backend.windows(app.as_deref()).map(Response::Windows),
+        RequestKind::Windows { app } => backend
+            .windows(&request.session, app.as_deref())
+            .map(Response::Windows),
         RequestKind::Tree {
             window,
             depth,
             max_nodes,
         } => backend
-            .tree(*window, *depth, *max_nodes, &request.admission.cancel)
+            .tree(
+                &request.session,
+                *window,
+                *depth,
+                *max_nodes,
+                &request.admission.cancel,
+            )
             .map(|(window, root, truncated)| Response::Tree {
                 window,
                 root,
                 truncated,
             }),
         RequestKind::Screenshot { window, expected } => backend
-            .screenshot(*window, expected.as_ref(), &request.admission)
+            .screenshot(
+                &request.session,
+                *window,
+                expected.as_ref(),
+                &request.admission,
+            )
             .map(Response::Screenshot),
         RequestKind::Act(action) => {
             // Keep the lane until the platform returns, even if the caller
             // timed out. Other ComputerUse handles share the same desktop.
             static LANE: Mutex<()> = Mutex::new(());
             let _lane = request.admission.lock(&LANE)?;
-            let _host_lane = request
-                .input_lock
-                .as_deref()
-                .map(|path| request.admission.lock_input(path))
-                .transpose()?;
+            let _host_lane = if action.requires_input_lock() {
+                request
+                    .input_lock
+                    .as_deref()
+                    .map(|path| request.admission.lock_input(path))
+                    .transpose()?
+            } else {
+                None
+            };
             backend
-                .act(action, &request.admission)
+                .act(&request.session, action, &request.admission)
                 .map(Response::Act)
                 .map_err(|error| request.admission.stop(error))
         }
@@ -578,13 +642,18 @@ fn resolve_action(
                 ))
             })
     };
+    let point_at_element = |record: &state::RefRecord| {
+        record
+            .bounds
+            .map(|bounds| bounds.center())
+            .ok_or_else(|| CuaError::ElementChanged("the element has no bounds to click".into()))
+    };
     match request {
         ActRequest::OpenApp { app_id } => {
             validate_app_id(&app_id)?;
             Ok(ResolvedAction {
                 pid: 0,
                 action: ActionKind::OpenApp { app_id },
-                expectation: None,
                 activate: true,
             })
         }
@@ -593,7 +662,6 @@ fn resolve_action(
             Ok(ResolvedAction {
                 pid: require_observed(window)?.pid,
                 action: ActionKind::SetWindowFrame { window, bounds },
-                expectation: None,
                 activate: false,
             })
         }
@@ -602,7 +670,6 @@ fn resolve_action(
             Ok(ResolvedAction {
                 pid: require_observed(window)?.pid,
                 action: ActionKind::InvokeMenu { window, path },
-                expectation: None,
                 activate,
             })
         }
@@ -613,14 +680,12 @@ fn resolve_action(
             Ok(ResolvedAction {
                 pid,
                 action: ActionKind::ActivateApp,
-                expectation: None,
                 activate: true,
             })
         }
         ActRequest::FocusWindow { window } => Ok(ResolvedAction {
             pid: require_observed(window)?.pid,
             action: ActionKind::FocusWindow { window },
-            expectation: None,
             activate: true,
         }),
         ActRequest::Click {
@@ -635,17 +700,27 @@ fn resolve_action(
                 (Some(reference), None) => {
                     let record = reference_record(&reference)?;
                     check_window(window, record.window)?;
+                    // A plain left click uses the engine's semantic element
+                    // action; other gestures and display-only rows use the
+                    // element's centre as a pixel target.
+                    let token = (button == MouseButton::Left && count == 1)
+                        .then(|| record.token.clone())
+                        .flatten();
+                    let point = if token.is_some() {
+                        None
+                    } else {
+                        Some(point_at_element(&record)?)
+                    };
                     Ok(ResolvedAction {
                         pid: require_observed(record.window)?.pid,
                         action: ActionKind::Click {
                             window: record.window,
-                            path: Some(record.path.clone()),
-                            point: None,
+                            token,
+                            point,
                             guard_bounds: None,
                             button,
                             count,
                         },
-                        expectation: Some(expectation(&record)),
                         activate,
                     })
                 }
@@ -661,13 +736,12 @@ fn resolve_action(
                         pid: require_observed(window)?.pid,
                         action: ActionKind::Click {
                             window,
-                            path: None,
+                            token: None,
                             point: Some(point),
                             guard_bounds: Some(guard_bounds),
                             button,
                             count,
                         },
-                        expectation: None,
                         activate,
                     })
                 }
@@ -692,15 +766,19 @@ fn resolve_action(
                 Some(reference) => {
                     let record = reference_record(&reference)?;
                     check_window(window, record.window)?;
+                    let token = record.token.clone().ok_or_else(|| {
+                        CuaError::ElementChanged(
+                            "the element is not addressable for text input; observe again".into(),
+                        )
+                    })?;
                     Ok(ResolvedAction {
                         pid: require_observed(record.window)?.pid,
                         action: ActionKind::Type {
                             window: record.window,
-                            path: Some(record.path.clone()),
+                            token: Some(token),
                             text,
                             submit,
                         },
-                        expectation: Some(expectation(&record)),
                         activate,
                     })
                 }
@@ -714,11 +792,10 @@ fn resolve_action(
                         pid: require_observed(window)?.pid,
                         action: ActionKind::Type {
                             window,
-                            path: None,
+                            token: None,
                             text,
                             submit,
                         },
-                        expectation: None,
                         activate,
                     })
                 }
@@ -739,7 +816,6 @@ fn resolve_action(
                     key,
                     modifiers,
                 },
-                expectation: None,
                 activate,
             })
         }
@@ -760,7 +836,6 @@ fn resolve_action(
                     end,
                     bounds: observed.bounds,
                 },
-                expectation: None,
                 activate,
             })
         }
@@ -794,7 +869,6 @@ fn resolve_action(
                     dx,
                     dy,
                 },
-                expectation: None,
                 activate,
             })
         }
@@ -805,14 +879,18 @@ fn resolve_action(
         } => {
             let record = reference_record(&reference)?;
             check_window(window, record.window)?;
+            let token = record.token.clone().ok_or_else(|| {
+                CuaError::ElementChanged(
+                    "the element does not expose a settable value; observe again".into(),
+                )
+            })?;
             Ok(ResolvedAction {
                 pid: require_observed(record.window)?.pid,
                 action: ActionKind::SetValue {
                     window: record.window,
-                    path: record.path.clone(),
+                    token,
                     value,
                 },
-                expectation: Some(expectation(&record)),
                 activate,
             })
         }
@@ -828,14 +906,18 @@ fn resolve_action(
             }
             let record = reference_record(&reference)?;
             check_window(window, record.window)?;
+            let token = record.token.clone().ok_or_else(|| {
+                CuaError::ElementChanged(
+                    "the element exposes no accessibility actions; observe again".into(),
+                )
+            })?;
             Ok(ResolvedAction {
                 pid: require_observed(record.window)?.pid,
                 action: ActionKind::PerformAction {
                     window: record.window,
-                    path: record.path.clone(),
+                    token,
                     action,
                 },
-                expectation: Some(expectation(&record)),
                 activate,
             })
         }
@@ -848,17 +930,6 @@ fn check_window(given: Option<u64>, resolved: u64) -> CuaResult<()> {
             "the reference belongs to window {resolved}, not {window}"
         ))),
         _ => Ok(()),
-    }
-}
-
-fn expectation(record: &state::RefRecord) -> Expectation {
-    Expectation {
-        subrole: record.subrole.clone(),
-        bounds: record.bounds,
-        role: record.role.clone(),
-        identifier: record.identifier.clone(),
-        title: record.title.clone(),
-        path: record.path.clone(),
     }
 }
 
@@ -942,12 +1013,98 @@ mod tests {
     }
 
     #[test]
+    fn input_lock_covers_physical_input_and_focus_but_not_semantic_mutations() {
+        let action = |kind: ActionKind| ResolvedAction {
+            pid: 9,
+            action: kind,
+            activate: false,
+        };
+        let input = [
+            ActionKind::Click {
+                window: 9,
+                token: Some("s1:1".into()),
+                point: None,
+                guard_bounds: None,
+                button: MouseButton::Left,
+                count: 1,
+            },
+            ActionKind::Drag {
+                window: 9,
+                start: Point { x: 1., y: 1. },
+                end: Point { x: 2., y: 2. },
+                bounds: Bounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 10.,
+                    height: 10.,
+                },
+            },
+            ActionKind::Scroll {
+                window: 9,
+                point: None,
+                guard_bounds: None,
+                dx: 0.,
+                dy: 1.,
+            },
+            ActionKind::Type {
+                window: 9,
+                token: None,
+                text: "x".into(),
+                submit: false,
+            },
+            ActionKind::Key {
+                window: 9,
+                key: "escape".into(),
+                modifiers: vec![],
+            },
+            ActionKind::SetValue {
+                window: 9,
+                token: "s1:1".into(),
+                value: "v".into(),
+            },
+            ActionKind::FocusWindow { window: 9 },
+            ActionKind::ActivateApp,
+            ActionKind::SetWindowFrame {
+                window: 9,
+                bounds: Bounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 10.,
+                    height: 10.,
+                },
+            },
+        ];
+        for kind in input {
+            assert!(action(kind).requires_input_lock());
+        }
+        let semantic = [
+            ActionKind::PerformAction {
+                window: 9,
+                token: "s1:1".into(),
+                action: "AXPress".into(),
+            },
+            ActionKind::InvokeMenu {
+                window: 9,
+                path: vec!["File".into()],
+            },
+            ActionKind::OpenApp {
+                app_id: "com.example.App".into(),
+            },
+        ];
+        for kind in semantic {
+            assert!(!action(kind).requires_input_lock());
+        }
+    }
+
+    #[test]
     fn late_queued_action_is_revoked_after_timeout() {
         let (tx, rx) = channel();
         let mut inner = Inner {
             input_lock: None,
             tx: Some(tx),
             sessions: HashMap::new(),
+            scope_sessions: HashMap::new(),
+            session_prefix: "lv-test-".into(),
         };
         let act = resolve_action(
             &observed_state(),
@@ -1060,6 +1217,7 @@ mod tests {
         .unwrap();
         let request = Request {
             kind: RequestKind::Act(act),
+            session: "test".into(),
             input_lock: engine.lock().input_lock.clone(),
             admission: Arc::new(Admission::new(
                 Instant::now() + Duration::from_secs(2),
@@ -1144,8 +1302,12 @@ mod read_liveness_tests {
             let computer = computer.clone();
             std::thread::spawn(move || {
                 let start = Instant::now();
-                let result =
-                    computer.call_read(RequestKind::Availability, Duration::from_millis(40), None);
+                let result = computer.call_read(
+                    "test".into(),
+                    RequestKind::Availability,
+                    Duration::from_millis(40),
+                    None,
+                );
                 (matches!(result, Err(CuaError::Timeout(_))), start.elapsed())
             })
         };
@@ -1170,6 +1332,7 @@ mod read_liveness_tests {
             std::thread::spawn(move || {
                 let start = Instant::now();
                 let result = computer.call_read(
+                    "test".into(),
                     RequestKind::Availability,
                     Duration::from_secs(5),
                     Some(cancel),

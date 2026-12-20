@@ -255,9 +255,9 @@ pub enum ActRequest {
     },
 }
 
-/// A validated desktop action. The facade resolves references into paths and
-/// expectations before this reaches a backend; the backend re-reads the live
-/// window and element and refuses a mismatch.
+/// A validated desktop action. The facade resolves references into the
+/// engine's snapshot-bound element token before this reaches a backend; the
+/// engine re-reads the live element and refuses a stale or foreign target.
 // The platform backends are the only consumers. On other targets the facade
 // still validates and rejects the action as unsupported, so the value is
 // constructed but intentionally never read.
@@ -266,27 +266,7 @@ pub enum ActRequest {
 pub(crate) struct ResolvedAction {
     pub pid: u32,
     pub action: ActionKind,
-    pub expectation: Option<Expectation>,
     pub activate: bool,
-}
-
-#[cfg(any(target_os = "macos", windows))]
-impl ResolvedAction {
-    pub fn window(&self) -> Option<u64> {
-        match self.action {
-            ActionKind::ActivateApp | ActionKind::OpenApp { .. } => None,
-            ActionKind::SetWindowFrame { window, .. }
-            | ActionKind::InvokeMenu { window, .. }
-            | ActionKind::FocusWindow { window }
-            | ActionKind::Click { window, .. }
-            | ActionKind::Drag { window, .. }
-            | ActionKind::Type { window, .. }
-            | ActionKind::Key { window, .. }
-            | ActionKind::Scroll { window, .. }
-            | ActionKind::SetValue { window, .. }
-            | ActionKind::PerformAction { window, .. } => Some(window),
-        }
-    }
 }
 
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
@@ -315,7 +295,9 @@ pub(crate) enum ActionKind {
     },
     Click {
         window: u64,
-        path: Option<Vec<usize>>,
+        /// Engine snapshot token for an actionable element. `None` selects the
+        /// pixel route (screen point, non-actionable element or multi-click).
+        token: Option<String>,
         point: Option<Point>,
         guard_bounds: Option<Bounds>,
         button: MouseButton,
@@ -323,7 +305,9 @@ pub(crate) enum ActionKind {
     },
     Type {
         window: u64,
-        path: Option<Vec<usize>>,
+        /// `Some` replaces an element's value through the engine; `None` is
+        /// raw keyboard input into the focused window.
+        token: Option<String>,
         text: String,
         submit: bool,
     },
@@ -341,31 +325,18 @@ pub(crate) enum ActionKind {
     },
     SetValue {
         window: u64,
-        path: Vec<usize>,
+        token: String,
         value: String,
     },
     PerformAction {
         window: u64,
-        path: Vec<usize>,
+        token: String,
         action: String,
     },
 }
 
-/// The element identity captured at observation time. A backend re-reads these
-/// attributes before acting; a mismatch means the UI changed under the model.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Expectation {
-    pub subrole: Option<String>,
-    pub bounds: Option<Bounds>,
-    pub role: String,
-    pub identifier: Option<String>,
-    pub title: Option<String>,
-    pub path: Vec<usize>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
-    pub path: Vec<usize>,
     pub role: String,
     pub subrole: Option<String>,
     pub title: Option<String>,
@@ -376,6 +347,8 @@ pub(crate) struct Node {
     pub focused: Option<bool>,
     pub actions: Vec<String>,
     pub bounds: Option<Bounds>,
+    /// Snapshot-bound engine handle; only actionable rows carry one.
+    pub token: Option<String>,
     pub children: Vec<Node>,
 }
 
@@ -385,66 +358,27 @@ impl Node {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
-impl Expectation {
-    pub(crate) fn check_identity(
-        &self,
-        subrole: Option<String>,
-        bounds: Option<Bounds>,
-    ) -> crate::CuaResult<()> {
-        if self.subrole != subrole
-            || (self.identifier.as_deref().is_none_or(str::is_empty)
-                && self.title.as_deref().is_none_or(str::is_empty)
-                && !self.bounds.zip(bounds).is_some_and(|(before, after)| {
-                    before.width > 0. && before.height > 0. && before == after
-                }))
-        {
-            return Err(crate::CuaError::ElementChanged(
-                "anonymous element geometry or subrole changed".into(),
-            ));
-        }
-        Ok(())
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+impl ResolvedAction {
+    /// Whether this action can send physical desktop input or change the
+    /// window that owns it, and therefore must hold the cross-process input
+    /// lock. Background accessibility mutations, app launches and menus that
+    /// touch no pointer or keyboard delivery are coordinated by the engine's
+    /// own desktop lane and do not block other hosts' input.
+    pub(crate) fn requires_input_lock(&self) -> bool {
+        matches!(
+            self.action,
+            ActionKind::Click { .. }
+                | ActionKind::Drag { .. }
+                | ActionKind::Scroll { .. }
+                | ActionKind::Type { .. }
+                | ActionKind::Key { .. }
+                | ActionKind::SetValue { .. }
+                | ActionKind::FocusWindow { .. }
+                | ActionKind::ActivateApp
+                | ActionKind::SetWindowFrame { .. }
+        )
     }
-}
-
-#[cfg(test)]
-#[test]
-fn anonymous_element_needs_matching_subrole_and_bounds() {
-    let observed = Expectation {
-        role: "AXButton".into(),
-        identifier: None,
-        title: Some(String::new()),
-        path: vec![1],
-        subrole: Some("AXCloseButton".into()),
-        bounds: Some(Bounds {
-            x: 1.,
-            y: 2.,
-            width: 30.,
-            height: 42.,
-        }),
-    };
-    assert!(
-        observed
-            .check_identity(observed.subrole.clone(), observed.bounds)
-            .is_ok()
-    );
-    assert!(observed.check_identity(None, observed.bounds).is_err());
-    assert!(
-        observed
-            .check_identity(observed.subrole.clone(), None)
-            .is_err()
-    );
-    assert!(
-        observed
-            .check_identity(
-                observed.subrole.clone(),
-                Some(Bounds {
-                    x: 201.,
-                    ..observed.bounds.unwrap()
-                })
-            )
-            .is_err()
-    );
 }
 
 /// Accept only the installed-app identifier for this platform. Paths,

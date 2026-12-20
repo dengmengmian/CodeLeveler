@@ -91,6 +91,8 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 
+Computer Use 保持单一权威引擎：固定版本、受控 vendor 的 Cua Driver SDK。`capabilities/leveler-cua` 只拥有 Leveler 的类型化契约（元素引用、`capture_id`、准入、结果如实性），`products/leveler-computer-use` 只拥有独立 CLI/stdio 宿主；二者都不得重复实现引擎已有的平台观察、输入、截图和窗口操作。独立 CLI / MCP 与 CodeLeveler 模型工具共用同一引擎实现，通用 Runtime 不依赖 Computer Use crate。
+
 `configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `capabilities/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。
 
 ## 源码组织、依赖分发与部署形态

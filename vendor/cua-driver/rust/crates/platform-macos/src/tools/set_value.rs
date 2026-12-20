@@ -339,6 +339,26 @@ impl Tool for SetValueTool {
                 not_applied_result(element_index, vcl)
             }
             Ok(Ok(mut outcome)) => {
+                // The write happened through the app's own editing pipeline.
+                // A field that reparented itself (or left its window) during
+                // that edit must not turn an echoed AXValue read into a
+                // confirmed, target-bound result.
+                if outcome.verified == Some(true)
+                    && _mutation_lease
+                        .gate_again(
+                            window_id,
+                            Some(element_ptr),
+                            cua_driver_core::background_input::BackgroundAction::AxSemantic,
+                        )
+                        .await
+                        .is_err()
+                {
+                    outcome.verified = Some(false);
+                    outcome.detail.push_str(
+                        " The element left its target window after the write, so the read-back \
+                         is not target-bound.",
+                    );
+                }
                 apply_surface_trust(&mut outcome, ax_echo_surface);
                 apply_verification_label(&mut outcome);
                 let committed = outcome.committed;

@@ -19,13 +19,13 @@ use crate::types::{Bounds, ElementInfo, Node, WindowInfo};
 
 #[derive(Debug, Clone)]
 pub(crate) struct RefRecord {
-    pub subrole: Option<String>,
     pub bounds: Option<Bounds>,
     pub window: u64,
     pub role: String,
     pub identifier: Option<String>,
     pub title: Option<String>,
-    pub path: Vec<usize>,
+    /// Snapshot-bound engine element handle when the row was actionable.
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -110,13 +110,12 @@ impl ObservationState {
         self.refs.insert(
             reference.clone(),
             RefRecord {
-                subrole: node.subrole.clone(),
                 bounds: node.bounds,
                 window: window.id,
                 role: node.role.clone(),
                 identifier: node.identifier.clone(),
                 title: node.title.clone(),
-                path: node.path.clone(),
+                token: node.token.clone(),
             },
         );
         ElementInfo {
@@ -183,9 +182,8 @@ mod tests {
         }
     }
 
-    fn node(role: &str, path: Vec<usize>, children: Vec<Node>) -> Node {
+    fn node(role: &str, _path: Vec<usize>, children: Vec<Node>) -> Node {
         Node {
-            path,
             role: role.into(),
             subrole: None,
             title: Some(role.into()),
@@ -201,6 +199,7 @@ mod tests {
                 width: 3.0,
                 height: 4.0,
             }),
+            token: Some(format!("s0:{role}")),
             children,
         }
     }
@@ -219,7 +218,6 @@ mod tests {
         let record = state.resolve(&button_ref).expect("current reference");
         assert_eq!(record.window, 7);
         assert_eq!(record.role, "AXButton");
-        assert_eq!(record.path, vec![0]);
         assert_eq!(record.identifier.as_deref(), Some("id-AXButton"));
 
         let next = state.begin_tree();

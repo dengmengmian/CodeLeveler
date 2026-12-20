@@ -37,6 +37,53 @@ pub fn identify(value: &mut Value) {
     }
 }
 
+/// Tools that deliver physical pointer/keyboard input or change which window
+/// owns it. Only these coordinate through the cross-process desktop input
+/// lock; page operations, configuration writes, recording and reads never
+/// wait on it.
+const DESKTOP_INPUT_TOOLS: &[&str] = &[
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "scroll",
+    "move_cursor",
+    "mouse_button_down",
+    "mouse_button_up",
+    "mouse_drag",
+    "parallel_mouse_drag",
+    "replay_trajectory",
+    "type_text",
+    "type_text_chars",
+    "press_key",
+    "hotkey",
+    "set_value",
+    "bring_to_front",
+    "set_window_frame",
+];
+
+/// Whether one tool call needs the shared desktop input lock. Batched and
+/// scripted input tools always hold it because their nested steps deliver
+/// input; `stop_recording` stays available so a blocked host cannot prevent a
+/// recording from finalizing.
+pub(crate) fn needs_input_lock(tool: &str, tools_list: &Value) -> bool {
+    if tool == "stop_recording" {
+        return false;
+    }
+    if tool == "run_steps" || tool == "run_script" {
+        return true;
+    }
+    if !DESKTOP_INPUT_TOOLS.contains(&tool) {
+        return false;
+    }
+    let read_only = tools_list["tools"].as_array().is_some_and(|tools| {
+        tools.iter().any(|candidate| {
+            candidate["name"] == tool && candidate["annotations"]["readOnlyHint"] == true
+        })
+    });
+    !read_only
+}
+
 pub async fn input_guard() -> anyhow::Result<std::fs::File> {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Cancel(Arc<AtomicBool>);
@@ -91,16 +138,10 @@ impl DirectTransport {
         {
             stamp_direct_session_identity(arguments, &self.session);
         }
-        let _input = if request.tool_call().is_ok_and(|call| {
-            // Stopping a recording must stay available even if another process
-            // is holding desktop input. The registry still checks ownership.
-            call.name != "stop_recording"
-                && !sdk.tools_list()["tools"].as_array().is_some_and(|tools| {
-                    tools
-                        .iter()
-                        .any(|t| t["name"] == call.name && t["annotations"]["readOnlyHint"] == true)
-                })
-        }) {
+        let needs_lock = request
+            .tool_call()
+            .is_ok_and(|call| needs_input_lock(&call.name, &sdk.tools_list()));
+        let _input = if needs_lock {
             match input_guard().await {
                 Ok(lock) => Some(lock),
                 Err(error) => {

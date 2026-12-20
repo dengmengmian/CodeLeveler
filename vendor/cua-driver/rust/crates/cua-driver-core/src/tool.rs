@@ -1350,6 +1350,12 @@ impl Drop for RuntimeCleanup {
 /// input. Keeping the evidence separate lets the registry reject forged
 /// underscore-prefixed fields without discarding facts proved by the host
 /// transport.
+/// Reserved trusted-adapter argument: a host whose product contract promises
+/// background-only semantic actions asks the platform not to prime the target
+/// window active for an AX press. Stripped from public arguments before schema
+/// validation; only embedded hosts using the trusted adapter can set it.
+pub const PRESERVE_BACKGROUND_FOCUS_ARG: &str = "_background_preserve_focus";
+
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInvocationEvidence {
     session_id: Option<String>,
@@ -1362,6 +1368,10 @@ pub struct TrustedInvocationEvidence {
     /// [`ToolRegistry::invoke_with_native_window_pixels`]). Never read from
     /// arguments: only that in-process entry point sets it.
     native_window_pixels: bool,
+    /// Trusted host promise that background semantic actions must not make
+    /// the target application active. Forwarded to platform tools as a
+    /// reserved runtime argument.
+    background_preserve_focus: bool,
 }
 
 impl TrustedInvocationEvidence {
@@ -1388,6 +1398,10 @@ impl TrustedInvocationEvidence {
                         .as_str()
                         .and_then(crate::agent_cursor::InputOrigin::parse)
                 });
+            evidence.background_preserve_focus = arguments
+                .remove(PRESERVE_BACKGROUND_FOCUS_ARG)
+                .and_then(|value| value.as_bool())
+                == Some(true);
         }
         crate::tool_args::sanitize_reserved_args(args);
         evidence
@@ -1446,6 +1460,9 @@ impl TrustedInvocationEvidence {
                 crate::snapshot_store::NATIVE_WINDOW_PIXELS_ARG.to_owned(),
                 Value::Bool(true),
             );
+        }
+        if self.background_preserve_focus {
+            arguments.insert(PRESERVE_BACKGROUND_FOCUS_ARG.to_owned(), Value::Bool(true));
         }
     }
 }

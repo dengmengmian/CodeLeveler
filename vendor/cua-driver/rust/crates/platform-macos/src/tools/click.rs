@@ -1409,6 +1409,7 @@ impl ClickTool {
                                         prompt,
                                         watch_page: false,
                                         wait_for_menu: watch_page,
+                                        preserve_background_focus: preserve_background_focus(&args),
                                     },
                                 )?);
                                 std::thread::sleep(std::time::Duration::from_millis(150));
@@ -1448,6 +1449,7 @@ impl ClickTool {
                                     prompt,
                                     watch_page,
                                     wait_for_menu: watch_page,
+                                    preserve_background_focus: preserve_background_focus(&args),
                                 },
                             )
                             .map(|outcome| (outcome, false))
@@ -2250,6 +2252,9 @@ struct AxDelivery {
     /// Wait for the menu a menu-opening press opens; off with
     /// `post_action_wait:"none"`.
     wait_for_menu: bool,
+    /// Trusted-host promise that background semantic actions must not activate
+    /// the target application (skips the key-window focus record priming).
+    preserve_background_focus: bool,
 }
 
 /// What a dispatched AX click did, as far as the driver can tell.
@@ -2315,6 +2320,12 @@ fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native
 /// Make the target window AppKit-key without raising it, activating the app
 /// or taking key status from the user's window (the focus record only, as the
 /// background pixel click does), then let AppKit settle.
+fn preserve_background_focus(args: &Value) -> bool {
+    args.get(cua_driver_core::tool::PRESERVE_BACKGROUND_FOCUS_ARG)
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 fn prime_key_window_for_background_press(pid: i32, window_id: u32, action: &str) {
     let native = !super::type_text::is_browser_pid(pid)
         && !crate::browser::electron_js::ElectronJs::is_electron(pid);
@@ -2571,6 +2582,7 @@ fn perform_ax_click(
         prompt,
         watch_page,
         wait_for_menu,
+        preserve_background_focus,
     } = delivery;
     let element = element_ptr as AXUIElementRef;
 
@@ -2783,7 +2795,7 @@ fn perform_ax_click(
     let window_before = (ax_action == "AXOpen" && advertised.iter().any(|a| a == "AXOpen"))
         .then(|| unsafe { window_before_open(element) })
         .flatten();
-    if !foreground {
+    if !foreground && !preserve_background_focus {
         prime_key_window_for_background_press(pid, window_id, ax_action);
     }
     let page = (watch_page && !foreground && ax_action == "AXPress")
