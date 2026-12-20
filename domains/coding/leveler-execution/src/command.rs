@@ -2897,6 +2897,24 @@ impl CommandRunner {
             }
         }
 
+        // Linux non-Full Agent work and confined scopes require bwrap. The
+        // EffectAuto path otherwise has no remaining sandbox commitment when
+        // bwrap is absent and would silently exec the command directly. Refuse
+        // before allocating scratch or spawning: missing isolation is a
+        // policy failure, never an unconfined downgrade.
+        #[cfg(target_os = "linux")]
+        if !request.unrestricted_execution
+            && (request.agent_execution
+                || request.write_scope.confines()
+                || request.read_scope.is_confined())
+            && !runtime_control_read_fence_available_in(&self.environment)
+        {
+            return Err(ProcessError::SandboxPolicy(format!(
+                "the Linux sandbox launcher `bwrap` is unavailable; refusing to run `{}` without its required sandbox",
+                request.program
+            )));
+        }
+
         let sandbox_paths = request
             .write_scope
             .confines()
