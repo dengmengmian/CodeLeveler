@@ -115,6 +115,11 @@ enum RequestKind {
         window: Option<u64>,
         expected: Option<state::ObservedWindow>,
     },
+    Verify {
+        window: u64,
+        pid: u32,
+        check: serde_json::Value,
+    },
     Act(ResolvedAction),
 }
 
@@ -128,6 +133,7 @@ enum Response {
         truncated: bool,
     },
     Screenshot(Screenshot),
+    Verification(serde_json::Value),
     Act(ActOutcome),
 }
 
@@ -169,6 +175,19 @@ impl ComputerUse {
     pub fn with_host_executable(mut self, path: PathBuf) -> Self {
         self.inner.get_mut().unwrap().host_executable = Some(path);
         self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn host_executable(&self) -> Option<PathBuf> {
+        self.lock().host_executable.clone()
+    }
+
+    pub fn recording_displays(&self) -> Result<Vec<u32>, String> {
+        #[cfg(target_os = "macos")]
+        if let Some(host) = self.host_executable() {
+            return recording::host_displays(&host);
+        }
+        recording::displays()
     }
 
     fn input_lock_path() -> PathBuf {
@@ -275,6 +294,64 @@ impl ComputerUse {
             node_count,
             truncated,
         })
+    }
+
+    /// Resolve the original observation before a side effect, even if the
+    /// action subsequently closes the window or invalidates a reference.
+    pub fn verification_target(
+        &self,
+        scope: &str,
+        window: Option<u64>,
+        reference: Option<&str>,
+    ) -> CuaResult<(u64, u32)> {
+        let inner = self.lock();
+        let state = inner.sessions.get(scope).ok_or_else(|| {
+            CuaError::InvalidAction("observe the target window in this session first".into())
+        })?;
+        let id = match reference {
+            Some(reference) => state.resolve(reference)?.window,
+            None => window
+                .ok_or_else(|| CuaError::InvalidAction("verification needs a window".into()))?,
+        };
+        if window.is_some_and(|w| w != id) {
+            return Err(CuaError::InvalidAction(
+                "reference belongs to another window".into(),
+            ));
+        }
+        let observed = state
+            .observed_window(id)
+            .ok_or(CuaError::WindowNotFound(id))?;
+        Ok((id, observed.pid))
+    }
+
+    pub fn verify(
+        &self,
+        scope: &str,
+        target: (u64, u32),
+        check: serde_json::Value,
+        cancel: Arc<AtomicBool>,
+    ) -> CuaResult<serde_json::Value> {
+        let (window, pid) = target;
+        let admission = Arc::new(Admission::new(Instant::now() + TREE_TIMEOUT, cancel));
+        let mut inner = admission.lock(&self.inner)?;
+        if inner
+            .state(scope)
+            .observed_window(window)
+            .is_none_or(|w| w.pid != pid)
+        {
+            return Err(CuaError::ElementChanged(
+                "window owner is no longer bound to this session".into(),
+            ));
+        }
+        let session = inner.vendor_session(scope);
+        match inner.call_admitted(
+            session,
+            RequestKind::Verify { window, pid, check },
+            admission,
+        )? {
+            Response::Verification(value) => Ok(value),
+            _ => Err(unexpected("verification")),
+        }
     }
 
     pub fn screenshot(&self, window: Option<u64>) -> CuaResult<Screenshot> {
@@ -608,6 +685,9 @@ fn dispatch(backend: &mut dyn backend::Backend, request: &Request) -> CuaResult<
                 &request.admission,
             )
             .map(Response::Screenshot),
+        RequestKind::Verify { window, pid, check } => backend
+            .verify(&request.session, *window, *pid, check, &request.admission)
+            .map(Response::Verification),
         RequestKind::Act(action) => {
             // Keep the lane until the platform returns, even if the caller
             // timed out. Other ComputerUse handles share the same desktop.
@@ -1104,6 +1184,34 @@ mod tests {
         for kind in semantic {
             assert!(!action(kind).requires_input_lock());
         }
+    }
+
+    #[test]
+    fn verification_is_bound_to_the_observing_session_and_process() {
+        let computer = ComputerUse::new();
+        computer
+            .lock()
+            .sessions
+            .insert("mine".into(), observed_state());
+        assert_eq!(
+            computer.verification_target("mine", Some(9), None).unwrap(),
+            (9, 77)
+        );
+        assert!(
+            computer
+                .verification_target("other", Some(9), None)
+                .is_err()
+        );
+        assert!(matches!(
+            computer.verify(
+                "mine",
+                (9, 78),
+                serde_json::json!({}),
+                Arc::new(AtomicBool::new(false))
+            ),
+            Err(CuaError::ElementChanged(_))
+        ));
+        assert!(computer.lock().tx.is_none());
     }
 
     #[test]

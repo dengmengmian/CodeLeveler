@@ -23,6 +23,7 @@ use crate::tool::{ParallelClass, Tool, ToolContext, ToolError, ToolOutput};
 pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
     "blast_radius",
     "computer_observe",
+    "computer_verify",
     "diagnostics",
     "find_references",
     "find_symbol",
@@ -54,6 +55,7 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "computer_observe",
     #[cfg(target_os = "macos")]
     "computer_record",
+    "computer_verify",
     "diagnostics",
     "edit",
     "find_references",
@@ -752,8 +754,9 @@ pub fn model_surface(packs: CapabilityPacks, capabilities: &Capabilities) -> Too
             tools::ComputerObserveTool::new(computer.clone()).with_vision(packs.media),
         ));
         registry.register(Arc::new(tools::ComputerActTool::new(computer.clone())));
+        registry.register(Arc::new(tools::ComputerVerifyTool(computer.clone())));
         #[cfg(target_os = "macos")]
-        registry.register(Arc::new(tools::ComputerRecordTool::default()));
+        registry.register(Arc::new(tools::ComputerRecordTool::new(computer)));
     }
     // Native actions need the compiled backend and the live application
     // probe. The probe is a call-time fact reported by `native_capabilities`,
@@ -1010,7 +1013,7 @@ mod tests {
                     computer_use: true,
                     ..CapabilityPacks::NONE
                 },
-                2 + usize::from(cfg!(target_os = "macos")),
+                3 + usize::from(cfg!(target_os = "macos")),
             ),
             (
                 CapabilityPacks {
@@ -1073,6 +1076,7 @@ mod tests {
             "browser_act",
             "browser_inspect",
             "computer_observe",
+            "computer_verify",
             "computer_act",
             "native_capabilities",
             "native_action",
@@ -1082,7 +1086,7 @@ mod tests {
         }
         // core 11 (read, rules, edit, write, the three custody tools, command
         // and its three lifecycle tools) + intel 5 + web 2 + media 1 +
-        // skills 1 + browser 3 + computer use 2 + native actions 3 = 28.
+        // skills 1 + browser 3 + computer use 3 + native actions 3 = 29.
         // The harness controls
         // (`update_plan` and the injected ones) are not in this count: they
         // are not a capability the host composes, so
@@ -1090,7 +1094,7 @@ mod tests {
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 28 + usize::from(cfg!(target_os = "macos")));
+        assert_eq!(names.len(), 29 + usize::from(cfg!(target_os = "macos")));
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
@@ -1182,6 +1186,63 @@ mod tests {
     }
 
     #[test]
+    fn computer_verification_is_bounded_read_only_and_available_after_actions() {
+        use serde_json::json;
+        let registry = model_surface(CapabilityPacks::ALL, &configured_test_capabilities());
+        let verify = registry
+            .get("computer_verify")
+            .expect("desktop verification");
+        assert!(
+            registry
+                .read_only_role_subset()
+                .get("computer_verify")
+                .is_some()
+        );
+        let schema = verify.input_schema();
+        let act = registry.get("computer_act").unwrap().input_schema();
+        for (check, valid) in [
+            (json!({"expect":[{"window":{"exists":true}}]}), true),
+            (
+                json!({"expect":[{"element":{"selector":{"role":"AXButton"},"enabled":true}}],"timeout_ms":500}),
+                true,
+            ),
+            (json!({"expect":[]}), false),
+            (json!({"expect":[{"window":{}}]}), false),
+            (
+                json!({"expect":[{"element":{"selector":{},"exists":true}}]}),
+                false,
+            ),
+            (
+                json!({"expect":[{"element":{"selector":{"role":"AXButton"},"exists":false}}]}),
+                false,
+            ),
+            (
+                json!({"expect":[{"window":{"exists":true}}],"timeout_ms":0,"stable_samples":2}),
+                false,
+            ),
+            (
+                json!({"expect":[{"window":{"exists":true}}],"pid":12}),
+                false,
+            ),
+        ] {
+            let mut input = check.clone();
+            input["window"] = json!(7);
+            assert_eq!(
+                validate_schema("computer_verify", &schema, &input).is_ok(),
+                valid,
+                "{input}"
+            );
+            let action = json!({"action":"click","reference":"e1","verify":check});
+            assert_eq!(
+                validate_schema("computer_act", &act, &action).is_ok(),
+                valid,
+                "{action}"
+            );
+        }
+        assert!(validate_schema("computer_act",&act,&json!({"action":"open_app","app_id":"com.apple.Calculator","verify":{"expect":[{"window":{"exists":true}}]}})).is_err());
+    }
+
+    #[test]
     fn recording_has_one_target_a_limit_and_session_bound_controls() {
         let registry = model_surface(CapabilityPacks::ALL, &configured_test_capabilities());
         assert!(
@@ -1238,7 +1299,7 @@ mod tests {
             .len();
         assert_eq!(
             bare,
-            configured - 9 - usize::from(cfg!(target_os = "macos")),
+            configured - 10 - usize::from(cfg!(target_os = "macos")),
             "web_search, the three browser tools, the computer tools and \
              the three native tools moved"
         );
@@ -1253,6 +1314,7 @@ mod tests {
             "browser_act",
             "browser_inspect",
             "computer_observe",
+            "computer_verify",
             "computer_act",
             "native_action",
             "native_capabilities",

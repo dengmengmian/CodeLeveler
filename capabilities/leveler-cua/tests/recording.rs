@@ -63,8 +63,22 @@ fn own_window_video_lifecycle() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    recording::available().unwrap();
-    assert!(!recording::displays().unwrap().is_empty());
+    let host = std::env::var_os("LEVELER_CUA_TEST_HOST").map(std::path::PathBuf::from);
+    let displays = match &host {
+        Some(path) => recording::host_displays(path),
+        None => recording::displays(),
+    };
+    assert!(!displays.unwrap().is_empty());
+    let start = |target, path: &Path, seconds| {
+        RecordingSession::start_on_host(
+            host.clone(),
+            target,
+            path,
+            seconds,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+        )
+    };
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("window");
     assert!(
@@ -92,7 +106,7 @@ fn own_window_video_lifecycle() {
         pid: std::process::id(),
     };
     assert!(rejected(wrong, &path, 1).contains("target"));
-    let record = RecordingSession::start(target, &path, 15).unwrap();
+    let record = start(target, &path, 15).unwrap();
     assert_eq!(record.status().state, RecordingState::Recording);
     assert!(!path.exists());
     // Hold each frame for playback and timing checks.
@@ -173,7 +187,7 @@ fn own_window_video_lifecycle() {
         record.status()
     };
     let path = dir.path().join("limit.mp4");
-    let limit = RecordingSession::start(target, &path, 1).unwrap();
+    let limit = start(target, &path, 1).unwrap();
     let result = await_finish(&limit);
     eprintln!("deadline: {result:?}");
     assert_eq!(result.state, RecordingState::Completed);
@@ -181,15 +195,15 @@ fn own_window_video_lifecycle() {
     assert!(result.duration_ms <= 2000);
 
     let path = dir.path().join("cancel.mp4");
-    let cancel = RecordingSession::start(target, &path, 15).unwrap();
+    let cancel = start(target, &path, 15).unwrap();
     let result = cancel.cancel();
     eprintln!("cancel: {result:?}");
     assert_eq!(result.state, RecordingState::Cancelled);
     assert!(!path.exists());
-    drop(RecordingSession::start(target, &path, 15).unwrap());
+    drop(start(target, &path, 15).unwrap());
     assert!(!path.exists());
 
-    let conflict = RecordingSession::start(target, &path, 15).unwrap();
+    let conflict = start(target, &path, 15).unwrap();
     std::fs::write(&path, "other writer").unwrap();
     // Let the encoder produce a real file so we exercise the publication race.
     std::thread::sleep(Duration::from_secs(1));
@@ -200,7 +214,7 @@ fn own_window_video_lifecycle() {
     assert_eq!(std::fs::read(path).unwrap(), b"other writer");
 
     let path = dir.path().join("interrupted.mp4");
-    let interrupted = RecordingSession::start(target, &path, 15).unwrap();
+    let interrupted = start(target, &path, 15).unwrap();
     std::thread::sleep(Duration::from_secs(1));
     drop(app.stdin.take());
     assert!(app.wait().unwrap().success());

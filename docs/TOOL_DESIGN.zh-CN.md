@@ -76,3 +76,9 @@ Tool 实现 / 注入定义
 - 静默忽略未知参数（尤其是会改变执行语义的参数，如 `env`）。
 - 针对某个模型或 Benchmark 加业务特例。
 - 删除/放宽测试来让门禁变绿。
+
+## 桌面结果验证
+
+`computer_verify` 只读检查当前会话观察过的窗口，由宿主绑定窗口 ID 和进程。窗口操作可用 `computer_act.verify` 复用相同的检查条件，目标取自动作前的观察。支持 1–8 条同时成立的窗口或控件条件，最长等待 10 秒。`timeout_ms=0` 只采样一次。分别保留 `computer_action` 和 `computer_verification`，仅 `satisfied` 确认预期。未满足或未知不会触发动作重放。
+
+配置了 Companion 的 macOS 会话由 Companion 采集视频，`computer_record` 保留会话归属、取消、时限和最终路径控制。

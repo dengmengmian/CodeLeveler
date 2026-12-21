@@ -71,7 +71,13 @@ pub fn displays() -> Result<Vec<u32>, String> {
 mod stage;
 use stage::Stage;
 
-struct Capture(*mut c_void);
+#[path = "host.rs"]
+mod host;
+pub use host::{host_displays, serve_recording};
+enum Capture {
+    Native(*mut c_void),
+    Companion(host::Remote),
+}
 
 struct Startup<'a> {
     cancel: &'a AtomicBool,
@@ -114,26 +120,35 @@ impl Capture {
             if handle.is_null() {
                 return Err(Rejected(reason));
             }
-            let _ = Self(handle).finish(stage);
+            let _ = Self::Native(handle).finish(stage);
             return Err(Unknown(reason));
         }
         if handle.is_null() {
             return Err(Unknown("missing recording handle".into()));
         }
-        Ok(Self(handle))
+        Ok(Self::Native(handle))
     }
 
-    fn check(&self) -> (u64, u64, Option<String>) {
+    fn check(&mut self) -> (u64, u64, Option<String>) {
+        let handle = match self {
+            Self::Native(handle) => *handle,
+            Self::Companion(remote) => return remote.check(),
+        };
         let (mut duration_ms, mut bytes) = (0, 0);
         // SAFETY: the worker has exclusive ownership until finish consumes it.
-        let problem = error(unsafe { leveler_record_check(self.0, &mut duration_ms, &mut bytes) });
+        let problem = error(unsafe { leveler_record_check(handle, &mut duration_ms, &mut bytes) });
         (duration_ms, bytes, problem)
     }
 
     fn finish(self, stage: &mut Stage) -> Result<(Media, bool), String> {
         let mut interrupted = false;
         // SAFETY: consumes the sole reference. No callback borrows the out parameter.
-        let problem = error(unsafe { leveler_record_finish(self.0, &mut interrupted) });
+        let problem = match self {
+            Self::Native(handle) => {
+                error(unsafe { leveler_record_finish(handle, &mut interrupted) })
+            }
+            Self::Companion(remote) => remote.finish(&mut interrupted),
+        };
         // The system can defer materializing the MP4 until finalization.
         // Bind it even on failure for descriptor-relative cleanup.
         let binding = stage.bind();
@@ -199,6 +214,17 @@ impl RecordingSession {
         cancel: Arc<AtomicBool>,
         lease: Option<Arc<dyn Send + Sync>>,
     ) -> Result<Self, RecordingStartError> {
+        Self::start_on_host(None, target, output, max_seconds, cancel, lease)
+    }
+
+    pub fn start_on_host(
+        host: Option<std::path::PathBuf>,
+        target: RecordingTarget,
+        output: &Path,
+        max_seconds: u32,
+        cancel: Arc<AtomicBool>,
+        lease: Option<Arc<dyn Send + Sync>>,
+    ) -> Result<Self, RecordingStartError> {
         if cancel.load(Ordering::Acquire) {
             return Err(Rejected("recording startup cancelled".into()));
         }
@@ -217,7 +243,9 @@ impl RecordingSession {
             _ => return Err(Rejected("invalid recording target".into())),
         };
         let mut stage = Stage::new(output).map_err(Rejected)?;
-        available().map_err(Rejected)?;
+        if host.is_none() {
+            available().map_err(Rejected)?;
+        }
         let shared = Arc::new((
             Mutex::new(Control {
                 command: None,
@@ -243,7 +271,17 @@ impl RecordingSession {
         std::thread::Builder::new()
             .name("leveler-recording".into())
             .spawn(move || {
-                let capture = match Capture::begin(id, pid, &mut stage, &startup_cancel) {
+                let started_capture = match host {
+                    Some(path) => host::Remote::begin(
+                        &path,
+                        target,
+                        &stage.file,
+                        max_seconds,
+                        &startup_cancel,
+                    ),
+                    None => Capture::begin(id, pid, &mut stage, &startup_cancel),
+                };
+                let capture = match started_capture {
                     Ok(capture) => capture,
                     Err(message) => {
                         drop(stage);
@@ -312,7 +350,7 @@ impl Drop for RecordingSession {
 }
 
 fn record(
-    capture: Capture,
+    mut capture: Capture,
     mut stage: Stage,
     deadline: Instant,
     shared: Shared,

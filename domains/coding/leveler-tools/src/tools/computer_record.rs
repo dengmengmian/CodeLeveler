@@ -79,6 +79,8 @@ fn rejected(message: impl Into<String>) -> ToolOutput {
 
 #[derive(Default)]
 pub struct ComputerRecordTool {
+    #[cfg(target_os = "macos")]
+    host: Option<std::path::PathBuf>,
     current: Mutex<Option<Handle>>,
 }
 
@@ -123,6 +125,13 @@ impl Drop for Handle {
 }
 
 impl ComputerRecordTool {
+    #[cfg(target_os = "macos")]
+    pub fn new(computer: &leveler_cua::ComputerUse) -> Self {
+        Self {
+            host: computer.host_executable(),
+            ..Self::default()
+        }
+    }
     pub async fn activity(&self, ctx: &ToolContext, id: &str) -> Option<RecordingActivity> {
         let slot = self.current.lock().await;
         let h = slot.as_ref().filter(|h| h.matches(ctx, id))?;
@@ -334,7 +343,21 @@ impl Tool for ComputerRecordTool {
                 Some((_, guard)) => Some(guard.clone()),
                 None => None,
             };
+            #[cfg(target_os = "macos")]
+            let host = self.host.clone();
             let start = tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "macos")]
+                {
+                    RecordingSession::start_on_host(
+                        host,
+                        target,
+                        &destination,
+                        max_seconds,
+                        flag,
+                        lease,
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
                 RecordingSession::start_with_lease(target, &destination, max_seconds, flag, lease)
             });
             let session = match start.await.map_err(join_error)? {
