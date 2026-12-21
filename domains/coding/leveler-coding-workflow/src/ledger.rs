@@ -1192,7 +1192,7 @@ mod finding_tests {
                 .is_ok()
         );
         let refused = led
-            .validate_review_report(&[obs.clone()], &format!("## {obs}\n"))
+            .validate_review_report(std::slice::from_ref(&obs), &format!("## {obs}\n"))
             .unwrap_err();
         assert!(refused.contains("not a formal finding"), "{refused}");
         // The body may not cite a non-formal note as a formal id either.
@@ -1231,7 +1231,7 @@ mod finding_tests {
             Some(first.as_str())
         );
         assert!(
-            led.validate_review_report(&[first.clone()], &format!("## {first}\n"))
+            led.validate_review_report(std::slice::from_ref(&first), &format!("## {first}\n"))
                 .is_ok()
         );
     }
