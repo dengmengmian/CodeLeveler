@@ -123,7 +123,7 @@ fn final_response(text: &str) -> MockResponse {
     sse(&[text_frame(text), finish_frame("stop")])
 }
 
-fn report_response(report: &str, formal_findings: &[&str]) -> MockResponse {
+fn report_response_with(report: &str, formal_findings: &[&str], conclusion: &str) -> MockResponse {
     sse(&[
         tool_call_frame(
             "call_verdict",
@@ -131,7 +131,7 @@ fn report_response(report: &str, formal_findings: &[&str]) -> MockResponse {
             serde_json::json!({
                 "report": report,
                 "formal_findings": formal_findings,
-                "conclusion": "issues_found",
+                "conclusion": conclusion,
                 "coverage": [{
                     "dimension": "security",
                     "status": "partial",
@@ -141,6 +141,10 @@ fn report_response(report: &str, formal_findings: &[&str]) -> MockResponse {
         ),
         finish_frame("tool_calls"),
     ])
+}
+
+fn report_response(report: &str, formal_findings: &[&str]) -> MockResponse {
+    report_response_with(report, formal_findings, "issues_found")
 }
 
 fn adjudicate_response(
@@ -623,6 +627,78 @@ async fn cancelling_a_review_settles_it_as_cancelled_without_a_turn() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Cancelling after a finding was recorded keeps that evidence: a
+/// cancelled review is not a deleted review, and it must stop spending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_after_a_finding_keeps_partial_evidence_and_stops_spending() {
+    let (_tmp, server, app, client, session) =
+        harness(vec![finding_response(), MockResponse::NeverResponds]).await;
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "检查账单读取的授权边界".into(),
+            scope: UiReviewScope::Workspace,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let review_id = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("review must start")
+            .expect("event stream");
+        if let RuntimeEvent::ReviewStarted { review } = event {
+            break review.id;
+        }
+    };
+    // Let the first tool call record f-1 and the second request hang.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while server.request_count() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "second request missing"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let requests_at_cancel = server.request_count();
+    client
+        .send(ClientCommand::CancelReview {
+            session_id: session.clone(),
+            review_id: review_id.clone(),
+        })
+        .await
+        .unwrap();
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Cancelled);
+    assert_eq!(
+        finished.counts.p1, 1,
+        "partial formal finding survives: {finished:?}"
+    );
+    assert_eq!(
+        finished.report_source,
+        leveler_client_protocol::UiReviewReportSource::None
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        server.request_count(),
+        requests_at_cancel,
+        "a cancelled review must not issue another model request"
+    );
+    let db = app.open_database().await.unwrap();
+    let stored = ReviewRepository::new(&db)
+        .get(&review_id)
+        .await
+        .unwrap()
+        .expect("cancelled row");
+    assert_eq!(stored.status, "cancelled");
+    assert!(
+        stored.findings_json.contains("owner"),
+        "{}",
+        stored.findings_json
     );
 }
 
@@ -2126,7 +2202,11 @@ async fn an_investigator_candidate_is_never_a_formal_finding_until_the_lead_deci
         spawn_investigation_response(),
         investigator_finding_response(),
         final_response("调查完成。"),
-        report_response("正式报告：调查者提出一条候选，Lead 尚未裁决。", &[]),
+        report_response_with(
+            "正式报告：调查者提出一条候选，Lead 尚未裁决。",
+            &[],
+            "inconclusive",
+        ),
         final_response("补充说明：候选仍未裁决。"),
     ];
     let (_tmp, server, app, client, session) = harness(responses).await;
@@ -2230,7 +2310,11 @@ async fn the_lead_can_reject_a_candidate_and_it_does_not_count() {
                 "evidence_refs": ["src/billing.rs:1"]
             }),
         ),
-        report_response("正式报告：调查者的越权读取主张经复核不成立。", &[]),
+        report_response_with(
+            "正式报告：调查者的越权读取主张经复核不成立。",
+            &[],
+            "no_issues_found",
+        ),
         final_response("审查完成。"),
     ];
     let (_tmp, server, app, client, session) = harness(responses).await;
@@ -2317,7 +2401,11 @@ async fn the_lead_can_merge_a_duplicate_root_cause() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_later_chat_message_does_not_overwrite_the_submitted_report() {
     let responses = vec![
-        report_response("完整正式报告：范围、发现、覆盖与限制。", &[]),
+        report_response_with(
+            "完整正式报告：范围、发现、覆盖与限制。",
+            &[],
+            "inconclusive",
+        ),
         final_response("补充说明：定稿后又想到一句话。"),
     ];
     let (_tmp, _server, app, client, session) = harness(responses).await;
@@ -2350,7 +2438,7 @@ async fn a_later_chat_message_does_not_overwrite_the_submitted_report() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_evidence_marks_the_submitted_report_stale() {
     let responses = vec![
-        report_response("初版正式报告：提交时还没有调查结果。", &[]),
+        report_response_with("初版正式报告：提交时还没有调查结果。", &[], "inconclusive"),
         spawn_investigation_response(),
         investigator_finding_response(),
         final_response("调查完成。"),
@@ -2405,7 +2493,7 @@ async fn late_evidence_marks_the_submitted_report_stale() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_revised_report_is_bound_to_the_evidence_it_saw() {
     let responses = vec![
-        report_response("初版报告。", &[]),
+        report_response_with("初版报告。", &[], "inconclusive"),
         spawn_investigation_response(),
         investigator_finding_response(),
         final_response("调查完成。"),
@@ -2533,7 +2621,11 @@ async fn the_review_token_cap_is_shared_by_the_lead_and_its_investigations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_finished_delivers_the_durable_report_projection() {
     let responses = vec![
-        report_response("完整正式报告：范围、发现、覆盖与限制。", &[]),
+        report_response_with(
+            "完整正式报告：范围、发现、覆盖与限制。",
+            &[],
+            "inconclusive",
+        ),
         final_response("补充说明：定稿后又想到一句话。"),
     ];
     let (_tmp, _server, app, client, session) = harness(responses).await;
@@ -2840,7 +2932,7 @@ async fn a_report_that_presents_a_candidate_as_formal_is_refused_then_corrected(
         investigator_finding_response(),
         final_response("调查完成。"),
         report_response(refused_body, &["f-1"]),
-        report_response(corrected_body, &[]),
+        report_response_with(corrected_body, &[], "inconclusive"),
         final_response("审查完成。"),
     ];
     let (_tmp, server, app, client, session) = harness(responses).await;
@@ -3572,5 +3664,289 @@ async fn review_scope_facts_recommend_from_the_real_git_state() {
             base: "origin/main".into()
         }),
         "a clean branch ahead of its recorded upstream is the honest default"
+    );
+}
+
+/// A structured conclusion that contradicts the durable formal findings is
+/// refused at the tool boundary, does not become a report revision, and the
+/// reviewer can correct it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_contradictory_no_issues_conclusion_is_refused_then_corrected() {
+    let responses = vec![
+        finding_response(),
+        report_response_with(
+            "报告声称没有问题，尽管已经记录了正式发现。",
+            &["f-1"],
+            "no_issues_found",
+        ),
+        report_response("正式报告：确认 f-1 越权读取问题。", &["f-1"]),
+        final_response("审查完成。"),
+    ];
+    let (_tmp, server, app, client, session) = harness(responses).await;
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "检查账单读取的授权边界".into(),
+            scope: UiReviewScope::Workspace,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Completed);
+
+    let db = app.open_database().await.unwrap();
+    let stored = ReviewRepository::new(&db)
+        .get(&finished.id)
+        .await
+        .unwrap()
+        .expect("review row");
+    assert_eq!(stored.report, "正式报告：确认 f-1 越权读取问题。");
+    assert_eq!(
+        stored.report_revision, 1,
+        "the refused report must not count as a revision"
+    );
+    let bodies: String = server
+        .request_bodies()
+        .await
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        bodies.contains("no_issues_found") && bodies.contains("contradicts"),
+        "the refusal must reach the reviewer: {bodies}"
+    );
+}
+
+/// `issues_found` with zero formal findings is also a mechanical
+/// contradiction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_issues_found_conclusion_without_formal_findings_is_refused() {
+    let responses = vec![
+        report_response_with("报告声称有问题，但没有正式 Finding。", &[], "issues_found"),
+        report_response_with(
+            "报告：本次没有正式 Finding，结论为无法判断。",
+            &[],
+            "inconclusive",
+        ),
+        final_response("审查完成。"),
+    ];
+    let (_tmp, server, app, client, session) = harness(responses).await;
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "检查账单读取".into(),
+            scope: UiReviewScope::Workspace,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Completed);
+    let db = app.open_database().await.unwrap();
+    let stored = ReviewRepository::new(&db)
+        .get(&finished.id)
+        .await
+        .unwrap()
+        .expect("review row");
+    assert_eq!(
+        stored.report,
+        "报告：本次没有正式 Finding，结论为无法判断。"
+    );
+    assert_eq!(stored.report_revision, 1);
+    let bodies: String = server
+        .request_bodies()
+        .await
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        bodies.contains("requires at least one formal finding"),
+        "{bodies}"
+    );
+}
+
+/// A live-worktree review reads a moving object. Mutating the workspace while
+/// the reviewer is waiting on the provider must leave the run Completed while
+/// the structured verdict records the multi-version evidence risk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workspace_change_during_review_marks_moving_evidence() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let slow_review = MockResponse::GatedSse {
+        first: String::new(),
+        tail: format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            text_frame("审查结束。"),
+            finish_frame("stop")
+        ),
+        release: gate.clone(),
+    };
+    let (tmp, server, app, client, session) = harness(vec![slow_review]).await;
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "检查账单读取".into(),
+            scope: UiReviewScope::Workspace,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "review must start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut updated = std::fs::read_to_string(tmp.path().join("src/billing.rs")).unwrap();
+    updated.push_str("// changed while the review was running\n");
+    std::fs::write(tmp.path().join("src/billing.rs"), updated).unwrap();
+    gate.notify_waiters();
+
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Completed);
+    assert!(finished.object_changed, "{finished:?}");
+    assert_eq!(
+        finished.report_source,
+        leveler_client_protocol::UiReviewReportSource::None,
+        "chat output is not a formal report"
+    );
+
+    let db = app.open_database().await.unwrap();
+    let stored = ReviewRepository::new(&db)
+        .get(&finished.id)
+        .await
+        .unwrap()
+        .expect("review row");
+    let verdict = stored.verdict_json.expect("runtime verdict limitations");
+    assert!(verdict.contains("活动工作区"), "{verdict}");
+    assert!(verdict.contains("多个版本"), "{verdict}");
+    assert!(
+        !verdict.contains("结论对应的是捕获时的版本"),
+        "fingerprint inequality cannot prove a single captured version: {verdict}"
+    );
+}
+
+/// A Session review covers every recorded delivery in the target session, not
+/// only the last one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_review_covers_all_recorded_deliveries() {
+    let responses = vec![final_response("审查完成。")];
+    let (_tmp, server, app, client, session) = harness(responses).await;
+    let db = app.open_database().await.unwrap();
+    for (text, files) in [
+        ("DELIVERY-ONE", vec!["src/billing.rs"]),
+        ("DELIVERY-TWO", vec!["src/extra.rs"]),
+    ] {
+        leveler_storage::EventRepository::new(&db)
+            .append(
+                &session,
+                None,
+                "delivery_committed",
+                &serde_json::json!({
+                    "payload": {"text": text, "modified_files": files}
+                })
+                .to_string(),
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "检查整个会话的交付".into(),
+            scope: UiReviewScope::Session { session_id: None },
+            model: None,
+        })
+        .await
+        .unwrap();
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Completed);
+    let bodies = server.request_bodies().await;
+    let first = bodies
+        .iter()
+        .find(|body| body.contains("DELIVERY-ONE"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(first.contains("DELIVERY-TWO"), "{first}");
+    assert!(first.contains("src/billing.rs"), "{first}");
+    assert!(first.contains("src/extra.rs"), "{first}");
+    assert!(
+        first.contains("全部交付") || first.contains("全部交付声明"),
+        "{first}"
+    );
+}
+
+/// The reviewer's read-only seat is enforced at execution, not only in the
+/// prompt: a shell write or git mutation is refused and the workspace stays
+/// byte-for-byte unchanged, even under FullAccess.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewers_command_cannot_write_the_reviewed_workspace() {
+    let responses = vec![
+        sse(&[
+            tool_call_frame(
+                "call_write",
+                "command",
+                serde_json::json!({"command": "echo escaped > escaped.txt"}),
+            ),
+            tool_call_frame_at(
+                "call_git_add",
+                1,
+                "command",
+                serde_json::json!({"command": "git add src/billing.rs"}),
+            ),
+            finish_frame("tool_calls"),
+        ]),
+        final_response("审查完成：写入与 Git 修改被拒绝。"),
+    ];
+    let (tmp, server, app, client, session) = harness(responses).await;
+    let before = std::fs::read_to_string(tmp.path().join("src/billing.rs")).unwrap();
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::RunReview {
+            session_id: session.clone(),
+            focus: "验证只读约束".into(),
+            scope: UiReviewScope::Workspace,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let finished = next_review_finished(&mut rx, &server).await;
+    assert_eq!(finished.status, UiReviewStatus::Completed);
+    assert!(!finished.modified_source, "{finished:?}");
+    assert!(
+        !tmp.path().join("escaped.txt").exists(),
+        "a read-only review command must not create files"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("src/billing.rs")).unwrap(),
+        before
+    );
+    let db = app.open_database().await.unwrap();
+    let stored = ReviewRepository::new(&db)
+        .get(&finished.id)
+        .await
+        .unwrap()
+        .expect("review row");
+    let bodies: String = server
+        .request_bodies()
+        .await
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        stored.activity_json.contains("command"),
+        "the blocked tool calls are recorded: {}",
+        stored.activity_json
+    );
+    assert!(
+        bodies.contains("error") || bodies.contains("is_error") || bodies.contains("read-only"),
+        "the refusal must reach the reviewer: {bodies}"
     );
 }

@@ -401,6 +401,29 @@ mod tests {
                 }),
             },
             ClientCommand::RequestSessionList,
+            ClientCommand::RunReview {
+                session_id: sid(),
+                focus: "review".into(),
+                scope: leveler_client_protocol::UiReviewScope::Workspace,
+                model: None,
+            },
+            ClientCommand::CancelReview {
+                session_id: sid(),
+                review_id: "review-01234567-89ab-cdef-0123-456789abcdef".into(),
+            },
+            ClientCommand::QueryReviewReport {
+                session_id: sid(),
+                review_id: "review-01234567-89ab-cdef-0123-456789abcdef".into(),
+                query_id: Some(CommandId::new("q6")),
+            },
+            ClientCommand::ListReviews {
+                session_id: sid(),
+                query_id: Some(CommandId::new("q7")),
+            },
+            ClientCommand::QueryReviewScopes {
+                session_id: sid(),
+                query_id: Some(CommandId::new("q8")),
+            },
         ];
         for command in &forbidden {
             assert!(

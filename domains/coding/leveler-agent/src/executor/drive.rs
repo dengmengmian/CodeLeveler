@@ -8450,7 +8450,13 @@ impl AgentHarness for Drive<'_> {
                         // a non-formal or unknown finding, or a declared set
                         // that differs from the formal records, is refused
                         // before it can replace the stored report.
-                        match self.ledger.validate_review_report(&formal_findings, report) {
+                        let validated = self
+                            .ledger
+                            .validate_review_report(&formal_findings, report)
+                            .and_then(|()| {
+                                self.ledger.validate_review_conclusion(verdict.conclusion)
+                            });
+                        match validated {
                             Err(message) => (false, message),
                             Ok(()) => {
                                 let formal = formal_findings.join(", ");

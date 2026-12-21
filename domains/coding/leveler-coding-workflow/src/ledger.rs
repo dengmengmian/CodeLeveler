@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::findings::{FindingKind, FindingRecord, ReviewVerdict};
+use crate::findings::{FindingKind, FindingRecord, ReviewConclusion, ReviewVerdict};
 use crate::plan::PlanState;
 
 /// How completely one mutation op's changed paths are known.
@@ -378,6 +378,28 @@ impl EvidenceLedger {
             .filter(|finding| finding.is_formal())
             .map(|finding| finding.id.as_str())
             .collect()
+    }
+
+    /// Validate the structured conclusion against the durable formal findings.
+    ///
+    /// Only mechanically decidable contradictions are refused here: a
+    /// confirmed formal finding cannot coexist with `no_issues_found`, and
+    /// `issues_found` requires at least one formal finding. Whether the
+    /// evidence actually supports the conclusion stays the reviewer's and an
+    /// independent quality check's job.
+    pub fn validate_review_conclusion(&self, conclusion: ReviewConclusion) -> Result<(), String> {
+        let formal = self.formal_finding_ids();
+        match (conclusion, formal.is_empty()) {
+            (ReviewConclusion::NoIssuesFound, false) => Err(format!(
+                "report_review conclusion `no_issues_found` contradicts this review's formal                  finding(s): {}. Declare `issues_found`, or reject/remove those findings                  before reporting none.",
+                formal_ids_text(&formal)
+            )),
+            (ReviewConclusion::IssuesFound, true) => Err(
+                "report_review conclusion `issues_found` requires at least one formal finding,                  but this review has none. Record findings with `report_finding` (or adopt a                  candidate with `adjudicate_finding`), or declare `inconclusive` /                  `no_issues_found`."
+                    .to_string(),
+            ),
+            _ => Ok(()),
+        }
     }
 
     /// Validate one `report_review` submission against this ledger's durable
@@ -1086,6 +1108,63 @@ mod finding_tests {
             .unwrap_err();
         assert!(unknown.contains("f-9"), "{unknown}");
         assert!(unknown.contains("not a finding"), "{unknown}");
+    }
+
+    /// The structured conclusion cannot contradict the durable formal set.
+    #[test]
+    fn report_conclusion_must_match_the_formal_findings() {
+        let mut empty = EvidenceLedger::default();
+        assert!(
+            empty
+                .validate_review_conclusion(ReviewConclusion::NoIssuesFound)
+                .is_ok()
+        );
+        assert!(
+            empty
+                .validate_review_conclusion(ReviewConclusion::Inconclusive)
+                .is_ok()
+        );
+        let error = empty
+            .validate_review_conclusion(ReviewConclusion::IssuesFound)
+            .unwrap_err();
+        assert!(error.contains("issues_found"), "{error}");
+
+        let (led, _) = gapped_formal_ledger();
+        let error = led
+            .validate_review_conclusion(ReviewConclusion::NoIssuesFound)
+            .unwrap_err();
+        assert!(error.contains("no_issues_found"), "{error}");
+        assert!(error.contains("f-1"), "{error}");
+        assert!(
+            led.validate_review_conclusion(ReviewConclusion::IssuesFound)
+                .is_ok()
+        );
+        assert!(
+            led.validate_review_conclusion(ReviewConclusion::Inconclusive)
+                .is_ok()
+        );
+
+        // A rejected candidate leaves the formal set empty again.
+        let id = empty.adopt_candidate("agent-1", "investigator", &child_finding());
+        empty
+            .adjudicate_finding(
+                &id,
+                crate::findings::FindingAdjudication {
+                    disposition: crate::findings::FindingDisposition::Rejected,
+                    ..crate::findings::FindingAdjudication::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            empty
+                .validate_review_conclusion(ReviewConclusion::IssuesFound)
+                .is_err()
+        );
+        assert!(
+            empty
+                .validate_review_conclusion(ReviewConclusion::NoIssuesFound)
+                .is_ok()
+        );
     }
 
     /// A duplicate, rejection or unresolved candidate is evidence, never a

@@ -657,9 +657,10 @@ fn build_conversation(
             }
         }
         let body_end = out.len();
-        if body_end > before_item
-            && matches!(item, TranscriptItem::Assistant(block) if block.is_copyable_reply())
-        {
+        let copyable_reply =
+            matches!(item, TranscriptItem::Assistant(block) if block.is_copyable_reply());
+        let copyable_review_result = matches!(item, TranscriptItem::ReviewResult(block) if !block.body.text.trim().is_empty());
+        if body_end > before_item && (copyable_reply || copyable_review_result) {
             for line in super::reply_copy::rows(width, theme, t) {
                 out.push(line);
                 copy.push(crate::selection::PlainRow {

@@ -28,6 +28,7 @@ mod idle_eviction;
 #[cfg(target_os = "macos")]
 mod recordings;
 pub(crate) mod review;
+mod review_git;
 mod review_memory;
 mod review_prefetch;
 mod session_history;

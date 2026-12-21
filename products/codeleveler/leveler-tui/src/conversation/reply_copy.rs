@@ -22,8 +22,17 @@ pub enum ReplyFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplySource {
+    /// A finished final assistant reply, addressed by its message id.
+    Reply(MessageId),
+    /// A settled review result delivered in the conversation, addressed by
+    /// its durable review id.
+    ReviewResult(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyTarget {
-    pub message_id: MessageId,
+    pub source: ReplySource,
     pub format: ReplyFormat,
 }
 
@@ -113,20 +122,41 @@ pub(crate) fn request(state: &mut AppState, target: ReplyTarget) -> Vec<Effect> 
     if state.conv.reply_copy.pending {
         return Vec::new();
     }
-    let Some(block) = state.transcript.items().iter().find_map(|item| match item {
-        TranscriptItem::Assistant(block)
-            if block.id == target.message_id && block.is_copyable_reply() =>
-        {
-            Some(block)
+    let source_text: String = match &target.source {
+        ReplySource::Reply(message_id) => {
+            let Some(block) = state.transcript.items().iter().find_map(|item| match item {
+                TranscriptItem::Assistant(block)
+                    if block.id == *message_id && block.is_copyable_reply() =>
+                {
+                    Some(block)
+                }
+                _ => None,
+            }) else {
+                // The history may have been replaced since the action was painted.
+                return Vec::new();
+            };
+            block.text.clone()
         }
-        _ => None,
-    }) else {
-        // The history may have been replaced since the action was painted.
-        return Vec::new();
+        ReplySource::ReviewResult(review_id) => {
+            // A settled review result is a conversation message like an answer:
+            // its Markdown body is the composed report, and its text copy uses
+            // the same Markdown-to-plain path as an assistant reply.
+            let Some(block) = state.transcript.items().iter().find_map(|item| match item {
+                TranscriptItem::ReviewResult(block)
+                    if block.summary.id == *review_id && !block.body.text.trim().is_empty() =>
+                {
+                    Some(block)
+                }
+                _ => None,
+            }) else {
+                return Vec::new();
+            };
+            block.body.text.clone()
+        }
     };
     let text = match target.format {
-        ReplyFormat::Markdown => block.text.clone(),
-        ReplyFormat::Text => crate::markdown::reply_plain_text(&block.text),
+        ReplyFormat::Markdown => source_text,
+        ReplyFormat::Text => crate::markdown::reply_plain_text(&source_text),
     };
     state.conv.reply_copy.pending = true;
     vec![Effect::CopyReply {
@@ -257,10 +287,22 @@ pub(crate) fn paint(
         if end <= scroll || start >= scroll + lines.len() {
             continue;
         }
-        let Some(TranscriptItem::Assistant(block)) = state.transcript.items().get(index) else {
+        let Some(item) = state.transcript.items().get(index) else {
             continue;
         };
-        if !block.is_copyable_reply() || end.saturating_sub(start) <= layout.len() {
+        let source = match item {
+            TranscriptItem::Assistant(block) if block.is_copyable_reply() => {
+                Some(ReplySource::Reply(block.id.clone()))
+            }
+            TranscriptItem::ReviewResult(block) if !block.body.text.trim().is_empty() => {
+                Some(ReplySource::ReviewResult(block.summary.id.clone()))
+            }
+            _ => None,
+        };
+        let Some(source) = source else {
+            continue;
+        };
+        if end.saturating_sub(start) <= layout.len() {
             continue;
         }
         let first = end - layout.len();
@@ -277,7 +319,7 @@ pub(crate) fn paint(
                 .zip(line.spans.iter_mut().skip(first_label).step_by(2))
             {
                 let target = ReplyTarget {
-                    message_id: block.id.clone(),
+                    source: source.clone(),
                     format,
                 };
                 let rect = Rect::new(

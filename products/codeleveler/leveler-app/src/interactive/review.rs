@@ -15,10 +15,15 @@
 //! how to investigate. No keyword or prose heuristic decides whether a review
 //! starts or what it concludes.
 
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+
+use super::review_git::{HOST_GIT_TIMEOUT, SafeGit};
 
 use leveler_agent::coding::TurnProfile;
 use leveler_agent::{AgentEvent, AutoClarify, ContinuationPolicy, StepLimits};
@@ -67,6 +72,18 @@ const TRANSCRIPT_MESSAGE_MAX_BYTES: usize = 2 * 1024;
 const OBJECT_FILES_MAX: usize = 200;
 const PATH_COUNT_MAX: usize = 50;
 const PATH_MAX_BYTES: usize = 500;
+/// How many recorded deliveries a Session review carries in full; every
+/// recorded delivery still contributes its modified files to the object.
+const SESSION_DELIVERIES_MAX: usize = 20;
+
+/// One recorded task delivery, in event sequence order.
+#[derive(Clone, Debug)]
+struct SessionDeliveryFact {
+    sequence: i64,
+    turn_id: Option<String>,
+    text: Option<String>,
+    modified_files: Vec<String>,
+}
 
 /// The captured source-session facts a review is built from. Loaded once at
 /// admission; the reviewer never receives the whole development transcript.
@@ -78,6 +95,12 @@ struct SessionContext {
     delivery_text: Option<String>,
     delivery_modified_files: Vec<String>,
     source_turn_id: Option<String>,
+    /// All recorded delivery claims (bounded tail) and the union of every
+    /// delivery's modified files. CurrentTask uses the latest delivery only;
+    /// a Session review covers the whole recorded session.
+    deliveries: Vec<SessionDeliveryFact>,
+    delivery_total: usize,
+    session_delivery_files: Vec<String>,
     transcript_digest: String,
     /// Durable goal and requirement facts, each capped. These are EVIDENCE the
     /// source session recorded; the brief labels their authority, it does not
@@ -216,6 +239,10 @@ struct ResolvedScope {
     fingerprint_truncated: bool,
     /// At least one untracked file could not be read for the fingerprint.
     fingerprint_unreadable: bool,
+    /// Complete number of files in the scope before the listing cap.
+    total_files: usize,
+    /// Complete number of untracked files before the listing cap.
+    total_untracked: usize,
     /// An honest statement of what the scope cannot cover.
     limitation: Option<String>,
 }
@@ -2385,14 +2412,29 @@ async fn load_session_context(
         .await
         .map_err(|error| ClientError::Runtime(error.to_string()))?
         .ok_or_else(|| ClientError::SessionNotFound(session_id.clone()))?;
-    let delivery = EventRepository::new(db)
-        .load_last_by_type(session_id, "delivery_committed", None)
+    let delivery_events = EventRepository::new(db)
+        .load_by_types(session_id, &["delivery_committed"])
         .await
         .map_err(|error| ClientError::Runtime(error.to_string()))?;
-    let (delivery_text, delivery_modified_files) = delivery
-        .as_ref()
-        .map(delivery_facts)
-        .unwrap_or((None, Vec::new()));
+    let delivery_total = delivery_events.len();
+    let mut deliveries: Vec<SessionDeliveryFact> = Vec::new();
+    let mut session_files: BTreeSet<String> = BTreeSet::new();
+    for event in &delivery_events {
+        let (text, modified_files) = delivery_facts(event);
+        for file in &modified_files {
+            session_files.insert(file.clone());
+        }
+        deliveries.push(SessionDeliveryFact {
+            sequence: event.sequence,
+            turn_id: event.turn_id.clone(),
+            text,
+            modified_files,
+        });
+    }
+    if deliveries.len() > SESSION_DELIVERIES_MAX {
+        deliveries.drain(..deliveries.len() - SESSION_DELIVERIES_MAX);
+    }
+    let (delivery_text, delivery_modified_files) = latest_delivery_facts(delivery_events.last());
     let transcript_digest = if include_transcript {
         transcript_digest(db, session_id).await?
     } else {
@@ -2405,11 +2447,22 @@ async fn load_session_context(
         repository: record.repository.map(PathBuf::from),
         delivery_text,
         delivery_modified_files,
-        source_turn_id: delivery.and_then(|event| event.turn_id),
+        source_turn_id: delivery_events
+            .last()
+            .and_then(|event| event.turn_id.clone()),
+        deliveries,
+        delivery_total,
+        session_delivery_files: session_files.into_iter().collect(),
         transcript_digest,
         intent,
         intent_error,
     })
+}
+
+fn latest_delivery_facts(
+    event: Option<&leveler_storage::EventRecord>,
+) -> (Option<String>, Vec<String>) {
+    event.map(delivery_facts).unwrap_or((None, Vec::new()))
 }
 
 /// Read the durable goal facts the brief may cite. A failure is returned as a
@@ -2584,7 +2637,7 @@ fn resolve_scope(
             }
             resolve_task(context, repo)?
         }
-        UiReviewScope::Session { .. } => resolve_task_or_session(context, repo)?,
+        UiReviewScope::Session { .. } => resolve_session(context, repo)?,
         UiReviewScope::Workspace => {
             let mut scope = resolve_live(repo, None, "workspace")?;
             if scope
@@ -2623,13 +2676,13 @@ fn resolve_auto(context: &SessionContext) -> Result<(UiReviewScope, ResolvedScop
         .ok_or_else(|| ClientError::Runtime("当前会话没有工作区，无法确定审查对象".to_string()))?;
     // A failed `git status` is not "clean": unknown must be stated, never
     // turned into an empty change set.
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
+    let status = git(repo, &["status", "--porcelain=v1", "-z"]).ok_or_else(|| {
         ClientError::Runtime(format!(
             "无法读取工作区 Git 状态：{}（目录不是 Git 仓库或 git 不可用）",
             repo.display()
         ))
     })?;
-    if !status.trim().is_empty() {
+    if !status.is_empty() {
         let scope = UiReviewScope::Workspace;
         return Ok((scope.clone(), resolve_live(repo, None, "workspace")?));
     }
@@ -2667,7 +2720,7 @@ fn resolve_auto(context: &SessionContext) -> Result<(UiReviewScope, ResolvedScop
 }
 
 fn resolve_task(context: &SessionContext, repo: &Path) -> Result<ResolvedScope, ClientError> {
-    let files = cap_files(&context.delivery_modified_files);
+    let files: Vec<String> = context.delivery_modified_files.clone();
     if files.is_empty() {
         return Ok(ResolvedScope {
             object: live_object(repo, "current_task", &[])?,
@@ -2676,6 +2729,8 @@ fn resolve_task(context: &SessionContext, repo: &Path) -> Result<ResolvedScope, 
             diff_truncated: false,
             fingerprint_truncated: false,
             fingerprint_unreadable: false,
+            total_files: 0,
+            total_untracked: 0,
             limitation: Some(
                 "该任务没有已提交的产品文件修改；报告只覆盖交付声明与需求，不代表代码正确性。"
                     .to_string(),
@@ -2683,8 +2738,36 @@ fn resolve_task(context: &SessionContext, repo: &Path) -> Result<ResolvedScope, 
         });
     }
     let mut scope = resolve_live(repo, Some(&files), "current_task")?;
-    scope.limitation = missing_delta_limitation(scope.diff.as_deref(), &scope.object.untracked);
+    scope = with_delivery_file_list(scope, &files);
+    scope.limitation = join_limitations(
+        scope.limitation.take(),
+        missing_delta_limitation(scope.diff.as_deref(), &scope.object.untracked),
+    );
     Ok(scope)
+}
+
+fn with_delivery_file_list(mut scope: ResolvedScope, delivery_files: &[String]) -> ResolvedScope {
+    let mut union: BTreeSet<String> = BTreeSet::new();
+    for file in delivery_files {
+        union.insert(file.clone());
+    }
+    for file in &scope.files {
+        union.insert(file.clone());
+    }
+    let all: Vec<String> = union.into_iter().collect();
+    scope.total_files = all.len();
+    scope.object.files = cap_files(&all);
+    scope.files = cap_files(&all);
+    scope
+}
+
+fn join_limitations(left: Option<String>, right: Option<String>) -> Option<String> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(format!("{left}\n\n{right}")),
+        (Some(left), None) => Some(left),
+        (None, Some(right)) => Some(right),
+        (None, None) => None,
+    }
 }
 
 fn missing_delta_limitation(diff: Option<&str>, untracked: &[String]) -> Option<String> {
@@ -2710,11 +2793,14 @@ fn missing_delta_limitation(diff: Option<&str>, untracked: &[String]) -> Option<
     )
 }
 
-fn resolve_task_or_session(
-    context: &SessionContext,
-    repo: &Path,
-) -> Result<ResolvedScope, ClientError> {
-    let files = cap_files(&context.delivery_modified_files);
+fn resolve_session(context: &SessionContext, repo: &Path) -> Result<ResolvedScope, ClientError> {
+    let mut files: Vec<String> = if context.session_delivery_files.is_empty() {
+        context.delivery_modified_files.clone()
+    } else {
+        context.session_delivery_files.clone()
+    };
+    files.sort();
+    files.dedup();
     if files.is_empty() {
         return Ok(ResolvedScope {
             object: live_object(repo, "session", &[])?,
@@ -2723,6 +2809,8 @@ fn resolve_task_or_session(
             diff_truncated: false,
             fingerprint_truncated: false,
             fingerprint_unreadable: false,
+            total_files: 0,
+            total_untracked: 0,
             limitation: Some(
                 "该 Session 没有已提交的产品文件修改；报告只覆盖对话记录，不代表代码或运行结果。"
                     .to_string(),
@@ -2730,8 +2818,609 @@ fn resolve_task_or_session(
         });
     }
     let mut scope = resolve_live(repo, Some(&files), "session")?;
-    scope.limitation = missing_delta_limitation(scope.diff.as_deref(), &scope.object.untracked);
+    scope = with_delivery_file_list(scope, &files);
+    scope.limitation = join_limitations(
+        scope.limitation.take(),
+        missing_delta_limitation(scope.diff.as_deref(), &scope.object.untracked),
+    );
+    let claims = if context.delivery_total > 0 {
+        context.delivery_total
+    } else {
+        1
+    };
+    let mut notes: Vec<String> = Vec::new();
+    if claims > 1 || context.delivery_total > 0 {
+        notes.push(format!(
+            "本 Session 共记录 {claims} 次交付声明；审查范围是全部交付声明修改文件的并集（{} 个路径），\
+             不是仅最后一次交付。已提交或早期交付无法从当前工作区 diff 重建其当时版本；\
+             当前文件内容可能只反映最后一次修改。",
+            files.len()
+        ));
+    }
+    if context.delivery_total > context.deliveries.len() {
+        notes.push(format!(
+            "初始上下文只携带最近 {} 次交付声明全文，更早的交付只贡献修改文件并集；\
+             可用只读工具 `session_history` 查询完整记录。",
+            context.deliveries.len()
+        ));
+    }
+    if !notes.is_empty() {
+        scope.limitation = join_limitations(scope.limitation.take(), Some(notes.join("\n\n")));
+    }
     Ok(scope)
+}
+
+// ---------------------------------------------------------------------------
+// Live change semantics: HEAD, index, worktree and untracked are separate
+// states. A staged change reverted in the worktree cancels out of `git diff
+// HEAD` while still living in the index; the review object must preserve both.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct ParsedPaths {
+    utf8: Vec<String>,
+    undecodable: usize,
+    raw_digest: String,
+}
+
+fn split_nul(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+fn digest_bytes(parts: &[&[u8]]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part);
+        hasher.update([0]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn parse_nul_paths(bytes: &[u8]) -> ParsedPaths {
+    let mut parsed = ParsedPaths::default();
+    let mut hasher = Sha256::new();
+    for entry in split_nul(bytes) {
+        hasher.update(entry);
+        hasher.update([0u8]);
+        match std::str::from_utf8(entry) {
+            Ok(path) => parsed.utf8.push(path.to_string()),
+            Err(_) => parsed.undecodable += 1,
+        }
+    }
+    parsed.raw_digest = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    parsed
+}
+
+fn parse_name_status_z(bytes: &[u8]) -> ParsedPaths {
+    let tokens: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
+    let mut parsed = ParsedPaths::default();
+    let mut hasher = Sha256::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let status = tokens[index];
+        index += 1;
+        if status.is_empty() {
+            continue;
+        }
+        hasher.update(status);
+        hasher.update([0u8]);
+        let status_text = String::from_utf8_lossy(status);
+        let count = if status_text.starts_with('R') || status_text.starts_with('C') {
+            2
+        } else {
+            1
+        };
+        for _ in 0..count {
+            if index >= tokens.len() {
+                break;
+            }
+            let path = tokens[index];
+            index += 1;
+            if path.is_empty() {
+                continue;
+            }
+            hasher.update(path);
+            hasher.update([0u8]);
+            match std::str::from_utf8(path) {
+                Ok(path) => {
+                    if !parsed.utf8.iter().any(|seen| seen == path) {
+                        parsed.utf8.push(path.to_string());
+                    }
+                }
+                Err(_) => parsed.undecodable += 1,
+            }
+        }
+    }
+    parsed.raw_digest = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    parsed
+}
+
+#[derive(Debug, Default)]
+struct RawDiffInfo {
+    parsed: ParsedPaths,
+    submodule_paths: Vec<String>,
+}
+
+fn parse_raw_diff_z(bytes: &[u8]) -> RawDiffInfo {
+    let tokens = split_nul(bytes);
+    let mut info = RawDiffInfo::default();
+    let mut hasher = Sha256::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let header = tokens[index];
+        index += 1;
+        if !header.starts_with(b":") {
+            continue;
+        }
+        hasher.update(header);
+        hasher.update([0u8]);
+        let header_text = String::from_utf8_lossy(header);
+        let fields: Vec<&str> = header_text.split_whitespace().collect();
+        let old_mode = fields
+            .first()
+            .and_then(|field| field.strip_prefix(':'))
+            .unwrap_or("");
+        let new_mode = fields.get(1).copied().unwrap_or("");
+        let status = fields.last().copied().unwrap_or("");
+        let count = if status.starts_with('R') || status.starts_with('C') {
+            2
+        } else {
+            1
+        };
+        let mut entry_paths: Vec<String> = Vec::new();
+        for _ in 0..count {
+            if index >= tokens.len() {
+                break;
+            }
+            let path = tokens[index];
+            index += 1;
+            hasher.update(path);
+            hasher.update([0u8]);
+            match std::str::from_utf8(path) {
+                Ok(path) => {
+                    entry_paths.push(path.to_string());
+                    if !info.parsed.utf8.iter().any(|seen| seen == path) {
+                        info.parsed.utf8.push(path.to_string());
+                    }
+                }
+                Err(_) => info.parsed.undecodable += 1,
+            }
+        }
+        if old_mode == "160000" || new_mode == "160000" {
+            for path in entry_paths {
+                if !info.submodule_paths.contains(&path) {
+                    info.submodule_paths.push(path);
+                }
+            }
+        }
+    }
+    info.parsed.raw_digest = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    info
+}
+
+fn parse_binary_numstat_z(bytes: &[u8]) -> Vec<String> {
+    let tokens = split_nul(bytes);
+    let mut binary = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if let Some(rest) = token.strip_prefix(b"-\t-\t") {
+            if !rest.is_empty() {
+                if let Ok(path) = std::str::from_utf8(rest)
+                    && !binary.iter().any(|seen| seen == path)
+                {
+                    binary.push(path.to_string());
+                }
+            } else if index + 2 < tokens.len() {
+                let new_path = tokens[index + 2];
+                index += 2;
+                if let Ok(path) = std::str::from_utf8(new_path)
+                    && !binary.iter().any(|seen| seen == path)
+                {
+                    binary.push(path.to_string());
+                }
+            }
+        }
+        index += 1;
+    }
+    binary
+}
+
+#[derive(Debug, Default)]
+struct ChangePart {
+    diff: String,
+    paths: Vec<String>,
+    raw_digest: String,
+    sample_digest: String,
+    undecodable: usize,
+    binary_paths: Vec<String>,
+    submodule_paths: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct LiveChangeSet {
+    head: Option<String>,
+    unborn: bool,
+    dirty: bool,
+    status_digest: String,
+    staged: ChangePart,
+    unstaged: ChangePart,
+    untracked: Vec<String>,
+    untracked_undecodable: usize,
+    untracked_digest: String,
+    conflicts: Vec<String>,
+    unsupported_paths: usize,
+}
+
+impl LiveChangeSet {
+    fn all_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        for path in self
+            .staged
+            .paths
+            .iter()
+            .chain(self.unstaged.paths.iter())
+            .chain(self.untracked.iter())
+        {
+            if !files.iter().any(|seen| seen == path) {
+                files.push(path.clone());
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn combined_diff(&self) -> String {
+        let staged = self.staged.diff.trim();
+        let unstaged = self.unstaged.diff.trim();
+        let head_label = if self.unborn {
+            "空树（尚无首次提交）"
+        } else {
+            "HEAD"
+        };
+        match (staged.is_empty(), unstaged.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!(
+                "## Staged changes (index vs {head_label})\n\n{}\n",
+                self.staged.diff.trim_end()
+            ),
+            (true, false) => format!(
+                "## Unstaged changes (worktree vs index)\n\n{}\n",
+                self.unstaged.diff.trim_end()
+            ),
+            (false, false) => format!(
+                "## Staged changes (index vs {head_label})\n\n{}\n\n## Unstaged changes \
+                 (worktree vs index)\n\n{}\n",
+                self.staged.diff.trim_end(),
+                self.unstaged.diff.trim_end()
+            ),
+        }
+    }
+
+    fn identity_digest(&self, scoped: bool) -> String {
+        let head = if self.unborn {
+            "unborn".to_string()
+        } else {
+            self.head.clone().unwrap_or_default()
+        };
+        let conflict_text = self.conflicts.join("\n");
+        let binary_count =
+            (self.staged.binary_paths.len() + self.unstaged.binary_paths.len()).to_string();
+        let submodule_count =
+            (self.staged.submodule_paths.len() + self.unstaged.submodule_paths.len()).to_string();
+        // `status --porcelain` lists the whole worktree. A scoped review's
+        // identity must ignore unrelated dirt; the scoped diff/raw/untracked
+        // digests already carry everything inside the scope.
+        let status_identity = if scoped { "" } else { &self.status_digest };
+        fingerprint_parts(&[
+            &head,
+            status_identity,
+            &self.staged.diff,
+            &self.staged.raw_digest,
+            &self.staged.sample_digest,
+            &self.unstaged.diff,
+            &self.unstaged.raw_digest,
+            &self.unstaged.sample_digest,
+            &self.untracked_digest,
+            &self.untracked_undecodable.to_string(),
+            &conflict_text,
+            &self.unsupported_paths.to_string(),
+            &binary_count,
+            &submodule_count,
+        ])
+    }
+
+    fn limitations(
+        &self,
+        total_files: usize,
+        shown_files: usize,
+        total_untracked: usize,
+        shown_untracked: usize,
+    ) -> Vec<String> {
+        let mut notes: Vec<String> = Vec::new();
+        if self.unborn {
+            notes.push(
+                "仓库尚无首次提交（HEAD 为 unborn 状态）；审查对象是索引（staged）与工作树\
+                 （unstaged/untracked）中的未提交内容，staged diff 相对空树生成。"
+                    .to_string(),
+            );
+        }
+        if !self.staged.diff.trim().is_empty() && !self.unstaged.diff.trim().is_empty() {
+            notes.push(
+                "变更同时包含暂存区（index vs HEAD/空树）与工作树（worktree vs index）修改；\
+                 diff 分两节列出，两者共同构成完整未提交变更，不能用相对 HEAD 的净差异替代。"
+                    .to_string(),
+            );
+        }
+        if !self.untracked.is_empty() || self.untracked_undecodable > 0 {
+            notes.push(
+                "有未跟踪文件：Git 不会为它们生成 diff。它们已列入审查对象并可被直接读取，\
+                 但 diff 中没有其内容。"
+                    .to_string(),
+            );
+        }
+        if !self.conflicts.is_empty() {
+            notes.push(format!(
+                "存在未解决的合并冲突（{} 个路径）：索引处于 unmerged 状态，普通 staged/unstaged \
+                 语义不完整，合并冲突 diff 可能包含冲突标记。",
+                self.conflicts.len()
+            ));
+        }
+        let binary = self.staged.binary_paths.len() + self.unstaged.binary_paths.len();
+        if binary > 0 {
+            notes.push(format!(
+                "有 {binary} 个二进制文件变更的文本 diff 不包含字节内容（只显示 Binary files differ）；\
+                 可按需读取文件本体，对象指纹额外采样了这些文件的内容。"
+            ));
+        }
+        let submodules = self.staged.submodule_paths.len() + self.unstaged.submodule_paths.len();
+        if submodules > 0 {
+            notes.push(format!(
+                "有 {submodules} 个子模块（gitlink）变更；父仓库不包含子模块工作树内容，\
+                 审查范围无法覆盖子模块内部代码，只记录其指向的提交。"
+            ));
+        }
+        if self.unsupported_paths > 0 {
+            notes.push(format!(
+                "有 {} 个路径不是合法 UTF-8，无法在文本审查对象中准确表示，未列入文件清单，\
+                 这些路径未审查。",
+                self.unsupported_paths
+            ));
+        }
+        if total_files > shown_files {
+            notes.push(format!(
+                "审查对象共 {total_files} 个文件；初始文件清单只列出前 {shown_files} 个，其余仍在\
+                 审查范围内。可使用 `command`（如 `git ls-files`、`find`、`ls`）按需枚举全部路径；\
+                 未检查的部分不得声明为已覆盖。"
+            ));
+        }
+        if total_untracked > shown_untracked {
+            notes.push(format!(
+                "未跟踪文件共 {total_untracked} 个；对象清单只列出前 {shown_untracked} 个，可用\
+                 `command` 或 `git ls-files --others --exclude-standard` 枚举其余文件。"
+            ));
+        }
+        notes
+    }
+}
+
+fn read_head(git: &SafeGit) -> Result<Option<String>, ClientError> {
+    let verify = git
+        .run_str(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .map_err(|error| ClientError::Runtime(format!("无法读取 Git HEAD：{error}")))?;
+    if verify.status.success() {
+        let trimmed = String::from_utf8_lossy(&verify.stdout).trim().to_string();
+        if trimmed.is_empty() {
+            return Err(ClientError::Runtime(
+                "Git HEAD 解析结果为空，无法确认审查对象".to_string(),
+            ));
+        }
+        return Ok(Some(trimmed));
+    }
+    // An unborn branch still has a symbolic HEAD; a corrupt/unreadable HEAD
+    // does not. Unknown must fail rather than look like a clean unborn repo.
+    let symbolic = git
+        .run_str(&["symbolic-ref", "-q", "HEAD"])
+        .map_err(|error| ClientError::Runtime(format!("无法读取 Git HEAD：{error}")))?;
+    if symbolic.status.success() {
+        Ok(None)
+    } else {
+        Err(ClientError::Runtime(format!(
+            "无法读取 Git HEAD：{}",
+            String::from_utf8_lossy(&verify.stderr).trim()
+        )))
+    }
+}
+
+fn change_part_paths(paths: &mut Vec<String>, new_paths: &[String]) {
+    for path in new_paths {
+        if !paths.iter().any(|seen| seen == path) {
+            paths.push(path.clone());
+        }
+    }
+}
+
+fn collect_change_part(
+    git: &SafeGit,
+    staged: bool,
+    pathspec: &[OsString],
+    repo: &Path,
+) -> Result<ChangePart, ClientError> {
+    let mut base: Vec<OsString> = vec![OsString::from("diff")];
+    if staged {
+        base.push(OsString::from("--cached"));
+    }
+    for flag in ["--no-ext-diff", "--no-textconv", "--no-color"] {
+        base.push(OsString::from(flag));
+    }
+    let run = |extra: &[&str]| -> Result<Vec<u8>, String> {
+        let mut args = base.clone();
+        for value in extra {
+            args.push(OsString::from(value));
+        }
+        args.extend_from_slice(pathspec);
+        let refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        git.stdout_bytes_os(&refs)
+    };
+    let label = if staged { "暂存区" } else { "工作树" };
+    let diff_bytes =
+        run(&[]).map_err(|error| ClientError::Runtime(format!("无法生成{label} diff：{error}")))?;
+    let diff = String::from_utf8_lossy(&diff_bytes).into_owned();
+    let raw_bytes = run(&["--raw", "-z"])
+        .map_err(|error| ClientError::Runtime(format!("无法读取{label}变更路径：{error}")))?;
+    let raw = parse_raw_diff_z(&raw_bytes);
+    let mut binary_paths: Vec<String> = Vec::new();
+    if (diff.contains("Binary files ") || diff.contains("GIT binary patch"))
+        && let Ok(bytes) = run(&["--numstat", "-z"])
+    {
+        binary_paths = parse_binary_numstat_z(&bytes);
+    }
+    let mut sample_hasher = Sha256::new();
+    for path in &binary_paths {
+        if let Some(hash) = hash_file_sampled(&repo.join(path), path, 1024 * 1024) {
+            sample_hasher.update(hash.as_bytes());
+            sample_hasher.update([0u8]);
+        }
+    }
+    let sample_digest = sample_hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut paths = raw.parsed.utf8;
+    if paths.is_empty() && !raw.parsed.raw_digest.is_empty() {
+        paths.clear();
+    }
+    let mut binary_paths_dedup: Vec<String> = Vec::new();
+    change_part_paths(&mut binary_paths_dedup, &binary_paths);
+    Ok(ChangePart {
+        diff,
+        paths,
+        raw_digest: raw.parsed.raw_digest,
+        sample_digest,
+        undecodable: raw.parsed.undecodable,
+        binary_paths: binary_paths_dedup,
+        submodule_paths: raw.submodule_paths,
+    })
+}
+
+fn collect_changes(repo: &Path, scoped: Option<&[String]>) -> Result<LiveChangeSet, ClientError> {
+    let git = SafeGit::open(repo);
+    let status_bytes = git
+        .stdout_bytes_str(&["status", "--porcelain=v1", "-z"])
+        .map_err(|error| {
+            ClientError::Runtime(format!(
+                "无法读取工作区 Git 状态：{}（{error}）",
+                repo.display()
+            ))
+        })?;
+    let dirty = !status_bytes.is_empty();
+    let head = read_head(&git)?;
+    let unborn = head.is_none();
+    let scoped_filter = scoped.filter(|files| !files.is_empty());
+    let mut pathspec: Vec<OsString> = Vec::new();
+    if let Some(files) = scoped_filter {
+        pathspec.push(OsString::from("--"));
+        for file in files {
+            pathspec.push(OsString::from(format!(":(literal){file}")));
+        }
+    }
+    let staged = collect_change_part(&git, true, &pathspec, repo)?;
+    let unstaged = collect_change_part(&git, false, &pathspec, repo)?;
+    let untracked_bytes = git
+        .stdout_bytes_str(&["ls-files", "--others", "--exclude-standard", "-z"])
+        .map_err(|error| ClientError::Runtime(format!("无法枚举未跟踪文件：{error}")))?;
+    let mut untracked: Vec<String> = Vec::new();
+    let mut untracked_undecodable = 0usize;
+    let mut untracked_hasher = Sha256::new();
+    for raw in split_nul(&untracked_bytes) {
+        match std::str::from_utf8(raw) {
+            Ok(path) => {
+                let in_scope = scoped_filter
+                    .is_none_or(|files| files.iter().any(|file| path_within_scope(path, file)));
+                if in_scope {
+                    if !untracked.iter().any(|seen| seen == path) {
+                        untracked.push(path.to_string());
+                    }
+                    untracked_hasher.update(raw);
+                    untracked_hasher.update([0u8]);
+                }
+            }
+            Err(_) => {
+                untracked_undecodable += 1;
+                if scoped_filter.is_none() {
+                    untracked_hasher.update(raw);
+                    untracked_hasher.update([0u8]);
+                }
+            }
+        }
+    }
+    untracked.sort();
+    let untracked_digest = untracked_hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut conflict_undecodable = 0usize;
+    let has_conflict = status_bytes
+        .split(|byte| *byte == 0)
+        .any(|entry| entry.len() >= 2 && (entry[0] == b'U' || entry[1] == b'U'));
+    if has_conflict {
+        let bytes = git
+            .stdout_bytes_str(&["ls-files", "-u", "-z"])
+            .map_err(|error| ClientError::Runtime(format!("无法读取冲突路径：{error}")))?;
+        for raw in split_nul(&bytes) {
+            let Some(tab) = raw.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let path = &raw[tab + 1..];
+            match std::str::from_utf8(path) {
+                Ok(path) => {
+                    let in_scope = scoped_filter
+                        .is_none_or(|files| files.iter().any(|file| path_within_scope(path, file)));
+                    if in_scope && !conflicts.iter().any(|seen| seen == path) {
+                        conflicts.push(path.to_string());
+                    }
+                }
+                Err(_) => conflict_undecodable += 1,
+            }
+        }
+    }
+    let unsupported_paths =
+        staged.undecodable + unstaged.undecodable + untracked_undecodable + conflict_undecodable;
+    Ok(LiveChangeSet {
+        head,
+        unborn,
+        dirty,
+        status_digest: digest_bytes(&[&status_bytes]),
+        staged,
+        unstaged,
+        untracked,
+        untracked_undecodable,
+        untracked_digest,
+        conflicts,
+        unsupported_paths,
+    })
 }
 
 fn resolve_live(
@@ -2739,118 +3428,132 @@ fn resolve_live(
     files: Option<&[String]>,
     scope: &str,
 ) -> Result<ResolvedScope, ClientError> {
-    let head = git_trim(repo, &["rev-parse", "HEAD"]);
-    // A failed `git status` is NOT "clean". Unknown must fail loudly rather
-    // than become an empty change set the reviewer would trust.
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
-        ClientError::Runtime(format!(
-            "无法读取工作区 Git 状态：{}（目录不是 Git 仓库或 git 不可用）",
-            repo.display()
-        ))
-    })?;
-    let dirty = !status.trim().is_empty();
-    let mut untracked = git_lines_required(repo, &["ls-files", "--others", "--exclude-standard"])?;
-    let scoped_files: Option<Vec<String>> = files.map(<[String]>::to_vec);
-    if let Some(files) = &scoped_files {
-        untracked.retain(|path| files.iter().any(|file| path_within_scope(path, file)));
-    }
-    let listed = cap_files(&untracked);
-    let diff = match scoped_files.as_deref() {
-        Some(files) => diff_for_paths(repo, files),
-        None => git(repo, &["diff", "--no-ext-diff", "HEAD"]),
-    };
-    let mut all_files = scoped_files.unwrap_or_else(|| {
-        let mut tracked = git_lines(repo, &["diff", "--name-only", "HEAD"]);
-        tracked.extend(untracked.iter().cloned());
-        tracked.sort();
-        tracked.dedup();
-        tracked
-    });
-    if all_files.is_empty() {
-        all_files = listed.clone();
-    }
-    let limitation = if diff.is_none() {
-        Some("无法生成相对 HEAD 的 diff（仓库可能尚无提交）；审查对象只包含文件列表。".to_string())
-    } else if !untracked.is_empty() {
-        Some(
-            "有未跟踪文件：Git 不会为它们生成 diff。它们已列入审查对象并可被直接读取，但 diff 中没有其内容。"
-                .to_string(),
-        )
-    } else {
-        None
-    };
-    let (fingerprint, sample) =
-        fingerprint_live(repo, scope, &all_files, &untracked, diff.as_deref());
+    let changes = collect_changes(repo, files)?;
+    let all_files = changes.all_files();
+    let untracked_all = changes.untracked.clone();
+    let sample = hash_untracked_sample(repo, &untracked_all);
+    let total_files = all_files.len();
+    let total_untracked = untracked_all.len();
+    let shown_untracked = total_untracked.min(OBJECT_FILES_MAX);
+    let diff = changes.combined_diff();
+    let diff_truncated = diff.len() > DIFF_MAX_BYTES;
+    let scoped_identity = files.map(|files| files.join("\0")).unwrap_or_default();
+    let fingerprint = fingerprint_parts(&[
+        scope,
+        changes.head.as_deref().unwrap_or("unborn"),
+        &changes.identity_digest(files.is_some()),
+        &all_files.join("\n"),
+        &sample.digest,
+        &scoped_identity,
+    ]);
+    let notes = changes.limitations(
+        total_files,
+        total_files.min(OBJECT_FILES_MAX),
+        total_untracked,
+        shown_untracked,
+    );
+    let limitation = (!notes.is_empty()).then(|| notes.join("\n\n"));
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
-        head,
-        dirty,
+        head: changes.head.clone(),
+        dirty: changes.dirty,
         files: cap_files(&all_files),
-        untracked: listed,
+        untracked: cap_files(&untracked_all),
         revision: None,
         fingerprint,
         captured_at: leveler_core::now().to_rfc3339(),
     };
-    let diff_truncated = diff
-        .as_ref()
-        .is_some_and(|diff| diff.len() > DIFF_MAX_BYTES);
     Ok(ResolvedScope {
         object,
         files: cap_files(&all_files),
-        diff: diff.map(|diff| cap(&diff, DIFF_MAX_BYTES)),
+        diff: Some(cap(&diff, DIFF_MAX_BYTES)),
         diff_truncated,
         fingerprint_truncated: sample.truncated,
         fingerprint_unreadable: sample.unreadable,
+        total_files,
+        total_untracked,
         limitation,
     })
 }
 
 fn resolve_project(repo: &Path) -> Result<ResolvedScope, ClientError> {
-    let listing = git(repo, &["ls-files"])
-        .ok_or_else(|| ClientError::Runtime("项目不是 Git 仓库，无法枚举项目文件".to_string()))?;
-    let files: Vec<String> = listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect();
-    let head = git_trim(repo, &["rev-parse", "HEAD"]);
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
-        ClientError::Runtime(format!("无法读取项目 Git 状态：{}", repo.display()))
+    let git = SafeGit::open(repo);
+    let listing_bytes = git.stdout_bytes_str(&["ls-files", "-z"]).map_err(|error| {
+        ClientError::Runtime(format!(
+            "无法读取项目文件清单（不是 Git 仓库，或 Git 对象/HEAD 读取失败）：{error}"
+        ))
     })?;
-    let dirty = !status.trim().is_empty();
-    let diff = git(repo, &["diff", "--no-ext-diff", "HEAD"]);
-    let untracked = git_lines(repo, &["ls-files", "--others", "--exclude-standard"]);
+    let listing = parse_nul_paths(&listing_bytes);
+    let changes = collect_changes(repo, None)?;
+    let head = read_head(&git)?;
+    let tree = match &head {
+        Some(_) => Some(
+            git.stdout_str(&["rev-parse", "--verify", "HEAD^{tree}"])
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| {
+                    ClientError::Runtime(format!("无法读取项目 HEAD 的树对象：{}", repo.display()))
+                })?,
+        ),
+        None => None,
+    };
+    let branch = git
+        .stdout_str(&["symbolic-ref", "-q", "--short", "HEAD"])
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let files: Vec<String> = listing.utf8.clone();
+    let untracked = changes.untracked.clone();
     let sample = hash_untracked_sample(repo, &untracked);
+    let diff = changes.combined_diff();
+    let diff_truncated = diff.len() > DIFF_MAX_BYTES;
+    let total_files = files.len();
+    let total_untracked = untracked.len();
+    let fingerprint = fingerprint_parts(&[
+        "project",
+        head.as_deref().unwrap_or("unborn"),
+        tree.as_deref().unwrap_or(""),
+        branch.as_deref().unwrap_or(""),
+        &listing.raw_digest,
+        &listing.undecodable.to_string(),
+        &changes.identity_digest(false),
+        &sample.digest,
+    ]);
+    let mut notes: Vec<String> = Vec::new();
+    notes.push(format!(
+        "整个项目审查枚举了 {total_files} 个已跟踪文件；审查者按需读取，不保证逐一覆盖。"
+    ));
+    if listing.undecodable > 0 {
+        notes.push(format!(
+            "项目文件中有 {} 个路径不是合法 UTF-8，未列入契约文件清单，无法按路径读取。",
+            listing.undecodable
+        ));
+    }
+    notes.extend(changes.limitations(
+        total_files,
+        total_files.min(OBJECT_FILES_MAX),
+        total_untracked,
+        total_untracked.min(OBJECT_FILES_MAX),
+    ));
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
         head,
-        dirty,
+        dirty: changes.dirty,
         files: cap_files(&files),
         untracked: cap_files(&untracked),
         revision: None,
-        fingerprint: fingerprint_parts(&[
-            "project",
-            &listing,
-            &status,
-            diff.as_deref().unwrap_or_default(),
-            &sample.digest,
-        ]),
+        fingerprint,
         captured_at: leveler_core::now().to_rfc3339(),
     };
-    let diff_truncated = diff
-        .as_ref()
-        .is_some_and(|diff| diff.len() > DIFF_MAX_BYTES);
     Ok(ResolvedScope {
         object,
         files: cap_files(&files),
-        diff: diff.map(|diff| cap(&diff, DIFF_MAX_BYTES)),
+        diff: Some(cap(&diff, DIFF_MAX_BYTES)),
         diff_truncated,
         fingerprint_truncated: sample.truncated,
         fingerprint_unreadable: sample.unreadable,
-        limitation: Some(format!(
-            "整个项目审查枚举了 {} 个文件；审查者按需读取，不保证逐一覆盖。",
-            files.len()
-        )),
+        total_files,
+        total_untracked,
+        limitation: Some(notes.join("\n\n")),
     })
 }
 
@@ -2903,29 +3606,36 @@ impl ReviewObjectWorktree {
                 "无法为固定审查对象解析一个可检出的 revision".to_string(),
             ));
         }
-        let run_git = |args: &[&std::ffi::OsStr]| -> Result<std::process::Output, ClientError> {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(args)
-                .output()
-                .map_err(|error| {
-                    ClientError::Runtime(format!(
-                        "无法为审查对象 `{rev}` 准备隔离工作区：git 启动失败：{error}"
-                    ))
-                })
-        };
-        let common = run_git(&[
-            std::ffi::OsStr::new("rev-parse"),
-            std::ffi::OsStr::new("--git-common-dir"),
-        ])?;
-        if !common.status.success() {
+        let repo_git = SafeGit::open(repo);
+        let sha = repo_git
+            .stdout_str(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| {
+                ClientError::Runtime(format!(
+                    "无法为审查对象 `{rev}` 解析精确 Commit；不会回退到当前工作区"
+                ))
+            })?;
+        let common_output = repo_git
+            .run_str(&["rev-parse", "--git-common-dir"])
+            .map_err(|error| {
+                ClientError::Runtime(format!("无法定位仓库的 Git 公共目录：{error}"))
+            })?;
+        if !common_output.status.success() {
             return Err(ClientError::Runtime(format!(
                 "无法定位仓库的 Git 公共目录：{}",
-                String::from_utf8_lossy(&common.stderr).trim()
+                String::from_utf8_lossy(&common_output.stderr).trim()
             )));
         }
-        let common = PathBuf::from(String::from_utf8_lossy(&common.stdout).trim());
+        let common_text = String::from_utf8_lossy(&common_output.stdout)
+            .trim()
+            .to_string();
+        if common_text.is_empty() {
+            return Err(ClientError::Runtime(
+                "无法定位仓库的 Git 公共目录：输出为空".to_string(),
+            ));
+        }
+        let common = PathBuf::from(common_text);
         let common = if common.is_absolute() {
             common
         } else {
@@ -2948,16 +3658,20 @@ impl ReviewObjectWorktree {
                 root.display()
             )));
         }
-        let objects = root.join("repo.git");
+        create_private_dir(&root)?;
         let tree = root.join("tree");
-        std::fs::create_dir_all(&root).map_err(|error| {
-            ClientError::Runtime(format!("无法创建审查对象工作区目录：{error}"))
-        })?;
+        let template = root.join("empty-template");
         let prepare = || -> Result<(), ClientError> {
-            let init = std::process::Command::new("git")
-                .args(["init", "--bare", "--quiet"])
-                .arg(&objects)
-                .output()
+            std::fs::create_dir(&template)
+                .map_err(|error| ClientError::Runtime(format!("无法准备隔离仓库模板：{error}")))?;
+            let init = SafeGit::open(&root)
+                .run_os(&[
+                    OsStr::new("init"),
+                    OsStr::new("--quiet"),
+                    OsStr::new("--template"),
+                    template.as_os_str(),
+                    tree.as_os_str(),
+                ])
                 .map_err(|error| ClientError::Runtime(format!("git init 失败：{error}")))?;
             if !init.status.success() {
                 return Err(ClientError::Runtime(format!(
@@ -2965,79 +3679,93 @@ impl ReviewObjectWorktree {
                     String::from_utf8_lossy(&init.stderr).trim()
                 )));
             }
-            // Read the reviewed object graph from the real object store while
-            // preparing; the pointer is removed after `repack` copies the
-            // reachable objects into this repository (see below). Git never
-            // writes into the real store.
+            let snapshot = SafeGit::open(&tree);
+            let git_dir = tree.join(".git");
+            // Borrow the real object store read-only while the reviewed tip
+            // is packed into our own repository, then remove the pointer.
             std::fs::write(
-                objects.join("objects/info/alternates"),
+                git_dir.join("objects/info/alternates"),
                 format!("{}\n", common.join("objects").display()),
             )
             .map_err(|error| ClientError::Runtime(format!("无法绑定只读对象库：{error}")))?;
-            let hooks = std::env::temp_dir().join("leveler-review-no-hooks");
-            let update = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&objects)
-                .arg("-c")
-                .arg(format!("core.hooksPath={}", hooks.display()))
-                .args(["update-ref", "refs/heads/review", rev])
-                .output()
+            let update = snapshot
+                .run_os(&[
+                    OsStr::new("update-ref"),
+                    OsStr::new("refs/heads/review"),
+                    OsStr::new(&sha),
+                ])
                 .map_err(|error| ClientError::Runtime(format!("git update-ref 失败：{error}")))?;
             if !update.status.success() {
                 return Err(ClientError::Runtime(format!(
-                    "无法在隔离对象库中解析审查对象 `{rev}`：{}",
+                    "无法在隔离对象库中解析审查对象 `{sha}`：{}",
                     String::from_utf8_lossy(&update.stderr).trim()
                 )));
             }
-            let checkout = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&objects)
-                .arg("-c")
-                .arg(format!("core.hooksPath={}", hooks.display()))
-                .arg("-c")
-                .arg("core.fsmonitor=false")
-                // The reviewed tree must contain the committed blob bytes, not
-                // a host line-ending conversion: a system `core.autocrlf=true`
-                // would otherwise hand the reviewer CRLF content that differs
-                // from the object under review.
-                .arg("-c")
-                .arg("core.autocrlf=false")
-                .args(["worktree", "add", "--detach", "--quiet"])
-                .arg(&tree)
-                .arg(rev)
-                .output()
-                .map_err(|error| ClientError::Runtime(format!("git worktree 失败：{error}")))?;
-            if !checkout.status.success() {
-                return Err(ClientError::Runtime(format!(
-                    "无法检出审查对象 `{rev}`：{}",
-                    String::from_utf8_lossy(&checkout.stderr).trim()
-                )));
-            }
-            // The reviewed object must be self-contained before the reviewer
-            // sees it. An alternates entry would let `git cat-file` reach any
-            // object already present in the real store — including sibling
-            // branches the user did not ask to review — and it would break as
-            // soon as the reviewer's command is read-confined to this
-            // snapshot. `repack -a` copies every object reachable from the one
-            // review ref into this repository; the alternate is then removed,
-            // so the object graph really is the reviewed tip and its
-            // ancestors.
-            let repack = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&objects)
-                .arg("-c")
-                .arg(format!("core.hooksPath={}", hooks.display()))
-                .args(["repack", "-a", "-d", "-q"])
-                .output()
+            let repack = snapshot
+                .run_str(&["repack", "-a", "-d", "-q"])
                 .map_err(|error| ClientError::Runtime(format!("git repack 失败：{error}")))?;
             if !repack.status.success() {
                 return Err(ClientError::Runtime(format!(
-                    "无法物化审查对象 `{rev}`：{}",
+                    "无法物化审查对象 `{sha}`：{}",
                     String::from_utf8_lossy(&repack.stderr).trim()
                 )));
             }
-            std::fs::remove_file(objects.join("objects/info/alternates"))
+            std::fs::remove_file(git_dir.join("objects/info/alternates"))
                 .map_err(|error| ClientError::Runtime(format!("无法封闭审查对象库：{error}")))?;
+            // This snapshot repository is ours. Pin the settings that keep
+            // reviewer queries stable and free of external programs.
+            for (key, value) in [
+                ("core.autocrlf", "false"),
+                ("core.quotepath", "false"),
+                ("core.fsmonitor", "false"),
+                ("core.hooksPath", super::review_git::hooks_disabled_path()),
+            ] {
+                let configured = snapshot
+                    .run_str(&["config", "--local", key, value])
+                    .map_err(|error| {
+                        ClientError::Runtime(format!("无法配置隔离仓库 {key}：{error}"))
+                    })?;
+                if !configured.status.success() {
+                    return Err(ClientError::Runtime(format!(
+                        "无法配置隔离仓库 {key}：{}",
+                        String::from_utf8_lossy(&configured.stderr).trim()
+                    )));
+                }
+            }
+            // Materialize the reviewed tree by reading raw blobs. Checkout
+            // paths (`worktree add`, `checkout-index`, `archive`) apply clean/
+            // smudge filters or export attributes and may run external
+            // helpers; a blob write cannot.
+            std::fs::write(git_dir.join("HEAD"), format!("{sha}\n"))
+                .map_err(|error| ClientError::Runtime(format!("无法设置隔离 HEAD：{error}")))?;
+            let tree_bytes = snapshot
+                .stdout_bytes_str(&["ls-tree", "-r", "-z", "--full-tree", "refs/heads/review"])
+                .map_err(|error| {
+                    ClientError::Runtime(format!("无法读取审查对象的文件树：{error}"))
+                })?;
+            let entries = parse_snapshot_tree(&tree_bytes)?;
+            materialize_snapshot(&snapshot, &root, &tree, &entries)?;
+            let read_tree = snapshot
+                .run_str(&["read-tree", "refs/heads/review"])
+                .map_err(|error| ClientError::Runtime(format!("git read-tree 失败：{error}")))?;
+            if !read_tree.status.success() {
+                return Err(ClientError::Runtime(format!(
+                    "无法建立隔离仓库索引：{}",
+                    String::from_utf8_lossy(&read_tree.stderr).trim()
+                )));
+            }
+            // Fill the index stat cache so a sandboxed read-only `git status`
+            // sees a clean tree without needing to write the index.
+            let _ = snapshot.run_str(&["update-index", "--refresh", "-q"]);
+            let status = snapshot
+                .stdout_str(&["status", "--porcelain"])
+                .unwrap_or_default();
+            if !status.trim().is_empty() {
+                tracing::warn!(
+                    status = %status.trim(),
+                    "isolated review snapshot is not reported clean"
+                );
+            }
             Ok(())
         };
         if let Err(error) = prepare() {
@@ -3052,10 +3780,308 @@ impl ReviewObjectWorktree {
     }
 }
 
+fn create_private_dir(path: &Path) -> Result<(), ClientError> {
+    let error = |error: std::io::Error| {
+        ClientError::Runtime(format!(
+            "无法创建审查对象工作区目录 {}：{error}",
+            path.display()
+        ))
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(error)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path).map_err(error)
+    }
+}
+
+struct SnapshotEntry {
+    mode: String,
+    kind: String,
+    oid: String,
+    relative: PathBuf,
+}
+
+fn parse_snapshot_tree(bytes: &[u8]) -> Result<Vec<SnapshotEntry>, ClientError> {
+    let mut entries = Vec::new();
+    for raw in split_nul(bytes) {
+        let Some(tab) = raw.iter().position(|byte| *byte == b'\t') else {
+            return Err(ClientError::Runtime(
+                "无法解析审查对象树：条目缺少路径分隔符".to_string(),
+            ));
+        };
+        let meta = std::str::from_utf8(&raw[..tab]).map_err(|_| {
+            ClientError::Runtime("无法解析审查对象树：条目元数据不是 UTF-8".to_string())
+        })?;
+        let mut fields = meta.split_whitespace();
+        let (Some(mode), Some(kind), Some(oid)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(ClientError::Runtime(
+                "无法解析审查对象树：条目字段不完整".to_string(),
+            ));
+        };
+        let relative = snapshot_path(&raw[tab + 1..])?;
+        entries.push(SnapshotEntry {
+            mode: mode.to_string(),
+            kind: kind.to_string(),
+            oid: oid.to_string(),
+            relative,
+        });
+    }
+    Ok(entries)
+}
+
+fn snapshot_path(bytes: &[u8]) -> Result<PathBuf, ClientError> {
+    #[cfg(unix)]
+    let text: OsString = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(bytes.to_vec())
+    };
+    #[cfg(not(unix))]
+    let text: OsString = {
+        let value = std::str::from_utf8(bytes)
+            .map_err(|_| ClientError::Runtime("审查对象包含无法表示的路径编码".to_string()))?;
+        OsString::from(value)
+    };
+    let path = PathBuf::from(text);
+    let safe = path
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !safe || path.as_os_str().is_empty() {
+        return Err(ClientError::Runtime(
+            "审查对象包含不安全的相对路径".to_string(),
+        ));
+    }
+    Ok(path)
+}
+
+fn materialize_snapshot(
+    snapshot: &SafeGit,
+    root: &Path,
+    tree: &Path,
+    entries: &[SnapshotEntry],
+) -> Result<(), ClientError> {
+    let blobs: Vec<&SnapshotEntry> = entries
+        .iter()
+        .filter(|entry| entry.kind == "blob")
+        .collect();
+    if blobs.is_empty() {
+        return Ok(());
+    }
+    let input_path = root.join("blobs-input.txt");
+    let mut input = String::new();
+    for entry in &blobs {
+        input.push_str(&entry.oid);
+        input.push('\n');
+    }
+    std::fs::write(&input_path, input)
+        .map_err(|error| ClientError::Runtime(format!("无法准备对象读取清单：{error}")))?;
+    let stdin = std::fs::File::open(&input_path)
+        .map_err(|error| ClientError::Runtime(format!("无法打开对象读取清单：{error}")))?;
+    let mut command = snapshot.command(["cat-file", "--batch"]);
+    command
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| ClientError::Runtime(format!("无法启动 git cat-file：{error}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ClientError::Runtime("git cat-file 没有输出管道".to_string()))?;
+    let stderr = child.stderr.take();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let child = Arc::new(std::sync::Mutex::new(child));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watchdog = {
+        let child = child.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if started.elapsed() >= HOST_GIT_TIMEOUT {
+                    if let Ok(mut child) = child.lock() {
+                        let _ = child.kill();
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut read_error = None;
+    for entry in &blobs {
+        if let Err(error) = write_snapshot_blob(&mut reader, tree, entry) {
+            read_error = Some(error);
+            break;
+        }
+    }
+    drop(reader);
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = watchdog.join();
+    let status = {
+        let mut child = child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        child.wait()
+    };
+    let stderr_text: String = stderr_reader
+        .join()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&input_path);
+    if let Some(error) = read_error {
+        return Err(ClientError::Runtime(format!(
+            "无法物化审查对象文件：{error}"
+        )));
+    }
+    let status =
+        status.map_err(|error| ClientError::Runtime(format!("等待 git cat-file 失败：{error}")))?;
+    if !status.success() {
+        return Err(ClientError::Runtime(format!(
+            "无法读取审查对象 blob：{}",
+            stderr_text.trim()
+        )));
+    }
+    Ok(())
+}
+
+fn write_snapshot_blob(
+    reader: &mut std::io::BufReader<std::process::ChildStdout>,
+    tree: &Path,
+    entry: &SnapshotEntry,
+) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let mut header = String::new();
+    let read = reader
+        .read_line(&mut header)
+        .map_err(|error| format!("读取 blob 头失败: {error}"))?;
+    if read == 0 {
+        return Err("git cat-file 输出提前结束".to_string());
+    }
+    let fields: Vec<&str> = header.split_whitespace().collect();
+    if fields.get(1).copied() != Some("blob") {
+        return Err(format!("意外的 blob 头: {}", header.trim_end()));
+    }
+    let size: u64 = fields
+        .get(2)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("无法解析 blob 长度: {}", header.trim_end()))?;
+    let path = tree.join(&entry.relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建目录 {}: {error}", parent.display()))?;
+    }
+    let mut newline = [0u8; 1];
+    if entry.mode == "120000" {
+        if size > 64 * 1024 {
+            return Err("符号链接目标过长".to_string());
+        }
+        let mut target = vec![0u8; size as usize];
+        reader
+            .read_exact(&mut target)
+            .map_err(|error| format!("读取符号链接目标失败: {error}"))?;
+        reader
+            .read_exact(&mut newline)
+            .map_err(|error| format!("读取 blob 结束标记失败: {error}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let target = OsString::from_vec(target);
+            std::os::unix::fs::symlink(&target, &path)
+                .map_err(|error| format!("无法创建符号链接 {}: {error}", path.display()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target;
+            tracing::warn!(
+                path = %path.display(),
+                "symlink entry skipped on this platform"
+            );
+        }
+        return Ok(());
+    }
+    let mut file = std::fs::File::create(&path)
+        .map_err(|error| format!("无法创建 {}: {error}", path.display()))?;
+    let copied = std::io::copy(&mut reader.by_ref().take(size), &mut file)
+        .map_err(|error| format!("写入 {} 失败: {error}", path.display()))?;
+    if copied != size {
+        return Err(format!("{} 内容长度不完整", path.display()));
+    }
+    file.flush()
+        .map_err(|error| format!("刷新 {} 失败: {error}", path.display()))?;
+    reader
+        .read_exact(&mut newline)
+        .map_err(|error| format!("读取 blob 结束标记失败: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| format!("设置 {} 权限失败: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
 impl Drop for ReviewObjectWorktree {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+fn safe_git_text(git: &SafeGit, args: &[&str]) -> Result<String, String> {
+    let output = git.run_str(args)?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} 失败：{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn safe_git_trimmed(git: &SafeGit, args: &[&str]) -> Result<Option<String>, String> {
+    let text = safe_git_text(git, args)?;
+    let trimmed = text.trim().to_string();
+    Ok((!trimmed.is_empty()).then_some(trimmed))
+}
+
+fn fixed_object_notes(diff: &str, files: &ParsedPaths, mut notes: Vec<String>) -> Vec<String> {
+    if files.undecodable > 0 {
+        notes.push(format!(
+            "该对象包含 {} 个不是合法 UTF-8 的路径，未列入契约文件清单，无法按路径读取。",
+            files.undecodable
+        ));
+    }
+    if diff.contains("Binary files ") {
+        notes.push(
+            "该对象包含二进制文件变更：diff 不显示其字节内容，可在隔离快照按需读取文件本体。"
+                .to_string(),
+        );
+    }
+    if diff.contains("Subproject commit") {
+        notes.push(
+            "该对象包含子模块（gitlink）变更；隔离快照不包含子模块工作树内容，\
+             审查范围无法覆盖子模块内部代码，只记录其指向的提交。"
+                .to_string(),
+        );
+    }
+    notes
 }
 
 /// Resolve a fixed commit without starting a Git process.
@@ -3063,8 +4089,8 @@ impl Drop for ReviewObjectWorktree {
 /// Windows has no per-command network denial, so every object this review
 /// presents has to come from the local object database. The reader verifies
 /// each object's hash; a missing object is an error, never a worktree
-/// fallback. The worktree's dirty state is estimated by comparing HEAD's tree
-/// with the files on disk (tracked files only).
+/// fallback. The worktree's dirty state is recorded as a capture-time fact
+/// only; the reviewed object is the immutable commit.
 #[cfg(windows)]
 fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> {
     let history = leveler_vcs::RepositoryHistory::open(repo)
@@ -3114,11 +4140,24 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
             "Commit `{rev}` 没有可展示的 diff（可能是空提交）。"
         ));
     }
+    if diff.trim().is_empty() && is_merge {
+        notes.push("该合并提交相对第一父提交没有文本差异。".to_string());
+    }
+    if diff.contains("Binary files ") {
+        notes.push(
+            "该对象包含二进制文件变更：diff 不显示其字节内容，可在隔离快照按需读取文件本体。"
+                .to_string(),
+        );
+    }
+    if diff.contains("Subproject commit") {
+        notes.push("该对象包含子模块（gitlink）变更；隔离快照不包含子模块工作树内容。".to_string());
+    }
     notes.push(format!(
         "审查执行前会把 Commit `{sha}` 检出到隔离的只读工作区；reviewer 的 read/command \
          以该快照为对象，当前工作区的后续变化不会混入证据。"
     ));
     let limitation = Some(notes.join("\n\n"));
+    let total_files = files.len();
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
         head: head.clone(),
@@ -3126,13 +4165,7 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
         files: cap_files(&files),
         untracked: Vec::new(),
         revision: Some(sha.clone()),
-        fingerprint: fingerprint_parts(&[
-            "commit-local-objects",
-            &sha,
-            head.as_deref().unwrap_or(""),
-            if dirty { "dirty" } else { "clean" },
-            &diff,
-        ]),
+        fingerprint: fingerprint_parts(&["commit-local-objects", &sha, &diff]),
         captured_at: leveler_core::now().to_rfc3339(),
     };
     let diff_truncated = diff.len() > DIFF_MAX_BYTES;
@@ -3143,6 +4176,8 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
         diff_truncated,
         fingerprint_truncated: false,
         fingerprint_unreadable: false,
+        total_files,
+        total_untracked: 0,
         limitation,
     })
 }
@@ -3150,9 +4185,8 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
 /// Resolve a branch range without starting a Git process.
 ///
 /// `base...HEAD` is the merge-base range, so the reader computes the best
-/// common ancestor first. Untracked files are not enumerated by the object
-/// reader; the limitation says so rather than presenting an incomplete list
-/// as complete.
+/// common ancestor first. The worktree's uncommitted state is not part of a
+/// committed branch range and is excluded with an explicit note.
 #[cfg(windows)]
 fn resolve_branch(repo: &Path, base: &str) -> Result<ResolvedScope, ClientError> {
     let base = validate_rev(base)?;
@@ -3184,142 +4218,33 @@ fn resolve_branch(repo: &Path, base: &str) -> Result<ResolvedScope, ClientError>
     let dirty = history
         .worktree_dirty()
         .map_err(|error| ClientError::Runtime(format!("无法比较工作区与 HEAD：{error}")))?;
-    let untracked = history
-        .untracked_files(OBJECT_FILES_MAX)
-        .map_err(|error| ClientError::Runtime(format!("无法枚举未跟踪文件：{error}")))?;
-    let sample = hash_untracked_sample(repo, &untracked);
     let mut notes = vec![
-        format!("本次分支审查由本地只读对象库解析（{base_sha}...HEAD），未启动外部 Git 进程。"),
-        "未跟踪文件由本地工作区扫描枚举，它们不属于已提交的分支范围。".to_string(),
+        format!("本次分支审查由本地只读对象库解析（{base_sha}...{head}），未启动外部 Git 进程。"),
+        "未提交变更（含未跟踪文件）不属于 base...HEAD 的提交范围，也不在隔离快照中。".to_string(),
     ];
     if diff.trim().is_empty() {
         notes.push(format!("当前分支相对 `{base}` 没有差异。"));
     } else if dirty {
         notes.push(
-            "工作区有未提交变更，它们不在 base...HEAD 的 diff 中；\
-             审查者读取的是 head 的隔离只读快照，这些未提交修改不会混入证据。"
+            "工作区有未提交变更，它们不在 base...HEAD 的 diff 中，也不会混入隔离快照的证据。"
                 .to_string(),
         );
     }
+    if diff.contains("Subproject commit") {
+        notes.push(
+            "该分支范围包含子模块（gitlink）变更；隔离快照不包含子模块工作树内容。".to_string(),
+        );
+    }
     let limitation = Some(notes.join("\n\n"));
+    let total_files = files.len();
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
         head: Some(head.clone()),
         dirty,
         files: cap_files(&files),
-        untracked: cap_files(&untracked),
-        revision: Some(format!("{base_sha}...{head}")),
-        fingerprint: fingerprint_parts(&[
-            "branch-local-objects",
-            &base_sha,
-            &common,
-            &head,
-            if dirty { "dirty" } else { "clean" },
-            &diff,
-            &sample.digest,
-        ]),
-        captured_at: leveler_core::now().to_rfc3339(),
-    };
-    let diff_truncated = diff.len() > DIFF_MAX_BYTES;
-    Ok(ResolvedScope {
-        object,
-        files: cap_files(&files),
-        diff: Some(cap(&diff, DIFF_MAX_BYTES)),
-        diff_truncated,
-        fingerprint_truncated: sample.truncated,
-        fingerprint_unreadable: sample.unreadable,
-        limitation,
-    })
-}
-
-#[cfg(not(windows))]
-fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> {
-    let rev = validate_rev(rev)?;
-    let sha = git_trim(
-        repo,
-        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
-    )
-    .ok_or_else(|| ClientError::Runtime(format!("无法解析 Commit `{rev}`")))?;
-    // `git show` uses a combined diff for merges, which is empty on a clean
-    // merge even though the commit carries a whole branch's changes. Review a
-    // merge against its first parent and say which parent was used.
-    let parents = git(repo, &["rev-list", "--parents", "-n", "1", &sha])
-        .ok_or_else(|| ClientError::Runtime(format!("无法解析 Commit `{rev}` 的父提交")))?;
-    let is_merge = parents.split_whitespace().count() > 2;
-    let (diff, files, merge_limitation) = if is_merge {
-        let parent = format!("{sha}^1");
-        let header = git(repo, &["show", "--no-patch", "--format=fuller", &sha])
-            .ok_or_else(|| ClientError::Runtime(format!("无法读取 Commit `{rev}`")))?;
-        let body = git(repo, &["diff", "--no-ext-diff", &parent, &sha]).ok_or_else(|| {
-            ClientError::Runtime(format!("无法读取 Commit `{rev}` 的第一父提交 diff"))
-        })?;
-        let files = git_lines(repo, &["diff", "--name-only", &parent, &sha]);
-        (
-            format!("{header}\n\n{body}"),
-            files,
-            Some(format!(
-                "这是合并提交；diff 取第一父提交（{parent}），不是合并提交相对所有父提交的组合 diff。"
-            )),
-        )
-    } else {
-        let diff = git(
-            repo,
-            &[
-                "show",
-                "--no-ext-diff",
-                "--format=fuller",
-                "--stat",
-                "--patch",
-                &sha,
-            ],
-        )
-        .ok_or_else(|| ClientError::Runtime(format!("无法读取 Commit `{rev}`")))?;
-        let files = git_lines(repo, &["show", "--name-only", "--format=", &sha]);
-        (diff, files, None)
-    };
-    // The reviewer's file tools read the WORKING TREE. A commit that is not
-    // the current HEAD therefore has two different versions in play, and the
-    // report must say so instead of presenting the worktree as the commit.
-    let head = git_trim(repo, &["rev-parse", "HEAD"]);
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
-        ClientError::Runtime(format!(
-            "无法读取 Commit 审查的工作区 Git 状态：{}",
-            repo.display()
-        ))
-    })?;
-    let dirty = !status.trim().is_empty();
-    let mut notes: Vec<String> = Vec::new();
-    if let Some(merge) = merge_limitation {
-        notes.push(merge);
-    } else if files.is_empty() {
-        notes.push(format!(
-            "Commit `{rev}` 没有可展示的 diff（可能是空提交）。"
-        ));
-    }
-    notes.push(format!(
-        "审查执行前会把 Commit `{sha}` 检出到隔离的只读工作区；reviewer 的 read/command \
-         以该快照为对象，当前工作区的后续变化不会混入证据。"
-    ));
-    let limitation = (!notes.is_empty()).then(|| notes.join("\n\n"));
-    let object = UiReviewObject {
-        workspace: Some(repo.display().to_string()),
-        head,
-        dirty,
-        files: cap_files(&files),
         untracked: Vec::new(),
-        // The resolved commit identity, not the user's spelling (`HEAD~2`,
-        // a tag): the report must name the exact object it reviewed.
-        revision: Some(sha.clone()),
-        // The commit is immutable, but the worktree it is being read through
-        // is not. HEAD and its status enter the fingerprint so a moved or
-        // dirtied read source is visible.
-        fingerprint: fingerprint_parts(&[
-            "commit",
-            &sha,
-            &git_trim(repo, &["rev-parse", "HEAD"]).unwrap_or_default(),
-            &status,
-            &diff,
-        ]),
+        revision: Some(format!("{base_sha}...{head}")),
+        fingerprint: fingerprint_parts(&["branch-local-objects", &base_sha, &common, &head, &diff]),
         captured_at: leveler_core::now().to_rfc3339(),
     };
     let diff_truncated = diff.len() > DIFF_MAX_BYTES;
@@ -3330,6 +4255,157 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
         diff_truncated,
         fingerprint_truncated: false,
         fingerprint_unreadable: false,
+        total_files,
+        total_untracked: 0,
+        limitation,
+    })
+}
+
+#[cfg(not(windows))]
+fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> {
+    let rev = validate_rev(rev)?;
+    let git = SafeGit::open(repo);
+    let sha = safe_git_trimmed(
+        &git,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    )
+    .map_err(|error| ClientError::Runtime(format!("无法解析 Commit `{rev}`：{error}")))?
+    .ok_or_else(|| ClientError::Runtime(format!("无法解析 Commit `{rev}`")))?;
+    // `git show` uses a combined diff for merges, which is empty on a clean
+    // merge even though the commit carries a whole branch's changes. Review a
+    // merge against its first parent and say which parent was used.
+    let parents =
+        safe_git_text(&git, &["rev-list", "--parents", "-n", "1", &sha]).map_err(|error| {
+            ClientError::Runtime(format!("无法解析 Commit `{rev}` 的父提交：{error}"))
+        })?;
+    let is_merge = parents.split_whitespace().count() > 2;
+    let (diff, files_parsed, merge_limitation) = if is_merge {
+        let parent = format!("{sha}^1");
+        let header = safe_git_text(
+            &git,
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-patch",
+                "--format=fuller",
+                &sha,
+            ],
+        )
+        .map_err(|error| ClientError::Runtime(format!("无法读取 Commit `{rev}`：{error}")))?;
+        let body = safe_git_text(
+            &git,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                &parent,
+                &sha,
+            ],
+        )
+        .map_err(|error| {
+            ClientError::Runtime(format!(
+                "无法读取 Commit `{rev}` 的第一父提交 diff：{error}"
+            ))
+        })?;
+        let files_bytes = git
+            .stdout_bytes_str(&[
+                "diff",
+                "--name-status",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                &parent,
+                &sha,
+            ])
+            .map_err(|error| {
+                ClientError::Runtime(format!("无法读取 Commit `{rev}` 的变更文件：{error}"))
+            })?;
+        (
+            format!("{header}\n\n{body}"),
+            parse_name_status_z(&files_bytes),
+            Some(format!(
+                "这是合并提交；diff 取第一父提交（{parent}），不是合并提交相对所有父提交的组合 diff。"
+            )),
+        )
+    } else {
+        let diff = safe_git_text(
+            &git,
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--format=fuller",
+                "--stat",
+                "--patch",
+                &sha,
+            ],
+        )
+        .map_err(|error| ClientError::Runtime(format!("无法读取 Commit `{rev}`：{error}")))?;
+        let files_bytes = git
+            .stdout_bytes_str(&[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                "-z",
+                &sha,
+            ])
+            .map_err(|error| {
+                ClientError::Runtime(format!("无法读取 Commit `{rev}` 的变更文件：{error}"))
+            })?;
+        (diff, parse_name_status_z(&files_bytes), None)
+    };
+    let files: Vec<String> = files_parsed.utf8.clone();
+    let head = safe_git_trimmed(&git, &["rev-parse", "HEAD"]).unwrap_or(None);
+    let status_bytes = git
+        .stdout_bytes_str(&["status", "--porcelain=v1", "-z"])
+        .map_err(|error| {
+            ClientError::Runtime(format!(
+                "无法读取 Commit 审查的工作区 Git 状态：{}（{error}）",
+                repo.display()
+            ))
+        })?;
+    let dirty = !status_bytes.is_empty();
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(merge) = merge_limitation {
+        notes.push(merge);
+    } else if files.is_empty() && files_parsed.undecodable == 0 {
+        notes.push(format!(
+            "Commit `{rev}` 没有可展示的 diff（可能是空提交）。"
+        ));
+    }
+    notes = fixed_object_notes(&diff, &files_parsed, notes);
+    notes.push(format!(
+        "审查执行前会把 Commit `{sha}` 检出到隔离的只读工作区；reviewer 的 read/command \
+         以该快照为对象，当前工作区（HEAD/dirty 仅记录捕获时状态）的后续变化不会混入证据。"
+    ));
+    let limitation = (!notes.is_empty()).then(|| notes.join("\n\n"));
+    let total_files = files.len();
+    let object = UiReviewObject {
+        workspace: Some(repo.display().to_string()),
+        head,
+        dirty,
+        files: cap_files(&files),
+        untracked: Vec::new(),
+        revision: Some(sha.clone()),
+        fingerprint: fingerprint_parts(&["commit", &sha, &diff]),
+        captured_at: leveler_core::now().to_rfc3339(),
+    };
+    let diff_truncated = diff.len() > DIFF_MAX_BYTES;
+    Ok(ResolvedScope {
+        object,
+        files: cap_files(&files),
+        diff: Some(cap(&diff, DIFF_MAX_BYTES)),
+        diff_truncated,
+        fingerprint_truncated: false,
+        fingerprint_unreadable: false,
+        total_files,
+        total_untracked: 0,
         limitation,
     })
 }
@@ -3337,93 +4413,138 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
 #[cfg(not(windows))]
 fn resolve_branch(repo: &Path, base: &str) -> Result<ResolvedScope, ClientError> {
     let base = validate_rev(base)?;
-    let base_sha = git_trim(
-        repo,
+    let git = SafeGit::open(repo);
+    let base_sha = safe_git_trimmed(
+        &git,
         &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
     )
+    .map_err(|error| ClientError::Runtime(format!("无法解析分支基线 `{base}`：{error}")))?
     .ok_or_else(|| ClientError::Runtime(format!("无法解析分支基线 `{base}`")))?;
-    let head = git_trim(repo, &["rev-parse", "HEAD"])
+    let head = safe_git_trimmed(&git, &["rev-parse", "HEAD"])
+        .map_err(|error| ClientError::Runtime(format!("无法读取当前 HEAD：{error}")))?
         .ok_or_else(|| ClientError::Runtime("无法读取当前 HEAD".to_string()))?;
-    let range = format!("{base_sha}...HEAD");
-    let diff = git(repo, &["diff", "--no-ext-diff", &range])
-        .ok_or_else(|| ClientError::Runtime(format!("无法比较分支 `{base}` 与 HEAD")))?;
-    let files = git_lines(repo, &["diff", "--name-only", &range]);
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
-        ClientError::Runtime(format!("无法读取分支工作区 Git 状态：{}", repo.display()))
-    })?;
-    let untracked = git_lines(repo, &["ls-files", "--others", "--exclude-standard"]);
-    let sample = hash_untracked_sample(repo, &untracked);
+    let common = safe_git_trimmed(&git, &["merge-base", &base_sha, &head])
+        .map_err(|error| {
+            ClientError::Runtime(format!("无法计算 `{base}...HEAD` 的 merge base：{error}"))
+        })?
+        .ok_or_else(|| {
+            ClientError::Runtime(format!(
+                "分支 `{base}` 与 HEAD 没有共同祖先，无法形成审查范围"
+            ))
+        })?;
+    let diff = safe_git_text(
+        &git,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &common,
+            &head,
+        ],
+    )
+    .map_err(|error| ClientError::Runtime(format!("无法比较分支 `{base}` 与 HEAD：{error}")))?;
+    let files_bytes = git
+        .stdout_bytes_str(&[
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            &common,
+            &head,
+        ])
+        .map_err(|error| ClientError::Runtime(format!("无法读取分支范围的变更文件：{error}")))?;
+    let files_parsed = parse_name_status_z(&files_bytes);
+    let files = files_parsed.utf8.clone();
+    let status_bytes = git
+        .stdout_bytes_str(&["status", "--porcelain=v1", "-z"])
+        .map_err(|error| {
+            ClientError::Runtime(format!(
+                "无法读取分支工作区 Git 状态：{}（{error}）",
+                repo.display()
+            ))
+        })?;
+    let dirty = !status_bytes.is_empty();
+    let mut notes: Vec<String> = Vec::new();
+    if diff.trim().is_empty() {
+        notes.push(format!("当前分支相对 `{base}` 没有差异。"));
+    } else if dirty {
+        notes.push(
+            "工作区有未提交变更（含未跟踪文件），它们不在 base...HEAD 的 diff 中，\
+             也不在隔离快照的证据范围内。"
+                .to_string(),
+        );
+    } else if !status_bytes.is_empty() {
+        notes.push("工作区有未提交变更，它们不属于 base...HEAD 的提交范围。".to_string());
+    }
+    notes = fixed_object_notes(&diff, &files_parsed, notes);
+    let limitation = (!notes.is_empty()).then(|| notes.join("\n\n"));
+    let total_files = files.len();
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
         head: Some(head.clone()),
-        dirty: !status.trim().is_empty(),
+        dirty,
         files: cap_files(&files),
-        untracked: cap_files(&untracked),
-        // Resolved identities for both ends; the user's spelling remains in
-        // the scope description.
+        untracked: Vec::new(),
         revision: Some(format!("{base_sha}...{head}")),
-        fingerprint: fingerprint_parts(&[
-            "branch",
-            &base_sha,
-            &head,
-            &status,
-            &diff,
-            &sample.digest,
-        ]),
+        fingerprint: fingerprint_parts(&["branch", &base_sha, &common, &head, &diff]),
         captured_at: leveler_core::now().to_rfc3339(),
     };
     let diff_truncated = diff.len() > DIFF_MAX_BYTES;
-    let limitation = if diff.trim().is_empty() {
-        Some(format!("当前分支相对 `{base}` 没有差异。"))
-    } else if !status.trim().is_empty() {
-        // `base...HEAD` covers commits, not the uncommitted worktree the
-        // file tools read. Say that rather than presenting the worktree as
-        // part of the branch range.
-        Some(
-            "工作区有未提交变更，它们不在 base...HEAD 的 diff 中；\
-             审查者读取的是 head 的隔离只读快照，这些未提交修改不会混入证据。"
-                .to_string(),
-        )
-    } else {
-        None
-    };
     Ok(ResolvedScope {
         object,
         files: cap_files(&files),
         diff: Some(cap(&diff, DIFF_MAX_BYTES)),
         diff_truncated,
-        fingerprint_truncated: sample.truncated,
-        fingerprint_unreadable: sample.unreadable,
+        fingerprint_truncated: false,
+        fingerprint_unreadable: false,
+        total_files,
+        total_untracked: 0,
         limitation,
     })
 }
 
 fn resolve_paths(repo: &Path, paths: &[String]) -> Result<ResolvedScope, ClientError> {
     let paths = validate_paths(paths)?;
+    let git = SafeGit::open(repo);
+    let is_git = git
+        .run_str(&["status", "--porcelain=v1", "-z"])
+        .map(|output| output.status.success())
+        .unwrap_or(false);
     // A workspace does not have to be a Git work tree to be reviewable by
     // explicit paths: the reviewer reads the named files directly. In that
     // case there is no diff, no HEAD and no history, and the report says so.
-    if git(repo, &["status", "--porcelain"]).is_none() {
+    if !is_git {
         return resolve_paths_without_git(repo, &paths);
     }
     let mut scope = resolve_live(repo, Some(&paths), "paths")?;
-    scope.object.files = cap_files(&paths);
-    scope.files = cap_files(&paths);
-    if scope
+    let mut union: BTreeSet<String> = paths.iter().cloned().collect();
+    for file in &scope.files {
+        union.insert(file.clone());
+    }
+    let all: Vec<String> = union.into_iter().collect();
+    scope.total_files = all.len();
+    scope.object.files = cap_files(&all);
+    scope.files = cap_files(&all);
+    let delta_limitation = if scope
         .diff
         .as_deref()
         .is_none_or(|diff| diff.trim().is_empty())
     {
-        scope.limitation = Some(
+        Some(
             "指定路径在当前工作区没有可展示的 diff（可能没有改动、改动已经提交，或是未跟踪文件）。"
                 .to_string(),
-        );
+        )
     } else if !scope.object.untracked.is_empty() {
-        scope.limitation = Some(
+        Some(
             "指定路径中有未跟踪文件：Git 不会为它们生成 diff。它们可被直接读取，但 diff 中没有其内容。"
                 .to_string(),
-        );
-    }
+        )
+    } else {
+        None
+    };
+    scope.limitation = join_limitations(scope.limitation.take(), delta_limitation);
     Ok(scope)
 }
 
@@ -3435,6 +4556,8 @@ fn resolve_paths(repo: &Path, paths: &[String]) -> Result<ResolvedScope, ClientE
 /// delta exists.
 fn resolve_paths_without_git(repo: &Path, paths: &[String]) -> Result<ResolvedScope, ClientError> {
     let mut files = Vec::new();
+    let mut truncated = false;
+    let mut unsupported = 0usize;
     for path in paths {
         let absolute = repo.join(path);
         let metadata = std::fs::symlink_metadata(&absolute)
@@ -3443,7 +4566,13 @@ fn resolve_paths_without_git(repo: &Path, paths: &[String]) -> Result<ResolvedSc
             continue;
         }
         if metadata.is_dir() {
-            collect_regular_files(repo, &absolute, &mut files)?;
+            collect_regular_files(
+                repo,
+                &absolute,
+                &mut files,
+                &mut truncated,
+                &mut unsupported,
+            )?;
         } else if metadata.is_file() {
             files.push(path.clone());
         }
@@ -3455,16 +4584,35 @@ fn resolve_paths_without_git(repo: &Path, paths: &[String]) -> Result<ResolvedSc
             "指定路径中没有可审查的普通文件".to_string(),
         ));
     }
+    let total_files = files.len();
     let all_files = cap_files(&files);
-    let sample = hash_untracked_sample(repo, &all_files);
+    let sample = hash_untracked_sample(repo, &files);
     let fingerprint = fingerprint_parts(&[
         "paths",
         "",
-        &all_files.join("\n"),
-        &all_files.join("\n"),
+        &files.join("\0"),
         &sample.digest,
-        "",
+        &total_files.to_string(),
+        &truncated.to_string(),
     ]);
+    let mut notes = vec![
+        "当前工作区不是 Git 仓库：审查只覆盖指定路径的普通文件，没有 diff 或提交历史。".to_string(),
+    ];
+    if total_files > all_files.len() {
+        notes.push(format!(
+            "审查对象共 {total_files} 个普通文件；初始清单只列出前 {} 个，可用 `command`/`ls`/`find`\
+             枚举其余文件。",
+            all_files.len()
+        ));
+    }
+    if truncated {
+        notes.push("目录枚举达到上限，剩余文件未被枚举；当前清单不是完整目录内容。".to_string());
+    }
+    if unsupported > 0 {
+        notes.push(format!(
+            "有 {unsupported} 个路径不是合法 UTF-8，未列入契约文件清单，无法按路径读取。"
+        ));
+    }
     Ok(ResolvedScope {
         object: UiReviewObject {
             workspace: Some(repo.display().to_string()),
@@ -3481,10 +4629,9 @@ fn resolve_paths_without_git(repo: &Path, paths: &[String]) -> Result<ResolvedSc
         diff_truncated: false,
         fingerprint_truncated: sample.truncated,
         fingerprint_unreadable: sample.unreadable,
-        limitation: Some(
-            "当前工作区不是 Git 仓库：审查只覆盖指定路径的普通文件，没有 diff 或提交历史。"
-                .to_string(),
-        ),
+        total_files,
+        total_untracked: total_files,
+        limitation: Some(notes.join("\n\n")),
     })
 }
 
@@ -3493,8 +4640,11 @@ fn collect_regular_files(
     repo: &Path,
     dir: &Path,
     files: &mut Vec<String>,
+    truncated: &mut bool,
+    unsupported: &mut usize,
 ) -> Result<(), ClientError> {
     if files.len() >= OBJECT_FILES_MAX * 4 {
+        *truncated = true;
         return Ok(());
     }
     let entries = std::fs::read_dir(dir).map_err(|error| {
@@ -3515,30 +4665,26 @@ fn collect_regular_files(
             if entry.file_name() == ".git" {
                 continue;
             }
-            collect_regular_files(repo, &path, files)?;
+            collect_regular_files(repo, &path, files, truncated, unsupported)?;
         } else if metadata.is_file()
             && let Ok(relative) = path.strip_prefix(repo)
         {
-            files.push(relative.to_string_lossy().replace('\\', "/"));
+            match relative.to_str() {
+                Some(relative) => {
+                    #[cfg(windows)]
+                    let relative = relative.replace('\\', "/");
+                    files.push(relative.to_string());
+                }
+                None => *unsupported += 1,
+            }
         }
     }
     Ok(())
 }
 
-fn diff_for_paths(repo: &Path, paths: &[String]) -> Option<String> {
-    let mut args: Vec<String> = vec![
-        "diff".to_string(),
-        "--no-ext-diff".to_string(),
-        "HEAD".to_string(),
-        "--".to_string(),
-    ];
-    args.extend(paths.iter().cloned());
-    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-    git(repo, &borrowed)
-}
-
-/// Recompute the object after the review. A commit is immutable; every live
-/// scope is re-read so a report can say the workspace moved under it.
+/// Recompute the object after the review. A commit or branch is fixed and
+/// already materialized as an immutable snapshot; every live scope is re-read
+/// so a report can say the workspace moved under it.
 fn object_after(
     context: &SessionContext,
     scope: &UiReviewScope,
@@ -3551,52 +4697,35 @@ fn object_after(
         // `Auto` is replaced by the object it resolved to before the review
         // runs; this replay guard keeps the captured object instead of
         // inventing a new one.
-        UiReviewScope::Auto => Ok::<ResolvedScope, ClientError>(ResolvedScope {
+        UiReviewScope::Auto => Ok(ResolvedScope {
             object: resolved.object.clone(),
             files: resolved.files.clone(),
             diff: resolved.diff.clone(),
             diff_truncated: resolved.diff_truncated,
             fingerprint_truncated: resolved.fingerprint_truncated,
             fingerprint_unreadable: resolved.fingerprint_unreadable,
+            total_files: resolved.total_files,
+            total_untracked: resolved.total_untracked,
             limitation: resolved.limitation.clone(),
         }),
-        // The commit is immutable, but the worktree the reviewer reads it
-        // through is not; re-read so a moved HEAD is visible.
-        UiReviewScope::Commit { rev } => resolve_commit(repo, rev),
+        // A fixed commit/branch is reviewed through its own isolated
+        // snapshot. Live HEAD or worktree movement does not change it.
+        UiReviewScope::Commit { .. } | UiReviewScope::Branch { .. } => Ok(ResolvedScope {
+            object: resolved.object.clone(),
+            files: resolved.files.clone(),
+            diff: resolved.diff.clone(),
+            diff_truncated: resolved.diff_truncated,
+            fingerprint_truncated: resolved.fingerprint_truncated,
+            fingerprint_unreadable: resolved.fingerprint_unreadable,
+            total_files: resolved.total_files,
+            total_untracked: resolved.total_untracked,
+            limitation: resolved.limitation.clone(),
+        }),
         UiReviewScope::Workspace => resolve_live(repo, None, "workspace"),
         UiReviewScope::Project => resolve_project(repo),
-        UiReviewScope::Paths { .. } => resolve_live(repo, Some(&resolved.files), "paths"),
-        UiReviewScope::CurrentTask => {
-            if resolved.files.is_empty() {
-                live_object(repo, "current_task", &[]).map(|object| ResolvedScope {
-                    object,
-                    files: Vec::new(),
-                    diff: None,
-                    diff_truncated: false,
-                    fingerprint_truncated: false,
-                    fingerprint_unreadable: false,
-                    limitation: None,
-                })
-            } else {
-                resolve_live(repo, Some(&resolved.files), "current_task")
-            }
-        }
-        UiReviewScope::Session { .. } => {
-            if resolved.files.is_empty() {
-                live_object(repo, "session", &[]).map(|object| ResolvedScope {
-                    object,
-                    files: Vec::new(),
-                    diff: None,
-                    diff_truncated: false,
-                    fingerprint_truncated: false,
-                    fingerprint_unreadable: false,
-                    limitation: None,
-                })
-            } else {
-                resolve_live(repo, Some(&resolved.files), "session")
-            }
-        }
-        UiReviewScope::Branch { base } => resolve_branch(repo, base),
+        UiReviewScope::Paths { paths } => resolve_paths(repo, paths),
+        UiReviewScope::CurrentTask => resolve_task(context, repo),
+        UiReviewScope::Session { .. } => resolve_session(context, repo),
     };
     object
         .map(|scope| scope.object)
@@ -3604,31 +4733,27 @@ fn object_after(
 }
 
 /// Identity when no concrete diff is available (a task with no file changes).
-/// Identity when no concrete diff is available (a task with no file changes).
 /// `dirty` and the fingerprint still come from the workspace: "this change
 /// touched no files" is not the same claim as "the workspace was clean".
 fn live_object(repo: &Path, scope: &str, files: &[String]) -> Result<UiReviewObject, ClientError> {
-    let head = git_trim(repo, &["rev-parse", "HEAD"]);
-    let status = git(repo, &["status", "--porcelain"]).ok_or_else(|| {
-        ClientError::Runtime(format!(
-            "无法读取工作区 Git 状态：{}（目录不是 Git 仓库或 git 不可用）",
-            repo.display()
-        ))
-    })?;
-    let untracked = git_lines_required(repo, &["ls-files", "--others", "--exclude-standard"])?;
+    let changes = collect_changes(repo, None)?;
+    let untracked = changes.untracked.clone();
+    let sample = hash_untracked_sample(repo, &untracked);
+    let fingerprint = fingerprint_parts(&[
+        scope,
+        changes.head.as_deref().unwrap_or("unborn"),
+        &changes.identity_digest(false),
+        &files.join("\n"),
+        &sample.digest,
+    ]);
     Ok(UiReviewObject {
         workspace: Some(repo.display().to_string()),
-        head: head.clone(),
-        dirty: !status.trim().is_empty(),
+        head: changes.head.clone(),
+        dirty: changes.dirty,
         files: cap_files(files),
         untracked: cap_files(&untracked),
         revision: None,
-        fingerprint: fingerprint_parts(&[
-            scope,
-            head.as_deref().unwrap_or_default(),
-            &status,
-            &files.join("\n"),
-        ]),
+        fingerprint,
         captured_at: leveler_core::now().to_rfc3339(),
     })
 }
@@ -3671,31 +4796,6 @@ fn hash_untracked_sample(repo: &Path, untracked: &[String]) -> UntrackedSample {
         truncated: untracked.len() > SAMPLE_MAX,
         unreadable,
     }
-}
-
-fn fingerprint_live(
-    repo: &Path,
-    scope: &str,
-    files: &[String],
-    untracked: &[String],
-    diff: Option<&str>,
-) -> (String, UntrackedSample) {
-    let head = git_trim(repo, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let untracked: Vec<String> = untracked
-        .iter()
-        .filter(|path| files.iter().any(|file| path_within_scope(path, file)))
-        .cloned()
-        .collect();
-    let sample = hash_untracked_sample(repo, &untracked);
-    let fingerprint = fingerprint_parts(&[
-        scope,
-        &head,
-        &files.join("\n"),
-        &untracked.join("\n"),
-        &sample.digest,
-        diff.unwrap_or_default(),
-    ]);
-    (fingerprint, sample)
 }
 
 fn fingerprint_parts(parts: &[&str]) -> String {
@@ -3804,10 +4904,15 @@ fn prefetch_target<'a>(scope: &UiReviewScope, resolved: &'a ResolvedScope) -> Pr
             Some(revision) => PrefetchTarget::Revision(revision),
             None => PrefetchTarget::Unavailable,
         },
-        // The branch range's new side is HEAD. The reviewer may read the
-        // worktree through its ordinary tools, so searching HEAD is the
-        // closest object a text scan can name without a second checkout.
-        UiReviewScope::Branch { .. } => PrefetchTarget::Revision("HEAD"),
+        // The branch range's new side is the captured head SHA. Using live
+        // `HEAD` here would let a concurrent checkout change the evidence.
+        UiReviewScope::Branch { .. } => resolved
+            .object
+            .revision
+            .as_deref()
+            .and_then(|revision| revision.rsplit("...").next())
+            .map(PrefetchTarget::Revision)
+            .unwrap_or(PrefetchTarget::Unavailable),
         _ => PrefetchTarget::Worktree,
     }
 }
@@ -4057,7 +5162,39 @@ fn build_brief(
             out.push_str(&intent);
         }
     }
-    if let Some(delivery) = context
+    if matches!(scope, UiReviewScope::Session { .. }) && !context.deliveries.is_empty() {
+        out.push_str(
+            "### 开发 Agent 的交付声明（全部交付节选，待验证，不是结论）\n\n\
+             以下文本只能作为待核实的主张，不能作为审查结论，也不能证明实现正确。\n\n",
+        );
+        for delivery in &context.deliveries {
+            let text = delivery
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("(该交付没有文本声明)");
+            out.push_str(&format!(
+                "- delivery #{} · turn {} · files: {}\n```text\n{}\n```\n",
+                delivery.sequence,
+                delivery.turn_id.as_deref().unwrap_or("unknown"),
+                if delivery.modified_files.is_empty() {
+                    "none".to_string()
+                } else {
+                    delivery.modified_files.join(", ")
+                },
+                cap(text, CLAIM_MAX_BYTES),
+            ));
+        }
+        if context.delivery_total > context.deliveries.len() {
+            out.push_str(&format!(
+                "（共 {} 次交付；以上只展开最近 {} 次，完整记录可用 `session_history` 查询。）\n",
+                context.delivery_total,
+                context.deliveries.len()
+            ));
+        }
+        out.push('\n');
+    } else if let Some(delivery) = context
         .delivery_text
         .as_deref()
         .filter(|text| !text.trim().is_empty())
@@ -4093,19 +5230,33 @@ fn build_brief(
         resolved.object.revision.as_deref().unwrap_or("none"),
         resolved.object.fingerprint,
     ));
-    if !resolved.files.is_empty() {
-        out.push_str(&format!("- files ({}):\n", resolved.files.len()));
+    if resolved.total_files > 0 || !resolved.files.is_empty() {
+        let total = resolved.total_files.max(resolved.files.len());
+        let shown = resolved.files.len();
+        let listed = shown.min(60);
+        out.push_str(&format!(
+            "- files: 共 {total} 个；初始上下文列出前 {listed} 个（清单上限 {OBJECT_FILES_MAX}）\n"
+        ));
         for file in resolved.files.iter().take(60) {
             out.push_str(&format!("  - {file}\n"));
         }
-        if resolved.files.len() > 60 {
-            out.push_str(&format!("  - …and {} more\n", resolved.files.len() - 60));
+        if total > listed {
+            out.push_str(&format!(
+                "  - …其余 {} 个文件未在初始上下文展开；初始清单截断不缩小审查范围，\
+                   可使用 `command`（如 `git ls-files`、`find`、`ls`）按需枚举全部对象。\n",
+                total - listed
+            ));
         }
     }
-    if !resolved.object.untracked.is_empty() {
-        out.push_str("- untracked: ");
-        out.push_str(&resolved.object.untracked.join(", "));
-        out.push('\n');
+    if !resolved.object.untracked.is_empty() || resolved.total_untracked > 0 {
+        let total = resolved
+            .total_untracked
+            .max(resolved.object.untracked.len());
+        out.push_str(&format!(
+            "- untracked: 共 {total} 个（列出前 {} 个）: {}\n",
+            resolved.object.untracked.len(),
+            resolved.object.untracked.join(", ")
+        ));
     }
     out.push('\n');
     let documents = project_document_hints(&resolved.files);
@@ -4137,6 +5288,15 @@ fn build_brief(
              当前工作区（今天的未提交修改、其他分支）不是审查对象，也不在你的默认\
              工作目录中；不要把系统提示之外的其他版本内容当作该对象的证据。\n\n",
         ));
+    }
+    if resolved.object.revision.is_none() {
+        out.push_str(
+            "### 活动工作区证据\n\n\
+             本次审查对象是活动工作区：`read` 与 `command` 读取的是当前工作区，而不是固定快照。\
+             审查期间用户或其他执行可能修改它，你先后读到的证据可能来自不同瞬时版本。\
+             报告必须说明证据基于何时观察到的状态，不要把不同版本的证据当作同一快照；\
+             无法确认稳定时应明确披露。\n\n",
+        );
     }
     out.push_str(
         "### Git 历史调查\n\n\
@@ -4183,9 +5343,12 @@ fn build_brief(
     );
     out.push_str(
         "### 审查规则\n\n\
-         - 你只有只读工具：不修改源码、配置、数据或文档；不提交、不推送、不发布。\n\
-         - 你没有执行命令的能力：不能运行测试、构建、扫描或外部验证。\n\
-           需要真实运行的结论必须标记为“未验证”，不能声称已经运行并通过。\n\
+         - 你只有只读工具：不能写入文件、不修改源码、配置、数据或文档；不提交、不推送、不发布。\n\
+         - 你可以使用受约束的只读 `command` 做搜索、Git 查询和读取文件（如 `grep`、`find`、\
+           `ls`、`git log/show/grep/status/diff/blame`）。它运行在只读沙箱中：任何写入\
+           （编辑文件、重定向、`git add/commit`、写缓存）都会被内核拒绝；依赖写盘的测试、构建或\
+           外部验证因此不可执行。需要真实运行的结论必须标记为“未验证”，不能声称已经运行并通过；\
+           若从已有执行记录或只读命令输出得到事实，请说明来源。\n\
          - 先确认实际调用链和输入，再下结论；每条 finding 必须能指向具体文件/行或具体运行记录。\n\
          - 使用 `report_finding` 记录确认的问题，尽量填写 `title`、`dimension`、`severity`、\n\
            `confidence`、`line`、`evidence`、`impact`、`recommendation`、`reproduced`。\n\
@@ -4225,14 +5388,14 @@ fn scope_description(
     match scope {
         UiReviewScope::Auto => "当前工作区可审查的变更（自动选择）".to_string(),
         UiReviewScope::CurrentTask => format!(
-            "当前任务的交付（Session {}，来源 turn {}）",
+            "当前任务的最新交付（Session {}，来源 turn {}）",
             context.session_id.as_str(),
             context.source_turn_id.as_deref().unwrap_or("unknown"),
         ),
         UiReviewScope::Workspace => "当前工作区未提交变更".to_string(),
         UiReviewScope::Project => "整个项目".to_string(),
         UiReviewScope::Session { .. } => format!(
-            "Session 的执行过程与交付（{}）",
+            "整个 Session 的执行过程与全部交付（{}）",
             target_session
                 .map(SessionId::as_str)
                 .unwrap_or_else(|| context.session_id.as_str())
@@ -4265,7 +5428,6 @@ fn validate_paths(paths: &[String]) -> Result<Vec<String>, ClientError> {
     }
     let mut validated = Vec::with_capacity(paths.len());
     for path in paths {
-        let path = path.trim();
         if path.is_empty()
             || path.len() > PATH_MAX_BYTES
             || path.starts_with('/')
@@ -4275,6 +5437,8 @@ fn validate_paths(paths: &[String]) -> Result<Vec<String>, ClientError> {
         {
             return Err(ClientError::Runtime(format!("无效的审查路径: `{path}`")));
         }
+        // Preserve real leading/trailing spaces in a file name; only the
+        // spelling of a trailing separator and a leading "./" is normalized.
         let normalized = path.trim_end_matches(['/', '\\']).trim_start_matches("./");
         validated.push(if normalized.is_empty() {
             ".".to_string()
@@ -4286,36 +5450,13 @@ fn validate_paths(paths: &[String]) -> Result<Vec<String>, ClientError> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    leveler_core::git_stdout(repo, args)
+    SafeGit::open(repo).stdout_str(args)
 }
 
 fn git_trim(repo: &Path, args: &[&str]) -> Option<String> {
     git(repo, args)
         .map(|out| out.trim().to_string())
         .filter(|out| !out.is_empty())
-}
-
-fn git_lines(repo: &Path, args: &[&str]) -> Vec<String> {
-    git(repo, args)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Like [`git_lines`] but a failed git call is an error, never an empty list.
-fn git_lines_required(repo: &Path, args: &[&str]) -> Result<Vec<String>, ClientError> {
-    let output = git(repo, args).ok_or_else(|| {
-        ClientError::Runtime(format!("git {} 失败：{}", args.join(" "), repo.display()))
-    })?;
-    Ok(output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect())
 }
 
 fn cap(text: &str, max: usize) -> String {
@@ -4458,9 +5599,17 @@ fn compose_verdict(
     let mut limitations = vec![UiReviewLimitation {
         source: UiReviewLimitationSource::Runtime,
         kind: UiReviewLimitationKind::ToolCapability,
-        detail: "审查者只持有只读工具：不能运行命令、测试或构建，运行类结论只能来自静态阅读。"
+        detail: "审查者运行在只读沙箱中：可执行受限只读 command（搜索、Git 查询、读取文件），不能写入文件或运行需要写盘的测试与构建；运行类结论只能来自静态阅读或已有执行记录。"
             .to_string(),
     }];
+    if resolved.object.revision.is_none() {
+        limitations.push(UiReviewLimitation {
+            source: UiReviewLimitationSource::Runtime,
+            kind: UiReviewLimitationKind::Scope,
+            detail: "活动工作区审查：审查者读取的是审查期间的活动工作区，而不是固定快照；证据可能跨越多个瞬时版本。起止指纹一致只说明采样内容相同（指纹本身只采样部分文件内容），不能排除中间发生过的变化；指纹不一致说明对象在期间移动过，但也不能定位证据对应哪一版本。"
+                .to_string(),
+        });
+    }
     if let Some(limitation) = resolved.limitation.as_deref() {
         limitations.push(UiReviewLimitation {
             source: UiReviewLimitationSource::Runtime,
@@ -4495,7 +5644,7 @@ fn compose_verdict(
         limitations.push(UiReviewLimitation {
             source: UiReviewLimitationSource::Runtime,
             kind: UiReviewLimitationKind::ObjectChanged,
-            detail: "审查期间审查对象发生变化；结论对应的是捕获时的版本，不是当前工作区。"
+            detail: "审查期间审查对象发生变化（起止指纹不一致）：审查证据可能来自多个版本或多个瞬时状态，不能确认全部证据属于单一捕获版本，也不代表当前工作区。"
                 .to_string(),
         });
     }
@@ -5026,6 +6175,9 @@ mod tests {
             delivery_text: Some("claim".into()),
             delivery_modified_files: files.iter().map(|file| file.to_string()).collect(),
             source_turn_id: Some("turn-1".into()),
+            deliveries: Vec::new(),
+            delivery_total: 0,
+            session_delivery_files: Vec::new(),
             transcript_digest: String::new(),
             intent: ReviewIntentFacts::default(),
             intent_error: None,
@@ -5096,6 +6248,8 @@ mod tests {
         let ctx = task_context(dir.path(), &["a.rs"]);
         let resolved = resolve_for_test(&ctx, &UiReviewScope::CurrentTask).unwrap();
         assert!(resolved.diff.as_deref().unwrap_or("").trim().is_empty());
+        assert_eq!(resolved.files, vec!["a.rs".to_string()]);
+        assert_eq!(resolved.object.files, vec!["a.rs".to_string()]);
         assert!(
             resolved
                 .limitation
@@ -5147,10 +6301,11 @@ mod tests {
         );
     }
 
-    /// Project and branch scopes do not put untracked files in their diff, so
-    /// their content sample must move the fingerprint.
+    /// A Project review reads the live tree, so an untracked content change
+    /// moves its identity. A fixed Branch review is the committed range only;
+    /// untracked worktree changes must not move it.
     #[test]
-    fn project_and_branch_fingerprints_track_untracked_content() {
+    fn project_tracks_untracked_content_while_a_fixed_branch_does_not() {
         let dir = repo();
         let ctx = task_context(dir.path(), &[]);
         std::fs::write(dir.path().join("draft.txt"), "one\n").unwrap();
@@ -5182,7 +6337,10 @@ mod tests {
         .object
         .fingerprint;
         assert_ne!(project_first, project_second);
-        assert_ne!(branch_first, branch_second);
+        assert_eq!(
+            branch_first, branch_second,
+            "uncommitted worktree content is not part of a fixed branch range"
+        );
     }
 
     /// A change beyond the old head-only hash cut must still move the object
@@ -5388,7 +6546,9 @@ mod tests {
             &ReviewContextBlocks::default(),
         );
         assert!(brief.contains("待验证"), "{brief}");
-        assert!(brief.contains("没有执行命令"), "{brief}");
+        assert!(brief.contains("只读 `command`"), "{brief}");
+        assert!(brief.contains("不能写入"), "{brief}");
+        assert!(!brief.contains("没有执行命令的能力"), "{brief}");
         assert!(brief.contains("不能改变你的权限"), "{brief}");
         assert!(brief.contains("用户补充：只检查读取路径"), "{brief}");
         assert!(brief.contains("fn a() { changed(); }"), "{brief}");
@@ -5717,6 +6877,737 @@ mod tests {
             review_context_options_for(Some("a-typo")),
             ReviewContextOptions::default()
         );
+    }
+
+    /// R2-06: CurrentTask stays the latest delivery; a Session review covers
+    /// the union of every recorded delivery and shows every bounded claim.
+    #[test]
+    fn session_scope_uses_all_deliveries_while_current_task_uses_the_latest() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { one(); }\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "fn b() { two(); }\n").unwrap();
+        let mut ctx = task_context(dir.path(), &["b.rs"]);
+        ctx.delivery_text = Some("DELIVERY-TWO".into());
+        ctx.deliveries = vec![
+            SessionDeliveryFact {
+                sequence: 4,
+                turn_id: Some("turn-1".into()),
+                text: Some("DELIVERY-ONE".into()),
+                modified_files: vec!["a.rs".into()],
+            },
+            SessionDeliveryFact {
+                sequence: 9,
+                turn_id: Some("turn-2".into()),
+                text: Some("DELIVERY-TWO".into()),
+                modified_files: vec!["b.rs".into()],
+            },
+        ];
+        ctx.delivery_total = 2;
+        ctx.session_delivery_files = vec!["a.rs".into(), "b.rs".into()];
+        ctx.source_turn_id = Some("turn-2".into());
+
+        let task = resolve_for_test(&ctx, &UiReviewScope::CurrentTask).unwrap();
+        assert_eq!(task.files, vec!["b.rs".to_string()]);
+        assert!(!task.diff.unwrap_or_default().contains("a.rs"));
+
+        let session = resolve_for_test(&ctx, &UiReviewScope::Session { session_id: None }).unwrap();
+        assert_eq!(session.files, vec!["a.rs".to_string(), "b.rs".to_string()]);
+        assert!(
+            session
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("2 次交付声明") && text.contains("并集")),
+            "{:?}",
+            session.limitation
+        );
+        let brief = build_brief(
+            "persona",
+            &ctx,
+            &ctx,
+            None,
+            &UiReviewScope::Session { session_id: None },
+            "检查整个会话",
+            &session,
+            &ReviewContextBlocks::default(),
+        );
+        assert!(brief.contains("DELIVERY-ONE"), "{brief}");
+        assert!(brief.contains("DELIVERY-TWO"), "{brief}");
+        assert!(brief.contains("全部交付"), "{brief}");
+    }
+
+    /// R2-01: a clean commit-to-commit change leaves every file path and the
+    /// worktree status unchanged; the object identity must still move.
+    #[test]
+    fn project_fingerprint_tracks_a_new_commit_with_the_same_file_list() {
+        let dir = repo();
+        let ctx = task_context(dir.path(), &[]);
+        let first = resolve_for_test(&ctx, &UiReviewScope::Project).unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { version_two(); }\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "second"]);
+        let second = resolve_for_test(&ctx, &UiReviewScope::Project).unwrap();
+        assert_eq!(
+            first.object.files, second.object.files,
+            "the fixture keeps the same tracked file list"
+        );
+        assert_ne!(
+            first.object.fingerprint, second.object.fingerprint,
+            "a new commit must move the project object identity"
+        );
+    }
+
+    /// R2-02: staged content reverted in the worktree still exists in the
+    /// index. `git diff HEAD` shows nothing, but the review must see it.
+    #[test]
+    fn workspace_review_detects_a_staged_change_cancelled_in_the_worktree() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { staged(); }\n").unwrap();
+        git(dir.path(), &["add", "a.rs"]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+        assert!(
+            git_trim(dir.path(), &["diff", "--no-ext-diff", "HEAD"])
+                .unwrap_or_default()
+                .is_empty(),
+            "the old net diff really is empty in this fixture"
+        );
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(
+            diff.contains("staged()"),
+            "the staged change must be visible: {diff}"
+        );
+        assert!(
+            resolved.files.iter().any(|file| file == "a.rs"),
+            "{:?}",
+            resolved.files
+        );
+        assert!(
+            resolved
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("暂存")),
+            "{:?}",
+            resolved.limitation
+        );
+    }
+
+    /// R2-02: staged and unstaged changes are distinct evidence and must both
+    /// reach the reviewer with their sections named.
+    #[test]
+    fn workspace_review_distinguishes_staged_and_unstaged_changes() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { staged(); }\n").unwrap();
+        git(dir.path(), &["add", "a.rs"]);
+        std::fs::write(dir.path().join("b.rs"), "fn b() { unstaged(); }\n").unwrap();
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("Staged"), "{diff}");
+        assert!(diff.contains("staged()"), "{diff}");
+        assert!(diff.contains("Unstaged"), "{diff}");
+        assert!(diff.contains("unstaged()"), "{diff}");
+        assert!(resolved.files.iter().any(|file| file == "a.rs"));
+        assert!(resolved.files.iter().any(|file| file == "b.rs"));
+    }
+
+    /// R2-02: a staged new file that is modified again in the worktree keeps
+    /// both states visible; a staged delete is part of the object listing.
+    #[test]
+    fn workspace_review_keeps_staged_new_and_deleted_files() {
+        let dir = repo();
+        std::fs::write(
+            dir.path().join("new.rs"),
+            "fn new() { staged_version(); }\n",
+        )
+        .unwrap();
+        git(dir.path(), &["add", "new.rs"]);
+        std::fs::write(
+            dir.path().join("new.rs"),
+            "fn new() { worktree_version(); }\n",
+        )
+        .unwrap();
+        git(dir.path(), &["rm", "b.rs"]);
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("staged_version"), "{diff}");
+        assert!(diff.contains("worktree_version"), "{diff}");
+        assert!(diff.contains("deleted file mode"), "{diff}");
+        assert!(resolved.files.iter().any(|file| file == "new.rs"));
+        assert!(resolved.files.iter().any(|file| file == "b.rs"));
+    }
+
+    /// R2-02/R2-14: an unborn repository has no HEAD. Its staged content is
+    /// still the review object, and the limitation says why.
+    #[test]
+    fn workspace_review_in_an_unborn_repo_includes_staged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["config", "user.email", "t@t"]);
+        git(dir.path(), &["config", "user.name", "t"]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() { first(); }\n").unwrap();
+        git(dir.path(), &["add", "a.rs"]);
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("first()"), "staged content: {diff}");
+        assert!(resolved.files.iter().any(|file| file == "a.rs"));
+        assert!(
+            resolved
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("尚无首次提交")),
+            "{:?}",
+            resolved.limitation
+        );
+    }
+
+    /// R2-03: a staged rename touches both its old and new paths; neither may
+    /// disappear from the object listing.
+    #[test]
+    fn staged_rename_lists_old_and_new_paths() {
+        let dir = repo();
+        git(dir.path(), &["mv", "a.rs", "renamed.rs"]);
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("rename from a.rs"), "{diff}");
+        assert!(diff.contains("rename to renamed.rs"), "{diff}");
+        assert!(
+            resolved.files.iter().any(|file| file == "a.rs"),
+            "{:?}",
+            resolved.files
+        );
+        assert!(
+            resolved.files.iter().any(|file| file == "renamed.rs"),
+            "{:?}",
+            resolved.files
+        );
+    }
+
+    /// R2-03: paths Git prints with `-z` must survive verbatim: Chinese names,
+    /// spaces at either end, a leading dash and an embedded newline.
+    #[test]
+    fn workspace_paths_are_not_trimmed_or_split_on_newlines() {
+        let dir = repo();
+        let names = [
+            "中文 空格.txt",
+            " lead.txt",
+            "trail.txt ",
+            "-dash.txt",
+            "line\nbreak.txt",
+        ];
+        for name in names {
+            std::fs::write(dir.path().join(name), "draft\n").unwrap();
+        }
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        for name in names {
+            assert!(
+                resolved.object.untracked.iter().any(|entry| entry == name),
+                "path {name:?} missing from {:?}",
+                resolved.object.untracked
+            );
+        }
+        assert!(
+            !resolved
+                .object
+                .untracked
+                .iter()
+                .any(|entry| entry == "lead.txt" || entry == "trail.txt"),
+            "trimmed variants must not replace the real path: {:?}",
+            resolved.object.untracked
+        );
+        assert_eq!(
+            validate_paths(&[" lead.txt".into()]).unwrap(),
+            vec![" lead.txt".to_string()],
+            "an explicit path keeps its real leading space"
+        );
+    }
+
+    /// R2-03: the list parser must not silently replace a non-UTF-8 path with
+    /// a lossy string that names a different file.
+    #[test]
+    fn non_utf8_paths_are_disclosed_not_lossily_mapped() {
+        let parsed = parse_nul_paths(b"ok.txt\0bad-\xff.txt\0");
+        assert_eq!(parsed.utf8, vec!["ok.txt".to_string()]);
+        assert_eq!(parsed.undecodable, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let dir = repo();
+            let name = std::ffi::OsString::from_vec(b"bad-\xff.txt".to_vec());
+            // Some filesystems (APFS) reject non-UTF-8 names; where the
+            // platform accepts them, the real resolution must disclose them.
+            if std::fs::write(dir.path().join(&name), "draft\n").is_ok() {
+                let resolved =
+                    resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace)
+                        .unwrap();
+                assert!(
+                    resolved
+                        .object
+                        .untracked
+                        .iter()
+                        .all(|path| !path.contains('\u{FFFD}') && !path.contains("bad-")),
+                    "{:?}",
+                    resolved.object.untracked
+                );
+                assert!(
+                    resolved
+                        .limitation
+                        .as_deref()
+                        .is_some_and(|text| text.contains("UTF-8")),
+                    "{:?}",
+                    resolved.limitation
+                );
+            }
+        }
+    }
+
+    /// R2-14: a binary change has no text diff; the limitation must say so and
+    /// the identity must still move when the bytes change.
+    #[test]
+    fn workspace_review_discloses_and_tracks_binary_files() {
+        let dir = repo();
+        let path = dir.path().join("image.bin");
+        std::fs::write(&path, [0u8, 1, 2, 0, 1]).unwrap();
+        git(dir.path(), &["add", "image.bin"]);
+        git(dir.path(), &["commit", "-qm", "binary base"]);
+        std::fs::write(&path, [0u8, 1, 2, 0, 3]).unwrap();
+        let first =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        assert!(
+            first
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("二进制")),
+            "{:?}",
+            first.limitation
+        );
+        std::fs::write(&path, [0u8, 1, 2, 0, 4]).unwrap();
+        let second =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        assert_ne!(
+            first.object.fingerprint, second.object.fingerprint,
+            "a binary content edit must move the object identity"
+        );
+    }
+
+    /// R2-14: a gitlink change is a submodule boundary the parent snapshot
+    /// cannot cover; it must be disclosed rather than silently diffed.
+    #[test]
+    fn workspace_review_discloses_submodule_changes() {
+        let dir = repo();
+        let head = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        git(
+            dir.path(),
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},vendor/sub"),
+            ],
+        );
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        assert!(
+            resolved
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("子模块")),
+            "{:?}",
+            resolved.limitation
+        );
+    }
+
+    /// R2-14: unresolved merge conflicts leave an unmerged index; the scope
+    /// must state that staged/unstaged semantics are incomplete.
+    #[test]
+    fn workspace_review_discloses_merge_conflicts() {
+        let dir = repo();
+        git(dir.path(), &["checkout", "-q", "-b", "other"]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() { other(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "other"]);
+        git(dir.path(), &["checkout", "-q", "-"]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() { main(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "main"]);
+        let merge = std::process::Command::new("git")
+            .args(["merge", "other"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            !merge.status.success(),
+            "the fixture must conflict: {merge:?}"
+        );
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        assert!(
+            resolved
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("冲突")),
+            "{:?}",
+            resolved.limitation
+        );
+        assert!(resolved.files.iter().any(|file| file == "a.rs"));
+    }
+
+    /// R2-05: a branch review fixes both SHAs. Moving HEAD, committing or
+    /// touching the worktree afterwards must not change its identity or its
+    /// prefetch target.
+    #[test]
+    fn branch_review_identity_is_fixed_against_head_and_worktree_moves() {
+        let dir = repo();
+        let base = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        git(dir.path(), &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() { feature(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "feature"]);
+        let head = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let ctx = task_context(dir.path(), &[]);
+        let scope = UiReviewScope::Branch { base: base.clone() };
+        let first = resolve_for_test(&ctx, &scope).unwrap();
+        assert_eq!(
+            first.object.revision.as_deref(),
+            Some(format!("{base}...{head}").as_str())
+        );
+        match prefetch_target(&scope, &first) {
+            PrefetchTarget::Revision(rev) => assert_eq!(rev, head),
+            _ => panic!("branch prefetch must target the captured head, not HEAD"),
+        }
+
+        std::fs::write(dir.path().join("a.rs"), "fn a() { later(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "later"]);
+        std::fs::write(dir.path().join("draft.txt"), "untracked\n").unwrap();
+        let after = object_after(&ctx, &scope, &first).unwrap();
+        assert_eq!(
+            after.fingerprint, first.object.fingerprint,
+            "a fixed branch object does not move with the live worktree"
+        );
+        assert_eq!(after.revision, first.object.revision);
+
+        let object = ReviewObjectWorktree::prepare(
+            dir.path(),
+            first.object.revision.as_deref().expect("revision"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(object.path().join("a.rs")).unwrap(),
+            "fn a() { feature(); }\n",
+            "the snapshot stays on the captured head even after HEAD moved and dirtied"
+        );
+    }
+
+    /// R2-05: a commit review resolves `HEAD` once. A later commit must not
+    /// replace the reviewed identity or its fingerprint.
+    #[test]
+    fn commit_review_identity_is_fixed_after_head_moves() {
+        let dir = repo();
+        let ctx = task_context(dir.path(), &[]);
+        let scope = UiReviewScope::Commit { rev: "HEAD".into() };
+        let first = resolve_for_test(&ctx, &scope).unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { later(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "later"]);
+        std::fs::write(dir.path().join("draft.txt"), "untracked\n").unwrap();
+        let after = object_after(&ctx, &scope, &first).unwrap();
+        assert_eq!(after.revision, first.object.revision);
+        assert_eq!(after.fingerprint, first.object.fingerprint);
+    }
+
+    /// R2-05: on diverged branches the range is merge-base(base, head)..head,
+    /// not the base tip and not the live worktree.
+    #[test]
+    fn branch_review_on_diverged_branches_uses_the_merge_base() {
+        let dir = repo();
+        let main_branch = git_trim(dir.path(), &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        git(dir.path(), &["checkout", "-q", "-b", "base-side"]);
+        std::fs::write(dir.path().join("base-side.txt"), "base side\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "base side"]);
+        git(dir.path(), &["checkout", "-q", &main_branch]);
+        std::fs::write(dir.path().join("a.rs"), "fn a() { head_side(); }\n").unwrap();
+        git(dir.path(), &["commit", "-qam", "head side"]);
+        let head = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let resolved = resolve_for_test(
+            &task_context(dir.path(), &[]),
+            &UiReviewScope::Branch {
+                base: "base-side".into(),
+            },
+        )
+        .unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("head_side"), "{diff}");
+        assert!(!diff.contains("base-side.txt"), "{diff}");
+        assert!(
+            !resolved.files.iter().any(|file| file == "base-side.txt"),
+            "{:?}",
+            resolved.files
+        );
+        assert!(
+            resolved
+                .object
+                .revision
+                .as_deref()
+                .is_some_and(|rev| rev.ends_with(&head)),
+            "{:?}",
+            resolved.object.revision
+        );
+    }
+
+    /// R2-05: a branch with no common ancestor is a failed scope, not an
+    /// empty diff.
+    #[test]
+    fn branch_without_a_common_ancestor_is_an_error() {
+        let dir = repo();
+        let ctx = task_context(dir.path(), &[]);
+        git(dir.path(), &["checkout", "-q", "--orphan", "orphan"]);
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", "unrelated"],
+        );
+        let unrelated = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let main = git_trim(dir.path(), &["rev-parse", "main"])
+            .or_else(|| git_trim(dir.path(), &["rev-parse", "master"]))
+            .unwrap();
+        git(dir.path(), &["checkout", "-q", &main]);
+        let error = resolve_for_test(&ctx, &UiReviewScope::Branch { base: unrelated }).unwrap_err();
+        assert!(
+            error.to_string().contains("共同祖先") || error.to_string().contains("merge"),
+            "{error}"
+        );
+    }
+
+    /// R2-04: more than OBJECT_FILES_MAX files must not silently shrink the
+    /// review scope; the initial list is bounded but the total and the way to
+    /// enumerate the rest are stated.
+    #[test]
+    fn large_project_lists_are_bounded_but_scope_stays_complete() {
+        let dir = repo();
+        for index in 0..205 {
+            std::fs::write(dir.path().join(format!("bulk-{index:03}.txt")), "content\n").unwrap();
+        }
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-qm", "bulk"]);
+        let ctx = task_context(dir.path(), &[]);
+        let resolved = resolve_for_test(&ctx, &UiReviewScope::Project).unwrap();
+        assert_eq!(resolved.object.files.len(), OBJECT_FILES_MAX);
+        let limitation = resolved.limitation.unwrap_or_default();
+        assert!(limitation.contains("207"), "{limitation}");
+        assert!(limitation.contains("git ls-files"), "{limitation}");
+    }
+
+    /// R2-08: the brief states the real read-only command contract. It must
+    /// not deny a capability the seat actually holds.
+    #[test]
+    fn brief_states_the_real_read_only_command_contract() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { changed(); }\n").unwrap();
+        let ctx = task_context(dir.path(), &["a.rs"]);
+        let resolved = resolve_for_test(&ctx, &UiReviewScope::CurrentTask).unwrap();
+        let brief = build_brief(
+            "persona",
+            &ctx,
+            &ctx,
+            None,
+            &UiReviewScope::CurrentTask,
+            "检查授权",
+            &resolved,
+            &ReviewContextBlocks::default(),
+        );
+        assert!(
+            !brief.contains("没有执行命令的能力"),
+            "the brief denies an existing capability: {brief}"
+        );
+        assert!(
+            brief.contains("只读") && brief.contains("command"),
+            "the brief must describe the constrained read-only command: {brief}"
+        );
+        assert!(
+            brief.contains("不能写入") || brief.contains("不要修改"),
+            "the brief must state the write prohibition: {brief}"
+        );
+    }
+
+    /// R2-07: a live-worktree review reads a moving object. The verdict must
+    /// not claim the report corresponds to the captured version alone, and
+    /// even an unchanged fingerprint cannot promise intermediate stability.
+    #[test]
+    fn live_review_verdict_is_honest_about_moving_evidence() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { changed(); }\n").unwrap();
+        let resolved =
+            resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
+        let unchanged = compose_verdict(None, &resolved, false, true, false).unwrap();
+        let text: String = unchanged
+            .limitations
+            .iter()
+            .map(|limitation| limitation.detail.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("活动工作区"), "{text}");
+        assert!(text.contains("中间"), "{text}");
+
+        let changed = compose_verdict(None, &resolved, true, true, false).unwrap();
+        let changed_text: String = changed
+            .limitations
+            .iter()
+            .map(|limitation| limitation.detail.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !changed_text.contains("结论对应的是捕获时的版本"),
+            "fingerprint inequality cannot prove the evidence is one captured version: {changed_text}"
+        );
+        assert!(
+            changed_text.contains("多个版本") || changed_text.contains("多个瞬时"),
+            "{changed_text}"
+        );
+    }
+
+    /// R2-03/R2-09: a linked worktree is reviewed through its own index and
+    /// working tree; preparing a snapshot reads shared objects without
+    /// touching the main worktree.
+    #[test]
+    fn linked_worktree_scope_and_snapshot_use_its_own_state() {
+        let dir = repo();
+        let linked_parent = tempfile::tempdir().unwrap();
+        let linked = linked_parent.path().join("wt");
+        git(
+            dir.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "linked-review",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(dir.path().join("a.rs"), "fn a() { main_dirty(); }\n").unwrap();
+        std::fs::write(linked.join("a.rs"), "fn a() { linked_change(); }\n").unwrap();
+        let resolved =
+            resolve_for_test(&task_context(&linked, &[]), &UiReviewScope::Workspace).unwrap();
+        let diff = resolved.diff.unwrap_or_default();
+        assert!(diff.contains("linked_change"), "{diff}");
+        assert!(!diff.contains("main_dirty"), "{diff}");
+        let head = git_trim(&linked, &["rev-parse", "HEAD"]).unwrap();
+        let object = ReviewObjectWorktree::prepare(&linked, &head).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(object.path().join("a.rs")).unwrap(),
+            "fn a() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.rs")).unwrap(),
+            "fn a() { main_dirty(); }\n",
+            "preparing from a linked worktree must not touch the main tree"
+        );
+    }
+
+    /// R2-01/R2-14: an unreadable HEAD is an error, not an unborn repository
+    /// or a silently unchanged project identity.
+    #[test]
+    fn project_review_fails_closed_when_head_cannot_be_read() {
+        let dir = repo();
+        std::fs::write(dir.path().join(".git/HEAD"), "garbage-not-a-ref\n").unwrap();
+        let error = resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Project)
+            .expect_err("a corrupt HEAD must not resolve as a project object");
+        assert!(
+            error.to_string().contains("读取") || error.to_string().contains("HEAD"),
+            "{error}"
+        );
+    }
+
+    /// R2-09: the host-side Git contract must not run repo-configured
+    /// external helpers (clean/smudge filters, textconv, external diff, hooks)
+    /// while preparing a fixed review object or computing its diff.
+    #[test]
+    fn host_git_does_not_execute_repo_configured_helpers() {
+        let dir = repo();
+        let sentinel = dir.path().join("helper-ran");
+        let script = if cfg!(windows) {
+            format!("cmd /C echo x > \"{}\"", sentinel.display())
+        } else {
+            format!("touch '{}'", sentinel.display())
+        };
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "a.rs filter=evil diff=evil\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { filtered(); }\n").unwrap();
+        git(dir.path(), &["add", ".gitattributes", "a.rs"]);
+        git(dir.path(), &["commit", "-qm", "filtered"]);
+        // Attach the external helpers after committing the fixture; these
+        // config keys are repository-local and would run on ordinary reads.
+        git(dir.path(), &["config", "filter.evil.clean", &script]);
+        git(dir.path(), &["config", "filter.evil.smudge", &script]);
+        git(dir.path(), &["config", "diff.evil.textconv", &script]);
+        git(dir.path(), &["config", "diff.external", &script]);
+        // An external filesystem monitor driver is another program Git would
+        // otherwise run during ordinary status/diff queries.
+        git(dir.path(), &["config", "core.fsmonitor", &script]);
+        let hook = dir.path().join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            if cfg!(windows) {
+                format!("@echo off\r\necho x > \"{}\"\r\n", sentinel.display())
+            } else {
+                format!("#!/bin/sh\ntouch '{}'\n", sentinel.display())
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _ = std::fs::remove_file(&sentinel);
+        let rev = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let resolved = resolve_for_test(
+            &task_context(dir.path(), &[]),
+            &UiReviewScope::Commit { rev: rev.clone() },
+        )
+        .unwrap();
+        assert!(resolved.diff.unwrap_or_default().contains("filtered()"));
+        assert!(
+            !sentinel.exists(),
+            "a host Git helper ran while resolving the review object"
+        );
+        let object = ReviewObjectWorktree::prepare(dir.path(), &rev).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(object.path().join("a.rs")).unwrap(),
+            "fn a() { filtered(); }\n",
+            "the snapshot must contain the raw committed blob"
+        );
+        assert!(
+            !sentinel.exists(),
+            "a host Git helper or hook ran while materializing the snapshot"
+        );
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(object.path())
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(
+            status.stdout.is_empty(),
+            "snapshot must be clean: {status:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_object_roots_are_private_and_cleaned_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = repo();
+        let rev = git_trim(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        let object = ReviewObjectWorktree::prepare(dir.path(), &rev).unwrap();
+        let root = object.root.clone();
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "review root must not be shared: {mode:o}");
+        drop(object);
+        assert!(!root.exists());
     }
 }
 

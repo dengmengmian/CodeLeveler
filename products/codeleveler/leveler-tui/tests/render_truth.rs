@@ -1200,6 +1200,58 @@ fn reply_copy_waits_for_turn_settlement_and_sits_below_all_body_blocks() {
 }
 
 #[test]
+fn a_delivered_review_result_offers_the_same_copy_actions_as_an_answer() {
+    let mut state = boot(100, 36);
+    let summary = leveler_client_protocol::UiReviewSummary {
+        id: "review-copy-1".into(),
+        session_id: SessionId::new("render-truth"),
+        focus: "检查授权".into(),
+        scope: leveler_client_protocol::UiReviewScope::Workspace,
+        model: "fixture/m".into(),
+        status: leveler_client_protocol::UiReviewStatus::Completed,
+        created_at: "2026-12-21T00:00:00Z".into(),
+        finished_at: Some("2026-12-21T00:01:00Z".into()),
+        counts: Default::default(),
+        conclusion: Some(leveler_client_protocol::UiReviewConclusion::IssuesFound),
+        object_changed: false,
+        modified_source: false,
+        failure: None,
+        stop_detail: None,
+        usage: Default::default(),
+        investigations: Vec::new(),
+        report_source: leveler_client_protocol::UiReviewReportSource::Submitted,
+        report_evidence_revision: 1,
+        evidence_revision: 1,
+        report_revision: 1,
+        report_stale: false,
+    };
+    let body = "# 审查报告\n\n## 发现\n\n**f-1** 越权读取。\n";
+    state
+        .transcript
+        .push_review_result(summary, None, 1200, body.into());
+    let mut painted = Painted::new(state, 100, 36);
+    let rows = painted.draw();
+    let copy = rows
+        .iter()
+        .position(|row| row.contains("◇ 回答") && row.contains("[复制 Markdown]"))
+        .expect("the review result paints the shared copy action row");
+    assert!(rows[copy].contains("[复制文本]"), "{rows:#?}");
+    assert_eq!(
+        copy_reply_at(&mut painted, copy, "[复制 Markdown]"),
+        body,
+        "Markdown copy is the composed report body"
+    );
+    let feedback = painted.draw();
+    assert!(feedback[copy].contains("[已复制]"), "{feedback:#?}");
+    let plain = copy_reply_at(&mut painted, copy, "[复制文本]");
+    assert!(plain.contains("审查报告"), "{plain:?}");
+    assert!(plain.contains("f-1 越权读取"), "{plain:?}");
+    for excluded in ["##", "**", "复制文本", "◇ 回答"] {
+        assert!(!plain.contains(excluded), "{excluded:?} in {plain:?}");
+    }
+}
+
+#[test]
 fn reply_copy_actions_follow_the_ui_locale() {
     let mut state = boot(100, 36);
     state.locale = leveler_tui::Locale::En;

@@ -14,7 +14,10 @@
 //! Only the manual-review path calls this. A project review has no diff-shaped
 //! object and gets no prefetch; the model chooses what to investigate there.
 
+use std::ffi::OsString;
 use std::path::Path;
+
+use super::review_git::{HOST_GIT_TIMEOUT, SafeGit};
 
 /// Changed symbols per review. ReviewGate measured ten as useful; eight keeps
 /// the block small enough to leave room for the reviewer's own reading.
@@ -73,6 +76,7 @@ pub(super) fn changed_symbol_relations(
             "关系事实来自固定的历史对象 `{revision}`（git grep 该对象树），不是当前工作区。"
         ));
     }
+    let safe_git = SafeGit::open(repo);
     let (mut symbols, extensions, mut called) = extract_changed_symbols(diff);
     if symbols.is_empty() && called.is_empty() {
         limitations.push(
@@ -110,7 +114,7 @@ pub(super) fn changed_symbol_relations(
         if symbols.iter().any(|symbol| symbol.name == candidate.name) {
             continue;
         }
-        let Ok(hits) = grep_symbol(repo, revision, &candidate.name, &extensions) else {
+        let Ok(hits) = grep_symbol_with(&safe_git, revision, &candidate.name, &extensions) else {
             continue;
         };
         // A method the changed class itself defines and another source file
@@ -163,7 +167,7 @@ pub(super) fn changed_symbol_relations(
     );
     let mut rendered = 0usize;
     for symbol in &symbols {
-        let hits = match grep_symbol(repo, revision, &symbol.name, &extensions) {
+        let hits = match grep_symbol_with(&safe_git, revision, &symbol.name, &extensions) {
             Ok(hits) => hits,
             Err(error) => {
                 limitations.push(format!(
@@ -732,8 +736,19 @@ struct SymbolHits {
 /// Whole-word text matches in the same object the review is about. Exit code
 /// 1 means "no match" and is a result; anything else is a failure the caller
 /// must state.
+#[cfg(test)]
 fn grep_symbol(
     repo: &Path,
+    revision: Option<&str>,
+    symbol: &str,
+    extensions: &[String],
+) -> Result<SymbolHits, String> {
+    let git = SafeGit::open(repo);
+    grep_symbol_with(&git, revision, symbol, extensions)
+}
+
+fn grep_symbol_with(
+    git: &SafeGit,
     revision: Option<&str>,
     symbol: &str,
     extensions: &[String],
@@ -746,34 +761,24 @@ fn grep_symbol(
     if extensions.is_empty() {
         return Ok(SymbolHits::default());
     }
-    let mut command = std::process::Command::new("git");
-    command
-        .current_dir(repo)
-        .stdin(std::process::Stdio::null())
-        .env_clear()
-        .envs(leveler_core::scrubbed_environment());
-    // `core.quotepath=false` keeps non-ASCII paths readable in the evidence.
     // The pathspecs restrict the scan to the source languages present in the
     // diff, so plans, docs and lock files do not become "references".
-    command.args([
-        "-c",
-        "core.quotepath=false",
-        "grep",
-        "-n",
-        "-w",
-        "-F",
-        "-e",
-        symbol,
-    ]);
+    let mut args: Vec<OsString> = vec![
+        OsString::from("grep"),
+        OsString::from("-n"),
+        OsString::from("-w"),
+        OsString::from("-F"),
+        OsString::from("-e"),
+        OsString::from(symbol),
+    ];
     if let Some(revision) = revision {
-        command.arg(revision);
+        args.push(OsString::from(revision));
     }
-    command.arg("--");
+    args.push(OsString::from("--"));
     for extension in extensions {
-        command.arg(format!("*.{extension}"));
+        args.push(OsString::from(format!("*.{extension}")));
     }
-    let output = command
-        .output()
+    let output = super::review_git::output_with_timeout(git.command(args), HOST_GIT_TIMEOUT)
         .map_err(|error| format!("git grep 无法启动: {error}"))?;
     match output.status.code() {
         Some(0) => {}
