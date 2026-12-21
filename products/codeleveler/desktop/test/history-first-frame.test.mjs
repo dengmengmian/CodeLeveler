@@ -116,3 +116,41 @@ test('a suspended running projection survives reopening and merges into the sett
   const final = mergeRestoredConversation(settled, merged);
   assert.deepEqual(final.messages.map(message => message.text), ['Stream.', 'PARTIALFINISH']);
 });
+
+test('two identical user messages with distinct identities stay two rows across replay and live reconciliation', () => {
+  const identical = '继续';
+  const replayed = projectSnapshot(
+    { id: 's', task_status: 'answered', messages: [] },
+    [
+      { turn_start: true, event: { type: 'user_message_added', message: { id: 'u-turn-1', role: 'user', text: identical } } },
+      { event: { type: 'assistant_message_started', message_id: 'a1' } },
+      { event: { type: 'assistant_text_delta', message_id: 'a1', delta: '一' } },
+      { event: { type: 'assistant_message_completed', message_id: 'a1' } },
+      { event: { type: 'turn_answered' } },
+      { turn_start: true, event: { type: 'user_message_added', message: { id: 'u-turn-2', role: 'user', text: identical } } },
+      { event: { type: 'assistant_message_started', message_id: 'a2' } },
+      { event: { type: 'assistant_text_delta', message_id: 'a2', delta: '二' } },
+      { event: { type: 'assistant_message_completed', message_id: 'a2' } },
+      { event: { type: 'turn_answered' } },
+    ],
+    { awaitingHistory: false },
+  );
+  assert.deepEqual(replayed.messages.filter(message => message.role === 'user').map(message => message.text), [identical, identical]);
+
+  // The live stream carried the same two submissions under distinct message ids.
+  let live = projectSnapshot({ id: 's', task_status: 'running', messages: [] }, []);
+  live = applyEvent(live, { type: 'user_message_added', message: { id: 'live-1', role: 'user', text: identical } });
+  live = applyEvent(live, { type: 'assistant_message_started', message_id: 'l1' });
+  live = applyEvent(live, { type: 'assistant_text_delta', message_id: 'l1', delta: '一' });
+  live = applyEvent(live, { type: 'assistant_message_completed', message_id: 'l1' });
+  live = applyEvent(live, { type: 'turn_answered' });
+  live = applyEvent(live, { type: 'user_message_added', message: { id: 'live-2', role: 'user', text: identical } });
+  live = applyEvent(live, { type: 'assistant_message_started', message_id: 'l2' });
+  live = applyEvent(live, { type: 'assistant_text_delta', message_id: 'l2', delta: '二' });
+  live = applyEvent(live, { type: 'assistant_message_completed', message_id: 'l2' });
+  live = applyEvent(live, { type: 'turn_answered' });
+
+  const merged = mergeRestoredConversation(replayed, live);
+  assert.deepEqual(merged.messages.filter(message => message.role === 'user').map(message => message.text), [identical, identical]);
+  assert.deepEqual(merged.messages.filter(message => message.role === 'assistant').map(message => message.text), ['一', '二']);
+});

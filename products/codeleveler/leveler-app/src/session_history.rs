@@ -232,24 +232,6 @@ pub async fn load_session_history(
     // their own words to leave a session they reopen. The accepted input of
     // every turn is still durable in its write-ahead turn row, which no epoch
     // cut touches, so re-project it here.
-    let rebuild = rebuildable_turn_inputs(&events, db, session_id).await?;
-    // A fold keeps the task anchor verbatim in the model context. That row is
-    // the same turn the write-ahead row rebuilds, so it must not be painted a
-    // second time; only rows the fold installed (below its watermark) can be
-    // the anchor's model-context copy.
-    let mut rebuilt_inputs = rebuilt_input_counts(&events, &rebuild);
-    let fold_watermark = latest_context_snapshot_watermark(&events);
-    let retained_turns: HashSet<String> = if restored {
-        events
-            .iter()
-            .filter_map(|(_, event)| match event {
-                EngineEvent::TurnStarted { turn_id, .. } => Some(turn_id.to_string()),
-                _ => None,
-            })
-            .collect()
-    } else {
-        HashSet::new()
-    };
     let raw_messages: Vec<(Option<Timestamp>, u64, Fact)> = MessageRepository::new(db)
         .load_timed_since(session_id, since)
         .await
@@ -264,6 +246,38 @@ pub async fn load_session_history(
             Some((parse_time(&m.created_at), m.ordinal, fact))
         })
         .collect();
+    // A compaction fold or epoch cut re-bases the reader's projection on its
+    // snapshot. A turn-start snapshot refresh is not a re-base: it keeps the
+    // inherited summary while the transcript still owns every row above its
+    // watermark.
+    let window = EpochWindow::of(events.iter().map(|(_, event)| event));
+    let raw_inputs: Vec<(u64, InputIdentity)> = raw_messages
+        .iter()
+        .filter_map(|(_, ordinal, fact)| match fact {
+            Fact::User(text, images, refs, _) => {
+                Some((*ordinal, input_identity(text, *images, refs)))
+            }
+            _ => None,
+        })
+        .collect();
+    let rebuild = rebuildable_turn_inputs(&events, db, session_id, &window, &raw_inputs).await?;
+    // A fold keeps the task anchor verbatim in the model context. That row is
+    // the same turn the write-ahead row rebuilds, so it must not be painted a
+    // second time; only rows the fold installed (below its watermark) can be
+    // the anchor's model-context copy.
+    let mut rebuilt_inputs = rebuilt_input_counts(&events, &rebuild);
+    let fold_watermark = window.rebased_watermark.unwrap_or(0);
+    let retained_turns: HashSet<String> = if restored {
+        events
+            .iter()
+            .filter_map(|(_, event)| match event {
+                EngineEvent::TurnStarted { turn_id, .. } => Some(turn_id.to_string()),
+                _ => None,
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
     // A session with no turn at all (a review-only conversation) is still a
     // replayable conversation. Anything else without a turn keeps the
     // snapshot's view.
@@ -819,10 +833,24 @@ fn user_input(message: &Message) -> (String, usize, Vec<leveler_model::StoredIma
 /// A checkpoint restore to a real position installs an empty context at a
 /// non-zero watermark: the transcript keeps the prefix it rolled back to and
 /// stays the authority, so it is neither a re-base nor a drop.
+///
+/// A snapshot that carries an inherited compaction summary is not by itself a
+/// re-base. The runtime refreshes the folded context's snapshot at the start
+/// of later turns (when the folded context plus the tail fits), and that
+/// refresh keeps the same summary while the transcript still owns every row
+/// above its watermark. Only a snapshot written for a compaction commit or an
+/// epoch cut re-bases the conversation.
 #[derive(Default)]
 struct EpochWindow {
-    /// The last `/compact` that re-based the visible conversation.
+    /// The last fold/cut snapshot that re-based the visible conversation.
     rebased_at: Option<usize>,
+    /// Transcript watermark of that snapshot: rows below it belong to the
+    /// folded context it replaced.
+    rebased_watermark: Option<u64>,
+    /// The turn still open when that snapshot landed. A pre-request fold
+    /// writes its snapshot before the turn's own input row; that input is
+    /// above the watermark and must stay its single transcript row.
+    open_turn_at_rebase: Option<usize>,
     /// The last cut that emptied the conversation outright.
     dropped_at: Option<usize>,
 }
@@ -830,23 +858,43 @@ struct EpochWindow {
 impl EpochWindow {
     fn of<'a>(events: impl Iterator<Item = &'a EngineEvent>) -> Self {
         let mut window = Self::default();
+        let mut compaction_record = false;
+        let mut open_turn = None;
         for (index, event) in events.enumerate() {
-            let EngineEvent::ContextSnapshot {
-                messages,
-                through_ordinal: Some(watermark),
-            } = event
-            else {
-                continue;
-            };
-            if messages.iter().any(|message| {
-                matches!(
-                    message.origin,
-                    Some(TranscriptOrigin::CompactionSummary { .. })
-                )
-            }) {
-                window.rebased_at = Some(index);
-            } else if messages.is_empty() && *watermark == 0 {
-                window.dropped_at = Some(index);
+            match event {
+                EngineEvent::TurnStarted { .. } => {
+                    compaction_record = false;
+                    open_turn = Some(index);
+                }
+                EngineEvent::TaskFinished { .. } => {
+                    compaction_record = false;
+                    open_turn = None;
+                }
+                EngineEvent::Compacted { .. } | EngineEvent::ContextCompaction { .. } => {
+                    compaction_record = true;
+                }
+                EngineEvent::ContextSnapshot {
+                    messages,
+                    through_ordinal: Some(watermark),
+                } => {
+                    let carries_summary = messages.iter().any(|message| {
+                        matches!(
+                            message.origin,
+                            Some(TranscriptOrigin::CompactionSummary { .. })
+                        )
+                    });
+                    if carries_summary && compaction_record {
+                        window.rebased_at = Some(index);
+                        window.rebased_watermark = Some(*watermark);
+                        window.open_turn_at_rebase = open_turn;
+                    } else if messages.is_empty() && *watermark == 0 {
+                        window.dropped_at = Some(index);
+                    }
+                    compaction_record = false;
+                }
+                _ => {
+                    compaction_record = false;
+                }
             }
         }
         window
@@ -910,25 +958,6 @@ fn take_rebuilt_input(
     }
 }
 
-/// The highest ordinal the latest context snapshot installed.
-///
-/// A fold replaces the store's prefix with its model-visible rows, so every
-/// row below this watermark is a copy of the post-fold context; rows appended
-/// afterwards are new conversation turns.
-fn latest_context_snapshot_watermark(events: &[(Option<Timestamp>, EngineEvent)]) -> u64 {
-    events
-        .iter()
-        .rev()
-        .find_map(|(_, event)| match event {
-            EngineEvent::ContextSnapshot {
-                through_ordinal: Some(watermark),
-                ..
-            } => Some(*watermark),
-            _ => None,
-        })
-        .unwrap_or(0)
-}
-
 /// The accepted input of every turn the message store no longer carries, keyed
 /// by the turn that accepted it. Empty when the store still holds the visible
 /// conversation — the common case, and the only one where nothing is rebuilt.
@@ -936,8 +965,9 @@ async fn rebuildable_turn_inputs(
     events: &[(Option<Timestamp>, EngineEvent)],
     db: &Database,
     session_id: &SessionId,
+    window: &EpochWindow,
+    raw_inputs: &[(u64, InputIdentity)],
 ) -> Result<HashMap<TurnId, Message>, AppError> {
-    let window = EpochWindow::of(events.iter().map(|(_, event)| event));
     if window.rebased_at.is_none() {
         return Ok(HashMap::new());
     }
@@ -976,6 +1006,22 @@ async fn rebuildable_turn_inputs(
         // request — never silently a turn without its question.
         let message = decode_input(payload, session_id, turn_id)?;
         if let Some(message) = message {
+            // A pre-request fold runs before the new turn's input row is
+            // appended, so that row sits at or above the rebase watermark and
+            // is already the transcript's own copy. Rebuilding it as well
+            // would paint the same accepted input twice.
+            if window.open_turn_at_rebase == Some(index)
+                && let Some(watermark) = window.rebased_watermark
+            {
+                let (text, images, refs) = user_input(&message);
+                let identity = input_identity(&text, images, &refs);
+                let still_in_transcript = raw_inputs
+                    .iter()
+                    .any(|(ordinal, row)| *ordinal >= watermark && row == &identity);
+                if still_in_transcript {
+                    continue;
+                }
+            }
             rebuild.insert(turn_id.clone(), message);
         }
     }
@@ -3106,6 +3152,377 @@ mod tests {
         assert_eq!(
             user_texts(&entries),
             vec!["一问".to_string(), "二问".to_string(), "三问".to_string()],
+            "{entries:#?}"
+        );
+    }
+
+    /// An automatic fold keeps the transcript rows: only the active context
+    /// is replaced by a summary, recorded as a compaction ledger (with a
+    /// `Compacted` event when the message count shrank) and its snapshot.
+    async fn auto_fold(
+        db: &Database,
+        sid: &SessionId,
+        at: Timestamp,
+        anchor: &str,
+        report_compacted: bool,
+    ) {
+        let ledger = leveler_model::CompactionLedger::new(
+            leveler_model::CompactionTrigger::Soft,
+            leveler_model::CompactionOutcome::Committed,
+        );
+        event(db, sid, at, EngineEvent::ContextCompaction { ledger }).await;
+        if report_compacted {
+            event(
+                db,
+                sid,
+                at + ms(1),
+                EngineEvent::Compacted { from: 2, to: 1 },
+            )
+            .await;
+        }
+        let through = MessageRepository::new(db).count(sid).await.unwrap();
+        event(
+            db,
+            sid,
+            at + ms(2),
+            EngineEvent::ContextSnapshot {
+                messages: vec![Message::text(Role::User, anchor), whole_history_summary()],
+                through_ordinal: Some(through),
+            },
+        )
+        .await;
+    }
+
+    /// A new turn whose start refreshes the folded context's snapshot, as the
+    /// runtime does when the folded context plus the transcript tail fits: the
+    /// refresh follows `TurnStarted` and precedes the turn's input row.
+    async fn turn_starting_with_refreshed_snapshot(
+        db: &Database,
+        sid: &SessionId,
+        t0: Timestamp,
+        ask: &str,
+        answer: &str,
+        snapshot: &[Message],
+    ) {
+        let payload = serde_json::json!({
+            "version": 1,
+            "initiating_message": Message::text(Role::User, ask),
+        })
+        .to_string();
+        let record = TurnRepository::new(db)
+            .start(sid, "chat", Some(&payload), t0)
+            .await
+            .unwrap();
+        let turn_id = TurnId::new(record.id.clone());
+        event(
+            db,
+            sid,
+            t0,
+            EngineEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                kind: TurnKind::Chat,
+            },
+        )
+        .await;
+        let through = MessageRepository::new(db).count(sid).await.unwrap();
+        event(
+            db,
+            sid,
+            t0 + ms(1),
+            EngineEvent::ContextSnapshot {
+                messages: snapshot.to_vec(),
+                through_ordinal: Some(through),
+            },
+        )
+        .await;
+        let body = serde_json::to_string(&Message::text(Role::User, ask)).unwrap();
+        MessageRepository::new(db)
+            .append_in_turn(sid, &turn_id, &[body], t0 + ms(10))
+            .await
+            .unwrap();
+        event(
+            db,
+            sid,
+            t0 + ms(1000),
+            EngineEvent::AssistantMessage {
+                text: answer.into(),
+                reasoning: Vec::new(),
+            },
+        )
+        .await;
+        event(
+            db,
+            sid,
+            t0 + ms(1500),
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Completed,
+                reason: None,
+                failure: None,
+                stop: Some(StopReason::Answered),
+                warnings: Vec::new(),
+                verification: None,
+            },
+        )
+        .await;
+        TurnRepository::new(db)
+            .finish(&turn_id, "completed", t0 + ms(1500))
+            .await
+            .unwrap();
+    }
+
+    /// D-01: a turn starting after an automatic fold refreshes the inherited
+    /// compaction summary into a new snapshot before appending its own input
+    /// row. That refresh is not a new re-base; the input replays once.
+    #[tokio::test]
+    async fn a_turn_starting_after_an_auto_fold_replays_its_input_once() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "第一问", "第一答").await;
+        auto_fold(&db, &sid, t0 + ms(2000), "第一问", true).await;
+        let refreshed = vec![Message::text(Role::User, "第一问"), whole_history_summary()];
+        turn_starting_with_refreshed_snapshot(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            "第二问",
+            "第二答",
+            &refreshed,
+        )
+        .await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec!["第一问".to_string(), "第二问".to_string()],
+            "{entries:#?}"
+        );
+    }
+
+    /// A session with no compaction keeps two identical consecutive user
+    /// messages as two entries with their own identities.
+    #[tokio::test]
+    async fn identical_inputs_without_compaction_stay_distinct() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "继续", "第一答").await;
+        durable_turn(&db, &sid, t0 + ms(10_000), "继续", "第二答").await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec!["继续".to_string(), "继续".to_string()],
+            "{entries:#?}"
+        );
+    }
+
+    /// Two turns with the same words are two real messages. A refreshed
+    /// snapshot after the fold must not turn either into a duplicate or a
+    /// dropped line.
+    #[tokio::test]
+    async fn identical_inputs_around_an_auto_fold_stay_distinct() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "继续", "第一答").await;
+        auto_fold(&db, &sid, t0 + ms(2000), "继续", false).await;
+        let refreshed = vec![Message::text(Role::User, "继续"), whole_history_summary()];
+        turn_starting_with_refreshed_snapshot(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            "继续",
+            "第二答",
+            &refreshed,
+        )
+        .await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec!["继续".to_string(), "继续".to_string()],
+            "{entries:#?}"
+        );
+    }
+
+    /// A fold during the second turn, then a refreshed snapshot at the third
+    /// turn's start: the last turn's input is still its own transcript row.
+    #[tokio::test]
+    async fn multiple_auto_folds_before_a_turn_start_replay_each_input_once() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "第一问", "第一答").await;
+        auto_fold(&db, &sid, t0 + ms(2000), "第一问", true).await;
+        let refreshed = vec![Message::text(Role::User, "第一问"), whole_history_summary()];
+        turn_starting_with_refreshed_snapshot(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            "第二问",
+            "第二答",
+            &refreshed,
+        )
+        .await;
+        auto_fold(&db, &sid, t0 + ms(12_000), "第一问", true).await;
+        turn_starting_with_refreshed_snapshot(
+            &db,
+            &sid,
+            t0 + ms(20_000),
+            "第三问",
+            "第三答",
+            &refreshed,
+        )
+        .await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec![
+                "第一问".to_string(),
+                "第二问".to_string(),
+                "第三问".to_string()
+            ],
+            "{entries:#?}"
+        );
+    }
+
+    /// A fold committed before the turn's own input row is appended: the
+    /// snapshot's watermark excludes that input, so the turn must keep its
+    /// transcript row instead of also being rebuilt from its turn record.
+    #[tokio::test]
+    async fn a_pre_request_fold_at_turn_start_does_not_replay_the_new_input_twice() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "第一问", "第一答").await;
+        let ask = "第二问";
+        let payload = serde_json::json!({
+            "version": 1,
+            "initiating_message": Message::text(Role::User, ask),
+        })
+        .to_string();
+        let record = TurnRepository::new(&db)
+            .start(&sid, "chat", Some(&payload), t0 + ms(10_000))
+            .await
+            .unwrap();
+        let turn_id = TurnId::new(record.id.clone());
+        event(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            EngineEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                kind: TurnKind::Chat,
+            },
+        )
+        .await;
+        auto_fold(&db, &sid, t0 + ms(10_001), "第一问", true).await;
+        let body = serde_json::to_string(&Message::text(Role::User, ask)).unwrap();
+        MessageRepository::new(&db)
+            .append_in_turn(&sid, &turn_id, &[body], t0 + ms(10_010))
+            .await
+            .unwrap();
+        event(
+            &db,
+            &sid,
+            t0 + ms(11_000),
+            EngineEvent::AssistantMessage {
+                text: "第二答".into(),
+                reasoning: Vec::new(),
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(11_500),
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Completed,
+                reason: None,
+                failure: None,
+                stop: Some(StopReason::Answered),
+                warnings: Vec::new(),
+                verification: None,
+            },
+        )
+        .await;
+        TurnRepository::new(&db)
+            .finish(&turn_id, "completed", t0 + ms(11_500))
+            .await
+            .unwrap();
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec!["第一问".to_string(), "第二问".to_string()],
+            "{entries:#?}"
+        );
+    }
+
+    /// The same pre-request shape with identical words: the fold summary keeps
+    /// the first input as the anchor and the new turn's own row is distinct.
+    #[tokio::test]
+    async fn a_pre_request_fold_keeps_identical_inputs_distinct() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "继续", "第一答").await;
+        let ask = "继续";
+        let payload = serde_json::json!({
+            "version": 1,
+            "initiating_message": Message::text(Role::User, ask),
+        })
+        .to_string();
+        let record = TurnRepository::new(&db)
+            .start(&sid, "chat", Some(&payload), t0 + ms(10_000))
+            .await
+            .unwrap();
+        let turn_id = TurnId::new(record.id.clone());
+        event(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            EngineEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                kind: TurnKind::Chat,
+            },
+        )
+        .await;
+        auto_fold(&db, &sid, t0 + ms(10_001), "继续", true).await;
+        let body = serde_json::to_string(&Message::text(Role::User, ask)).unwrap();
+        MessageRepository::new(&db)
+            .append_in_turn(&sid, &turn_id, &[body], t0 + ms(10_010))
+            .await
+            .unwrap();
+        event(
+            &db,
+            &sid,
+            t0 + ms(11_000),
+            EngineEvent::AssistantMessage {
+                text: "第二答".into(),
+                reasoning: Vec::new(),
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(11_500),
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Completed,
+                reason: None,
+                failure: None,
+                stop: Some(StopReason::Answered),
+                warnings: Vec::new(),
+                verification: None,
+            },
+        )
+        .await;
+        TurnRepository::new(&db)
+            .finish(&turn_id, "completed", t0 + ms(11_500))
+            .await
+            .unwrap();
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec!["继续".to_string(), "继续".to_string()],
             "{entries:#?}"
         );
     }
