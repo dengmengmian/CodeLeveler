@@ -239,15 +239,24 @@ fn warn_definition_trust_store(layout: &leveler_project::Layout) {
 }
 
 async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
-    // Resolve only the packaged sibling. Never search the workspace or PATH.
+    // Never resolve desktop tools from the workspace or PATH.
     if let Some(Command::ComputerUse { args }) = &args.command {
         let binary = std::env::current_exe()?.with_file_name(format!(
             "leveler-computer-use{}",
             std::env::consts::EXE_SUFFIX
         ));
+        #[cfg(target_os = "macos")]
+        let binary = leveler_app::companion_executable()
+            .map_err(anyhow::Error::msg)?
+            .unwrap_or(binary);
         anyhow::ensure!(
             binary.symlink_metadata().is_ok_and(|m| m.is_file()),
-            "Leveler Computer Use is missing from this installation"
+            "Leveler Computer Use is missing from this installation. Reinstall the full package{}",
+            if cfg!(target_os = "macos") {
+                " or install Leveler Companion.app in Applications"
+            } else {
+                ""
+            }
         );
         let mut component = std::process::Command::new(binary);
         component.args(args);

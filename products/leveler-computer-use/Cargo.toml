@@ -25,6 +25,7 @@ sha2.workspace = true
 cua-driver-contract = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-contract" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 platform-macos = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-macos" }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 

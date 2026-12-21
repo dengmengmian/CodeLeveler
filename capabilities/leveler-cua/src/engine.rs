@@ -2,7 +2,7 @@
 //!
 //! The capability keeps its own contract layer (typed observation references,
 //! single-use `capture_id`, admission, approval-facing outcomes), but every
-//! platform operation runs through one in-process Cua Driver runtime. There is
+//! platform operation runs through the same Cua Driver SDK. There is
 //! no second native input, capture, tree or window implementation here.
 //!
 //! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
@@ -19,6 +19,7 @@ use base64::Engine as _;
 use cua_driver_sdk::{CuaDriver, ImageContent};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,8 +30,49 @@ pub(crate) fn init_thread() {}
 
 pub(crate) fn shutdown_thread() {}
 
-pub(crate) fn new_backend() -> Box<dyn Backend> {
-    Box::new(EngineBackend::new())
+pub(crate) fn new_backend(host: Option<PathBuf>) -> Box<dyn Backend> {
+    Box::new(EngineBackend::new(host))
+}
+
+fn create_driver(host: Option<PathBuf>) -> CuaResult<Arc<CuaDriver>> {
+    #[cfg(target_os = "macos")]
+    if let Some(host) = host {
+        use cua_driver_sdk::{
+            ConfiguredDriverOptions, PrivateWorkerOptions, RuntimeAuthorizationOptions,
+            SessionPermissionMode,
+        };
+        let binary_path = host
+            .into_os_string()
+            .into_string()
+            .map_err(|_| CuaError::Backend {
+                backend: NAME,
+                detail: "Computer Use host path is not valid UTF-8".into(),
+            })?;
+        return CuaDriver::create_private_worker(PrivateWorkerOptions {
+            binary_path,
+            host_bundle_id: "com.codeleveler.companion".into(),
+            startup_timeout_ms: None,
+            shutdown_timeout_ms: None,
+            configured_driver: ConfiguredDriverOptions {
+                claude_code_compatibility: false,
+                authorization: RuntimeAuthorizationOptions {
+                    allowed_modes: vec![SessionPermissionMode::Standard],
+                    compatibility_mode: SessionPermissionMode::Standard,
+                    compatibility_capability_manifest_path: None,
+                    compatibility_bounded_manifest_path: None,
+                    unrestricted_acknowledged: false,
+                    max_session_ttl_seconds: 3600,
+                    max_idle_ttl_seconds: 1800,
+                },
+            },
+            environment: Vec::new(),
+            inherit_stderr: true,
+        })
+        .map_err(|error| driver_error("start Computer Use host", error));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = host;
+    shared_driver()
 }
 
 fn shared_driver() -> CuaResult<Arc<CuaDriver>> {
@@ -58,6 +100,8 @@ struct Reply {
 struct EngineBackend {
     driver: Option<Arc<CuaDriver>>,
     driver_error: Option<String>,
+    #[cfg(target_os = "macos")]
+    host: Option<PathBuf>,
     runtime: Option<tokio::runtime::Runtime>,
     /// Delivered screenshot pixels per logical point for a session's window
     /// snapshot. Mirrors the engine's own per-session screenshot context.
@@ -79,8 +123,10 @@ struct RawWindow {
 }
 
 impl EngineBackend {
-    fn new() -> Self {
-        let (driver, driver_error) = match shared_driver() {
+    fn new(host: Option<PathBuf>) -> Self {
+        #[cfg(target_os = "macos")]
+        let configured_host = host.clone();
+        let (driver, driver_error) = match create_driver(host) {
             Ok(driver) => (Some(driver), None),
             Err(error) => (None, Some(error.to_string())),
         };
@@ -93,12 +139,29 @@ impl EngineBackend {
         };
         Self {
             driver,
+            #[cfg(target_os = "macos")]
+            host: configured_host,
             driver_error: driver_error.or_else(|| {
                 runtime_error.map(|error| format!("cannot start the engine dispatch loop: {error}"))
             }),
             runtime,
             pixel_frames: HashMap::new(),
         }
+    }
+
+    fn refresh_observation_host(&mut self) -> CuaResult<()> {
+        #[cfg(target_os = "macos")]
+        if self.host.is_some()
+            && self
+                .driver
+                .as_ref()
+                .is_none_or(|driver| !driver.is_available())
+        {
+            self.pixel_frames.clear();
+            self.driver = Some(create_driver(self.host.clone())?);
+            self.driver_error = None;
+        }
+        Ok(())
     }
 
     fn ensure_ready(&self) -> CuaResult<(&Arc<CuaDriver>, &tokio::runtime::Runtime)> {
@@ -569,15 +632,45 @@ impl EngineBackend {
 
     fn require_accessibility(&self) -> CuaResult<()> {
         #[cfg(target_os = "macos")]
-        if !platform_macos::permissions::status::accessibility_granted() {
+        if !self.host_permission("accessibility")? {
             return Err(CuaError::PermissionDenied {
                 kind: PermissionKind::Accessibility,
-                detail: "Accessibility is not granted to the process that launched CodeLeveler; \
+                detail: "Accessibility is not granted to the responsible application; \
                          System Settings → Privacy & Security → Accessibility"
                     .into(),
             });
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn using_host(&self) -> bool {
+        self.driver.as_ref().is_some_and(|driver| {
+            driver.execution_mode() == cua_driver_sdk::DriverExecutionMode::PrivateWorker
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn host_permission(&self, permission: &str) -> CuaResult<bool> {
+        if self.using_host() {
+            return Ok(self
+                .invoke_checked(
+                    &self.util_session(),
+                    "check_permissions",
+                    json!({"prompt":false}),
+                    None,
+                    None,
+                    None,
+                )?
+                .structured[permission]
+                .as_bool()
+                .unwrap_or(false));
+        }
+        Ok(match permission {
+            "accessibility" => platform_macos::permissions::status::accessibility_granted(),
+            "screen_recording" => platform_macos::permissions::status::screen_recording_granted(),
+            _ => false,
+        })
     }
 
     fn refuse_prompt_pid(&self, pid: u32) -> CuaResult<()> {
@@ -829,6 +922,7 @@ fn action_status_for(reply: &Reply, unknown_for_value: bool) -> CuaResult<ActSta
 
 impl Backend for EngineBackend {
     fn availability(&mut self) -> CuaResult<Availability> {
+        self.refresh_observation_host()?;
         let session = self.util_session();
         let reply = self.invoke_checked(
             &session,
@@ -859,19 +953,24 @@ impl Backend for EngineBackend {
                 }
                 Err(error) => return Err(error),
             };
+            let owner = if reply
+                .structured
+                .pointer("/source/responsible_bundle_id")
+                .and_then(Value::as_str)
+                == Some("com.codeleveler.companion")
+            {
+                "Leveler Companion"
+            } else {
+                "the responsible application"
+            };
             if !accessibility {
                 notes.push(
-                    "Accessibility is not granted; grant it to the process that launched \
-                     CodeLeveler in System Settings → Privacy & Security → Accessibility"
-                        .into(),
+                    format!("Accessibility is not granted; grant it to {owner} in System Settings → Privacy & Security → Accessibility"),
                 );
             }
             if !screen_recording {
                 notes.push(
-                    "Screen Recording is not granted; grant it to the process that launched \
-                     CodeLeveler in System Settings → Privacy & Security → Screen & System Audio \
-                     Recording"
-                        .into(),
+                    format!("Screen Recording is not granted; grant it to {owner} in System Settings → Privacy & Security → Screen & System Audio Recording"),
                 );
             }
             Ok(Availability {
@@ -935,6 +1034,7 @@ impl Backend for EngineBackend {
     }
 
     fn apps(&mut self) -> CuaResult<Vec<AppInfo>> {
+        self.refresh_observation_host()?;
         let session = self.util_session();
         let raw = self.raw_windows(&session, None, None, None)?;
         let windows: Vec<WindowInfo> = raw
@@ -961,6 +1061,7 @@ impl Backend for EngineBackend {
     }
 
     fn windows(&mut self, session: &str, app: Option<&str>) -> CuaResult<Vec<WindowInfo>> {
+        self.refresh_observation_host()?;
         let filter = app.map(str::trim).filter(|value| !value.is_empty());
         let pid_filter = filter.and_then(|value| value.parse::<u32>().ok());
         let name_filter = filter.filter(|_| pid_filter.is_none());
@@ -983,6 +1084,7 @@ impl Backend for EngineBackend {
         max_nodes: u32,
         cancel: &AtomicBool,
     ) -> CuaResult<(WindowInfo, Node, bool)> {
+        self.refresh_observation_host()?;
         let current = self.current_window(session, window)?;
         let cancel = Some((cancel, None));
         let reply = self.invoke_checked(
@@ -1330,8 +1432,9 @@ impl EngineBackend {
                 detail: "screen capture overrides are incompatible with host-owned capture".into(),
             });
         }
-        if !platform_macos::permissions::status::screen_recording_granted()
-            || platform_macos::capture_consent::capture_blocked_reason().is_some()
+        if !self.host_permission("screen_recording")?
+            || (!self.using_host()
+                && platform_macos::capture_consent::capture_blocked_reason().is_some())
         {
             return Err(CuaError::PermissionDenied {
                 kind: PermissionKind::ScreenRecording,

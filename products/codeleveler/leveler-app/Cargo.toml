@@ -60,6 +60,9 @@ tracing = { workspace = true }
 chrono = { workspace = true }
 
 leveler-coding-workflow = { workspace = true }
+[target.'cfg(target_os = "macos")'.dependencies]
+leveler-os-helper = { workspace = true }
+
 [dev-dependencies]
 jsonschema.workspace = true
 sqlx = { workspace = true }

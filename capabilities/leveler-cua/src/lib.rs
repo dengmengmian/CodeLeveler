@@ -45,7 +45,7 @@ mod unsupported {
 
     pub(crate) fn shutdown_thread() {}
 
-    pub(crate) fn new_backend() -> Box<dyn Backend> {
+    pub(crate) fn new_backend(_: Option<std::path::PathBuf>) -> Box<dyn Backend> {
         Box::new(Unavailable::new(format!(
             "native desktop control is not implemented on {}",
             std::env::consts::OS
@@ -82,6 +82,7 @@ pub struct ComputerUse {
 
 struct Inner {
     input_lock: Option<PathBuf>,
+    host_executable: Option<PathBuf>,
     tx: Option<Sender<Request>>,
     sessions: HashMap<String, ObservationState>,
     /// Leveler session scopes mapped to process-unique engine session labels.
@@ -143,6 +144,7 @@ impl ComputerUse {
         Self {
             inner: Mutex::new(Inner {
                 input_lock: None,
+                host_executable: None,
                 tx: None,
                 sessions: HashMap::new(),
                 scope_sessions: HashMap::new(),
@@ -160,6 +162,13 @@ impl ComputerUse {
     /// An absent home leaves a relative path, which fails closed on dispatch.
     pub fn for_current_user() -> Self {
         Self::new().with_input_lock(Self::input_lock_path())
+    }
+
+    /// Configure the installed macOS host before starting the desktop worker.
+    #[cfg(target_os = "macos")]
+    pub fn with_host_executable(mut self, path: PathBuf) -> Self {
+        self.inner.get_mut().unwrap().host_executable = Some(path);
+        self
     }
 
     fn input_lock_path() -> PathBuf {
@@ -535,9 +544,10 @@ impl Inner {
             return;
         }
         let (tx, rx) = channel::<Request>();
+        let host = self.host_executable.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("leveler-cua-{}", platform::imp::NAME))
-            .spawn(move || worker_loop(rx));
+            .spawn(move || worker_loop(rx, host));
         match spawned {
             Ok(_) => self.tx = Some(tx),
             Err(error) => {
@@ -547,9 +557,9 @@ impl Inner {
     }
 }
 
-fn worker_loop(rx: Receiver<Request>) {
+fn worker_loop(rx: Receiver<Request>, host: Option<PathBuf>) {
     platform::imp::init_thread();
-    let mut backend = platform::imp::new_backend();
+    let mut backend = platform::imp::new_backend(host);
     while let Ok(request) = rx.recv() {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             dispatch(&mut *backend, &request)
@@ -1101,6 +1111,7 @@ mod tests {
         let (tx, rx) = channel();
         let mut inner = Inner {
             input_lock: None,
+            host_executable: None,
             tx: Some(tx),
             sessions: HashMap::new(),
             scope_sessions: HashMap::new(),

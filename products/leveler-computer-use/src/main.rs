@@ -7,8 +7,15 @@
 //! Direct local use. Each stdin connection owns its references and recording.
 //! No listener, provider, agent policy or product home is involved.
 mod cli;
+#[cfg(target_os = "macos")]
+mod guidance;
+mod menu;
+#[cfg(target_os = "macos")]
+mod ownership;
 #[path = "mcp.rs"]
 mod proxy;
+#[cfg(target_os = "macos")]
+mod worker;
 #[allow(dead_code, unexpected_cfgs, clippy::all)]
 #[rustfmt::skip]
 #[path = "../../../vendor/cua-driver/rust/live/mod.rs"]
@@ -38,11 +45,12 @@ fn usage_exit(message: impl AsRef<str>) -> ! {
     std::process::exit(USAGE_EXIT);
 }
 
-const MCP_USAGE: &str = "mcp [--packed | --legacy-mcp | --text-only | --pid PID] [--foreground]";
+const MCP_USAGE: &str =
+    "mcp [--packed | --legacy-mcp | --text-only | --pid PID] [--foreground] [--no-overlay]";
 
 fn print_mcp_help() {
     println!(
-        "Run the stdio MCP server.\n\nUsage: leveler-computer-use {MCP_USAGE}\n\nOptions:\n  --packed             Server the packed apps/computer/browser/recording surface (default).\n  --legacy-mcp         Serve the full legacy tool surface.\n  --text-only          Never send image content to this client (legacy surface).\n  --pid PID            Serve only computer, locked to this process.\n  --foreground         Allow computer to change focus and move the real pointer.\n  --live               Explicitly select the packed live surface.\n  --direct             Own the runtime in this process (always true here).\n  --no-overlay         Disable the cursor overlay (always disabled here)."
+        "Run the stdio MCP server.\n\nUsage: leveler-computer-use {MCP_USAGE}\n\nOptions:\n  --packed             Server the packed apps/computer/browser/recording surface (default).\n  --legacy-mcp         Serve the full legacy tool surface.\n  --text-only          Never send image content to this client (legacy surface).\n  --pid PID            Serve only computer, locked to this process.\n  --foreground         Allow computer to change focus and move the real pointer.\n  --live               Explicitly select the packed live surface.\n  --direct             Own the runtime in this process (always true here).\n  --no-overlay         Hide the macOS agent cursor."
     );
 }
 
@@ -54,7 +62,7 @@ fn print_call_help() {
 
 fn parse_mcp_options(
     args: &[&str],
-) -> std::result::Result<(bool, bool, Option<u32>, bool), String> {
+) -> std::result::Result<(bool, bool, Option<u32>, bool, bool), String> {
     let mut foreground = false;
     let mut live = false;
     let mut packed = false;
@@ -113,7 +121,7 @@ fn parse_mcp_options(
         if no_overlay {
             return Err("--no-overlay is not a live option".into());
         }
-        return Ok((false, false, pid, foreground));
+        return Ok((false, false, pid, foreground, false));
     }
     if live || foreground {
         if legacy {
@@ -128,7 +136,7 @@ fn parse_mcp_options(
     }
     // `--text-only` selects the legacy tool surface, as upstream does.
     let legacy_surface = legacy || text_only;
-    Ok((legacy_surface, text_only, None, foreground))
+    Ok((legacy_surface, text_only, None, foreground, no_overlay))
 }
 
 /// Upstream `call` reads JSON from stdin when the positional JSON argument is
@@ -167,7 +175,7 @@ fn run_call(args: &[&str]) -> Result<()> {
     let owned = call_argv(args);
     let refs = owned.iter().map(String::as_str).collect::<Vec<_>>();
     match cli::Call::parse(&refs) {
-        Ok(call) => proxy::run(Some(call), Default::default(), true, false),
+        Ok(call) => proxy::run(Some(call), Default::default(), true, false, true),
         Err(error) => {
             if let Some(json_error) = error.downcast_ref::<serde_json::Error>() {
                 eprintln!(
@@ -203,11 +211,127 @@ fn install_broken_pipe_hook(argv: &[&str]) {
     }));
 }
 
+fn mcp_config() -> Result<serde_json::Value> {
+    #[cfg(not(target_os = "macos"))]
+    let path = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    let path = ownership::desktop_path()?;
+    let command = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 executable path"))?;
+    let server = json!({"command":command,"args":["mcp"]});
+    #[cfg(target_os = "macos")]
+    let server = {
+        let mut server = server;
+        let env = crate::menu::terminal_environment();
+        if !env.is_empty() {
+            server["env"] = json!(env);
+        }
+        server
+    };
+    Ok(json!({"mcpServers":{"leveler-computer-use":server}}))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_agent(client: &str, args: &[&str]) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let config = mcp_config()?;
+    let mut child = std::process::Command::new(client);
+    match client {
+        "codex" => {
+            let executable = &config["mcpServers"]["leveler-computer-use"]["command"];
+            let env = config["mcpServers"]["leveler-computer-use"]["env"]
+                .as_object()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|(key, value)| format!("{key}={value}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            child
+                .arg("-c")
+                .arg(format!(
+                    "mcp_servers.leveler-computer-use={{command={executable},args=[\"mcp\"],env={{{env}}}}}"
+                ))
+                .args(args);
+        }
+        "claude" => {
+            child.args(args).arg("--mcp-config").arg(config.to_string());
+        }
+        _ => usage_exit("usage: leveler-computer-use launch (codex | claude) [-- ARGS]"),
+    }
+    Err(child.exec()).map_err(|error| anyhow::anyhow!("could not start {client}: {error}"))
+}
+
+#[cfg(target_os = "macos")]
+fn setup_permissions() -> Result<()> {
+    use platform_macos::permissions::gate::{GateOpts, run_if_needed};
+    run_if_needed(GateOpts::default())?;
+    println!("Leveler Companion desktop permissions granted.");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    if argv.len() == 1
+        && let Some(code) = platform_macos::permissions::gate::run_permission_probe_if_requested()
+    {
+        std::process::exit(code);
+    }
+    #[cfg(target_os = "macos")]
+    let argv = {
+        if !matches!(
+            argv.first(),
+            Some(
+                &("launch"
+                    | "--version"
+                    | "-V"
+                    | "mcp-config"
+                    | "list-tools"
+                    | "describe"
+                    | "--help"
+                    | "-h")
+            )
+        ) {
+            ownership::enter()?;
+        }
+        argv.strip_prefix(&["--companion-reexec"])
+            .unwrap_or(&argv)
+            .to_vec()
+    };
+    #[cfg(target_os = "macos")]
+    if let [request, response] = argv.as_slice()
+        && std::path::Path::new(request).is_absolute()
+        && std::path::Path::new(request).ends_with("request.json")
+        && std::path::Path::new(request).with_file_name("response.json")
+            == std::path::Path::new(response)
+        && std::env::current_exe()?
+            .ends_with("Leveler Companion.app/Contents/MacOS/leveler-desktop-host")
+    {
+        // Keep the signed application alive as the responsibility owner for
+        // the existing LaunchServices notification and Mail request protocol.
+        let status =
+            std::process::Command::new(std::env::current_exe()?.with_file_name("leveler-helper"))
+                .args([request, response])
+                .status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    #[cfg(target_os = "macos")]
+    if argv.is_empty()
+        && std::env::current_exe()?
+            .ends_with("Leveler Companion.app/Contents/MacOS/leveler-desktop-host")
+    {
+        return setup_permissions();
+    }
     install_broken_pipe_hook(&argv);
     match argv.as_slice() {
+        #[cfg(target_os = "macos")]
+        ["__private-worker", "--generation", generation] => worker::run(generation)?,
         ["--version" | "-V"] => println!("leveler-computer-use {VERSION}"),
         [
             "mcp" | "call" | "list-tools" | "describe" | "mcp-config",
@@ -223,9 +347,16 @@ fn main() -> Result<()> {
             ),
             _ => println!("leveler-computer-use {VERSION}\n  {MCP_USAGE}"),
         },
-        ["--help" | "-h"] | [] => println!(
-            "Leveler Computer Use {VERSION}\n  availability\n  list-tools [--json]\n  describe TOOL\n  call [--text | --raw] TOOL [JSON] [--screenshot-out-file PATH]\n  mcp-config\n  {MCP_USAGE}\nUse a trusted local stdio client. Keep it connected for snapshots and recording."
-        ),
+        ["--help" | "-h"] | [] => {
+            println!(
+                "Leveler Computer Use {VERSION}\n  availability\n  list-tools [--json]\n  describe TOOL\n  call [--text | --raw] TOOL [JSON] [--screenshot-out-file PATH]\n  mcp-config\n  {MCP_USAGE}"
+            );
+            #[cfg(target_os = "macos")]
+            println!("  setup\n  launch (codex | claude) [-- ARGS]");
+            println!(
+                "Use a trusted local stdio client. Keep it connected for snapshots and recording."
+            );
+        }
         ["availability"] => println!(
             "{}",
             json!(leveler_cua::ComputerUse::for_current_user().availability()?)
@@ -234,12 +365,15 @@ fn main() -> Result<()> {
         ["list-tools", "--json"] => println!("{}", proxy::inventory()),
         ["describe", name] => cli::run_describe(&proxy::inventory(), name),
         ["mcp-config"] => {
-            let path = std::env::current_exe()?;
-            let command = path
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 executable path"))?;
-            let config = json!({"mcpServers": {"leveler-computer-use": {"command": command, "args": ["mcp"]}}});
-            println!("{}", serde_json::to_string_pretty(&config)?);
+            println!("{}", serde_json::to_string_pretty(&mcp_config()?)?);
+        }
+        #[cfg(target_os = "macos")]
+        ["setup"] => setup_permissions()?,
+        #[cfg(target_os = "macos")]
+        ["__first-use-setup"] => guidance::first_use_setup()?,
+        #[cfg(target_os = "macos")]
+        ["launch", client, args @ ..] => {
+            launch_agent(client, args.strip_prefix(&["--"]).unwrap_or(args))?;
         }
         ["call", args @ ..] => run_call(args)?,
         ["mcp", args @ ..] => {
@@ -247,30 +381,17 @@ fn main() -> Result<()> {
                 print_mcp_help();
                 return Ok(());
             }
-            let (legacy, text_only, pid, foreground) = match parse_mcp_options(args) {
+            let (legacy, text_only, pid, foreground, no_overlay) = match parse_mcp_options(args) {
                 Ok(options) => options,
                 Err(message) => usage_exit(message),
             };
-            let run = move || proxy::run(None, live::Grant { pid, foreground }, legacy, text_only);
-            // Keep the main dispatch queue available for live ScreenCaptureKit streams.
-            #[cfg(target_os = "macos")]
-            if !legacy {
-                std::thread::Builder::new()
-                    .name("leveler-live".into())
-                    .spawn(move || {
-                        let result = std::panic::catch_unwind(run);
-                        match result {
-                            Ok(Ok(())) => std::process::exit(0),
-                            Ok(Err(e)) => {
-                                eprintln!("{e}");
-                                std::process::exit(1)
-                            }
-                            Err(_) => std::process::exit(101),
-                        }
-                    })?;
-                dispatch2::dispatch_main()
-            }
-            run()?;
+            proxy::run(
+                None,
+                live::Grant { pid, foreground },
+                legacy,
+                text_only,
+                no_overlay,
+            )?;
         }
         [name, ..] if !name.starts_with('-') => run_call(&argv)?,
         _ => usage_exit("invalid arguments, see --help"),

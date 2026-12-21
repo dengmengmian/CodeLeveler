@@ -1,4 +1,138 @@
 use std::process::Command;
+
+#[cfg(target_os = "macos")]
+fn bundled_host() -> std::sync::Arc<cua_driver_sdk::CuaDriver> {
+    use cua_driver_sdk::{
+        ConfiguredDriverOptions, CuaDriver, PrivateWorkerOptions, RuntimeAuthorizationOptions,
+        SessionPermissionMode,
+    };
+
+    CuaDriver::create_private_worker(PrivateWorkerOptions {
+        binary_path: env!("CARGO_BIN_EXE_leveler-computer-use").into(),
+        host_bundle_id: "com.codeleveler.companion".into(),
+        startup_timeout_ms: None,
+        shutdown_timeout_ms: None,
+        configured_driver: ConfiguredDriverOptions {
+            claude_code_compatibility: false,
+            authorization: RuntimeAuthorizationOptions {
+                allowed_modes: vec![SessionPermissionMode::Standard],
+                compatibility_mode: SessionPermissionMode::Standard,
+                compatibility_capability_manifest_path: None,
+                compatibility_bounded_manifest_path: None,
+                unrestricted_acknowledged: false,
+                max_session_ttl_seconds: 3600,
+                max_idle_ttl_seconds: 1800,
+            },
+        },
+        environment: vec![],
+        inherit_stderr: true,
+    })
+    .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn bundled_host_accepts_the_sdk_private_worker_protocol() {
+    let driver = bundled_host();
+    assert_ne!(driver.metadata().await.unwrap().pid, std::process::id());
+    assert!(
+        driver
+            .list_tools_json()
+            .await
+            .unwrap()
+            .contains("list_windows")
+    );
+    assert!(
+        !driver
+            .call_tool("check_permissions".into(), r#"{"prompt":false}"#.into())
+            .await
+            .unwrap()
+            .is_error
+    );
+    driver.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cancelling_a_queued_worker_action_preserves_the_host_without_dispatching_it() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let driver = bundled_host();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, hold) = std::sync::mpsc::sync_channel(1);
+        let occupying = tokio::task::spawn_blocking(move || hold.recv().unwrap());
+        let mut action = Box::pin(driver.call_tool(
+            "start_session".into(),
+            r#"{"session":"cancelled-before-dispatch"}"#.into(),
+        ));
+        poll_fn(|cx| {
+            assert!(action.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(action);
+        release.send(()).unwrap();
+        occupying.await.unwrap();
+        let sessions = driver.list_host_sessions_json().await.unwrap();
+        assert!(
+            !sessions.contains("cancelled-before-dispatch"),
+            "{sessions}"
+        );
+        driver.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launch_injects_the_installed_stdio_server_for_only_the_new_agent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let exe = env!("CARGO_BIN_EXE_leveler-computer-use");
+    for client in ["codex", "claude"] {
+        let launcher = root.path().join(client);
+        std::fs::write(&launcher, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = Command::new(exe)
+            .args(["launch", client, "--", "--help"])
+            .current_dir(root.path())
+            .env("PATH", root.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = String::from_utf8(result.stdout).unwrap();
+        let args: Vec<_> = output.lines().collect();
+        if client == "codex" {
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0], "-c");
+            assert_eq!(args[2], "--help");
+            assert!(args[1].starts_with("mcp_servers.leveler-computer-use="));
+            assert!(args[1].contains(exe));
+            assert!(args[1].contains("\"mcp\""));
+        } else {
+            assert_eq!(args.len(), 3);
+            assert_eq!(args[0], "--help");
+            assert_eq!(args[1], "--mcp-config");
+            let config: serde_json::Value = serde_json::from_str(args[2]).unwrap();
+            assert_eq!(config["mcpServers"]["leveler-computer-use"]["command"], exe);
+            assert_eq!(
+                config["mcpServers"]["leveler-computer-use"]["args"],
+                serde_json::json!(["mcp"])
+            );
+        }
+    }
+}
+
 #[test]
 fn independent_process_requires_no_product_configuration() {
     let exe = env!("CARGO_BIN_EXE_leveler-computer-use");
@@ -163,4 +297,87 @@ fn inspect_and_call_local_tools_from_a_clean_home() {
         assert!(!run(invalid).status.success());
     }
     assert!(!dir.path().join(".leveler").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bundled_desktop_host_owns_its_permission_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let contents = root.path().join("Leveler Companion.app/Contents");
+    let host = contents.join("MacOS/leveler-desktop-host");
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::write(
+        contents.join("Info.plist"),
+        include_str!("../../../domains/coding/leveler-os-helper/helper/macos/Info.plist"),
+    )
+    .unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_leveler-computer-use"), &host).unwrap();
+    let result = Command::new(&host)
+        .args(["call", "check_permissions", "{}"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let source = &report["source"];
+    assert_eq!(source["responsible_pid"], source["pid"]);
+    assert_eq!(source["responsible_bundle_id"], "com.codeleveler.companion");
+    let status = Command::new(host).arg("availability").output().unwrap();
+    assert!(status.status.success());
+    assert!(!String::from_utf8_lossy(&status.stdout).contains("process that launched"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn permission_guide_localizes_both_steps_and_completion() {
+    use platform_macos::permissions::guide::{GuideStep, for_app};
+    for (step, title) in [
+        (GuideStep::Accessibility, "使用鼠标和键盘"),
+        (GuideStep::ScreenRecording, "查看屏幕"),
+        (GuideStep::Done, "设置完成"),
+    ] {
+        assert_eq!(step.localized(false), step.copy());
+        let text = for_app(step.localized(true).title, "Leveler Companion");
+        assert!(text.contains(title) && text.contains("Leveler Companion"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn standalone_install_uses_companion_for_mcp_and_desktop_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let cli = bin.join("leveler-computer-use");
+    std::fs::copy(env!("CARGO_BIN_EXE_leveler-computer-use"), &cli).unwrap();
+    let host = root
+        .path()
+        .join("Applications/Leveler Companion.app/Contents/MacOS/leveler-desktop-host");
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::hard_link(&cli, &host).unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(&cli)
+            .env("HOME", root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let expected = host.canonicalize().unwrap();
+    assert_eq!(
+        run(&["mcp-config"])["mcpServers"]["leveler-computer-use"]["command"],
+        expected.to_str().unwrap()
+    );
+    assert_eq!(
+        run(&["call", "check_permissions", "{}"])["source"]["executable"],
+        expected.to_str().unwrap()
+    );
 }

@@ -36,12 +36,16 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_computer(ComputerUse::new())
+    }
+
+    fn with_computer(computer: ComputerUse) -> Self {
         let dir = tempfile::tempdir().expect("a temporary workspace");
         let context = ToolContext::new(
             Workspace::new(dir.path()).expect("a workspace"),
             PermissionProfile::FullAccess,
         );
-        let computer = Arc::new(ComputerUse::new());
+        let computer = Arc::new(computer);
         Self {
             observe: ComputerObserveTool::new(computer.clone()),
             act: ComputerActTool::new(computer),
@@ -107,6 +111,44 @@ impl Harness {
         }))
         .await
     }
+}
+
+#[tokio::test]
+#[ignore = "requires an open Calculator window and a macOS host app with Accessibility permission"]
+async fn the_builtin_tools_drive_calculator_through_the_mac_host() {
+    let executable = std::env::var_os("LEVELER_CUA_TEST_HOST")
+        .expect("set LEVELER_CUA_TEST_HOST to the app executable");
+    let harness =
+        Harness::with_computer(ComputerUse::new().with_host_executable(executable.into()));
+    let window = window_id(&harness.windows(Some(APP)).await[0]);
+    for ids in [
+        &["AllClear", "Clear"][..],
+        &["AllClear", "Clear"],
+        &["One"],
+        &["Zero"],
+        &["Zero"],
+        &["Add"],
+        &["One"],
+        &["Zero"],
+        &["Five"],
+        &["Equals"],
+    ] {
+        let tree = harness.tree(window).await;
+        let reference = ids
+            .iter()
+            .find_map(|id| find_button_by_id(&tree, id))
+            .unwrap_or_else(|| panic!("no matching Calculator button for {ids:?}: {tree}"));
+        let result = harness
+            .act(serde_json::json!({"action": "click", "reference": reference}))
+            .await;
+        assert!(
+            result.contains("status: applied") || result.contains("status: called_only"),
+            "{result}"
+        );
+    }
+    let tree = harness.tree(window).await;
+    assert_eq!(input_display(&tree).as_deref(), Some("205"), "{tree}");
+    println!("ComputerActTool drove Calculator through the bundled host: 205");
 }
 
 fn window_id(line: &str) -> u64 {

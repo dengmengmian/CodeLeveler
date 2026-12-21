@@ -94,6 +94,8 @@ The reusable host protocol and driver live in `runtime/leveler-engine-core`. The
 
 Computer Use has one authoritative engine: the pinned, vendored Cua Driver SDK. `capabilities/leveler-cua` owns the typed Leveler contract (element references, `capture_id`, admission, outcome honesty), and `products/leveler-computer-use` owns the standalone CLI/stdio host; neither may reimplement platform observation, input, screenshot or window operations already provided by that engine. The general Runtime never depends on Computer Use crates.
 
+When Leveler Companion.app is installed on macOS, the CodeLeveler host launches its Driver worker over private, inherited stdio. The worker's AppKit main thread renders the cursor and presents connection controls. Typed observations, references and task admission stay with the caller. After the worker exits, a new observation can establish a replacement without replaying an uncertain action.
+
 `configs/` remains the repository-local config bundle location (for developers' per-repo `configs/{providers,models}` overrides). The canonical shipped model/provider presets now live with their owner in `capabilities/leveler-model-catalog/assets/{models,providers}` and are embedded from there. `configs/example.yaml` remains reference documentation.
 
 ## Source organization, dependency distribution, and deployment

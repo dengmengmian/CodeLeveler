@@ -10,7 +10,7 @@
 
 ## 定时自动化
 
-- 定时任务可以是原生提醒，也可以是类型化邮件（发件人、Provider、收件人、主题、正文），在用户授权时冻结。创建前预检报告 Provider、权限与发件账户；没有发件人的草稿不能授权；执行时重新校验精确授权，并记录 Provider 的 Submitted/Sent 邮箱状态，不宣称最终送达。Occurrence CAS 与不重试规则防止重复发送。macOS 上由 CodeLeveler Helper.app 持有通知身份与 Apple Events 同意，因此 launchd 可以在没有客户端运行时派发。调度存储以增量方式迁移到 schema v8，迁移前写入备份，并拒绝由更新版本创建的存储。
+- 定时任务可以是原生提醒，也可以是类型化邮件（发件人、Provider、收件人、主题、正文），在用户授权时冻结。创建前预检报告 Provider、权限与发件账户；没有发件人的草稿不能授权；执行时重新校验精确授权，并记录 Provider 的 Submitted/Sent 邮箱状态，不宣称最终送达。Occurrence CAS 与不重试规则防止重复发送。macOS 上由 Leveler Companion.app 持有通知身份与 Apple Events 同意，因此 launchd 可以在没有客户端运行时派发。调度存储以增量方式迁移到 schema v8，迁移前写入备份，并拒绝由更新版本创建的存储。
 
 ## 凭据托管
 

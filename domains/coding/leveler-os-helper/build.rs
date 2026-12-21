@@ -17,7 +17,18 @@ fn main() {
         return;
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let binary = out.join("CodeLeveler Helper.app/Contents/MacOS/leveler-helper");
+    let icon_script = "../../../packaging/scripts/build_macos_icon.sh";
+    println!("cargo:rerun-if-changed={icon_script}");
+    println!("cargo:rerun-if-changed=../../../assets/brand");
+    let resources = out.join("Resources");
+    std::fs::create_dir_all(&resources).expect("create helper resources");
+    let status = Command::new("/bin/sh")
+        .arg(icon_script)
+        .arg(resources.join("CodeLeveler.icns"))
+        .status()
+        .expect("run the desktop icon builder");
+    assert!(status.success(), "could not build the helper icon");
+    let binary = out.join("leveler-helper");
     if compile_macos_helper(&out).is_none() {
         if let Some(parent) = binary.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -34,14 +45,16 @@ fn compile_macos_helper(out: &Path) -> Option<PathBuf> {
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = manifest.join("helper/macos/main.swift");
-    let plist = manifest.join("helper/macos/Info.plist");
-    let app = out.join("CodeLeveler Helper.app");
-    let contents = app.join("Contents");
-    let macos = contents.join("MacOS");
-    std::fs::create_dir_all(&macos).ok()?;
-    let binary = macos.join("leveler-helper");
+    let binary = out.join("leveler-helper");
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => return None,
+    };
     let compiled = Command::new(&swiftc)
         .arg("-O")
+        .arg("-target")
+        .arg(format!("{arch}-apple-macosx12.0"))
         .arg("-o")
         .arg(&binary)
         .arg(&source)
@@ -61,10 +74,5 @@ fn compile_macos_helper(out: &Path) -> Option<PathBuf> {
         let _ = std::fs::remove_file(&binary);
         return None;
     }
-    std::fs::copy(&plist, contents.join("Info.plist")).ok()?;
-    let _ = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&app)
-        .status();
     Some(binary)
 }

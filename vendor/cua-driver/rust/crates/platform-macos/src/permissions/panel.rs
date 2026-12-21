@@ -262,6 +262,42 @@ unsafe fn string_value(value: *mut AnyObject) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn chinese() -> bool {
+    static CHINESE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CHINESE.get_or_init(|| {
+        // SAFETY: NSLocale returns an NSArray of language identifiers. The
+        // string is copied while the current AppKit autorelease pool is live.
+        unsafe {
+            let languages: *mut AnyObject = msg_send![class!(NSLocale), preferredLanguages];
+            let first: *mut AnyObject = msg_send![languages, firstObject];
+            string_value(first).is_some_and(|s| s.split(['-', '_']).next() == Some("zh"))
+        }
+    })
+}
+
+fn words(english: &'static str, translated: &'static str) -> &'static str {
+    if chinese() {
+        translated
+    } else {
+        english
+    }
+}
+
+fn add_hint(app: &str, bundle: Option<&std::path::Path>, drops: bool) -> String {
+    if !chinese() {
+        return guide::add_hint(app, bundle, drops);
+    }
+    let path = bundle
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| app.to_owned());
+    let drag = if drops {
+        "也可以将下方应用拖入列表。"
+    } else {
+        ""
+    };
+    format!("如果列表中没有 {app}，请点下方的“+”，选择 {path}。{drag}")
+}
+
 fn running_inside_app_bundle() -> bool {
     app_bundle_path().is_some()
 }
@@ -476,8 +512,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     // Floating, so it stays above System Settings while the person works
     // there.
     let _: () = msg_send![window, setLevel: 3i64];
-    let _: () =
-        msg_send![window, setTitle: ns_string(&guide::for_app(guide::WINDOW_TITLE, &app_name))];
+    let _: () = msg_send![window, setTitle: ns_string(&guide::for_app(words(guide::WINDOW_TITLE, "设置 Cua Driver"), &app_name))];
     let target = target_instance();
     let _: () = msg_send![window, setDelegate: target];
 
@@ -510,7 +545,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let _: () = msg_send![spinner, startAnimation: std::ptr::null::<AnyObject>()];
     let _: () = msg_send![step_view, addSubview: spinner];
     let waiting = label(
-        guide::WAITING_LINE,
+        words(guide::WAITING_LINE, "正在等待授权…"),
         13.0,
         false,
         rect(PAD + 24.0, 142.0, CONTENT_W - 24.0, 18.0),
@@ -519,7 +554,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let _: () = msg_send![step_view, addSubview: waiting];
 
     let open_btn = button(
-        guide::OPEN_SETTINGS_BUTTON,
+        words(guide::OPEN_SETTINGS_BUTTON, "打开系统设置"),
         rect(PAD, 172.0, 200.0, 32.0),
         objc2::sel!(openSettings:),
         target,
@@ -534,7 +569,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
             .and_then(guide::macos_major),
     );
     let hint = label(
-        &guide::add_hint(&app_name, bundle.as_deref(), drops),
+        &add_hint(&app_name, bundle.as_deref(), drops),
         12.0,
         false,
         rect(PAD, 228.0, CONTENT_W, 18.0),
@@ -552,7 +587,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let _: () = msg_send![step_view, addSubview: note];
 
     let not_now = button(
-        guide::NOT_NOW_BUTTON,
+        words(guide::NOT_NOW_BUTTON, "暂不设置"),
         rect(WIN_W - PAD - 110.0, WIN_H - 16.0 - 32.0, 110.0, 32.0),
         objc2::sel!(notNow:),
         target,
@@ -583,7 +618,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let _: () = msg_send![check, setContentTintColor: green];
     let _: () = msg_send![done_view, addSubview: check];
     let done_title = label(
-        &guide::for_app(guide::DONE_TITLE, &app_name),
+        &guide::for_app(GuideStep::Done.localized(chinese()).title, &app_name),
         17.0,
         true,
         rect(PAD, 184.0, CONTENT_W, 24.0),
@@ -593,7 +628,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     center_text(done_title);
     let _: () = msg_send![done_view, addSubview: done_title];
     let done_why = label(
-        GuideStep::Done.copy().why,
+        GuideStep::Done.localized(chinese()).why,
         13.0,
         false,
         rect(PAD, 190.0 + done_title_h, CONTENT_W, 18.0),
@@ -611,7 +646,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let dock_how = label("", 12.0, false, rect(PAD, 0.0, CONTENT_W, 16.0));
     let _: () = msg_send![docked_view, addSubview: dock_how];
     let dock_hint = label(
-        &guide::add_hint(&app_name, bundle.as_deref(), drops),
+        &add_hint(&app_name, bundle.as_deref(), drops),
         12.0,
         false,
         rect(PAD, 0.0, CONTENT_W, 16.0),
@@ -746,7 +781,7 @@ unsafe fn render(views: &Views, step: GuideStep, app: &str, docked: bool) {
 
 /// Put `step`'s words in the step view's labels.
 unsafe fn set_words(views: &Views, step: GuideStep, app: &str) {
-    let copy = step.copy();
+    let copy = step.localized(chinese());
     let _: () = msg_send![ptr(views.counter), setStringValue: ns_string(copy.counter)];
     let _: () =
         msg_send![ptr(views.title), setStringValue: ns_string(&guide::for_app(copy.title, app))];
@@ -759,7 +794,7 @@ unsafe fn set_words(views: &Views, step: GuideStep, app: &str) {
     let _: () = msg_send![ptr(views.dock_title), setStringValue: ns_string(&guide::for_app(copy.title, app))];
     let _: () =
         msg_send![ptr(views.dock_how), setStringValue: ns_string(&guide::for_app(copy.how, app))];
-    let _: () = msg_send![ptr(views.window), setTitle: ns_string(&guide::for_app(guide::WINDOW_TITLE, app))];
+    let _: () = msg_send![ptr(views.window), setTitle: ns_string(&guide::for_app(words(guide::WINDOW_TITLE, "设置 Cua Driver"), app))];
 }
 
 // ── Docking under System Settings ────────────────────────────────────────
@@ -1146,7 +1181,7 @@ unsafe fn drag_tile(width: f64, bundle: Option<&std::path::Path>, app: &str) -> 
     let _: () = msg_send![hand, setContentTintColor: secondary];
     let _: () = msg_send![tile, addSubview: hand];
     let drag = label(
-        guide::TILE_DRAG_LABEL,
+        words(guide::TILE_DRAG_LABEL, "拖动"),
         10.0,
         false,
         NSRect {
@@ -1165,7 +1200,7 @@ unsafe fn drag_tile(width: f64, bundle: Option<&std::path::Path>, app: &str) -> 
     let _: () = msg_send![tile, addSubview: drag];
 
     // Tooltip, and the role VoiceOver reads.
-    let _: () = msg_send![tile, setToolTip: ns_string(&guide::for_app(guide::TILE_TOOLTIP, app))];
+    let _: () = msg_send![tile, setToolTip: ns_string(&guide::for_app(words(guide::TILE_TOOLTIP, "将 Cua Driver 拖入系统设置的列表中。"), app))];
     tile
 }
 

@@ -844,11 +844,31 @@ impl Executor {
         // read of the CURRENT call's argv/annotations: no script content, no
         // model text. It runs before the rules so a deletion target also
         // feeds `write_path_glob`; the fact itself is consumed after them.
-        let policy = ctx.policy.policy_kind();
-        let risk = self
-            .tool(&call.name)
-            .map(|t| t.risk())
-            .unwrap_or(RiskLevel::Safe);
+        let permission = ctx.policy.permission_state();
+        let policy = permission.policy_kind();
+        let tool = self.tool(&call.name);
+        let risk = tool.as_ref().map_or(RiskLevel::Safe, |tool| tool.risk());
+        // In an assisted chat, the native desktop host checks OS grants at
+        // dispatch. Keep structural restrictions and explicit permission rules
+        // on the declared tool risk, including for desktop writes.
+        #[cfg(target_os = "macos")]
+        let desktop_system_admission = permission.profile
+            == leveler_execution::PermissionProfile::Assisted
+            && !ctx.policy.plan_mode
+            && !ctx.policy.read_only
+            && !ctx.policy.network_explicitly_denied()
+            && tool.as_ref().is_some_and(|tool| {
+                use leveler_tools::tools::{
+                    ComputerActTool, ComputerObserveTool, ComputerRecordTool,
+                };
+                use std::any::TypeId;
+                let kind = (tool.as_ref() as &dyn std::any::Any).type_id();
+                kind == TypeId::of::<ComputerActTool>()
+                    || kind == TypeId::of::<ComputerObserveTool>()
+                    || kind == TypeId::of::<ComputerRecordTool>()
+            });
+        #[cfg(not(target_os = "macos"))]
+        let desktop_system_admission = false;
         #[cfg(target_os = "macos")]
         let risk = if !ctx.policy.plan_mode
             && self.registry.get(&call.name).is_some_and(|tool| {
@@ -865,7 +885,8 @@ impl Executor {
             .workspace
             .as_deref()
             .map(|workspace| workspace.root().to_path_buf());
-        let effect_fact = (policy == leveler_execution::PolicyKind::EffectAuto)
+        let effect_fact = (policy == leveler_execution::PolicyKind::EffectAuto
+            && !desktop_system_admission)
             .then(|| {
                 leveler_execution::irreversibility::analyze(
                     &leveler_execution::irreversibility::EffectInput {
@@ -1096,7 +1117,7 @@ impl Executor {
             leveler_execution::PreHookResult::Deny(reason) => return deny(reason),
         }
 
-        let approval_reason = if let Some(tool) = self.tool(&call.name) {
+        let approval_reason = if let Some(tool) = tool.filter(|_| !desktop_system_admission) {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return deny("cancelled".into()),
@@ -1164,7 +1185,7 @@ impl Executor {
         // Both of these gates used to live in `ToolRegistry::execute`, which
         // made the registry a third authorization owner alongside the host and
         // the rules. Same answers, one owner.
-        let profile = ctx.policy.mode();
+        let profile = permission.profile;
         if !policy.permits(risk) {
             return deny(format!(
                 "tool `{}` is not permitted under {} (risk {risk:?})",
@@ -1332,26 +1353,32 @@ impl Executor {
             network_resource = ?network_resource,
             "network destination resolution"
         );
-        let requirement =
-            match self
-                .approval_policy
-                .evaluate_kind(policy, &call.name, risk, command_view)
-            {
-                Requirement::Auto if effect_fact.is_some() => Requirement::NeedApproval,
-                Requirement::Auto if network_unenforceable || approval_reason.is_some() => {
-                    Requirement::NeedApproval
-                }
-                // Only a known, scoped HTTP destination can avoid the Network prompt.
+        let approval_risk = if desktop_system_admission {
+            RiskLevel::Safe
+        } else {
+            risk
+        };
+        let requirement = match self.approval_policy.evaluate_kind(
+            policy,
+            &call.name,
+            approval_risk,
+            command_view,
+        ) {
+            Requirement::Auto if effect_fact.is_some() => Requirement::NeedApproval,
+            Requirement::Auto if network_unenforceable || approval_reason.is_some() => {
                 Requirement::NeedApproval
-                    if scoped_network_call
-                        && approval_reason.is_none()
-                        && risk == RiskLevel::Network
-                        && matches!(rule_decision, leveler_execution::RuleDecision::NoMatch) =>
-                {
-                    Requirement::Auto
-                }
-                requirement => requirement,
-            };
+            }
+            // Only a known, scoped HTTP destination can avoid the Network prompt.
+            Requirement::NeedApproval
+                if scoped_network_call
+                    && approval_reason.is_none()
+                    && risk == RiskLevel::Network
+                    && matches!(rule_decision, leveler_execution::RuleDecision::NoMatch) =>
+            {
+                Requirement::Auto
+            }
+            requirement => requirement,
+        };
         // Phase 4: using a stored credential is not an ordinary auto-run even
         // when the command's mechanical effect classifies as read-only. A
         // command whose host-resolved target needs a credential escalates to a
@@ -5583,7 +5610,7 @@ mod authorize_tests {
     }
 
     #[tokio::test]
-    async fn desktop_data_consent_is_exact_and_full_stays_prompt_free() {
+    async fn desktop_tools_skip_per_call_consent_in_assisted_mode() {
         use leveler_execution::{PermissionContract, SharedPermissionProfile};
         use leveler_tools::{Capabilities, CapabilityPacks, model_surface};
         let dir = tempfile::tempdir().unwrap();
@@ -5626,10 +5653,13 @@ mod authorize_tests {
                 let resolution = resolve(&exec, &call(tool, args)).await;
                 match (profile, resolution) {
                     (PermissionProfile::FullAccess, PolicyResolution::Allow(_)) => {}
-                    (
-                        PermissionProfile::Assisted | PermissionProfile::RequestApproval,
-                        PolicyResolution::Ask(pending),
-                    ) => {
+                    (PermissionProfile::Assisted, PolicyResolution::Allow(_))
+                        if cfg!(target_os = "macos") => {}
+                    (profile, PolicyResolution::Ask(pending))
+                        if profile == PermissionProfile::RequestApproval
+                            || (profile == PermissionProfile::Assisted
+                                && !cfg!(target_os = "macos")) =>
+                    {
                         assert!(pending.request.exact_call_only);
                     }
                     _ => panic!("incorrect desktop admission for {profile:?} {tool}"),

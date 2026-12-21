@@ -142,10 +142,17 @@ impl NativeMascot {
         self.protocol = self.picker.new_resize_protocol(self.source.clone());
     }
 
-    /// Drop the terminal-side resource once the welcome card is gone for good
-    /// (first real message, or process exit). Idempotent.
+    /// Drop a hidden welcome card's terminal-side resource. A later empty
+    /// conversation must upload the Kitty image again before placing it.
     pub(crate) fn retire(&mut self) {
-        self.queue_kitty_delete();
+        if self.uploaded
+            && matches!(
+                self.protocol.protocol_type(),
+                StatefulProtocolType::Kitty(_)
+            )
+        {
+            self.reset();
+        }
     }
 
     /// Protocol-specific delete sequences accumulated since the last flush.
