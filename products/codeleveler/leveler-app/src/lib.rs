@@ -1612,7 +1612,17 @@ impl Application {
             layout.browser_profile_dir(),
             snapshot.loaded.browser_default,
         ));
-        let computer = Arc::new(leveler_cua::ComputerUse::for_current_user());
+        let computer = leveler_cua::ComputerUse::for_current_user();
+        #[cfg(target_os = "macos")]
+        let computer = match companion_executable() {
+            Ok(Some(path)) => computer.with_host_executable(path),
+            Ok(None) => computer,
+            Err(error) => {
+                tracing::warn!(%error, "Leveler Companion is unavailable");
+                computer
+            }
+        };
+        let computer = Arc::new(computer);
         let native = Arc::new(leveler_native::NativeActions::new());
         let has_workspace = layout.primary_workspace().is_some();
         let memory = memory::MemoryRuntime::new(&layout, config.clone());
@@ -3828,4 +3838,11 @@ mod file_state_lifecycle_tests {
         );
         assert!(app.file_states.lock().unwrap().len() <= 256);
     }
+}
+
+/// The CLI and runtime must use the same desktop host and macOS identity.
+#[cfg(target_os = "macos")]
+pub fn companion_executable() -> Result<Option<std::path::PathBuf>, String> {
+    Ok(leveler_os_helper::installed_companion()?
+        .map(|app| app.join("Contents/MacOS/leveler-desktop-host")))
 }

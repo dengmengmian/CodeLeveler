@@ -55,23 +55,8 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 // ── Icon ────────────────────────────────────────────────────────────────────
-const iconset = path.join(out, 'CodeLeveler.iconset');
-mkdirSync(iconset);
-const iconSource = name => path.join(ROOT, 'assets/brand', name);
-const iconSizes = [
-  ['icon_16x16.png', 16], ['icon_16x16@2x.png', 32],
-  ['icon_32x32.png', 32], ['icon_32x32@2x.png', 64],
-  ['icon_128x128.png', 128], ['icon_128x128@2x.png', 256],
-  ['icon_256x256.png', 256], ['icon_256x256@2x.png', 512],
-  ['icon_512x512.png', 512], ['icon_512x512@2x.png', 1024],
-];
-for (const [name, size] of iconSizes) {
-  const source = iconSource(`codeleveler-desktop-icon-${size}.png`);
-  run('sips', ['-z', String(size), String(size), source, '--out', path.join(iconset, name)]);
-}
 const icon = path.join(out, 'CodeLeveler.icns');
-run('iconutil', ['-c', 'icns', iconset, '-o', icon]);
-rmSync(iconset, { recursive: true, force: true });
+run('/bin/sh', [path.join(ROOT, 'packaging/scripts/build_macos_icon.sh'), icon]);
 
 // ── Runtime bundled beside the app ──────────────────────────────────────────
 const runtimeStage = path.join(out, 'runtime');
@@ -141,6 +126,12 @@ cpSync(
 const resources = path.join(appPath, 'Contents/Resources');
 copyFileSync(icon, path.join(resources, 'CodeLeveler.icns'));
 run('plutil', ['-replace', 'CFBundleIconFile', '-string', 'CodeLeveler.icns', path.join(appPath, 'Contents/Info.plist')]);
+const helpers = path.join(appPath, 'Contents/Helpers');
+mkdirSync(helpers, { recursive: true });
+run('/bin/sh', [
+  'packaging/scripts/package_companion.sh', computerSource, helpers, version,
+  process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
+], { cwd: ROOT });
 const bundledRuntime = path.join(resources, 'runtime/leveler');
 const bundledComputer = path.join(resources, 'runtime', computerName);
 if (sha(bundledComputer) !== computerHash || run(bundledComputer, ['--version']) !== computerVersion) {

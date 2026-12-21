@@ -487,13 +487,34 @@ impl Live {
         call(&self.driver, tool, args).await
     }
 
-    async fn stop(&mut self) {
+    // Go through the driver so session labels resolve in the same runtime
+    // namespace as the actions that showed their cursors.
+    async fn update_live_cursors(&self, enabled: bool) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if platform_macos::cursor::overlay::render_loop_running() {
+            for session in ["live-actor", "live-lookup"] {
+                let result = invoke(
+                    &self.driver,
+                    "set_agent_cursor_enabled",
+                    json!({"session":session,"enabled":enabled}),
+                )
+                .await?;
+                ensure!(!result.is_error, "agent cursor update failed: {}", result.text);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = enabled;
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
         if let State::Ready(ready) = std::mem::replace(&mut self.state, State::Stopped) {
             ready.1.close().await;
         }
         self.windows.clear();
         // A Stop that interrupted a turn dropped its watch without waiting.
         self.preview.latest.send_replace(None);
+        self.update_live_cursors(false).await
     }
 
     /// Point `computer` at another process. Nothing of the old app's view,
@@ -501,7 +522,9 @@ impl Live {
     async fn bind(&mut self, pid: u32) -> Result<()> {
         ensure!(!self.scoped, "this session is locked to its --pid process");
         let target = Arc::new(target::Target::select(pid)?);
-        self.stop().await;
+        self.stop().await?;
+        self.update_live_cursors(true).await?;
+        crate::menu::target(target.pid);
         self.driver.target = target;
         self.state = State::Idle;
         Ok(())
@@ -511,7 +534,9 @@ impl Live {
         let stopped = matches!(self.state, State::Stopped);
         // Only the desktop surface outlives a Stop, so only it accepts another.
         if turn.stop && !(stopped && self.scoped) {
-            self.stop().await;
+            if let Err(error) = self.stop().await {
+                return log.fail(format!("Stopped, but cursor cleanup failed: {error}"));
+            }
             return log.push("Stopped. No actions sent. Previews discarded.");
         }
         if stopped {
@@ -533,7 +558,9 @@ impl Live {
             Err(error)
                 if matches!(self.state, State::Stopped) || self.driver.target.verify().is_err() =>
             {
-                self.stop().await;
+                if let Err(cleanup) = self.stop().await {
+                    return log.fail(format!("{error}. Cursor cleanup failed: {cleanup}"));
+                }
                 return log.fail(if self.scoped {
                     error.to_string()
                 } else {
@@ -1039,7 +1066,11 @@ async fn close(camera: &mut Option<Camera>) {
 
 pub fn open(sdk: Arc<CuaDriver>, Grant {pid,foreground}: Grant, legacy: bool, text_only: bool) -> Result<impl std::future::Future<Output=Result<()>>> {
     let target = match pid {
-        Some(pid) => target::Target::bind(pid)?,
+        Some(pid) => {
+            let target = target::Target::bind(pid)?;
+            crate::menu::target(pid);
+            target
+        }
         None => target::Target::unbound(),
     };
     let driver = Driver { sdk, target: Arc::new(target), foreground, transport: None };

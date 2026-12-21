@@ -36,6 +36,7 @@ class Leveler < Formula
   def install
     bin.install "leveler"
     bin.install "leveler-computer-use" if File.exist?("leveler-computer-use")
+    libexec.install "Leveler Companion.app" if OS.mac? && File.directory?("Leveler Companion.app")
   end
 
   test do

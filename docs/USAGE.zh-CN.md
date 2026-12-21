@@ -178,6 +178,10 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe` 和 `computer_act`。桌面操作在 macOS 需要辅助功能与屏幕录制权限（Windows 使用 UI Automation），权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
 
+macOS 的 Leveler Companion.app 集成桌面操作、通知提醒和邮件自动化。含 Companion 的安装包会自动部署它。安装脚本放在 `~/Applications`，Homebrew 放在该版本的 `libexec`，桌面版放在应用包内。会话工具和 `leveler computer-use` 优先使用随包的 Companion，也能发现用户或系统的“应用程序”目录中的安装。普通对话和 `leveler computer-use availability` 不会弹窗。首次实际操作桌面时若缺少辅助功能或屏幕录制权限，会按系统首选语言显示中文或英文引导。请在系统设置里给 Leveler Companion 开启这两项权限。使用同一份 Companion 的客户端共用授权。也可运行 `leveler computer-use setup` 主动检查。通知和邮件授权按需申请。
+
+macOS 普通「替我审批」聊天中，内置桌面工具按系统授权执行，CodeLeveler 不逐次弹窗。会话的显式审批规则、Plan 和只读限制仍然生效，启用 `--deny-network` 时沿用原有桌面审批规则。
+
 ## 接续 Claude Code 或 Codex 会话
 
 在 TUI 中，`/resume-claude` 与 `/resume-codex` 列出当前工作区的本机会话；直接给出会话 ID 可跳过选择器。CodeLeveler 只读访问源存储，为选中的记录新建一个 CodeLeveler 会话，并带上简短的任务和结束状态。工作区不一致时会在导入前提示。旧会话说「已完成」的事项，要对照当前工作区重新核实。模型可以用 `foreign_session_history` 工具读取原始对话。

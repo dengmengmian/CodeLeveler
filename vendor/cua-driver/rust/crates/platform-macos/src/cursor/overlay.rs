@@ -844,6 +844,11 @@ pub fn render_loop_running() -> bool {
 ///
 /// Call this from `main()` after spawning the tokio background thread.
 pub fn run_on_main_thread() {
+    run_on_main_thread_with(|| {});
+}
+
+/// Run the host's UI setup after AppKit is initialized, before its event loop.
+pub fn run_on_main_thread_with(on_ready: impl FnOnce()) {
     // Take the receiver.
     let rx = match CMD_RX_CELL.lock().unwrap().take() {
         Some(r) => r,
@@ -889,7 +894,7 @@ pub fn run_on_main_thread() {
     // ------------------------------------------------------------------
     // AppKit setup (all on the main thread).
     // ------------------------------------------------------------------
-    unsafe { run_appkit(cfg, rx) };
+    unsafe { run_appkit(cfg, rx, on_ready) };
 }
 
 // ── Animation / render state ──────────────────────────────────────────────
@@ -1089,7 +1094,11 @@ unsafe fn rebuild_surfaces(
     surfaces
 }
 
-unsafe fn run_appkit(_cfg: CursorConfig, rx: std::sync::mpsc::Receiver<OverlayMsg>) {
+unsafe fn run_appkit(
+    _cfg: CursorConfig,
+    rx: std::sync::mpsc::Receiver<OverlayMsg>,
+    on_ready: impl FnOnce(),
+) {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
@@ -1118,6 +1127,7 @@ unsafe fn run_appkit(_cfg: CursorConfig, rx: std::sync::mpsc::Receiver<OverlayMs
     });
 
     install_activation_repin_observer();
+    on_ready();
 
     // ---- NSApplication run loop (blocks until process exits) ----
     let _: () = msg_send![app, run];

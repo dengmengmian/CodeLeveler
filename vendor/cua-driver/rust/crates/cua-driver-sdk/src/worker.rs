@@ -230,6 +230,39 @@ pub(crate) struct PrivateWorkerClient {
     fail_cleanup_spawn: AtomicBool,
 }
 
+const REQUEST_QUEUED: u8 = 0;
+const REQUEST_WRITING: u8 = 1;
+const REQUEST_CANCELLED: u8 = 2;
+const REQUEST_FINISHED: u8 = 3;
+
+struct RequestCancellation {
+    client: Arc<PrivateWorkerClient>,
+    stage: Arc<AtomicU8>,
+}
+
+impl Drop for RequestCancellation {
+    fn drop(&mut self) {
+        if self.stage.swap(REQUEST_CANCELLED, Ordering::AcqRel) != REQUEST_WRITING {
+            return;
+        }
+        // Stdio cannot interrupt an already-dispatched request. Retire the
+        // exact owned process and let the caller report an unknown effect.
+        self.client.shutdown_started.store(true, Ordering::Release);
+        if let Err(error) = self.client.schedule_cleanup() {
+            tracing::error!(%error, "could not schedule cancelled desktop worker cleanup");
+            let mut child = self
+                .client
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
 impl PrivateWorkerClient {
     pub(crate) fn spawn(options: ValidatedWorkerOptions) -> Result<Arc<Self>, DriverError> {
         let generation = Uuid::new_v4().to_string();
@@ -557,6 +590,7 @@ impl PrivateWorkerClient {
             },
             self.shutdown_timeout,
             Some((deadline, transmission)),
+            None,
         );
         if let Err(error) = response {
             self.schedule_cleanup()?;
@@ -603,15 +637,30 @@ impl PrivateWorkerClient {
         arguments: Option<Value>,
         session_handle: Option<String>,
     ) -> Result<Value, DriverError> {
+        let stage = Arc::new(AtomicU8::new(REQUEST_QUEUED));
+        let cancellation = RequestCancellation {
+            client: self.clone(),
+            stage: stage.clone(),
+        };
         let client = self.clone();
         let operation = operation.to_owned();
-        tokio::task::spawn_blocking(move || {
-            client.request_sync(&operation, name, arguments, session_handle)
+        let result = tokio::task::spawn_blocking(move || {
+            let result = client.request_sync_guarded(
+                &operation,
+                name,
+                arguments,
+                session_handle,
+                Some(&stage),
+            );
+            stage.store(REQUEST_FINISHED, Ordering::Release);
+            result
         })
         .await
         .map_err(|error| DriverError::Worker {
             reason: format!("join private worker request: {error}"),
-        })?
+        })?;
+        drop(cancellation);
+        result
     }
 
     fn request_sync(
@@ -620,6 +669,17 @@ impl PrivateWorkerClient {
         name: Option<String>,
         arguments: Option<Value>,
         session_handle: Option<String>,
+    ) -> Result<Value, DriverError> {
+        self.request_sync_guarded(operation, name, arguments, session_handle, None)
+    }
+
+    fn request_sync_guarded(
+        &self,
+        operation: &str,
+        name: Option<String>,
+        arguments: Option<Value>,
+        session_handle: Option<String>,
+        cancellation: Option<&AtomicU8>,
     ) -> Result<Value, DriverError> {
         if self.shutdown_started.load(Ordering::Acquire) {
             return Err(DriverError::Shutdown);
@@ -630,7 +690,7 @@ impl PrivateWorkerClient {
             process.next_request_id = process.next_request_id.saturating_add(1);
             request_id
         };
-        self.request_with_timeout(
+        self.request_with_deadline(
             ChannelRequest {
                 protocol_version: PRIVATE_WORKER_PROTOCOL_VERSION,
                 request_id,
@@ -641,6 +701,8 @@ impl PrivateWorkerClient {
                 session_handle,
             },
             Duration::from_secs(120),
+            None,
+            cancellation,
         )
     }
 
@@ -649,7 +711,7 @@ impl PrivateWorkerClient {
         request: ChannelRequest,
         timeout: Duration,
     ) -> Result<Value, DriverError> {
-        self.request_with_deadline(request, timeout, None)
+        self.request_with_deadline(request, timeout, None, None)
     }
 
     fn request_with_deadline(
@@ -657,6 +719,7 @@ impl PrivateWorkerClient {
         mut request: ChannelRequest,
         timeout: Duration,
         shutdown: Option<(Instant, &AtomicU8)>,
+        cancellation: Option<&AtomicU8>,
     ) -> Result<Value, DriverError> {
         let mut process = if let Some((deadline, _)) = shutdown {
             self.lock_process_until(deadline)
@@ -702,6 +765,19 @@ impl PrivateWorkerClient {
             {
                 return Err(Self::shutdown_deadline_error(false));
             }
+        }
+        if let Some(stage) = cancellation {
+            stage
+                .compare_exchange(
+                    REQUEST_QUEUED,
+                    REQUEST_WRITING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .map_err(|_| DriverError::ActionInterrupted {
+                    completion: ActionCompletion::NotStarted,
+                    reason: "private worker request cancelled before transmission".into(),
+                })?;
         }
         if let Err(error) = stdin
             .write_all(line.as_bytes())

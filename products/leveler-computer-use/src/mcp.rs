@@ -4,16 +4,16 @@
 // d7c182f4d8b3c8adba82927a1d61797c23802313. Local stdio only.
 use crate::{VERSION, sdk_adapter::SdkAdapter};
 
-use cua_driver_core::protocol::{Request, Response};
+use cua_driver_core::protocol::{Request, Response, ResponseBody};
 use cua_driver_core::server::{StdioExecutionPath, tool_observation_timer};
 use cua_driver_sdk::{CuaDriver, DriverHostOptions};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn host_options() -> DriverHostOptions {
+pub(crate) fn host_options(cursor_enabled: bool) -> DriverHostOptions {
     DriverHostOptions {
         cursor: cursor_overlay::CursorConfig {
-            enabled: false,
+            enabled: cursor_enabled,
             ..Default::default()
         },
         host_owns_permission_ux: true,
@@ -22,6 +22,9 @@ fn host_options() -> DriverHostOptions {
         prepare_desktop_environment: true,
         register_host_tools: Some(cua_driver_host::register),
         authorization_host: None,
+        #[cfg(target_os = "macos")]
+        activity_observer: Some(Arc::new(crate::guidance::DesktopGuidance::default())),
+        #[cfg(not(target_os = "macos"))]
         activity_observer: None,
     }
 }
@@ -168,6 +171,14 @@ impl DirectTransport {
             |name| sdk.is_known_tool(name),
             StdioExecutionPath::DirectDaemon,
         );
+        let target = request.tool_call().ok().and_then(|call| {
+            if call.name != "get_window_state" {
+                return None;
+            }
+            call.args["pid"]
+                .as_u64()
+                .and_then(|pid| pid.try_into().ok())
+        });
         let id = request.id.clone().unwrap_or(Value::Null);
         let mut response = cua_driver_core::server::handle_request_with_transport_session(
             request,
@@ -176,6 +187,12 @@ impl DirectTransport {
             &self.session,
         )
         .await;
+        if let Some(pid) = target
+            && let ResponseBody::Result { result } = &response.body
+            && result["isError"] != true
+        {
+            crate::menu::target(pid);
+        }
         if text_only {
             cua_driver_core::text_only::strip_images(&mut response);
         }
@@ -221,6 +238,7 @@ pub fn run(
     grant: crate::live::Grant,
     legacy: bool,
     text_only: bool,
+    no_overlay: bool,
 ) -> anyhow::Result<()> {
     // Modes this direct stdio host does not implement must fail closed
     // instead of silently ignoring the caller's requested protocol.
@@ -239,12 +257,74 @@ pub fn run(
     cua_driver_host::configure();
     cua_driver_core::authorization::validate_startup_authorization()?;
     cua_driver_core::policy::validate_configured_policy()?;
-    let driver = CuaDriver::try_create_service_for_host(host_options())?;
+    #[cfg(target_os = "macos")]
+    let overlay = call.is_none() && !no_overlay && platform_macos::session::has_graphic_access();
+    #[cfg(not(target_os = "macos"))]
+    let overlay = {
+        let _ = no_overlay;
+        false
+    };
+    let driver = CuaDriver::try_create_service_for_host(host_options(overlay))?;
+    let run = move || run_transport(driver, call, grant, legacy, text_only);
+    // AppKit and live ScreenCaptureKit both need the OS main thread to pump events.
+    #[cfg(target_os = "macos")]
+    if overlay {
+        return serve_with_appkit(run);
+    }
+    #[cfg(target_os = "macos")]
+    if !legacy {
+        spawn_transport(run)?;
+        dispatch2::dispatch_main();
+    }
+    run()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn serve_with_appkit(
+    run: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    spawn_transport(run)?;
+    platform_macos::cursor::overlay::run_on_main_thread_with(crate::menu::setup);
+    anyhow::bail!("the macOS cursor event loop exited");
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_transport(
+    run: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    // On panic the process exits without reusing the driver.
+    std::thread::Builder::new()
+        .name("leveler-computer-use".into())
+        // The packed camera and nested driver futures are polled on this thread.
+        // Debug builds can exhaust the default Rust worker stack during capture.
+        .stack_size(8 * 1024 * 1024)
+        .spawn(
+            move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(Ok(())) => std::process::exit(0),
+                Ok(Err(error)) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+                Err(_) => std::process::exit(101),
+            },
+        )?;
+    Ok(())
+}
+
+fn run_transport(
+    driver: Arc<CuaDriver>,
+    call: Option<crate::cli::Call>,
+    grant: crate::live::Grant,
+    legacy: bool,
+    text_only: bool,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let Some(call) = call else {
+            #[cfg(target_os = "macos")]
+            crate::menu::identify_caller(&driver).await;
             return crate::live::open(driver, grant, legacy, text_only)?.await;
         };
         let host = DirectTransport {
@@ -282,5 +362,13 @@ pub fn run(
 }
 
 pub fn inventory() -> Value {
-    CuaDriver::inspect_host_tools(host_options())
+    CuaDriver::inspect_host_tools(host_options(false))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn desktop_hosts_register_first_use_guidance_even_with_the_overlay_hidden() {
+    for overlay in [true, false] {
+        assert!(host_options(overlay).activity_observer.is_some());
+    }
 }

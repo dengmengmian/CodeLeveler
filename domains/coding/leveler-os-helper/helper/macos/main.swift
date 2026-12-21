@@ -27,6 +27,19 @@ struct Request: Decodable {
 }
 
 let arguments = CommandLine.arguments
+// LaunchServices opens the app without a request when the user opens it
+// from Finder. Keep the host alive while the desktop permission guide runs.
+if arguments.count == 1 && Bundle.main.bundleURL.pathExtension == "app" {
+    let desktop = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/leveler-desktop-host")
+    if FileManager.default.isExecutableFile(atPath: desktop.path) {
+        let guide = Process()
+        guide.executableURL = desktop
+        guide.arguments = ["setup"]
+        try guide.run()
+        guide.waitUntilExit()
+        exit(guide.terminationStatus)
+    }
+}
 let requestPath = arguments.count > 1 && !arguments[1].isEmpty ? arguments[1] : nil
 let responsePath = arguments.count > 2 && !arguments[2].isEmpty ? arguments[2] : nil
 
@@ -106,7 +119,7 @@ func consentMarkerURL() -> URL? {
         return nil
     }
     return URL(fileURLWithPath: home)
-        .appendingPathComponent("Library/Application Support/CodeLeveler/Helper")
+        .appendingPathComponent("Library/Application Support/CodeLeveler/Companion")
         .appendingPathComponent("mail-consent.json")
 }
 

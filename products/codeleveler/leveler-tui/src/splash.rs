@@ -681,6 +681,34 @@ mod tests {
     }
 
     #[test]
+    fn kitty_logo_uploads_again_when_an_empty_conversation_returns() {
+        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui_image::picker::ProtocolType;
+
+        let mut s = state(Locale::Zh);
+        s.theme = Theme::dark();
+        s.size = (110, 40);
+        s.welcome_image = Some(NativeMascot::new(ProtocolType::Kitty, (10, 20)).unwrap());
+        let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        let mut transmits = |state: &mut AppState| {
+            terminal
+                .draw(|frame| crate::render::render(frame, state))
+                .unwrap()
+                .buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol().contains("a=T,U=1"))
+        };
+        assert!(transmits(&mut s));
+        let image = s.welcome_image.as_mut().unwrap();
+        image.retire();
+        assert_eq!(image.take_cleanup().len(), 1);
+
+        assert!(transmits(&mut s), "Kitty needs a new upload after deletion");
+        assert!(!transmits(&mut s), "a steady frame reuses the new upload");
+    }
+
+    #[test]
     fn native_graphics_reset_after_resize_and_hide_under_other_surfaces() {
         use crate::action::Action;
         use ratatui::{Terminal, backend::TestBackend};

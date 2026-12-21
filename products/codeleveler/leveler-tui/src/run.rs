@@ -2010,8 +2010,8 @@ fn paint(
         t.clear()?;
         *alt = Some(t);
     }
-    // The splash is permanent for this session once real content exists; its
-    // terminal-side image data must not outlive the card.
+    // Retire the hidden splash's image. The same TUI can show it again when
+    // the user switches to an empty conversation.
     if !crate::splash::conversation_is_empty(state)
         && let Some(image) = &mut state.welcome_image
     {

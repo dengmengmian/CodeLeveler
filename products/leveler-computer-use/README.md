@@ -22,6 +22,28 @@ Run `leveler-computer-use mcp-config` to print JSON with the installed executabl
 {"mcpServers":{"leveler-computer-use":{"command":"leveler-computer-use","args":["mcp"]}}}
 ```
 
+In an interactive macOS session, MCP displays the agent cursor over the target window. Pass `--no-overlay` with an unscoped MCP connection to hide it. Background input remains the default.
+
+On macOS, run `leveler-computer-use setup` to check Accessibility and Screen Recording and open the permission guide if either grant is missing. Then launch an agent with the installed server attached for that invocation:
+
+```sh
+leveler-computer-use launch codex
+leveler-computer-use launch claude
+```
+
+Pass agent arguments after `--`. Both commands preserve the client's existing configuration and permission controls.
+
+On macOS, both archives include `Leveler Companion.app`. The Unix installer puts it in `~/Applications`. For a manual install, move the app to `/Applications` or `~/Applications` and open it for desktop permission setup. A new CodeLeveler runtime uses the same app for desktop actions, notifications, scheduled reminders and Mail automation. Notification and Mail consent are requested separately when needed. Grant Accessibility and Screen Recording to Leveler Companion. Clients using the same installed Companion share its macOS permissions. A bare executable without Companion still uses the calling app’s permissions. The guide follows the preferred macOS language (Chinese or English).
+
+With the full CLI, session tools and `leveler computer-use` discover the bundled Companion (including Homebrew’s `libexec`) or an installed copy in Applications. The first desktop request with missing grants opens the permission guide. Diagnostics such as `availability` do not prompt. To attach Companion to an external agent, run either command in a terminal.
+
+```sh
+leveler computer-use launch codex
+leveler computer-use launch claude
+```
+
+The active macOS host shows a Leveler Computer Use menu for following the target app, returning to the calling app, and stopping that Computer Use connection. Stopping clears the cursor. Inspect the target again before issuing another action if an operation was already in flight.
+
 The default surface (`mcp --packed`) lists apps and computer with browser and recording when offered. Use `mcp --legacy-mcp` for detailed discovery of tools such as `list_windows`, `get_window_state` and `click`. Use `mcp --text-only` for detailed discovery with image delivery disabled. Packed mode keeps the detailed tool names callable. Use `mcp --pid PID` to restrict the live computer surface to one process. Append `--foreground` only when the live session may use foreground delivery. The foreground switch applies to live `computer` calls. Detailed tools retain their own delivery controls even when called by name in packed mode. Text-only mode still returns text and structured data. The external client is responsible for authorizing actions before dispatch, including destructive operations and downloads. Do not expose the server to untrusted callers. Keep the connection open for references, screenshots and recording. A client that cancels or disconnects must re-observe before retrying a possible side effect.
 
 ## Inspect and operate

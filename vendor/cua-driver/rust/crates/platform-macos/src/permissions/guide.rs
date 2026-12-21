@@ -50,6 +50,36 @@ impl GuideStep {
         }
     }
 
+    pub fn localized(self, chinese: bool) -> StepCopy {
+        if !chinese {
+            return self.copy();
+        }
+        match self {
+            Self::Accessibility => StepCopy {
+                counter: "第 1 步，共 2 步",
+                title: "允许 Cua Driver 使用鼠标和键盘",
+                why: "开启辅助功能后，智能体就能在应用中点击和输入文字。",
+                how: "在“系统设置”的“辅助功能”列表中，打开 Cua Driver 旁的开关。",
+                note: "",
+            },
+            Self::ScreenRecording => StepCopy {
+                counter: "第 2 步，共 2 步",
+                title: "允许 Cua Driver 查看屏幕",
+                why: "开启屏幕录制后，智能体就能通过截图查看操作结果。",
+                how: "在“系统设置”的“屏幕与系统音频录制”列表中，打开 Cua Driver 旁的开关。",
+                note:
+                    "如果 macOS 提示重新打开 Cua Driver，请点“退出并重新打开”。本窗口会自动恢复。",
+            },
+            Self::Done => StepCopy {
+                counter: "",
+                title: "设置完成，Cua Driver 已可操作这台 Mac。",
+                why: "现在可以关闭“系统设置”了。",
+                how: "",
+                note: "",
+            },
+        }
+    }
+
     pub fn copy(self) -> StepCopy {
         match self {
             Self::Accessibility => StepCopy {

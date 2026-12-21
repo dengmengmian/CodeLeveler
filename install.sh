@@ -135,7 +135,20 @@ mkdir -p "$BIN_DIR"
 # Stage on the destination filesystem. The CLI is the commit point.
 stage="$BIN_DIR/.leveler-install"
 mkdir -m 700 "$stage" || die "cannot start install transaction in $stage"
+app_stage=""
+app_pending=no
 cleanup() {
+  if [ "$app_pending" = yes ]; then
+    if [ -e "$app_stage/previous.app" ]; then
+      if [ -d "$app" ]; then
+        mv "$app" "$app_stage/failed.app" || return 1
+      fi
+      mv "$app_stage/previous.app" "$app" || return 1
+    elif [ ! -d "$app_stage/$companion" ] && [ -d "$app" ]; then
+      mv "$app" "$app_stage/failed.app" || return 1
+    fi
+  fi
+  if [ -n "$app_stage" ]; then rm -rf "$app_stage"; fi
   rm -rf "$stage" "$tmp"
 }
 trap cleanup EXIT
@@ -153,6 +166,23 @@ if [ -f "$stage/$component" ]; then
     [ -f "$BIN_DIR/$component" ] || [ -L "$BIN_DIR/$component" ] || die "invalid existing $component"
     cp -pP "$BIN_DIR/$component" "$stage/previous"
   fi
+  companion="Leveler Companion.app"
+  if [ "$os" = Darwin ] && [ -d "$payload/$companion" ]; then
+    app="$HOME/Applications/$companion"
+    mkdir -p "$HOME/Applications"
+    [ ! -L "$app" ] || die "refusing to replace a linked Companion bundle"
+    if [ -e "$app" ]; then
+      [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.codeleveler.companion ] || die "unexpected app at $app"
+    fi
+    app_stage="$(mktemp -d "$HOME/Applications/.leveler-companion.XXXXXX")"
+    ditto "$payload/$companion" "$app_stage/$companion"
+    codesign --verify --strict --deep "$app_stage/$companion"
+    [ -x "$app_stage/$companion/Contents/MacOS/leveler-helper" ] || die "missing Companion helper"
+    [ "$("$app_stage/$companion/Contents/MacOS/leveler-desktop-host" --version)" = "$actual" ] || die "Companion version mismatch"
+    app_pending=yes
+    if [ -d "$app" ]; then mv "$app" "$app_stage/previous.app"; fi
+    mv "$app_stage/$companion" "$app"
+  fi
   mv "$stage/$component" "$BIN_DIR/$component"
 fi
 if [ "$standalone" = no ] && ! mv "$stage/leveler" "$BIN_DIR/leveler"; then
@@ -165,6 +195,10 @@ if [ "$standalone" = no ] && ! mv "$stage/leveler" "$BIN_DIR/leveler"; then
     rm -f "$BIN_DIR/$component"
   fi
   die "could not replace leveler"
+fi
+if [ "$app_pending" = yes ]; then
+  app_pending=no
+  echo "Installed $companion -> $app"
 fi
 for exe in $files; do
   echo "Installed $exe ${ver} -> $BIN_DIR/$exe"

@@ -440,12 +440,14 @@ async fn serve_with(
     let result = tokio::select! {
         biased;
         _ = out.closed() => Err(anyhow::anyhow!("live output closed")),
+        _ = crate::menu::stopped() => Ok(()),
         result = requests(live, viewer, &out, desktop, rx) => result,
     };
     // Revoke the camera and input grants before waiting for terminal
     // receipts. Dropping a sender cannot unblock a thread inside write().
-    live.stop().await;
+    let cleanup = live.stop().await;
     result?;
+    cleanup?;
     out.finish().await
 }
 
@@ -643,7 +645,7 @@ async fn requests(
         let reply = match outcome {
             Ok(reply) => reply,
             Err(stop) => {
-                live.stop().await;
+                live.stop().await?;
                 // A cancelled call gets no reply.
                 if let Some(stop) = stop {
                     log.content.retain(|item| item["type"] == "text");

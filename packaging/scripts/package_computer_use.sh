@@ -19,6 +19,16 @@ for product in leveler leveler-computer-use; do
   else
     cp products/leveler-computer-use/README.md LICENSE-APACHE "$payload/"
   fi
+  case "$target" in
+    *-apple-darwin)
+      sh packaging/scripts/package_companion.sh "$source_dir/leveler-computer-use" "$payload" "$version" "$target"
+      ;;
+  esac
+  # The updater rejects duplicate executable names anywhere in the archive.
+  if [ "$(find "$payload" -name leveler-computer-use -type f | wc -l)" -ne 1 ]; then
+    echo "Expected a single leveler-computer-use in $name" >&2
+    exit 1
+  fi
   (
     cd "$destination"
     # macOS bsdtar otherwise stores extended attributes as AppleDouble `._*`

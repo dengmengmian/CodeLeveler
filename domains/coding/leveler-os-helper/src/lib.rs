@@ -20,12 +20,12 @@ use tokio::io::AsyncWriteExt;
 
 /// The helper app as embedded in this build.
 #[cfg(target_os = "macos")]
-const MACOS_HELPER_BINARY: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/CodeLeveler Helper.app/Contents/MacOS/leveler-helper"
-));
+const MACOS_HELPER_BINARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/leveler-helper"));
 #[cfg(target_os = "macos")]
 const MACOS_HELPER_PLIST: &[u8] = include_bytes!("../helper/macos/Info.plist");
+#[cfg(target_os = "macos")]
+const MACOS_HELPER_ICON: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/Resources/CodeLeveler.icns"));
 
 /// One exchange with the installed helper.
 ///
@@ -140,31 +140,79 @@ fn install_windows_script() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Locate the same installed app for desktop actions and OS requests.
+#[cfg(target_os = "macos")]
+pub fn installed_companion() -> Result<Option<PathBuf>, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let directory = executable.parent().ok_or("missing executable directory")?;
+    let home = std::env::home_dir().ok_or("missing home directory")?;
+    find_companion(directory, &home)
+}
+
+#[cfg(target_os = "macos")]
+fn find_companion(directory: &Path, home: &Path) -> Result<Option<PathBuf>, String> {
+    let mut locations = vec![directory.to_path_buf()];
+    if directory.ends_with("bin")
+        && let Some(prefix) = directory.parent()
+    {
+        locations.push(prefix.join("libexec"));
+    }
+    if directory.ends_with("Contents/Resources/runtime") {
+        locations.push(directory.ancestors().nth(2).unwrap().join("Helpers"));
+    }
+    locations.push(home.join("Applications"));
+    locations.push(PathBuf::from("/Applications"));
+    for location in locations {
+        let app = location.join("Leveler Companion.app");
+        if !app.try_exists().map_err(|error| error.to_string())? {
+            continue;
+        }
+        for file in [
+            "Info.plist",
+            "MacOS/leveler-helper",
+            "MacOS/leveler-desktop-host",
+        ] {
+            if !app.join("Contents").join(file).is_file() {
+                return Err(format!(
+                    "incomplete Leveler Companion installation: missing {file}"
+                ));
+            }
+        }
+        return Ok(Some(app));
+    }
+    Ok(None)
+}
+
 #[cfg(target_os = "macos")]
 // The embedded helper is empty only when build.rs could not compile the Swift
 // helper (no swiftc or a failed build). Clippy sees this build's non-empty
 // value and calls the guard dead; it is a real cross-build check.
 #[allow(clippy::const_is_empty)]
 fn install_macos_helper() -> Result<PathBuf, String> {
-    if MACOS_HELPER_BINARY.is_empty() {
-        return Err("this build has no macOS OS helper".into());
-    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| !home.as_os_str().is_empty())
         .ok_or_else(|| "HOME is not set; cannot install the OS helper".to_string())?;
+    if let Some(companion) = installed_companion()? {
+        return Ok(companion);
+    }
+    if MACOS_HELPER_BINARY.is_empty() {
+        return Err("this build has no macOS OS helper".into());
+    }
     let base = home
         .join("Library")
         .join("Application Support")
         .join("CodeLeveler")
-        .join("Helper");
-    let app = base.join("CodeLeveler Helper.app");
+        .join("Companion");
+    let app = base.join("Leveler Companion.app");
     let binary = app.join("Contents").join("MacOS").join("leveler-helper");
     let plist = app.join("Contents").join("Info.plist");
+    let icon = app.join("Contents/Resources/CodeLeveler.icns");
     let current_binary = std::fs::read(&binary).ok();
     let current_plist = std::fs::read(&plist).ok();
     if current_binary.as_deref() == Some(MACOS_HELPER_BINARY)
         && current_plist.as_deref() == Some(MACOS_HELPER_PLIST)
+        && std::fs::read(&icon).ok().as_deref() == Some(MACOS_HELPER_ICON)
     {
         return Ok(app);
     }
@@ -172,7 +220,7 @@ fn install_macos_helper() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&base)
         .map_err(|error| format!("could not create {}: {error}", base.display()))?;
     let staging = base.join(format!(
-        "CodeLeveler Helper.staging-{}.app",
+        "Leveler Companion.staging-{}.app",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&staging);
@@ -199,6 +247,11 @@ fn install_macos_helper() -> Result<PathBuf, String> {
         MACOS_HELPER_PLIST,
     )
     .map_err(|error| format!("could not write the OS helper manifest: {error}"))?;
+    let resources = staging.join("Contents/Resources");
+    std::fs::create_dir_all(&resources)
+        .map_err(|error| format!("could not create helper resources: {error}"))?;
+    std::fs::write(resources.join("CodeLeveler.icns"), MACOS_HELPER_ICON)
+        .map_err(|error| format!("could not write the OS helper icon: {error}"))?;
     sign_macos_helper(&staging)?;
 
     let _ = std::fs::remove_dir_all(&app);
@@ -382,4 +435,32 @@ pub fn notification_payload(
         "body": body,
         "at": at,
     })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn both_capabilities_share_the_installed_companion() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        let app = bin.join("Leveler Companion.app");
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        for file in ["Info.plist", "MacOS/leveler-helper"] {
+            std::fs::write(contents.join(file), b"fixture").unwrap();
+        }
+        assert!(super::find_companion(&bin, home.path()).is_err());
+        std::fs::write(contents.join("MacOS/leveler-desktop-host"), b"fixture").unwrap();
+        assert_eq!(
+            super::find_companion(&bin, home.path()).unwrap(),
+            Some(app.clone())
+        );
+        let installed = home.path().join("Applications/Leveler Companion.app");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::rename(app, &installed).unwrap();
+        assert_eq!(
+            super::find_companion(&bin, home.path()).unwrap(),
+            Some(installed)
+        );
+    }
 }
