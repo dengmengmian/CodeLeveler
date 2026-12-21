@@ -331,6 +331,8 @@ fn main() -> Result<()> {
     install_broken_pipe_hook(&argv);
     match argv.as_slice() {
         #[cfg(target_os = "macos")]
+        #[cfg(target_os = "macos")]
+        ["__record"] => leveler_cua::recording::serve_recording(guidance::recording_rejected)?,
         ["__private-worker", "--generation", generation] => worker::run(generation)?,
         ["--version" | "-V"] => println!("leveler-computer-use {VERSION}"),
         [

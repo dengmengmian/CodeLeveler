@@ -859,12 +859,13 @@ impl Executor {
             && !ctx.policy.network_explicitly_denied()
             && tool.as_ref().is_some_and(|tool| {
                 use leveler_tools::tools::{
-                    ComputerActTool, ComputerObserveTool, ComputerRecordTool,
+                    ComputerActTool, ComputerObserveTool, ComputerRecordTool, ComputerVerifyTool,
                 };
                 use std::any::TypeId;
                 let kind = (tool.as_ref() as &dyn std::any::Any).type_id();
                 kind == TypeId::of::<ComputerActTool>()
                     || kind == TypeId::of::<ComputerObserveTool>()
+                    || kind == TypeId::of::<ComputerVerifyTool>()
                     || kind == TypeId::of::<ComputerRecordTool>()
             });
         #[cfg(not(target_os = "macos"))]
@@ -5640,6 +5641,10 @@ mod authorize_tests {
                     serde_json::json!({"action":"screenshot","window":14}),
                 ),
                 ("computer_observe", serde_json::json!({"action":"windows"})),
+                (
+                    "computer_verify",
+                    serde_json::json!({"window":14,"expect":[{"window":{"exists":true}}]}),
+                ),
                 (
                     "computer_act",
                     serde_json::json!({"action":"key","window":14,"key":"a"}),

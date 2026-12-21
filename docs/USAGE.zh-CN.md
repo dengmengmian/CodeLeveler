@@ -174,9 +174,11 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 [Leveler Computer Use](../products/leveler-computer-use/README.md) 可独立运行。随包安装时，外部客户端可启动 `leveler computer-use mcp`，也可直接启动同目录的 `leveler-computer-use mcp`。两者使用调用者的系统权限，只连接可信客户端。Linux 上的独立组件提供 X11 和按需启用的 Wayland 支持。下文描述 CodeLeveler 的模型工具。
 
-在 macOS 15 及以上，`computer_record` 可以启动、查询、停止或取消本地无声 MP4 录制。启动时明确指定目标、时限和新文件路径，后续控制使用原会话的录制标识。取消会丢弃未发布的输出。需要屏幕录制权限，视频不会自动发送给模型。
+在 macOS 15 及以上，`computer_record` 可以启动、查询、停止或取消本地无声 MP4 录制。启动时明确指定目标、时限和新文件路径，后续控制使用原会话的录制标识。取消会丢弃未发布的输出。已配置 Leveler Companion 时，录屏和截图使用同一份屏幕录制授权。视频不会自动发送给模型。
 
-面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe` 和 `computer_act`。桌面操作在 macOS 需要辅助功能与屏幕录制权限（Windows 使用 UI Automation），权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
+先用 `computer_observe` 获取窗口 ID，再用 `computer_verify` 检查窗口或控件状态。例如，若窗口 ID 为 42，传入 `{"window":42,"expect":[{"window":{"exists":true}}]}`。也可在窗口操作的 `computer_act` 参数中加入 `"verify":{"expect":[{"window":{"exists":false}}]}`，检查操作后原窗口是否已关闭。只有 `satisfied` 表示预期已确认。`unsatisfied` 表示预期未满足，`unknown` 表示证据不足。验证结果与动作执行结果分开返回，验证失败不会自动重做动作。
+
+面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe`、`computer_act` 和 `computer_verify`。桌面操作在 macOS 需要辅助功能与屏幕录制权限（Windows 使用 UI Automation），权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
 
 macOS 的 Leveler Companion.app 集成桌面操作、通知提醒和邮件自动化。含 Companion 的安装包会自动部署它。安装脚本放在 `~/Applications`，Homebrew 放在该版本的 `libexec`，桌面版放在应用包内。会话工具和 `leveler computer-use` 优先使用随包的 Companion，也能发现用户或系统的“应用程序”目录中的安装。普通对话和 `leveler computer-use availability` 不会弹窗。首次实际操作桌面时若缺少辅助功能或屏幕录制权限，会按系统首选语言显示中文或英文引导。请在系统设置里给 Leveler Companion 开启这两项权限。使用同一份 Companion 的客户端共用授权。也可运行 `leveler computer-use setup` 主动检查。通知和邮件授权按需申请。
 

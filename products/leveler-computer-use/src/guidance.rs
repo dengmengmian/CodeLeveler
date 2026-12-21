@@ -62,6 +62,16 @@ impl DriverActivityObserver for DesktopGuidance {
     }
 }
 
+pub(crate) fn recording_rejected() {
+    if session::has_graphic_access()
+        && !session::screen_locked()
+        && !status::screen_recording_granted()
+        && let Err(error) = launch_guide()
+    {
+        eprintln!("Could not start Leveler Companion permission setup: {error}");
+    }
+}
+
 fn launch_guide() -> std::io::Result<()> {
     // A separate main thread is needed for the modal AppKit guide. Keep the
     // caller's TCC attribution, and never inherit a protocol pipe.

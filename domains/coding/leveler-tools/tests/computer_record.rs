@@ -92,13 +92,17 @@ async fn window_recording_through_the_model_surface() {
         .unwrap();
     let window = id.trim().parse::<u64>().unwrap();
     let pid = app.id();
+    let mut computer = leveler_cua::ComputerUse::new();
+    if let Some(host) = std::env::var_os("LEVELER_CUA_TEST_HOST") {
+        computer = computer.with_host_executable(host.into());
+    }
     let registry = model_surface(
         CapabilityPacks {
             computer_use: true,
             ..CapabilityPacks::NONE
         },
         &Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
-            .with_computer_use(Arc::new(leveler_cua::ComputerUse::new())),
+            .with_computer_use(Arc::new(computer)),
     );
     let owner = ToolContext::new(Workspace::new(&root).unwrap(), PermissionProfile::Assisted)
         .with_session_scope("test-session")

@@ -1,10 +1,10 @@
 //! Native desktop observation and control.
 //!
-//! Two tools, because looking and acting are different authorities:
+//! Observation and verification are read-only authorities.
 //! `computer_observe` reads the screen and the accessibility tree,
-//! `computer_act` sends input. Both are thin adapters over
+//! `computer_verify` checks predicates and `computer_act` sends input. These are adapters over
 //! [`leveler_cua::ComputerUse`], which owns the platform backend, the
-//! observation generation and the element references. Neither tool carries a
+//! observation generation and the element references. None of these tools carries a
 //! loop, a plan, an approval decision or a screenshot log.
 
 use std::fmt::Write as _;
@@ -248,7 +248,7 @@ impl Tool for ComputerObserveTool {
                     let availability = computer.availability()?;
                     // displays() preflights screen capture access without prompting.
                     let displays = if availability.interactive_session {
-                        leveler_cua::recording::displays()
+                        computer.recording_displays()
                     } else {
                         Err("no interactive desktop session".into())
                     };
@@ -587,6 +587,104 @@ fn one() -> u8 {
     1
 }
 
+fn verification_schema(standalone: bool) -> Value {
+    let selector = json!({"type":"string","minLength":1,"maxLength":512,"pattern":r"\S"});
+    let element = json!({
+        "type":"object","additionalProperties":false,"required":["selector"],"minProperties":2,
+        "properties":{
+            "selector":{"type":"object","additionalProperties":false,"minProperties":1,
+                "properties":{"role":selector,"label_contains":selector}},
+            "exists":{"const":true},"enabled":{"type":"boolean"},"selected":{"type":"boolean"},
+            "value_equals":{"type":"string","maxLength":4096}
+        }
+    });
+    let window = json!({"type":"object","additionalProperties":false,"minProperties":1,
+        "properties":{"exists":{"type":"boolean"},"bounds":{"type":"object","additionalProperties":false,
+            "required":["x","y","width","height"],"properties":{
+                "x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","exclusiveMinimum":0},
+                "height":{"type":"number","exclusiveMinimum":0},"tolerance_px":{"type":"number","minimum":0,"maximum":100}
+            }}},
+        "not":{"additionalProperties":false,"required":["bounds","exists"],"properties":{"bounds":{},"exists":{"const":false}}}
+    });
+    let mut schema = json!({"type":"object","additionalProperties":false,"required":["expect"],
+        "properties":{
+            "expect":{"type":"array","minItems":1,"maxItems":8,"items":{
+                "type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
+                "properties":{"element":element,"window":window}}},
+            "timeout_ms":{"type":"integer","minimum":0,"maximum":10000,"default":5000},
+            "stable_samples":{"type":"integer","minimum":1,"maximum":5}
+        },
+        "not":{"additionalProperties":false,"required":["timeout_ms","stable_samples"],"properties":{"expect":{},"timeout_ms":{"const":0},"stable_samples":{"minimum":2}}}
+    });
+    if standalone {
+        schema["not"]["properties"]["window"] = json!({});
+        schema["required"] = json!(["window", "expect"]);
+        schema["properties"]["window"] = json!({"type":"integer","minimum":1,"maximum":u64::MAX});
+    }
+    schema
+}
+
+static VERIFY_VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    jsonschema::validator_for(&verification_schema(true)).expect("valid window verification schema")
+});
+
+pub struct ComputerVerifyTool(pub Arc<ComputerUse>);
+
+#[async_trait]
+impl Tool for ComputerVerifyTool {
+    fn name(&self) -> &'static str {
+        "computer_verify"
+    }
+    fn description(&self) -> &'static str {
+        "Check 1-8 expectations on a window observed in this session. All must hold together. Returns satisfied, unsatisfied or unknown. Only satisfied confirms the requested state. Use timeout_ms=0 for a single sample."
+    }
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::Safe
+    }
+    fn requires_workspace(&self) -> bool {
+        false
+    }
+    fn exact_call_consent(&self) -> bool {
+        true
+    }
+    fn replay_is_side_effect_free(&self) -> bool {
+        true
+    }
+    fn approval_reason(&self, input: &Value, _: &ToolContext) -> Option<String> {
+        Some(format!("验证窗口 {} 的界面状态", input["window"].as_u64()?))
+    }
+    fn input_schema(&self) -> Value {
+        verification_schema(true)
+    }
+    async fn execute(
+        &self,
+        input: Value,
+        context: ToolContext,
+        cancellation: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        if !VERIFY_VALIDATOR.is_valid(&input) {
+            return Ok(ToolOutput::error(
+                "Provide an observed window and 1-8 valid window or element expectations.",
+            ));
+        }
+        let scope = context.session_scope().to_owned();
+        let computer = self.0.clone();
+        let bridge = CancelBridge::new(cancellation);
+        let cancel = bridge.cancel.clone();
+        let result = blocking_raw(move || {
+            let target = computer.verification_target(&scope, input["window"].as_u64(), None)?;
+            computer.verify(&scope, target, input, cancel)
+        })
+        .await;
+        Ok(match result {
+            Ok(report) => ToolOutput::ok(report.to_string())
+                .with_metadata(json!({"computer_verification":report})),
+            Err(e) => ToolOutput::error(e.to_string())
+                .with_metadata(json!({"computer_verification":{"status":"unknown"}})),
+        })
+    }
+}
+
 fn act_schema() -> Value {
     let mut schema = desktop_schema::<ActInput>();
     let fields = &mut schema["properties"];
@@ -602,7 +700,13 @@ fn act_schema() -> Value {
         "pattern":r"^[^\s\x00-\x1f\x7f-\x9f](?:[^\x00-\x1f\x7f-\x9f]*[^\s\x00-\x1f\x7f-\x9f])?$"
     });
     fields["capture_id"]["pattern"] = json!("^capture_[a-f0-9]{32}_[a-f0-9]{16}$");
-    let mut frame = branch(
+    fields["verify"] = verification_schema(false);
+    let window_branch = |action: &str, required: &[&str], optional: &[&str]| {
+        let mut variant = branch(action, required, optional);
+        variant["properties"]["verify"] = json!({});
+        variant
+    };
+    let mut frame = window_branch(
         "set_window_frame",
         &["window", "x", "y", "width", "height"],
         &[],
@@ -615,9 +719,9 @@ fn act_schema() -> Value {
     }
     // Backends scroll in whole lines. Require at least one direction
     // whose magnitude will not round down to zero.
-    let mut scroll = branch("scroll", &["window"], &["dx", "dy", "x", "y", "activate"]);
+    let mut scroll = window_branch("scroll", &["window"], &["dx", "dy", "x", "y", "activate"]);
     scroll["dependentRequired"] = json!({"x":["y"],"y":["x"]});
-    let mut still = branch("scroll", &[], &["window", "activate", "x", "y", "dx", "dy"]);
+    let mut still = window_branch("scroll", &[], &["window", "activate", "x", "y", "dx", "dy"]);
     for field in ["dx", "dy"] {
         still["properties"][field] = json!({"exclusiveMinimum":-0.5,"exclusiveMaximum":0.5});
         #[cfg(windows)]
@@ -631,12 +735,12 @@ fn act_schema() -> Value {
             fields[field]["maximum"] = json!(i32::MAX);
         }
     }
-    let mut pixel_click = branch(
+    let mut pixel_click = window_branch(
         "click",
         &["window", "capture_id", "x", "y"],
         &["button", "count", "activate"],
     );
-    let mut pixel_drag = branch(
+    let mut pixel_drag = window_branch(
         "drag",
         &["window", "capture_id", "x", "y", "end_x", "end_y"],
         &["activate"],
@@ -648,7 +752,7 @@ fn act_schema() -> Value {
         pixel_drag["properties"][axis] = json!({"minimum":0});
     }
     scroll["not"] = still;
-    let mut typing = branch(
+    let mut typing = window_branch(
         "type",
         &["text"],
         &["window", "reference", "activate", "submit"],
@@ -657,20 +761,20 @@ fn act_schema() -> Value {
     schema["oneOf"] = json!([
         branch("open_app", &["app_id"], &[]),
         frame,
-        branch("invoke_menu", &["window", "path"], &["activate"]),
+        window_branch("invoke_menu", &["window", "path"], &["activate"]),
         branch("activate_app", &["pid"], &["activate"]),
-        branch("focus_window", &["window"], &["activate"]),
-        branch(
+        window_branch("focus_window", &["window"], &["activate"]),
+        window_branch(
             "click",
             &["reference"],
             &["window", "button", "count", "activate"]
         ),
-        branch(
+        window_branch(
             "click",
             &["window", "x", "y"],
             &["button", "count", "activate"]
         ),
-        branch(
+        window_branch(
             "drag",
             &["window", "x", "y", "end_x", "end_y"],
             &["activate"]
@@ -678,10 +782,10 @@ fn act_schema() -> Value {
         pixel_click,
         pixel_drag,
         typing,
-        branch("key", &["window", "key"], &["modifiers", "activate"]),
+        window_branch("key", &["window", "key"], &["modifiers", "activate"]),
         scroll,
-        branch("set_value", &["reference", "value"], &["window"]),
-        branch(
+        window_branch("set_value", &["reference", "value"], &["window"]),
+        window_branch(
             "perform_action",
             &["reference", "accessibility_action"],
             &["window"]
@@ -758,7 +862,9 @@ impl Tool for ComputerActTool {
          use capture_id with image pixels or omit it for logical screen points. Raw input \
          targets the focused window; pass activate=true to bring the target \
          forward when another application is frontmost. The result reports \
-         what the platform accepted and what a fresh observation verified."
+         what the platform accepted and what a fresh observation verified. \
+         Optionally set verify.expect for a window action to check its original target after delivery. \
+         An unmet or unknown expectation does not undo the action. Do not repeat it blindly."
     }
 
     fn requires_workspace(&self) -> bool {
@@ -816,6 +922,8 @@ impl Tool for ComputerActTool {
         }
         let action = input["action"].clone();
         let guidance = act_guidance(&input);
+        let mut input = input;
+        let verify = input.as_object_mut().and_then(|args| args.remove("verify"));
         let Ok(input) = super::parse_input::<ActInput>(self.name(), input) else {
             return Ok(rejected_action(action, guidance));
         };
@@ -828,13 +936,37 @@ impl Tool for ComputerActTool {
         let computer = self.computer.clone();
         let bridge = CancelBridge::new(cancellation);
         let cancel = bridge.cancel.clone();
-        let outcome = blocking_raw(move || match input.capture_id {
-            Some(id) => computer.act_on_capture(&scope, &id, request, activate, cancel),
-            None => computer.act_cancellable(&scope, request, activate, cancel),
+        let outcome = blocking_raw(move || {
+            let target = verify
+                .as_ref()
+                .map(|_| {
+                    computer.verification_target(&scope, input.window, input.reference.as_deref())
+                })
+                .transpose()?;
+            let effect = match input.capture_id {
+                Some(id) => computer.act_on_capture(&scope, &id, request, activate, cancel.clone()),
+                None => computer.act_cancellable(&scope, request, activate, cancel.clone()),
+            }?;
+            let report = target.zip(verify).map(|(target, check)| {
+                computer
+                    .verify(&scope, target, check, cancel)
+                    .unwrap_or_else(|e| json!({"status":"unknown","reason":e.to_string()}))
+            });
+            Ok((effect, report))
         })
         .await;
         drop(bridge);
-        Ok(action_output(action, outcome))
+        Ok(match outcome {
+            Err(e) => action_output(action, Err(e)),
+            Ok((effect, report)) => {
+                let mut output = action_output(action, Ok(effect));
+                if let Some(report) = report {
+                    let _ = write!(output.content, "\npostcondition: {report}");
+                    output.metadata["computer_verification"] = report;
+                }
+                output
+            }
+        })
     }
 }
 

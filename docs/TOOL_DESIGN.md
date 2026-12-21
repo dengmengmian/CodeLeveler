@@ -76,3 +76,9 @@ Desktop references bind to a session, window and observation generation. Image c
 - Silently ignoring an unknown argument that changes execution semantics (for example `env`).
 - Adding model-specific or benchmark-specific business rules.
 - Deleting or weakening tests to make a gate green.
+
+## Desktop result verification
+
+`computer_verify` checks a window previously observed by the session. The host binds the window and process. Window actions can use the same conditions in `computer_act.verify`, bound before dispatch. All 1–8 window or element predicates must hold together within at most 10 seconds. A zero `timeout_ms` takes one sample. Keep `computer_action` and `computer_verification` separate. Only `satisfied` confirms the expectation. An unmet or unknown condition never triggers an action replay.
+
+On macOS with Companion configured, Companion captures video. The `computer_record` tool retains session ownership, cancellation, duration limits and control over the final output path.

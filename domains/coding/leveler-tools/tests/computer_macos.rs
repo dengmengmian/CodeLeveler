@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use leveler_cua::ComputerUse;
 use leveler_execution::Workspace;
-use leveler_tools::tools::{ComputerActTool, ComputerObserveTool};
+use leveler_tools::tools::{ComputerActTool, ComputerObserveTool, ComputerVerifyTool};
 use leveler_tools::{PermissionProfile, Tool, ToolContext};
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +30,7 @@ const APP: &str = "Calculator";
 struct Harness {
     observe: ComputerObserveTool,
     act: ComputerActTool,
+    verify: ComputerVerifyTool,
     context: ToolContext,
     _dir: tempfile::TempDir,
 }
@@ -48,6 +49,7 @@ impl Harness {
         let computer = Arc::new(computer);
         Self {
             observe: ComputerObserveTool::new(computer.clone()),
+            verify: ComputerVerifyTool(computer.clone()),
             act: ComputerActTool::new(computer),
             context,
             _dir: dir,
@@ -138,9 +140,15 @@ async fn the_builtin_tools_drive_calculator_through_the_mac_host() {
             .iter()
             .find_map(|id| find_button_by_id(&tree, id))
             .unwrap_or_else(|| panic!("no matching Calculator button for {ids:?}: {tree}"));
-        let result = harness
-            .act(serde_json::json!({"action": "click", "reference": reference}))
-            .await;
+        let mut input = serde_json::json!({"action":"click","reference":reference});
+        if ids == ["Equals"] {
+            input["verify"] =
+                serde_json::json!({"expect":[{"window":{"exists":false}}],"timeout_ms":0});
+        }
+        let result = harness.act(input).await;
+        if ids == ["Equals"] {
+            assert!(result.contains("unsatisfied"), "{result}");
+        }
         assert!(
             result.contains("status: applied") || result.contains("status: called_only"),
             "{result}"
@@ -148,6 +156,20 @@ async fn the_builtin_tools_drive_calculator_through_the_mac_host() {
     }
     let tree = harness.tree(window).await;
     assert_eq!(input_display(&tree).as_deref(), Some("205"), "{tree}");
+    let checked = harness
+        .verify
+        .execute(
+            serde_json::json!({"window":window,"expect":[{"window":{"exists":true}}]}),
+            harness.context.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        checked.metadata["computer_verification"]["status"], "satisfied",
+        "{}",
+        checked.content
+    );
     println!("ComputerActTool drove Calculator through the bundled host: 205");
 }
 
