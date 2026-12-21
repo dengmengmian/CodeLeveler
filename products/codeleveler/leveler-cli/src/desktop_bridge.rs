@@ -2123,7 +2123,7 @@ fn error_kind(error: &anyhow::Error) -> &'static str {
         Some(ClientError::OwnershipConflict(_)) => "ownership_conflict",
         Some(ClientError::SteerConflict(_)) => "steer_conflict",
         Some(ClientError::SessionNotFound(_)) => "session_not_found",
-        Some(ClientError::Runtime(_)) => "rejected",
+        Some(ClientError::Runtime(_)) | Some(ClientError::Rejected(_)) => "rejected",
         None if matches!(
             error.downcast_ref::<EnsureError>(),
             Some(

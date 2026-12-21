@@ -2200,6 +2200,13 @@ pub struct CommandRunner {
     /// spawned it — so the next host can adopt and observe it. A foreground
     /// command keeps it: nobody adopts an orphaned shell.
     parent_death_signal: bool,
+    /// Unix: install the crash-orphan cleanup guard for every foreground
+    /// process group (the macOS/BSD boundary; Linux also has PDEATHSIG for the
+    /// direct child). Disabled together with `parent_death_signal` for
+    /// supervised background work, which is owned by its registry/host instead
+    /// of by this process.
+    #[cfg(unix)]
+    orphan_guard: bool,
 }
 
 impl Default for CommandRunner {
@@ -2213,6 +2220,8 @@ impl CommandRunner {
         Self {
             environment: std::sync::Arc::new(leveler_core::environment().clone()),
             parent_death_signal: true,
+            #[cfg(unix)]
+            orphan_guard: true,
         }
     }
 
@@ -2220,6 +2229,8 @@ impl CommandRunner {
         Self {
             environment,
             parent_death_signal: true,
+            #[cfg(unix)]
+            orphan_guard: true,
         }
     }
 
@@ -2229,6 +2240,10 @@ impl CommandRunner {
     /// launcher-exit/descendant contract inside the PID-namespace sandbox.
     pub fn without_parent_death_signal(mut self) -> Self {
         self.parent_death_signal = false;
+        #[cfg(unix)]
+        {
+            self.orphan_guard = false;
+        }
         self
     }
 
@@ -2454,7 +2469,11 @@ impl CommandRunner {
                 process.terminate_tree().await;
                 let reaped = process.wait_reaped().await;
                 reader.abort();
-                return Err(if reaped && process.identity().group_gone().await {
+                let confirmed = reaped && process.identity().group_gone().await;
+                if confirmed {
+                    process.disarm_orphan_guard();
+                }
+                return Err(if confirmed {
                     ProcessError::Cancelled
                 } else {
                     ProcessError::CancelUnconfirmed
@@ -2491,6 +2510,7 @@ impl CommandRunner {
                 ),
             });
         }
+        process.disarm_orphan_guard();
 
         Ok(ProcessOutput {
             exit_code: status.code(),
@@ -3293,6 +3313,24 @@ impl CommandRunner {
             let stderr = child.stderr.take();
             let lifecycle_guard = lifecycle_token
                 .map(|token| crate::lifecycle::LifecycleGuard::start(token, pid as i32));
+            let orphan_guard = if self.orphan_guard {
+                match crate::orphan_guard::spawn_orphan_guard(pid as i32) {
+                    Ok(guard) => Some(guard),
+                    Err(message) => {
+                        // Fail closed: a foreground execution without its
+                        // cleanup boundary is never started.
+                        ProcessIdentity {
+                            pgid: pid as i32,
+                            terminal: request.pty.is_some(),
+                        }
+                        .kill_tree();
+                        let _ = child.wait().await;
+                        return Err(ProcessError::SandboxPolicy(message));
+                    }
+                }
+            } else {
+                None
+            };
             #[cfg(target_os = "linux")]
             let background_exit = background_read.take().map(spawn_background_exit_reader);
             Ok(ManagedProcess {
@@ -3306,6 +3344,7 @@ impl CommandRunner {
                 stderr,
                 sandbox_paths,
                 lifecycle_guard,
+                orphan_guard,
                 #[cfg(target_os = "linux")]
                 fence,
                 #[cfg(target_os = "linux")]
@@ -3616,6 +3655,11 @@ pub struct ManagedProcess {
     /// Read-only role only: the token and descendant ledger used to kill a
     /// process that left the process group.
     lifecycle_guard: Option<crate::lifecycle::LifecycleGuard>,
+    /// Unix: owner-death cleanup for this foreground process group. Present
+    /// until the process reaches a confirmed terminal (or is handed to a
+    /// background owner); dropping it without disarming kills the group.
+    #[cfg(unix)]
+    orphan_guard: Option<crate::orphan_guard::OrphanGuard>,
     /// Linux only: the background launcher wrapper's early report of the
     /// requested command's exit while the sandbox still hosts descendants.
     #[cfg(target_os = "linux")]
@@ -3639,6 +3683,15 @@ impl ManagedProcess {
     }
     pub fn identity(&self) -> ProcessIdentity {
         self.identity
+    }
+
+    /// The foreground process reached a confirmed terminal (or was handed to
+    /// a background owner): the owner-death guard must no longer signal it.
+    pub(crate) fn disarm_orphan_guard(&mut self) {
+        #[cfg(unix)]
+        if let Some(guard) = self.orphan_guard.take() {
+            guard.disarm();
+        }
     }
 
     /// Linux background tasks: take the wrapper's early launcher-exit report,
@@ -3880,6 +3933,9 @@ async fn drive_to_completion_inner(
     };
 
     if matches!(first, DriveFirst::Handoff) {
+        // The background registry owns the process from here on; its death is
+        // not this runtime's death.
+        process.disarm_orphan_guard();
         return StreamOutcome::HandedOff(Box::new(ProcessHandoff {
             process,
             stdout_task,
@@ -3898,7 +3954,11 @@ async fn drive_to_completion_inner(
             process.terminate_tree().await;
             let reaped = process.wait_reaped().await;
             process.reap_lifecycle_escapes();
-            return StreamOutcome::Completed(if reaped && process.tree_gone().await {
+            let confirmed = reaped && process.tree_gone().await;
+            if confirmed {
+                process.disarm_orphan_guard();
+            }
+            return StreamOutcome::Completed(if confirmed {
                 Err(ProcessError::Cancelled)
             } else {
                 Err(ProcessError::CancelUnconfirmed)
@@ -3946,6 +4006,7 @@ async fn drive_to_completion_inner(
             source: std::io::Error::other("process group termination could not be confirmed"),
         }));
     }
+    process.disarm_orphan_guard();
 
     StreamOutcome::Completed(Ok(ProcessOutput {
         exit_code: status.code(),
@@ -3992,7 +4053,11 @@ async fn finish_handed_off(
             drain.cancel();
             process.terminate_tree().await;
             let reaped = process.wait_reaped().await;
-            return if reaped && process.tree_gone().await {
+            let confirmed = reaped && process.tree_gone().await;
+            if confirmed {
+                process.disarm_orphan_guard();
+            }
+            return if confirmed {
                 Err(ProcessError::Cancelled)
             } else {
                 Err(ProcessError::CancelUnconfirmed)
@@ -4030,6 +4095,7 @@ async fn finish_handed_off(
             source: std::io::Error::other("process group termination could not be confirmed"),
         });
     }
+    process.disarm_orphan_guard();
 
     Ok(ProcessOutput {
         exit_code: status.code(),

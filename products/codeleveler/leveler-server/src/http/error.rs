@@ -215,7 +215,9 @@ pub fn from_client_error(state: &ServerState, error: ClientError) -> ApiError {
     let sanitized = |message: String| state.sanitize_message(&message);
     match error {
         ClientError::SessionNotFound(_) => ApiError::session_not_found(),
-        ClientError::Runtime(message) => ApiError::runtime_rejected(sanitized(message)),
+        ClientError::Runtime(message) | ClientError::Rejected(message) => {
+            ApiError::runtime_rejected(sanitized(message))
+        }
         ClientError::RecoveryRequired(message) => ApiError::recovery_required(sanitized(message)),
         ClientError::OutcomeUnknown(message) => ApiError::outcome_unknown(sanitized(message)),
         ClientError::Unresolvable(message) => ApiError::outcome_unresolvable(sanitized(message)),

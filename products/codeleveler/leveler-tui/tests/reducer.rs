@@ -19708,3 +19708,78 @@ fn a_rejected_secret_steer_removes_its_ghost_row_and_restores_the_draft() {
         "the running turn still owns the session"
     );
 }
+
+/// R2-02: a configured provider/model whose names merely contain a credential
+/// cue (`taotoken` contains `token`, and the model id mixes letters/digits)
+/// must switch exactly as the picker does. The picker sends SelectModel
+/// directly; `/model <ref>` must produce the same command for the same
+/// catalog-qualified reference instead of being refused by the credential
+/// heuristic before the command parser sees it.
+#[test]
+fn slash_model_accepts_a_configured_reference_that_looks_credential_shaped() {
+    let mut s = opened();
+    let configured =
+        leveler_client_protocol::ModelRef::parse("taotoken/deepseek-v4.1-flash-1214").unwrap();
+    s.available_models = vec![configured.clone()];
+    typed(&mut s, "/model taotoken/deepseek-v4.1-flash-1214");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::SendTracked { command: ClientCommand::SelectModel { model, .. }, .. }]
+                if *model == configured
+        ),
+        "a configured model reference must switch like the picker: {effects:?} notice={:?}",
+        s.notification
+    );
+    assert!(s.pending_model.is_some());
+
+    typed(&mut s, "/model default taotoken/deepseek-v4.1-flash-1214");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::SendTracked { command: ClientCommand::SetDefaultModel { model, .. }, .. }]
+                if *model == configured
+        ),
+        "the explicit default form resolves the same configured reference: {effects:?} notice={:?}",
+        s.notification
+    );
+}
+
+/// R2-02 negative half: the structured exemption covers only a reference the
+/// picker's catalog actually qualifies. Unknown models and credential-shaped
+/// values still never become SelectModel commands.
+#[test]
+fn slash_model_never_exempts_unconfigured_models_or_real_credentials() {
+    let mut s = opened();
+    s.available_models = vec![
+        leveler_client_protocol::ModelRef::parse("taotoken/deepseek-v4.1-flash-1214").unwrap(),
+    ];
+
+    typed(&mut s, "/model taotoken/not-configured-42");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        effects.is_empty(),
+        "unconfigured model must not be sent: {effects:?}"
+    );
+    assert!(s.notification.is_some(), "the refusal is visible");
+
+    typed(&mut s, "/model sk-ant-secretvalue1234567890");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        effects.is_empty(),
+        "a real credential shape must never switch: {effects:?}"
+    );
+    assert!(
+        s.composer.text().contains("sk-ant-secretvalue1234567890"),
+        "the draft is preserved for the user to edit"
+    );
+
+    typed(&mut s, "/remember sk-ant-secretvalue1234567890");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        effects.is_empty(),
+        "/remember still refuses credentials: {effects:?}"
+    );
+}

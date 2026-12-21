@@ -976,3 +976,203 @@ async fn unconfigured_server_starts_but_creates_no_model_sessions_and_reports_no
     let bootstrap: Value = created.json().await.unwrap();
     assert!(bootstrap["session"]["model"].is_null());
 }
+
+/// R2-05: a message submitted while the session has an active turn is
+/// definitively refused at admission — never a 202 that is later dropped. The
+/// refusal must not leave an outcome-unknown receipt: once the turn settles,
+/// retrying the SAME Idempotency-Key and payload is admitted as a fresh turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn busy_message_rejection_is_explicit_and_same_key_retry_is_admitted_after_settle() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    let release = Arc::new(Notify::new());
+    let first_frame = json!({"choices": [{"delta": {"content": "partial "}}]}).to_string();
+    let tail_frame =
+        json!({"choices": [{"delta": {"content": "first answer"}, "finish_reason": "stop"}]})
+            .to_string();
+    let server = MockServer::start(vec![
+        MockResponse::GatedSse {
+            first: format!("data: {first_frame}\n\n"),
+            tail: format!("data: {tail_frame}\n\ndata: [DONE]\n\n"),
+            release: release.clone(),
+        },
+        sse_text("second answer"),
+    ])
+    .await;
+    let fx = ready_fixture(&server.base_url());
+    let run = start_fixture(&fx).await;
+    let sid = create_session(&run, "r2-05-busy", "busy message contract").await["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let url = format!("{}/v1/sessions/{sid}/messages", run.base);
+
+    let first = run
+        .client
+        .post(&url)
+        .bearer_auth(WRITE_TOKEN)
+        .header("idempotency-key", "r2-05-first")
+        .json(&json!({"content": "first instruction"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let running = wait_snapshot(&run, &sid, |snap| {
+        snap["task_status"].as_str() == Some("running")
+    })
+    .await;
+    assert_eq!(running["latest_turn_ordinal"], 1);
+
+    // Busy submission: explicit 4xx, no accepted body, no message row.
+    let busy = run
+        .client
+        .post(&url)
+        .bearer_auth(WRITE_TOKEN)
+        .header("idempotency-key", "r2-05-second")
+        .json(&json!({"content": "second instruction"}))
+        .send()
+        .await
+        .unwrap();
+    let busy_status = busy.status();
+    let busy_body: Value = busy.json().await.unwrap();
+    assert_eq!(
+        busy_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a busy message must be refused, never acknowledged as accepted: {busy_body}"
+    );
+    assert_eq!(busy_body["error"]["code"], "runtime_rejected");
+    assert!(
+        busy_body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already has an active turn")),
+        "the refusal states the actual reason: {busy_body}"
+    );
+    assert!(busy_body.get("accepted").is_none(), "{busy_body}");
+    let snap = snapshot(&run, &sid).await;
+    assert!(
+        !snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["text"].as_str() == Some("second instruction")),
+        "the refused message was never stored: {snap}"
+    );
+    assert_eq!(snap["latest_turn_ordinal"], 1);
+
+    // Settle turn 1, then retry the refused request with the SAME key/payload.
+    release.notify_one();
+    wait_snapshot(&run, &sid, |snap| {
+        snap["task_status"].as_str() != Some("running")
+            && snap["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.len() >= 2)
+    })
+    .await;
+    let retried = run
+        .client
+        .post(&url)
+        .bearer_auth(WRITE_TOKEN)
+        .header("idempotency-key", "r2-05-second")
+        .json(&json!({"content": "second instruction"}))
+        .send()
+        .await
+        .unwrap();
+    let retried_status = retried.status();
+    let retried_body: Value = retried.json().await.unwrap();
+    assert_eq!(
+        retried_status,
+        StatusCode::ACCEPTED,
+        "a definitively refused command must remain retryable under its key: {retried_body}"
+    );
+    assert_eq!(retried_body["accepted"], true);
+    assert_eq!(retried_body["command_id"], "r2-05-second");
+
+    let settled = wait_snapshot(&run, &sid, |snap| {
+        snap["task_status"].as_str() != Some("running")
+            && snap["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.len() >= 3)
+    })
+    .await;
+    assert_eq!(
+        settled["latest_turn_ordinal"], 2,
+        "the retry started exactly one new turn"
+    );
+    assert_eq!(
+        settled["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["text"].as_str() == Some("second instruction"))
+            .count(),
+        1,
+        "the retried message is stored exactly once: {settled}"
+    );
+
+    // A further duplicate after completion is an idempotent ack, not a turn.
+    let duplicate = run
+        .client
+        .post(&url)
+        .bearer_auth(WRITE_TOKEN)
+        .header("idempotency-key", "r2-05-second")
+        .json(&json!({"content": "second instruction"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert_eq!(
+        snapshot(&run, &sid).await["latest_turn_ordinal"],
+        2,
+        "a completed duplicate must not start another turn"
+    );
+    assert_eq!(
+        server.request_count(),
+        2,
+        "two admitted turns -> two model requests; refusals and duplicates call no model"
+    );
+}
+
+/// A versioned settings refusal (unconfigured model) is also definitive: the
+/// Idempotency-Key is released, so a same-key retry is re-evaluated instead of
+/// being reported as `outcome_unresolvable` ("was admitted").
+#[tokio::test]
+async fn rejected_model_switch_is_retryable_with_the_same_idempotency_key() {
+    let server = MockServer::start(vec![sse_text("ok")]).await;
+    let fx = ready_fixture(&server.base_url());
+    let run = start_fixture(&fx).await;
+    let sid = create_session(&run, "r2-05-model", "settings rejection").await["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = snapshot(&run, &sid).await["last_sequence"]
+        .as_i64()
+        .unwrap_or(0);
+    let url = format!("{}/v1/sessions/{sid}/model", run.base);
+    let body = json!({"model": "mock/not-configured", "expected_version": version});
+    for attempt in 0..2 {
+        let response = run
+            .client
+            .put(&url)
+            .bearer_auth(WRITE_TOKEN)
+            .header("idempotency-key", "r2-05-model-key")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "attempt {attempt} must be the same definite refusal, not outcome_unresolvable: {payload}"
+        );
+        assert_eq!(payload["error"]["code"], "runtime_rejected");
+        assert!(
+            payload["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("not configured")),
+            "{payload}"
+        );
+    }
+}

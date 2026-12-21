@@ -388,11 +388,12 @@ async fn an_embedded_refusal_does_not_settle_the_receipt_as_completed() {
     drain_all(&owned, Some(&other)).await;
 }
 
-/// The consequence of the answer above. A delivery the runtime refused stays
-/// `dispatching`, never `completed`, so every later retry carrying the same
-/// `command_id` is answered as an error (outcome unknown / unresolvable) — it
-/// is neither reported delivered nor silently swallowed while the session has
-/// no record of the message.
+/// The consequence of the answer above. A delivery the runtime refused after
+/// dispatch began stays `dispatching`, never `completed`, so a later retry
+/// carrying the same `command_id` is answered as an error (outcome unknown /
+/// unresolvable) — it is neither reported delivered nor silently swallowed
+/// while the session has no record of the message. (A refusal proven to occur
+/// before admission releases the receipt as retryable instead; see ACK-16.)
 #[tokio::test]
 async fn a_refused_submission_is_not_answered_as_already_completed() {
     let owned = owned_session().await;
@@ -520,8 +521,10 @@ async fn the_protocol_entry_reaches_the_same_admission_barrier() {
 
 /// ACK-16: a command the runtime refuses *before* any worker is spawned — here
 /// a model with no vision handed an image — is answered with an error and is
-/// never settled `completed`. The retry is an error too, so the client rolls
-/// back instead of being told the message was delivered.
+/// never settled `completed`. Because the refusal is proven pre-admission the
+/// receipt is released as retryable (not an outcome-unknown receipt), and the
+/// retry is re-evaluated and refused again while the condition holds, so the
+/// client rolls back instead of being told the message was delivered.
 #[tokio::test]
 async fn a_command_refused_before_its_worker_starts_is_never_completed() {
     let window = fresh_window("http://127.0.0.1:9").await;
@@ -547,11 +550,13 @@ async fn a_command_refused_before_its_worker_starts_is_never_completed() {
     );
     let verdict = durable_verdict(&window.app, &envelope).await;
     assert!(
-        !matches!(verdict, Some(Admission::AlreadyCompleted)),
-        "a refused command must not be durably completed: {verdict:?}"
+        verdict.is_none(),
+        "a definite pre-admission refusal releases the key instead of leaving an \
+         outcome-unknown receipt: {verdict:?}"
     );
 
-    // A retry of the same id is not silently answered as delivered either.
+    // A retry of the same id is re-evaluated (and refused again here), never
+    // silently answered as delivered.
     let retried = tokio::time::timeout(Duration::from_secs(20), client.deliver(envelope.clone()))
         .await
         .expect("the retry must answer, not hang");

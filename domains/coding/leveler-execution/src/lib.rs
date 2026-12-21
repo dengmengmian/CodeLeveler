@@ -32,6 +32,8 @@ mod lifecycle;
 #[cfg(target_os = "linux")]
 mod linux_fence;
 pub mod network;
+#[cfg(unix)]
+mod orphan_guard;
 pub mod permission_rules;
 pub mod policy;
 #[cfg(unix)]

@@ -20,6 +20,13 @@ pub enum ClientError {
     /// The runtime rejected or failed to accept the command.
     #[error("runtime error: {0}")]
     Runtime(String),
+    /// The runtime definitively refused the command before admitting it: no
+    /// turn, journal row, or external effect was started. The caller saw a
+    /// definite answer, so the idempotency receipt is released and a retry
+    /// carrying the same command id is evaluated afresh instead of being
+    /// reported as an unknown outcome.
+    #[error("runtime rejected: {0}")]
+    Rejected(String),
     /// Refused because an earlier tool call was interrupted before its outcome
     /// was recorded. Nothing was executed; the user must acknowledge the
     /// crash window before this session continues.

@@ -52,9 +52,10 @@ pub(crate) async fn generate(
     } else {
         transcript_context(&raw.messages)?
     };
-    // The recap is model text, but it must not describe a failed execution as
-    // success. Give it the runtime's own terminal and failed-call facts for the
-    // turn it is recapping; the assistant prose alone cannot know them.
+    // The recap is model text, but it must describe what the runtime actually
+    // observed: the settled terminal, the tool calls that ran, the ones that
+    // failed, and the files the turn changed. The assistant prose alone cannot
+    // know any of them.
     let context = match kind {
         AssistKind::AwaySummary => match recap_runtime_facts(&db, session_id).await {
             Some(facts) => format!("{facts}\n\nConversation:\n{context}"),
@@ -177,12 +178,14 @@ fn repository_context(repo: &std::path::Path) -> Option<String> {
     ))
 }
 
-/// The runtime's own facts about the turn an away summary is describing:
-/// its settled outcome and the tool calls that failed (by name, bounded).
+/// The runtime's own facts about the turn an away summary is describing: its
+/// settled outcome, the tool calls that executed or failed (by name, bounded)
+/// and the files it modified.
 ///
-/// The conversation tail is model prose; on its own it cannot tell a failed
-/// command from a successful one. These facts are small, structured, and read
-/// from the durable turn/event records — no extra model request.
+/// The conversation tail is model prose: tool messages are not part of it,
+/// so on its own it cannot tell a successful command from one that never ran.
+/// These facts are small, structured, and read from the durable turn/event
+/// records — no extra model request.
 async fn recap_runtime_facts(
     db: &leveler_storage::Database,
     session_id: &SessionId,
@@ -196,46 +199,86 @@ async fn recap_runtime_facts(
         .load_by_types_in_turn(
             session_id,
             &leveler_core::TurnId::new(turn.id.clone()),
-            &["tool_call_finished"],
+            &["tool_call_finished", "turn_finished"],
         )
         .await
         .ok()?;
+    let mut executed: Vec<(String, usize)> = Vec::new();
     let mut failures: Vec<(String, usize)> = Vec::new();
+    let mut modified_files: Vec<String> = Vec::new();
     for record in events {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.payload) else {
             continue;
         };
         let payload = value.get("payload").unwrap_or(&value);
-        if payload.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
+        if record.event_type == "turn_finished" {
+            if let Some(files) = payload.get("modified_files").and_then(|v| v.as_array()) {
+                for file in files.iter().filter_map(|v| v.as_str()) {
+                    if !modified_files.iter().any(|existing| existing == file) {
+                        modified_files.push(file.to_string());
+                    }
+                }
+            }
             continue;
         }
-        let name = payload
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("tool");
-        match failures.iter_mut().find(|(existing, _)| existing == name) {
+        let Some(name) = payload.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let failed = payload.get("is_error").and_then(serde_json::Value::as_bool) == Some(true);
+        let bucket = if failed { &mut failures } else { &mut executed };
+        match bucket.iter_mut().find(|(existing, _)| existing == name) {
             Some((_, count)) => *count += 1,
-            None => failures.push((name.to_string(), 1)),
+            None => bucket.push((name.to_string(), 1)),
         }
     }
+    let render_counts = |entries: &[(String, usize)]| {
+        entries
+            .iter()
+            .take(8)
+            .map(|(name, count)| format!("{name} ×{count}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut facts = format!(
         "Runtime facts for the settled turn being recapped (authoritative; do not contradict them):\n\
          - outcome: {}\n",
         turn.status
     );
+    if executed.is_empty() {
+        facts.push_str("- executed tool calls: none\n");
+    } else {
+        facts.push_str(&format!(
+            "- executed tool calls: {}\n",
+            render_counts(&executed)
+        ));
+    }
     if failures.is_empty() {
         facts.push_str("- failed tool calls: none\n");
     } else {
-        let listed = failures
+        facts.push_str(&format!(
+            "- failed tool calls: {}\n",
+            render_counts(&failures)
+        ));
+    }
+    if modified_files.is_empty() {
+        facts.push_str("- modified files: none\n");
+    } else {
+        let mut listed = modified_files
             .iter()
-            .take(8)
-            .map(|(name, count)| format!("{name} ×{count}"))
+            .take(12)
+            .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        facts.push_str(&format!("- failed tool calls: {listed}\n"));
+        if modified_files.len() > 12 {
+            listed.push_str(&format!(" (+{} more)", modified_files.len() - 12));
+        }
+        facts.push_str(&format!("- modified files: {listed}\n"));
     }
     facts.push_str(
-        "Do not describe a failed call as success; state the outcome and the current blocker.",
+        "The executed tool calls and modified files listed above really happened in this turn: \
+         when either list is non-empty, never state that no tool or command ran or that no file \
+         changed. Do not describe a failed call as success; state the outcome and the current \
+         blocker.",
     );
     Some(facts)
 }

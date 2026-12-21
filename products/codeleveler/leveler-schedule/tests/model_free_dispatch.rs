@@ -221,7 +221,7 @@ async fn a_scheduled_shell_runs_and_calls_no_model() {
         .await
         .expect_err("an agent turn has no model to run");
     match &error {
-        ClientError::Runtime(message) => assert!(
+        ClientError::Runtime(message) | ClientError::Rejected(message) => assert!(
             message.contains("no model configured"),
             "the error must name the missing configuration: {message}"
         ),

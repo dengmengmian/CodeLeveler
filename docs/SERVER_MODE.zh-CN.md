@@ -80,6 +80,7 @@
   - 其他命令映射为 `CommandEnvelope { command_id, session_id, expected_version, issued_at, command }`，经 `deliver_protocol` 投递；
   - 幂等语义来自运行时收据：同 key + 同 session + 同 payload 已完成 -> 成功返回（不重复执行）；同 key 不同 payload/session -> `422 runtime_rejected`；未结算崩溃窗口 -> `409 outcome_unresolvable`，绝不自动重放；
   - 缺少 `expected_version` 的版本化命令 -> `428 precondition_required`，不消费 key。
+  - 在**准入之前**就被明确拒绝的请求（例如会话已有进行中回合时的 `POST /messages`，或携带模型不可读图片的消息）是确定性答复：返回明确 4xx 错误并把 key 释放为可重试（收据 `failed`），条件解除后同 key 同 payload 重试会重新评估；不会先回 `202` 再丢弃，也不会留下"已被准入、结果未知"的 `outcome_unresolvable` 收据。已经开始派发后的失败仍按保守语义记为 `outcome_unknown` / `outcome_unresolvable`，因为无法排除部分副作用。
 - 版本化命令（`PUT model|thinking|permission|collaboration`、`POST rename`）必须带 `expected_version`（最近快照 `last_sequence`，null 按 0）；陈旧版本由运行时 CAS 拒绝并映射为 `422 runtime_rejected`（message 说明 resync required）；重试同 key 同 payload 即使版本已前进仍幂等成功。
 - 限制：JSON 请求体 ≤ 1 MiB；`content`/`goal`/`objective`/`answer`/计划正文 ≤ 100,000 字符；附件原始字节 ≤ 20 MiB（`leveler_media::MAX_IMAGE_BYTES`），multipart 封装 ≤ 24 MiB；单消息/回答附件 ≤ 16 个；附件名称 1..=1024 字节 UTF-8 无控制字符；普通请求超时 30s；查询命令等待匹配事件 ≤ 30s（`GET /v1/sessions`）。
 - 202/200 只表示命令被运行时接收/提交，**不等于执行完成**；终态必须从 SSE 事件或快照读取。
@@ -137,7 +138,7 @@
 | `GET /v1/sessions` | read | `RequestSessionList`；`{sessions: UiSessionSummary[]}`（含归档，与 `list_sessions(true)` 一致）；等待超时 `504 query_timeout` |
 | `GET /v1/sessions/{id}` | read | `snapshot(id)` 返回 `UiSessionSnapshot`（去除 `preview_path`/`source_path`）；未知 `404 session_not_found` |
 | `GET /v1/sessions/{id}/events` | read | SSE，见第 7 节；未知会话在流前返回 `404 session_not_found` |
-| `POST /v1/sessions/{id}/messages` | write | `SubmitMessage {content, attachments?}`；`202` command ack |
+| `POST /v1/sessions/{id}/messages` | write | `SubmitMessage {content, attachments?}`；仅在持久准入后 `202` ack。会话已有进行中回合时返回 `422 runtime_rejected`（"already has an active turn"）：可用 `/turns/steer` 追加到运行中回合，或等待后重试；不会存储、也不会静默丢弃 |
 | `POST /v1/sessions/{id}/goals` | write | `RunGoal {objective, attachments?, require_new_turn?}`；`202` |
 | `POST /v1/sessions/{id}/resume` | write | `ResumeTask {content}`；`202` |
 | `POST /v1/sessions/{id}/turns/steer` | write | `SteerCurrentTurn {content, attachments?, message_id?}`；`202` |

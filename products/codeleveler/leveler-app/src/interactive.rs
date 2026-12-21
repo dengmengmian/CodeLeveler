@@ -48,7 +48,6 @@ use leveler_media::{MediaError, MediaStore};
 use leveler_model::{
     ContentPart, ImageSource, Message, ModelProfile, ModelRef, ModelRequest, ModelRuntime, Role,
     ThinkingAccess, ThinkingCapabilities, ThinkingLevel, ToolChoice, TranscriptOrigin,
-    resolve_reasoning_effort,
 };
 use leveler_storage::{
     Database, ForeignSessionOriginRepository, MessageRepository, SessionInputMutation,
@@ -4281,38 +4280,22 @@ impl InProcessRuntimeClient {
                     &id,
                 );
                 let run_tee = tee_directory.clone();
-                // The guard is established before the child can do work and
-                // survives a SIGKILL of this runtime. It is disarmed only once
-                // the foreground outcome is known (or the process was handed
-                // to the background registry, which owns it from then on).
-                let orphan_guard = std::sync::Arc::new(std::sync::Mutex::new(
-                    None::<crate::user_shell::OrphanGuard>,
-                ));
-                let guard_slot = orphan_guard.clone();
+                // The execution runner installs the owner-death guard before the
+                // child can do work (it survives a SIGKILL of this runtime) and
+                // disarms it once the foreground outcome is known or the
+                // process is handed to the background registry.
                 let (tx, mut rx) = tokio::sync::mpsc::channel(64);
                 let mut run = tokio::spawn({
                     let cancel = cancel.clone();
                     let handoff = handoff.clone();
                     async move {
                         runner
-                            .run_streaming_handoff_tee_guarded(
+                            .run_streaming_handoff_tee(
                                 request,
                                 cancel,
                                 tx,
                                 handoff,
                                 Some(leveler_execution::OutputTee { directory: run_tee }),
-                                Some(Box::new(move |identity| {
-                                    #[cfg(unix)]
-                                    let pgid = identity.pgid();
-                                    #[cfg(not(unix))]
-                                    let pgid = {
-                                        let _ = identity;
-                                        0
-                                    };
-                                    let guard = crate::user_shell::spawn_orphan_guard(pgid)?;
-                                    *guard_slot.lock().unwrap() = Some(guard);
-                                    Ok(())
-                                })),
                             )
                             .await
                     }
@@ -4345,9 +4328,6 @@ impl InProcessRuntimeClient {
                         }))
                     }
                 };
-                if let Some(guard) = orphan_guard.lock().unwrap().take() {
-                    guard.disarm();
-                }
                 let result = if let StreamOutcome::HandedOff(parts) = outcome {
                     let parts = *parts;
                     if cancel.is_cancelled() {
@@ -4821,31 +4801,10 @@ impl InProcessRuntimeClient {
                 )
                 .await;
 
-            let orphan_guard = std::sync::Arc::new(std::sync::Mutex::new(
-                None::<crate::user_shell::OrphanGuard>,
-            ));
-            let guard_slot = orphan_guard.clone();
             let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::channel(64);
             let mut run = tokio::spawn(async move {
                 runner
-                    .run_pty_streaming_guarded(
-                        request,
-                        cancel,
-                        chunks_tx,
-                        input_rx,
-                        Some(Box::new(move |identity| {
-                            #[cfg(unix)]
-                            let pgid = identity.pgid();
-                            #[cfg(not(unix))]
-                            let pgid = {
-                                let _ = identity;
-                                0
-                            };
-                            let guard = crate::user_shell::spawn_orphan_guard(pgid)?;
-                            *guard_slot.lock().unwrap() = Some(guard);
-                            Ok(())
-                        })),
-                    )
+                    .run_pty_streaming(request, cancel, chunks_tx, input_rx)
                     .await
             });
             let terminal = |bytes: &[u8]| {
@@ -4879,9 +4838,6 @@ impl InProcessRuntimeClient {
             // Drain bytes the child wrote before the channel closed.
             while let Some(bytes) = chunks_rx.recv().await {
                 terminal(&bytes);
-            }
-            if let Some(guard) = orphan_guard.lock().unwrap().take() {
-                guard.disarm();
             }
             if let Err(error) = &result
                 && !matches!(
@@ -7680,7 +7636,10 @@ impl InProcessRuntimeClient {
         // vault's TTL sweep.
         let refused = |error: ClientError| {
             self.revoke_secret_refs(&session_id, &created);
-            error
+            match error {
+                ClientError::Runtime(message) => ClientError::Rejected(message),
+                other => other,
+            }
         };
         Self::refuse_unsupported_attachments(&attachments).map_err(refused)?;
         let config = self.runtime_config(&session_id).await.map_err(refused)?;
@@ -7787,7 +7746,7 @@ impl InProcessRuntimeClient {
                 // client optimistically went busy and showed the input, and it
                 // must roll both back. A plain notification would leave it
                 // waiting for a turn that never starts.
-                return Err(ClientError::Runtime(
+                return Err(ClientError::Rejected(
                     "该任务已被取消，无法继续；如需重新开始，请直接描述任务。".to_string(),
                 ));
             }
@@ -11909,14 +11868,16 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 // so this command is retryable under the same id. Leaving it
                 // `dispatching` would report a known refusal as an unknown
                 // outcome.
-                if matches!(error, ClientError::RecoveryRequired(_))
-                    && receipts.mark_failed(&command_id).await.is_ok()
+                if matches!(
+                    error,
+                    ClientError::RecoveryRequired(_) | ClientError::Rejected(_)
+                ) && receipts.mark_failed(&command_id).await.is_ok()
                 {
                     tracing::warn!(
                         command_id = %envelope.command_id.as_str(),
                         session = %envelope.session_id,
                         error = %error,
-                        "command refused by the crash-window gate before admission"
+                        "command refused before admission"
                     );
                     return Err(error);
                 }
@@ -13669,13 +13630,6 @@ async fn compact_conversation(
     let compacted_from = request_messages.len();
     let before_estimated_tokens = leveler_model::estimate_tokens(&request_messages);
     let original_messages = request_messages.clone();
-    // The briefing is a cost-bounded text pass. Historical pictures stay in
-    // the transcript and media store; re-uploading every one of them here
-    // would make `/compact` itself the largest image request in the session.
-    let mut briefing_messages = leveler_context::compaction::briefing_input(&request_messages);
-    briefing_messages.push(Message::text(Role::User, COMPACT_PROMPT));
-    let mut request = ModelRequest::new(model.clone(), briefing_messages);
-    let requested_effort = leveler_engine::ModelCallKind::Compaction.default_reasoning_effort();
     let profile = match app.registry().profile(model).await {
         Ok(profile) => profile,
         Err(error) => {
@@ -13718,16 +13672,28 @@ async fn compact_conversation(
             .ok()
             .map(u64::from);
     };
-    request.reasoning_effort =
-        resolve_reasoning_effort(requested_effort, &profile.reasoning).effective;
-    request.max_output_tokens = Some(profile.limits.max_output_tokens.min(4096));
-    request.projection = Some(leveler_model::RequestProjection::project_for_route(
-        &request.messages,
-        &request.tools,
-        leveler_model::ReasoningReplayContract::resolve(profile.protocol, &profile.compatibility),
-        leveler_model::ReasoningRetention::default(),
-        app.registry().route_identity(model).as_ref(),
-    ));
+    // The briefing is a cost-bounded text pass. Historical pictures stay in
+    // the transcript and media store; re-uploading every one of them here
+    // would make `/compact` itself the largest image request in the session.
+    // The shared builder carries the model's resolved completion allowance and
+    // window fit, so manual /compact has no separate fixed output ceiling.
+    let Some(request) = leveler_context::summary_request_for_scope(
+        app.registry().as_ref(),
+        model,
+        leveler_engine::ModelCallKind::Compaction.default_reasoning_effort(),
+        &request_messages,
+        COMPACT_PROMPT,
+        profile.limits.max_output_tokens,
+        None,
+    )
+    .await
+    else {
+        let mut ledger = manual_ledger(leveler_model::CompactionOutcome::Failed, "no_request");
+        enrich(&mut ledger);
+        append_compaction_ledger_event(&db, session_id, ledger).await;
+        fail("压缩失败：模型配置无法为压缩摘要提供有效的输出预算（原历史未改动）".to_string());
+        return false;
+    };
     let estimated_tokens = request
         .projection
         .as_ref()

@@ -102,7 +102,15 @@ pub(super) fn submit(state: &mut AppState) -> Vec<Effect> {
     // vault.
     let detection_text = state.composer.canonical_text();
     let findings = leveler_core::detect_secrets(&detection_text);
-    if !findings.is_empty() {
+    // `/model [default] <ref>` names a reference the picker's catalog
+    // qualifies. When the argument resolves against that same catalog it is a
+    // structured model selection, not free text: a provider/model name that
+    // merely contains a cue word (or a mixed-letter model id) must switch
+    // exactly as the picker does. Anything outside the configured catalog
+    // still goes through the credential review below.
+    let configured_model_selection = !findings.is_empty()
+        && configured_model_reference(&detection_text, &state.available_models).is_some();
+    if !findings.is_empty() && !configured_model_selection {
         let slash_name = detection_text
             .trim()
             .strip_prefix('/')
@@ -303,6 +311,27 @@ fn thinking_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         session_id: state.session_id.clone(),
         level,
     })]
+}
+
+/// The configured model reference named by `/model [default] <ref>`, when the
+/// whole single-line argument parses and is present in the picker's catalog.
+/// `None` for every other shape, so unconfigured references and credential-
+/// shaped free text keep the ordinary credential gate.
+fn configured_model_reference(text: &str, available: &[ModelRef]) -> Option<ModelRef> {
+    let rest = text.trim().strip_prefix("/model")?;
+    if !rest.starts_with(char::is_whitespace) || rest.contains('\n') {
+        return None;
+    }
+    let rest = rest.trim();
+    let raw = match rest.split_once(char::is_whitespace) {
+        Some(("default", tail)) => tail.trim(),
+        Some(_) | None => rest,
+    };
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let model = ModelRef::parse(raw)?;
+    available.contains(&model).then_some(model)
 }
 
 fn looks_like_unknown_slash_command(name: &str) -> bool {

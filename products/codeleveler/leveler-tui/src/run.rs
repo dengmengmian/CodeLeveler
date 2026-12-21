@@ -968,10 +968,12 @@ fn delivery_answer(
         Ok(Ok(())) => DeliveryAnswer::Delivered,
         Ok(Err(ClientError::OutcomeUnknown(_))) | Err(_) => DeliveryAnswer::None,
         Ok(Err(ClientError::Unresolvable(_))) => DeliveryAnswer::Unresolvable,
-        Ok(Err(ClientError::Runtime(message))) => DeliveryAnswer::Rejected {
-            message,
-            recovery: false,
-        },
+        Ok(Err(ClientError::Runtime(message))) | Ok(Err(ClientError::Rejected(message))) => {
+            DeliveryAnswer::Rejected {
+                message,
+                recovery: false,
+            }
+        }
         Ok(Err(ClientError::RecoveryRequired(message))) => DeliveryAnswer::Rejected {
             message,
             recovery: true,

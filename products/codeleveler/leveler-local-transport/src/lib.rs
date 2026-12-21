@@ -617,6 +617,11 @@ struct WireError {
     /// [`ClientError::RecoveryRequired`]. Absent from older daemons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     recovery_required: bool,
+    /// [`ClientError::Rejected`]: the runtime definitively refused the command
+    /// before admitting it. Absent from older daemons, which decode it as a
+    /// plain runtime error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rejected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steer_conflict: Option<leveler_client_protocol::SteerConflict>,
 }
@@ -632,6 +637,7 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: false,
                 recovery_required: false,
+                rejected: false,
                 steer_conflict: None,
             },
             ClientError::Runtime(message) => Self {
@@ -641,6 +647,17 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: false,
                 recovery_required: false,
+                rejected: false,
+                steer_conflict: None,
+            },
+            ClientError::Rejected(message) => Self {
+                message,
+                session_id: None,
+                outcome_unknown: false,
+                unresolvable: false,
+                ownership_conflict: false,
+                recovery_required: false,
+                rejected: true,
                 steer_conflict: None,
             },
             ClientError::RecoveryRequired(message) => Self {
@@ -650,6 +667,7 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: false,
                 recovery_required: true,
+                rejected: false,
                 steer_conflict: None,
             },
             ClientError::OutcomeUnknown(message) => Self {
@@ -659,6 +677,7 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: false,
                 recovery_required: false,
+                rejected: false,
                 steer_conflict: None,
             },
             ClientError::Unresolvable(message) => Self {
@@ -668,6 +687,7 @@ impl From<ClientError> for WireError {
                 unresolvable: true,
                 ownership_conflict: false,
                 recovery_required: false,
+                rejected: false,
                 steer_conflict: None,
             },
             ClientError::SteerConflict(conflict) => Self {
@@ -677,6 +697,7 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: false,
                 recovery_required: false,
+                rejected: false,
                 steer_conflict: Some(conflict),
             },
             ClientError::OwnershipConflict(message) => Self {
@@ -686,6 +707,7 @@ impl From<ClientError> for WireError {
                 unresolvable: false,
                 ownership_conflict: true,
                 recovery_required: false,
+                rejected: false,
                 steer_conflict: None,
             },
         }
@@ -703,6 +725,7 @@ impl WireError {
             unresolvable: false,
             ownership_conflict: false,
             recovery_required: false,
+            rejected: false,
             steer_conflict: None,
         }
     }
@@ -717,6 +740,7 @@ impl WireError {
             None if self.unresolvable => ClientError::Unresolvable(self.message),
             None if self.ownership_conflict => ClientError::OwnershipConflict(self.message),
             None if self.recovery_required => ClientError::RecoveryRequired(self.message),
+            None if self.rejected => ClientError::Rejected(self.message),
             None => ClientError::Runtime(self.message),
         }
     }
@@ -3901,6 +3925,7 @@ mod transport {
                     unresolvable: false,
                     ownership_conflict: false,
                     recovery_required: false,
+                    rejected: false,
                     steer_conflict: None,
                 }),
             )
@@ -7175,6 +7200,15 @@ mod tests {
         assert!(matches!(
             back.into_client_error(),
             ClientError::RecoveryRequired(message) if message == "confirm first"
+        ));
+
+        let wire = WireError::from(ClientError::Rejected(
+            "already has an active turn".to_string(),
+        ));
+        let back: WireError = serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert!(matches!(
+            back.into_client_error(),
+            ClientError::Rejected(message) if message == "already has an active turn"
         ));
 
         let legacy: WireError =
