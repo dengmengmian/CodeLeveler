@@ -25,6 +25,7 @@ pub enum FindingKind {
     Test,
     Config,
     Observation,
+    Suggestion,
     Correctness,
 }
 
@@ -41,6 +42,7 @@ impl FindingKind {
             "test" => Self::Test,
             "config" => Self::Config,
             "observation" => Self::Observation,
+            "suggestion" => Self::Suggestion,
             "correctness" => Self::Correctness,
             _ => return None,
         })
@@ -56,8 +58,16 @@ impl FindingKind {
             Self::Test => "test",
             Self::Config => "config",
             Self::Observation => "observation",
+            Self::Suggestion => "suggestion",
             Self::Correctness => "correctness",
         }
+    }
+
+    /// Only a confirmed correctness defect is eligible to be a FORMAL review
+    /// finding. Risk/observation/suggestion notes keep their evidence value
+    /// but never count as defects, severity buckets or conclusion evidence.
+    pub fn is_confirmed_defect(self) -> bool {
+        self == Self::Correctness
     }
 }
 
@@ -510,14 +520,17 @@ pub struct FindingRecord {
 impl FindingRecord {
     /// Whether this record belongs to the review's FORMAL finding set.
     ///
-    /// A Lead Reviewer's own finding and an explicitly adopted candidate are
-    /// formal. A candidate is pending, a rejected one is not a defect, and a
-    /// duplicate is represented by its surviving finding.
+    /// A formal finding is a CONFIRMED defect (`kind: correctness`) that is
+    /// either authored by the Lead Reviewer or explicitly adopted. A candidate
+    /// is pending, a rejected/duplicate record is not a defect, and an
+    /// observation, risk note, test note or suggestion is never a formal
+    /// finding even when the Lead authored it.
     pub fn is_formal(&self) -> bool {
-        matches!(
-            self.details.disposition,
-            None | Some(FindingDisposition::Adopted)
-        )
+        self.kind.is_confirmed_defect()
+            && matches!(
+                self.details.disposition,
+                None | Some(FindingDisposition::Adopted)
+            )
     }
 
     /// Whether this is an Investigator's proposal the Lead has not decided.
@@ -641,6 +654,7 @@ mod tests {
             FindingKind::Test,
             FindingKind::Config,
             FindingKind::Observation,
+            FindingKind::Suggestion,
             FindingKind::Correctness,
         ] {
             assert_eq!(FindingKind::parse(kind.label()), Some(kind));
@@ -745,6 +759,39 @@ mod tests {
         assert_eq!(decoded.details, FindingDetails::default());
     }
 
+    /// R3: only confirmed defects (`kind: correctness`) are formal findings.
+    /// Observations, risks, tests notes and suggestions never enter the formal
+    /// set even when the Lead authored them or adopted them.
+    #[test]
+    fn non_defect_kinds_are_never_formal_findings() {
+        for kind in [
+            FindingKind::Observation,
+            FindingKind::Suggestion,
+            FindingKind::Risk,
+            FindingKind::Test,
+            FindingKind::Config,
+            FindingKind::RelevantFile,
+            FindingKind::RelevantSymbol,
+            FindingKind::Dependency,
+            FindingKind::Callsite,
+        ] {
+            let rec = FindingRecord {
+                id: "f-1".into(),
+                source_child: String::new(),
+                role: "reviewer".into(),
+                kind,
+                summary: "a note".into(),
+                file: None,
+                symbol: None,
+                details: FindingDetails::default(),
+            };
+            assert!(!rec.is_formal(), "{kind:?} must not be formal");
+        }
+        let mut led = crate::EvidenceLedger::default();
+        let id = led.record_finding(FindingKind::Observation, "a risk note", None, None);
+        assert!(!led.finding(&id).unwrap().is_formal());
+    }
+
     #[test]
     fn review_field_parsers_refuse_unknown_values() {
         assert_eq!(
@@ -847,7 +894,8 @@ mod tests {
     #[test]
     fn formal_findings_exclude_candidates_rejections_and_duplicates() {
         let mut formal = rec("f-1", "");
-        assert!(formal.is_formal(), "a lead-authored finding is formal");
+        formal.kind = FindingKind::Correctness;
+        assert!(formal.is_formal(), "a lead-authored defect is formal");
 
         formal.details.disposition = Some(FindingDisposition::Candidate);
         assert!(!formal.is_formal() && formal.is_candidate());

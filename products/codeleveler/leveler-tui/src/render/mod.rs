@@ -1920,6 +1920,8 @@ fn review_page_lines(
         t.review.coverage_section,
         t.review.limitations_section,
         t.review.findings_section,
+        t.review.observations_section,
+        t.review.suggestions_section,
         t.review.candidates_section,
         t.review.report_section,
         t.review.final_message_section,
@@ -1943,15 +1945,33 @@ fn review_page_lines(
     let formal_count = report
         .findings
         .iter()
+        .filter(|finding| finding.is_formal())
+        .count();
+    let observation_count = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_observation())
+        .count();
+    let suggestion_count = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_suggestion())
+        .count();
+    let candidate_count = report
+        .findings
+        .iter()
         .filter(|finding| {
             matches!(
                 finding.disposition,
-                None | Some(leveler_client_protocol::UiReviewFindingDisposition::Adopted)
+                Some(
+                    leveler_client_protocol::UiReviewFindingDisposition::Candidate
+                        | leveler_client_protocol::UiReviewFindingDisposition::Rejected
+                        | leveler_client_protocol::UiReviewFindingDisposition::Duplicate
+                )
             )
         })
         .count();
-    let candidate_count = report.findings.len().saturating_sub(formal_count);
-    let sections: [(&str, Option<usize>); 8] = [
+    let sections: [(&str, Option<usize>); 10] = [
         (
             t.review.investigations_section,
             Some(report.summary.investigations.len()),
@@ -1966,6 +1986,8 @@ fn review_page_lines(
             Some(report.verdict.limitations.len()),
         ),
         (t.review.findings_section, Some(formal_count)),
+        (t.review.observations_section, Some(observation_count)),
+        (t.review.suggestions_section, Some(suggestion_count)),
         (t.review.candidates_section, Some(candidate_count)),
         (t.review.report_section, None),
         (t.review.final_message_section, None),
@@ -2355,20 +2377,29 @@ fn review_report_lines(
     let formal: Vec<&leveler_client_protocol::UiReviewFinding> = report
         .findings
         .iter()
-        .filter(|finding| {
-            matches!(
-                finding.disposition,
-                None | Some(leveler_client_protocol::UiReviewFindingDisposition::Adopted)
-            )
-        })
+        .filter(|finding| finding.is_formal())
+        .collect();
+    let observations: Vec<&leveler_client_protocol::UiReviewFinding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_observation())
+        .collect();
+    let suggestions: Vec<&leveler_client_protocol::UiReviewFinding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_suggestion())
         .collect();
     let undecided_or_rejected: Vec<&leveler_client_protocol::UiReviewFinding> = report
         .findings
         .iter()
         .filter(|finding| {
-            !matches!(
+            matches!(
                 finding.disposition,
-                None | Some(leveler_client_protocol::UiReviewFindingDisposition::Adopted)
+                Some(
+                    leveler_client_protocol::UiReviewFindingDisposition::Candidate
+                        | leveler_client_protocol::UiReviewFindingDisposition::Rejected
+                        | leveler_client_protocol::UiReviewFindingDisposition::Duplicate
+                )
             )
         })
         .collect();
@@ -2376,7 +2407,7 @@ fn review_report_lines(
         push_report_line(
             &mut out,
             "  ",
-            if undecided_or_rejected.is_empty() {
+            if undecided_or_rejected.is_empty() && observations.is_empty() && suggestions.is_empty() {
                 t.review.no_findings_detail
             } else {
                 t.review.no_formal_findings
@@ -2463,6 +2494,43 @@ fn review_report_lines(
             muted,
             width,
         );
+    }
+
+    // Non-formal observations and optional suggestions are rendered in their
+    // own sections: they are useful evidence, never formal defects or severity
+    // counts.
+    for (section, notes) in [
+        (t.review.observations_section, &observations),
+        (t.review.suggestions_section, &suggestions),
+    ] {
+        if notes.is_empty() {
+            continue;
+        }
+        out.push(Line::from(""));
+        out.push(Line::from(Span::styled(section.to_string(), head)));
+        for finding in notes {
+            let mut location = finding.file.clone().unwrap_or_default();
+            if let (Some(file), Some(line)) = (&finding.file, finding.line) {
+                location = format!("{file}:{line}");
+            }
+            let title = if location.is_empty() {
+                format!("{} · {}", finding.id, finding.title)
+            } else {
+                format!("{} · {} ({location})", finding.id, finding.title)
+            };
+            push_report_line(&mut out, "", &title, muted, width);
+            if finding.summary != finding.title {
+                push_report_line(&mut out, "  ", &finding.summary, muted, width);
+            }
+            for (label, value) in [
+                (t.review.evidence, finding.evidence.as_deref()),
+                (t.review.recommendation, finding.recommendation.as_deref()),
+            ] {
+                if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+                    push_report_line(&mut out, "  ", &format!("{label}: {value}"), muted, width);
+                }
+            }
+        }
     }
 
     // Investigator candidates and the Lead's decisions stay visible without

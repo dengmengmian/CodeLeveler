@@ -150,11 +150,15 @@ pub struct UiReviewCounts {
     /// Evidence, not defects; kept out of the formal total.
     #[serde(default)]
     pub pending_candidates: u32,
-    /// Formal findings the reviewer recorded as observations
-    /// (`kind: observation`). They remain in their severity bucket, but the
-    /// count says they are observations rather than confirmed defects.
+    /// Non-formal observation/risk/test notes (`kind` other than
+    /// `correctness` or `suggestion`). They stay outside the formal severity
+    /// buckets and total.
     #[serde(default)]
     pub observations: u32,
+    /// Non-formal optional improvements (`kind: suggestion`). Never a defect
+    /// and never part of the formal total.
+    #[serde(default)]
+    pub suggestions: u32,
 }
 
 impl UiReviewCounts {
@@ -298,6 +302,39 @@ pub struct UiReviewFinding {
     /// child. Traceability, not a second verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_finding_id: Option<String>,
+}
+
+impl UiReviewFinding {
+    /// Whether this record is a FORMAL finding of the review: a confirmed
+    /// defect (`kind: correctness`) authored by the Lead or explicitly adopted.
+    /// Candidates, rejections, duplicates, observations and suggestions are
+    /// evidence history, never formal defects.
+    pub fn is_formal(&self) -> bool {
+        self.kind == "correctness"
+            && matches!(
+                self.disposition,
+                None | Some(UiReviewFindingDisposition::Adopted)
+            )
+    }
+
+    /// Whether this is a non-formal observation/risk/test note.
+    pub fn is_observation(&self) -> bool {
+        self.kind != "correctness"
+            && self.kind != "suggestion"
+            && matches!(
+                self.disposition,
+                None | Some(UiReviewFindingDisposition::Adopted)
+            )
+    }
+
+    /// Whether this is a non-formal optional suggestion.
+    pub fn is_suggestion(&self) -> bool {
+        self.kind == "suggestion"
+            && matches!(
+                self.disposition,
+                None | Some(UiReviewFindingDisposition::Adopted)
+            )
+    }
 }
 
 /// Lifecycle of one independent investigation under a review. Runtime facts,

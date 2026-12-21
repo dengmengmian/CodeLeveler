@@ -172,13 +172,14 @@ impl ReviewStatusTool {
             text.push_str(&format!("- conclusion: {}\n", conclusion.as_str()));
         }
         text.push_str(&format!(
-            "- counts: p0={} p1={} p2={} p3={} unclassified={} observations={} pending_candidates={}\n",
+            "- counts: p0={} p1={} p2={} p3={} unclassified={} observations={} suggestions={} pending_candidates={}\n",
             summary.counts.p0,
             summary.counts.p1,
             summary.counts.p2,
             summary.counts.p3,
             summary.counts.unclassified,
             summary.counts.observations,
+            summary.counts.suggestions,
             summary.counts.pending_candidates
         ));
         if let Some(finished) = summary.finished_at.as_deref() {
@@ -202,20 +203,19 @@ impl ReviewStatusTool {
             let formal: Vec<&leveler_client_protocol::UiReviewFinding> = report
                 .findings
                 .iter()
-                .filter(|finding| {
-                    matches!(
-                        finding.disposition,
-                        None | Some(leveler_client_protocol::UiReviewFindingDisposition::Adopted)
-                    )
-                })
+                .filter(|finding| finding.is_formal())
                 .collect();
             let decided: Vec<&leveler_client_protocol::UiReviewFinding> = report
                 .findings
                 .iter()
                 .filter(|finding| {
-                    !matches!(
+                    matches!(
                         finding.disposition,
-                        None | Some(leveler_client_protocol::UiReviewFindingDisposition::Adopted)
+                        Some(
+                            leveler_client_protocol::UiReviewFindingDisposition::Candidate
+                                | leveler_client_protocol::UiReviewFindingDisposition::Rejected
+                                | leveler_client_protocol::UiReviewFindingDisposition::Duplicate
+                        )
                     )
                 })
                 .collect();
@@ -520,11 +520,12 @@ fn formal_finding_count(findings_json: &str) -> Option<(usize, usize)> {
     let mut formal = 0usize;
     let mut pending = 0usize;
     for record in &records {
+        let kind = record.get("kind").and_then(serde_json::Value::as_str);
         match record
             .get("disposition")
             .and_then(serde_json::Value::as_str)
         {
-            None | Some("adopted") => formal += 1,
+            None | Some("adopted") if kind == Some("correctness") => formal += 1,
             Some("candidate") => pending += 1,
             _ => {}
         }

@@ -8392,17 +8392,55 @@ impl AgentHarness for Drive<'_> {
                                     .filter(|s| !s.is_empty())
                                     .map(String::from)
                             };
-                            let id = self.ledger.record_finding_with(
-                                kind,
-                                summary,
-                                field("file"),
-                                field("symbol"),
-                                details,
+                            let file = field("file");
+                            let line = details.line;
+                            let workspace_root: Option<std::path::PathBuf> = self
+                                .executor
+                                .tool_context
+                                .execution
+                                .workspace
+                                .as_ref()
+                                .map(|workspace| workspace.root().to_path_buf());
+                            let review_seat = matches!(
+                                self.executor.agent_role,
+                                AgentRole::Reviewer | AgentRole::Investigator
                             );
-                            (self.observer)(AgentEvent::EvidenceLedgerUpdated {
-                                ledger: self.ledger.clone(),
-                            });
-                            (true, format!("Finding {id} recorded."))
+                            if review_seat
+                                && let Err(message) = validate_review_finding_location(
+                                    workspace_root.as_deref(),
+                                    file.as_deref(),
+                                    line,
+                                )
+                            {
+                                (false, message)
+                            } else {
+                                let existing: Vec<(String, Option<String>, Option<u32>)> = self
+                                    .ledger
+                                    .findings
+                                    .iter()
+                                    .filter(|finding| finding.is_formal())
+                                    .map(|finding| {
+                                        (finding.id.clone(), finding.file.clone(), finding.details.line)
+                                    })
+                                    .collect();
+                                let id = self.ledger.record_finding_with(
+                                    kind,
+                                    summary,
+                                    file.clone(),
+                                    field("symbol"),
+                                    details,
+                                );
+                                let hint =
+                                    duplicate_location_hint(&existing, &id, file.as_deref(), line);
+                                (self.observer)(AgentEvent::EvidenceLedgerUpdated {
+                                    ledger: self.ledger.clone(),
+                                });
+                                let message = match hint {
+                                    Some(hint) => format!("Finding {id} recorded. {hint}"),
+                                    None => format!("Finding {id} recorded."),
+                                };
+                                (true, message)
+                            }
                         }
                     },
                 };
@@ -14418,6 +14456,122 @@ mod workspace_mutation_tests {
     }
 }
 
+/// A same-location hint for a newly recorded formal finding. It never blocks
+/// or auto-merges: same file/line is a clue to check for one root cause, not
+/// proof; only the Lead Reviewer decides whether findings are duplicates.
+fn duplicate_location_hint(
+    existing: &[(String, Option<String>, Option<u32>)],
+    new_id: &str,
+    file: Option<&str>,
+    line: Option<u32>,
+) -> Option<String> {
+    let file = file?.trim().trim_start_matches("./");
+    let line = line?;
+    let peers: Vec<&str> = existing
+        .iter()
+        .filter(|(_, other_file, other_line)| {
+            other_file
+                .as_deref()
+                .map(|value| value.trim().trim_start_matches("./"))
+                == Some(file)
+                && *other_line == Some(line)
+        })
+        .map(|(id, _, _)| id.as_str())
+        .filter(|id| *id != new_id)
+        .collect();
+    if peers.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Existing formal finding(s) {} cite the same location ({file}:{line}). If this is          the same root cause, merge the manifestations and evidence into one formal finding          instead of submitting a second formal finding; if it is an independent root cause,          keep it separate.",
+        peers.join(", ")
+    ))
+}
+
+/// Validate a structured `report_finding` location against the reviewed
+/// workspace. Non-file findings may omit both fields; a line without a file is
+/// meaningless, and a file that cannot exist inside the reviewed object is
+/// refused. A file that does not exist in this workspace is accepted because
+/// deleted-file, historical-object and process findings are legitimate.
+fn validate_review_finding_location(
+    workspace: Option<&std::path::Path>,
+    file: Option<&str>,
+    line: Option<u32>,
+) -> Result<(), String> {
+    let file = file.map(str::trim).filter(|file| !file.is_empty());
+    let Some(file) = file else {
+        if line.is_some() {
+            return Err(
+                "report_finding `line` requires `file`: a bare line number has no location.                  Supply the repository-relative `file`, or omit both `file` and `line` for                  a process/session finding."
+                    .to_string(),
+            );
+        }
+        return Ok(());
+    };
+    let normalized = file.trim_start_matches("./");
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.starts_with('\\')
+        || normalized.starts_with('~')
+        || normalized.split(['/', '\\']).any(|part| part == "..")
+        || normalized.contains('\0')
+    {
+        return Err(format!(
+            "report_finding `file` 必须是审查工作区内的相对路径，不能是绝对路径或越界路径: `{file}`"
+        ));
+    }
+    let Some(root) = workspace else {
+        return Ok(());
+    };
+    if !path_is_within(root, normalized) {
+        return Err(format!(
+            "report_finding `file` 路径超出了审查工作区: `{file}`"
+        ));
+    }
+    let candidate = root.join(normalized);
+    let metadata = match std::fs::symlink_metadata(&candidate) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Ok(()),
+    };
+    if metadata.file_type().is_symlink() {
+        match (candidate.canonicalize(), root.canonicalize()) {
+            (Ok(real), Ok(root)) if real.starts_with(&root) => {}
+            _ => {
+                return Err(format!(
+                    "report_finding `file` 指向审查工作区之外: `{file}`"
+                ));
+            }
+        }
+    }
+    let metadata = std::fs::metadata(&candidate).unwrap_or(metadata);
+    if metadata.is_dir() {
+        return Err(format!(
+            "report_finding `file` 必须是文件而不是目录: `{file}`"
+        ));
+    }
+    if let Some(line) = line
+        && metadata.is_file()
+        && metadata.len() <= 16 * 1024 * 1024
+        && let Ok(bytes) = std::fs::read(&candidate)
+    {
+        let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
+        let lines = if bytes.is_empty() {
+            0
+        } else if bytes.last() == Some(&b'\n') {
+            newlines
+        } else {
+            newlines + 1
+        };
+        if line as usize > lines {
+            return Err(format!(
+                "report_finding `line` {line} 超出 `{file}` 的实际行数 ({lines})。请核对审查对象中的真实行号。"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Parse the optional review fields of `report_finding`.
 ///
 /// Absent (or null) is `None`; a PRESENT but invalid value is refused at the
@@ -15054,6 +15208,67 @@ mod report_finding_details_tests {
         assert_eq!(details.confidence, Some(FindingConfidence::High));
         assert_eq!(details.line, Some(42));
         assert!(details.reproduced);
+    }
+
+    #[test]
+    fn same_location_is_only_a_merge_hint_not_an_automatic_duplicate() {
+        let existing = vec![
+            ("f-1".to_string(), Some("src/orders.mjs".to_string()), Some(27)),
+            ("f-2".to_string(), Some("src/orders.mjs".to_string()), Some(10)),
+        ];
+        let hint = super::duplicate_location_hint(
+            &existing,
+            "f-3",
+            Some("src/orders.mjs"),
+            Some(27),
+        )
+        .expect("same location hint");
+        assert!(hint.contains("f-1"), "{hint}");
+        assert!(!hint.contains("f-2"), "{hint}");
+        assert!(
+            super::duplicate_location_hint(&existing, "f-3", Some("src/orders.mjs"), Some(12))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_structured_line_requires_a_file_and_a_real_file_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.mjs"), "one\ntwo\nthree\n").unwrap();
+        assert!(
+            super::validate_review_finding_location(Some(root), None, Some(3))
+                .unwrap_err()
+                .contains("file")
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("/etc/passwd"), Some(1))
+                .unwrap_err()
+                .contains("路径")
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("../outside.mjs"), Some(1))
+                .unwrap_err()
+                .contains("路径")
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("src/a.mjs"), Some(4))
+                .unwrap_err()
+                .contains("4")
+        );
+        assert!(super::validate_review_finding_location(Some(root), Some("src/a.mjs"), Some(3)).is_ok());
+        assert!(super::validate_review_finding_location(Some(root), Some("src/a.mjs"), None).is_ok());
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("src/deleted.mjs"), Some(9)).is_ok(),
+            "a deleted/historical path has no current line count and must stay legal"
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("src"), Some(1))
+                .unwrap_err()
+                .contains("文件")
+        );
+        assert!(super::validate_review_finding_location(Some(root), None, None).is_ok());
     }
 
     #[test]

@@ -3255,10 +3255,13 @@ impl Executor {
                  to the reviewed workspace; \
                  host files outside it and credential files are not review evidence. The task \
                  states the change to judge. `report_finding` records a finding for the parent. \
-                 kind `correctness` records a defect in the change; other kinds record \
-                 observations. When the task asks for a structured review, supply the optional \
+                 kind `correctness` records a confirmed defect and is the only kind that can be \
+                 a formal review finding; `observation`/`risk` record unproven notes, \
+                 `suggestion` records optional improvements, and other kinds are supporting \
+                 evidence. When the task asks for a structured review, supply the optional \
                  fields `title`, `dimension`, `severity`, `confidence`, `line`, `evidence`, \
-                 `impact`, `recommendation` and `reproduced`. A clean result is a result.",
+                 `impact`, `recommendation` and `reproduced`; a structured `line` requires \
+                 `file`. A clean result is a result.",
             ),
             AgentRole::Investigator => prompt.push_str(
                 "\n\nYou are an INVESTIGATOR sub-agent. You have read-only tools: `read` and a \
@@ -3266,7 +3269,10 @@ impl Executor {
                  delegate further. Read tools are confined to the reviewed workspace; host files outside it and credential files are not \
                  review evidence. Your task names one independent investigation; it is the \
                  whole instruction and you do not see the parent's conversation. \
-                 `report_finding` records candidate defects; `report_investigation` records \
+                 `report_finding` records candidate defects: use kind `correctness` only for a \
+                 confirmed defect, `observation`/`risk` for an unproven concern, and \
+                 `suggestion` for an optional improvement; the Lead Reviewer adjudicates every \
+                 candidate and none is formal until adopted. `report_investigation` records \
                  what you established as structured facts, constraints, examined scope, \
                  unresolved questions and limitations. Report source facts even when you find \
                  no defect: the parent combines your facts with other investigations. A clean \

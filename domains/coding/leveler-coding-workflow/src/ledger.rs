@@ -515,8 +515,12 @@ fn disposition_text(record: &FindingRecord) -> String {
             Some(target) => format!("a duplicate of `{target}`"),
             None => "a duplicate".to_string(),
         },
-        // An adopted record is formal; an absent disposition is the seat's own
-        // record, also formal. Neither can reach this branch.
+        _ if !record.kind.is_confirmed_defect() => format!(
+            "a non-formal `{}` note (only `correctness` can be a formal finding)",
+            record.kind.label()
+        ),
+        // An adopted correctness record is formal; an absent disposition is
+        // the seat's own record. Neither can reach this branch.
         _ => "not a formal finding".to_string(),
     }
 }
@@ -1169,6 +1173,36 @@ mod finding_tests {
 
     /// A duplicate, rejection or unresolved candidate is evidence, never a
     /// formal finding: it cannot be declared and cannot be cited as one.
+    /// R3: observations and suggestions are evidence notes, not defects. They
+    /// cannot satisfy `issues_found` and cannot be listed as formal findings.
+    #[test]
+    fn observations_and_suggestions_do_not_pollute_the_formal_set() {
+        let mut led = EvidenceLedger::default();
+        let obs = led.record_finding(FindingKind::Observation, "possible risk", None, None);
+        let sug = led.record_finding(FindingKind::Test, "add boundary test", None, None);
+        assert!(led.formal_finding_ids().is_empty());
+        assert!(!led.finding(&obs).unwrap().is_formal());
+        assert!(!led.finding(&sug).unwrap().is_formal());
+        assert!(
+            led.validate_review_conclusion(ReviewConclusion::IssuesFound)
+                .is_err()
+        );
+        assert!(
+            led.validate_review_conclusion(ReviewConclusion::NoIssuesFound)
+                .is_ok()
+        );
+        let refused = led
+            .validate_review_report(&[obs.clone()], &format!("## {obs}\n"))
+            .unwrap_err();
+        assert!(refused.contains("not a formal finding"), "{refused}");
+        // The body may not cite a non-formal note as a formal id either.
+        let refused = led
+            .validate_review_report(&[], &format!("see {sug}"))
+            .unwrap_err();
+        assert!(refused.contains("not a formal finding"), "{refused}");
+        assert!(led.validate_review_report(&[], "## clean\n").is_ok());
+    }
+
     #[test]
     fn report_validation_rejects_non_formal_ids_in_the_set_and_the_body() {
         let (mut led, ids) = gapped_formal_ledger();

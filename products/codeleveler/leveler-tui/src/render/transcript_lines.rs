@@ -830,6 +830,14 @@ fn review_counts_line(summary: &leveler_client_protocol::UiReviewSummary, t: &Ui
                 .replacen("{}", &counts.observations.to_string(), 1),
         );
     }
+    if counts.suggestions > 0 {
+        facts.push_str(" · ");
+        facts.push_str(
+            &t.review
+                .suggestions
+                .replacen("{}", &counts.suggestions.to_string(), 1),
+        );
+    }
     let total = counts.total();
     let finding_text = t.review.findings.replacen("{}", &total.to_string(), 1);
     facts.push_str(" · ");

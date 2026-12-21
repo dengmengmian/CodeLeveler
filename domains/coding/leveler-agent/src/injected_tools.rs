@@ -1325,11 +1325,18 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
             parent receives the stored findings with this child's result, including \
             when the run stops early.\n\n\
             Arguments: `kind` (required: relevant_file, relevant_symbol, \
-            dependency, callsite, risk, test, config, observation, correctness), \
-            `summary` (required text), optional `file`, optional `symbol`. \
-            Reviewers may also supply `title`, `dimension`, `severity`, \
+            dependency, callsite, risk, test, config, observation, suggestion, \
+            correctness), `summary` (required text), optional `file`, optional \
+            `symbol`. Reviewers may also supply `title`, `dimension`, `severity`, \
             `confidence`, `line`, `evidence`, `impact`, `recommendation` and \
-            `reproduced`; ordinary explorers/workers can omit them."
+            `reproduced`; ordinary explorers/workers can omit them. For a review, \
+            `kind: correctness` is a CONFIRMED defect and the only kind that can \
+            become a formal finding; `observation`/`risk` carry an unproven risk or \
+            note, `suggestion` is an optional improvement, and `test`/`config`/other \
+            kinds are supporting notes, never formal defects. Never report style \
+            preferences, alternative designs, optional refactors or missing test \
+            coverage as `correctness`. A structured `line` requires `file`; for a \
+            non-file finding omit both and put the evidence refs in `evidence`."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",
@@ -1339,7 +1346,7 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
                     "enum": [
                         "relevant_file", "relevant_symbol", "dependency",
                         "callsite", "risk", "test", "config", "observation",
-                        "correctness"
+                        "suggestion", "correctness"
                     ],
                     "description": "What kind of thing this finding is."
                 },
@@ -1361,7 +1368,7 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
                 "severity": {
                     "type": "string",
                     "enum": ["p0", "p1", "p2", "p3"],
-                    "description": "Review only: impact if real. p0 is critical."
+                    "description": "Review only: impact if confirmed. p0: critical security/financial/data loss with a realistic trigger (e.g. cross-tenant data access, direct financial loss, credential leak). p1: major functional/business contract violation or state corruption with significant user impact. p2: localized edge/boundary or non-critical output defect. p3: low-impact real defect; unproven risks belong in observation, not here."
                 },
                 "confidence": {
                     "type": "string",

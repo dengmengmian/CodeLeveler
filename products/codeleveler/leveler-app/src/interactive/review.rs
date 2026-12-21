@@ -648,7 +648,7 @@ fn review_settled_notice(summary: &UiReviewSummary, report: Option<&UiReviewRepo
          - evidence_revision: {}\n\
          - report_stale: {}\n\
          - findings: p0={} p1={} p2={} p3={} unclassified={} observations={} \
-         pending_candidates={}\n",
+         suggestions={} pending_candidates={}\n",
         summary.id,
         review_target_text(&summary.scope),
         summary.status.as_str(),
@@ -666,18 +666,14 @@ fn review_settled_notice(summary: &UiReviewSummary, report: Option<&UiReviewRepo
         counts.p3,
         counts.unclassified,
         counts.observations,
+        counts.suggestions,
         counts.pending_candidates,
     );
     if let Some(report) = report {
         let formal: Vec<&UiReviewFinding> = report
             .findings
             .iter()
-            .filter(|finding| {
-                matches!(
-                    finding.disposition,
-                    None | Some(UiReviewFindingDisposition::Adopted)
-                )
-            })
+            .filter(|finding| finding.is_formal())
             .collect();
         text.push_str(&format!(
             "- formal_finding_ids: {}\n",
@@ -809,6 +805,32 @@ fn review_settled_notice(summary: &UiReviewSummary, report: Option<&UiReviewRepo
                 text.push_str(&format!(
                     "- +{} more formal findings; read the report by id\n",
                     formal.len() - REVIEW_NOTICE_FINDINGS_MAX
+                ));
+            }
+        }
+        let notes: Vec<&UiReviewFinding> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.is_observation() || finding.is_suggestion())
+            .collect();
+        if !notes.is_empty() {
+            text.push_str("\nNon-formal observations and suggestions (NOT defects):\n");
+            for finding in notes.iter().take(REVIEW_NOTICE_FINDINGS_MAX) {
+                let label = if finding.is_suggestion() {
+                    "suggestion"
+                } else {
+                    "observation"
+                };
+                let location = match (&finding.file, finding.line) {
+                    (Some(file), Some(line)) => format!(" ({file}:{line})"),
+                    (Some(file), None) => format!(" ({file})"),
+                    _ => String::new(),
+                };
+                text.push_str(&format!(
+                    "- [{label}] {} {}{}\n",
+                    finding.id,
+                    cap(finding.title.trim(), 300),
+                    location
                 ));
             }
         }
@@ -5350,8 +5372,25 @@ fn build_brief(
            外部验证因此不可执行。需要真实运行的结论必须标记为“未验证”，不能声称已经运行并通过；\
            若从已有执行记录或只读命令输出得到事实，请说明来源。\n\
          - 先确认实际调用链和输入，再下结论；每条 finding 必须能指向具体文件/行或具体运行记录。\n\
-         - 使用 `report_finding` 记录确认的问题，尽量填写 `title`、`dimension`、`severity`、\n\
-           `confidence`、`line`、`evidence`、`impact`、`recommendation`、`reproduced`。\n\
+         - 只有已确认缺陷才用 `report_finding(kind=correctness)` 记录并进入正式 Finding。\n\
+           必须能说明实际错误、触发条件、具体影响和可核对证据。代码/文件缺陷必须填写\n\
+           审查对象内的相对 `file` 和真实 `line`（行号来自实际读到的版本，不能猜）；\n\
+           非文件型问题可省略二者，但在 `evidence` 中写明事件/命令/调用链。\n\
+         - `kind=observation`（或 `risk`）用于尚未证明的风险或现象，`kind=suggestion` 用于\n\
+           可选优化/重构，`kind=test` 等只作支撑备注；这些都不是 Formal Finding，不进入\n\
+           `formal_findings`，也不计入正式缺陷数量和严重度，不要写进报告正文的正式 ID 引用。\n\
+         - 不要仅因风格偏好、更优实现、可选重构、猜测、未证明风险、不影响行为的重复代码、\n\
+           泛化测试覆盖不足或范围外历史问题提交 `correctness`。缺失测试/断言错误/交付声明\n\
+           失实若是某个已确认实现缺陷的后果，合并进该缺陷的 evidence/impact；只有独立根因\n\
+           才另立 Formal Finding。同一根因只提交一条 `correctness`，多个表现和关联文件合并，\n\
+           不要按文件名或行号机械拆分。\n\
+         - 严重度由实际影响决定，与 confidence 分开：P0=关键安全/财务/数据完整性问题且现实\n\
+           可达（跨租户访问、直接资金损失、数据破坏、密钥泄露）；P1=主要路径或较大范围的\n\
+           重大功能/业务契约违反、状态损坏（主路径金额/状态错误、并发超卖/重复副作用、\n\
+           核心流程失效、虚假交付掩盖未满足要求）；P2=局部边界/错误路径/非关键输出缺陷，\n\
+           其余路径正常且影响有限（单一特定边界输入、单点有限偏差，不要只因违反某条需求\n\
+           就把单一边界点升为 P1）；P3=低影响真实缺陷。未证明风险用 `observation`，不要用\n\
+           `correctness`+P3 混入正式缺陷。\n\
          - 结束调查后、写最终消息前，使用 `report_review` 声明 `conclusion`、实际覆盖的\n\
            `coverage`（维度 + reviewed/partial/not_reviewed/not_applicable + 证据引用）以及\n\
            `limitations`（环境/权限/工具能力/范围）。只声明你真正做过的检查；\n\
@@ -5477,11 +5516,17 @@ fn counts(findings: &[FindingRecord]) -> UiReviewCounts {
         if !finding.is_formal() {
             if finding.is_candidate() {
                 counts.pending_candidates += 1;
+            } else if matches!(
+                finding.details.disposition,
+                None | Some(leveler_coding_workflow::FindingDisposition::Adopted)
+            ) {
+                if finding.kind == leveler_coding_workflow::FindingKind::Suggestion {
+                    counts.suggestions += 1;
+                } else {
+                    counts.observations += 1;
+                }
             }
             continue;
-        }
-        if finding.kind == leveler_coding_workflow::FindingKind::Observation {
-            counts.observations += 1;
         }
         match finding.details.severity {
             Some(FindingSeverity::P0) => counts.p0 += 1,
@@ -7427,6 +7472,72 @@ mod tests {
             brief.contains("不能写入") || brief.contains("不要修改"),
             "the brief must state the write prohibition: {brief}"
         );
+    }
+
+    #[test]
+    fn observation_and_suggestion_notes_stay_outside_formal_counts() {
+        use leveler_coding_workflow::{
+            FindingDetails, FindingKind, FindingRecord, FindingSeverity,
+        };
+        let record = |id: &str, kind: FindingKind, severity: FindingSeverity| FindingRecord {
+            id: id.into(),
+            source_child: String::new(),
+            role: "reviewer".into(),
+            kind,
+            summary: "note".into(),
+            file: None,
+            symbol: None,
+            details: FindingDetails {
+                severity: Some(severity),
+                ..FindingDetails::default()
+            },
+        };
+        let findings = vec![
+            record("f-1", FindingKind::Correctness, FindingSeverity::P1),
+            record("f-2", FindingKind::Observation, FindingSeverity::P0),
+            record("f-3", FindingKind::Suggestion, FindingSeverity::P3),
+            record("f-4", FindingKind::Test, FindingSeverity::P2),
+        ];
+        let counts = counts(&findings);
+        assert_eq!(counts.p1, 1, "{counts:?}");
+        assert_eq!(counts.p0, 0, "an observation is not a P0 defect: {counts:?}");
+        assert_eq!(counts.p2, 0, "a test note is not a P2 defect: {counts:?}");
+        assert_eq!(counts.p3, 0, "a suggestion is not a P3 defect: {counts:?}");
+        assert_eq!(counts.observations, 2, "{counts:?}");
+        assert_eq!(counts.suggestions, 1, "{counts:?}");
+        assert_eq!(counts.total(), 1, "{counts:?}");
+    }
+
+    /// R3: the brief must carry the same formal admission, same-root merge and
+    /// severity rules as the reviewer instructions.
+    #[test]
+    fn brief_states_formal_admission_dedup_and_severity_rules() {
+        let dir = repo();
+        std::fs::write(dir.path().join("a.rs"), "fn a() { changed(); }\n").unwrap();
+        let ctx = task_context(dir.path(), &["a.rs"]);
+        let resolved = resolve_for_test(&ctx, &UiReviewScope::CurrentTask).unwrap();
+        let brief = build_brief(
+            "persona",
+            &ctx,
+            &ctx,
+            None,
+            &UiReviewScope::CurrentTask,
+            "检查授权",
+            &resolved,
+            &ReviewContextBlocks::default(),
+        );
+        for needle in [
+            "kind=correctness",
+            "kind=observation",
+            "kind=suggestion",
+            "同一根因只提交一条",
+            "P0=",
+            "P1=",
+            "P2=",
+            "真实 `line`",
+        ] {
+            assert!(brief.contains(needle), "missing `{needle}`: {brief}");
+        }
     }
 
     /// R2-07: a live-worktree review reads a moving object. The verdict must

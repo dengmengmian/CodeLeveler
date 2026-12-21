@@ -2361,9 +2361,11 @@ pub struct ReviewText {
     pub finding_source: &'static str,
     /// `{}` is the total number of formal findings.
     pub findings: &'static str,
-    /// `{}` is the number of formal findings recorded as observations.
+    /// `{}` is the number of non-formal observation/risk/test notes.
     pub observations: &'static str,
-    /// One formal finding's own observation marker.
+    /// `{}` is the number of non-formal optional suggestions.
+    pub suggestions: &'static str,
+    /// One note's observation marker.
     pub observation: &'static str,
     /// `{}` is the number of CANDIDATES an investigation reported. Never the
     /// formal finding count.
@@ -2435,6 +2437,10 @@ pub struct ReviewText {
     /// The reviewer submitted no formal report.
     pub report_source_none: &'static str,
     pub final_message_section: &'static str,
+    /// Non-formal observations and unproven risks.
+    pub observations_section: &'static str,
+    /// Non-formal optional suggestions.
+    pub suggestions_section: &'static str,
     /// Candidate / rejected / duplicate records and the Lead's decisions.
     pub candidates_section: &'static str,
     /// No formal findings, but candidate records exist below.
@@ -4395,6 +4401,7 @@ static ZH: UiText = UiText {
         finding_source: "来源：{}",
         findings: "正式 Finding {}",
         observations: "观察 {}",
+        suggestions: "建议 {}",
         observation: "观察",
         investigation_findings: "候选 {}",
         none_found: "没有正式 Finding（不代表已证明正确）",
@@ -4453,8 +4460,10 @@ static ZH: UiText = UiText {
         report_source_legacy: "旧版报告：最后一条消息，未提交正式报告",
         report_source_none: "未提交正式报告；以下只有结构化结论",
         final_message_section: "最后一条说明（不是正式报告）",
+        observations_section: "观察与风险",
+        suggestions_section: "可选建议",
         candidates_section: "候选与裁决",
-        no_formal_findings: "没有正式 Finding；调查者候选与裁决见下节。",
+        no_formal_findings: "没有正式 Finding；观察、建议与调查者裁决见下节。",
         disposition_candidate: "候选 · 未裁决",
         disposition_adopted: "已采纳",
         disposition_rejected: "已否定",
@@ -6437,6 +6446,7 @@ static EN: UiText = UiText {
         finding_source: "source: {}",
         findings: "{} formal finding(s)",
         observations: "observations {}",
+        suggestions: "suggestions {}",
         observation: "observation",
         investigation_findings: "candidates {}",
         none_found: "No formal findings (not proof of correctness)",
@@ -6495,8 +6505,10 @@ static EN: UiText = UiText {
         report_source_legacy: "legacy report: the last message, not a formal submission",
         report_source_none: "no formal report was submitted; only the structured result is shown",
         final_message_section: "final message (not the formal report)",
+        observations_section: "observations and risks",
+        suggestions_section: "optional suggestions",
         candidates_section: "candidates and dispositions",
-        no_formal_findings: "no formal finding; investigator candidates and the Lead's decisions are listed below.",
+        no_formal_findings: "no formal finding; observations, suggestions and the Lead's decisions are listed below.",
         disposition_candidate: "candidate · unresolved",
         disposition_adopted: "adopted",
         disposition_rejected: "rejected",

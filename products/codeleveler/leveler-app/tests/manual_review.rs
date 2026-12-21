@@ -257,20 +257,20 @@ async fn harness(
     git(tmp.path(), &["config", "core.autocrlf", "false"]);
     git(tmp.path(), &["config", "user.email", "t@t"]);
     git(tmp.path(), &["config", "user.name", "t"]);
+    let mut billing = String::new();
+    for line in 1..=45 {
+        if line == 42 {
+            billing.push_str("pub fn load(document_id: &str) { let _ = document_id; }\n");
+        } else {
+            billing.push_str(&format!("// billing fixture line {line}\n"));
+        }
+    }
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
-    std::fs::write(
-        tmp.path().join("src/billing.rs"),
-        "pub fn load(document_id: &str) { let _ = document_id; }\n",
-    )
-    .unwrap();
+    std::fs::write(tmp.path().join("src/billing.rs"), &billing).unwrap();
     git(tmp.path(), &["add", "."]);
     git(tmp.path(), &["commit", "-qm", "base"]);
-    std::fs::write(
-        tmp.path().join("src/billing.rs"),
-        "pub fn load(document_id: &str) { let _ = document_id; }\n\
-         pub fn receipt(document_id: &str) { let _ = document_id; }\n",
-    )
-    .unwrap();
+    billing.push_str("pub fn receipt(document_id: &str) { let _ = document_id; }\n");
+    std::fs::write(tmp.path().join("src/billing.rs"), &billing).unwrap();
 
     std::fs::create_dir_all(tmp.path().join("configs/providers")).unwrap();
     std::fs::create_dir_all(tmp.path().join("configs/models")).unwrap();

@@ -165,20 +165,29 @@ pub fn compose(summary: &UiReviewSummary, report: Option<&UiReviewReport>, t: &U
     let formal: Vec<&UiReviewFinding> = report
         .findings
         .iter()
-        .filter(|finding| {
-            matches!(
-                finding.disposition,
-                None | Some(UiReviewFindingDisposition::Adopted)
-            )
-        })
+        .filter(|finding| finding.is_formal())
+        .collect();
+    let observations: Vec<&UiReviewFinding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_observation())
+        .collect();
+    let suggestions: Vec<&UiReviewFinding> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.is_suggestion())
         .collect();
     let decided: Vec<&UiReviewFinding> = report
         .findings
         .iter()
         .filter(|finding| {
-            !matches!(
+            matches!(
                 finding.disposition,
-                None | Some(UiReviewFindingDisposition::Adopted)
+                Some(
+                    UiReviewFindingDisposition::Candidate
+                        | UiReviewFindingDisposition::Rejected
+                        | UiReviewFindingDisposition::Duplicate
+                )
             )
         })
         .collect();
@@ -187,7 +196,7 @@ pub fn compose(summary: &UiReviewSummary, report: Option<&UiReviewReport>, t: &U
     if formal.is_empty() {
         out.push_str(&format!(
             "{}\n\n",
-            if decided.is_empty() {
+            if decided.is_empty() && observations.is_empty() && suggestions.is_empty() {
                 review.no_findings_detail
             } else {
                 review.no_formal_findings
@@ -197,6 +206,18 @@ pub fn compose(summary: &UiReviewSummary, report: Option<&UiReviewReport>, t: &U
         out.push_str(&format!("{}\n\n", review.findings_identity_note));
         for finding in formal {
             finding_markdown(&mut out, finding, report, t);
+        }
+    }
+
+    for (title, notes) in [
+        (review.observations_section, observations),
+        (review.suggestions_section, suggestions),
+    ] {
+        if !notes.is_empty() {
+            out.push_str(&format!("## {title}\n\n"));
+            for finding in notes {
+                finding_markdown(&mut out, finding, report, t);
+            }
         }
     }
 
@@ -282,6 +303,14 @@ pub(crate) fn counts_line(summary: &UiReviewSummary, t: &UiText) -> String {
             &review
                 .observations
                 .replacen("{}", &counts.observations.to_string(), 1),
+        );
+    }
+    if counts.suggestions > 0 {
+        facts.push_str(" · ");
+        facts.push_str(
+            &review
+                .suggestions
+                .replacen("{}", &counts.suggestions.to_string(), 1),
         );
     }
     let total = counts.total();
@@ -492,6 +521,50 @@ mod tests {
             body.contains("正式 Finding 21") || body.contains("正式 Finding 19"),
             "the counts line states the formal total: {body}"
         );
+    }
+
+    #[test]
+    fn observations_and_suggestions_are_not_formal_findings() {
+        let t = text();
+        let mut summary = summary();
+        summary.counts = UiReviewCounts {
+            p1: 1,
+            observations: 1,
+            suggestions: 1,
+            ..Default::default()
+        };
+        let mut report = UiReviewReport {
+            summary: summary.clone(),
+            object: Default::default(),
+            findings: vec![
+                finding("f-1", "租户过滤缺失", UiReviewSeverity::P1),
+                UiReviewFinding {
+                    kind: "observation".into(),
+                    severity: Some(UiReviewSeverity::P2),
+                    ..finding("f-2", "可能的时钟漂移风险", UiReviewSeverity::P2)
+                },
+                UiReviewFinding {
+                    kind: "suggestion".into(),
+                    severity: Some(UiReviewSeverity::P3),
+                    ..finding("f-3", "可以抽取公共校验", UiReviewSeverity::P3)
+                },
+            ],
+            verdict: Default::default(),
+            report: "# 报告".into(),
+            final_message: String::new(),
+        };
+        let body = compose(&summary, Some(&report), t);
+        assert!(body.contains("f-1"), "{body}");
+        assert!(body.contains("## 观察与风险"), "{body}");
+        assert!(body.contains("f-2"), "{body}");
+        assert!(body.contains("## 可选建议"), "{body}");
+        assert!(body.contains("f-3"), "{body}");
+        assert!(body.contains("P1 1 P2 0 P3 0"), "{body}");
+        assert!(body.contains("观察 1"), "{body}");
+        assert!(body.contains("建议 1"), "{body}");
+        // Only the confirmed correctness defect is counted as a formal finding.
+        assert!(body.contains("正式 Finding 1"), "{body}");
+        report.findings.clear();
     }
 
     #[test]
