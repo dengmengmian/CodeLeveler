@@ -1335,7 +1335,12 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
             note, `suggestion` is an optional improvement, and `test`/`config`/other \
             kinds are supporting notes, never formal defects. Never report style \
             preferences, alternative designs, optional refactors or missing test \
-            coverage as `correctness`. A structured `line` requires `file`; for a \
+            coverage as `correctness`. One root cause is ONE formal finding: merge \
+            different manifestations of the same code change (for example race plus \
+            stale cleanup) into one record's summary/impact/evidence. Before adding a \
+            second formal defect in a file that already has one, check whether it is \
+            the same root cause; if you already recorded a split duplicate, merge it \
+            with adjudicate_finding. A structured `line` requires `file`; for a \
             non-file finding omit both and put the evidence refs in `evidence`."
             .to_string(),
         input_schema: serde_json::json!({
@@ -1427,7 +1432,11 @@ pub(crate) fn adjudicate_finding_tool_definition() -> ToolDefinition {
             - `unresolved`: still unverified; it stays a pending candidate.\n\n\
             You may adjust `severity`, `confidence` or `title` when adopting. Unmentioned \
             candidates remain unresolved; they are never adopted or rejected implicitly. \
-            Call this once per candidate you decide."
+            Call this once per candidate you decide. You may also use this tool on one of \
+            your own earlier formal findings when later evidence shows it shares another \
+            finding's root cause: set disposition=`duplicate` and duplicate_of to the \
+            surviving formal finding so the formal set contains one finding per root; use \
+            `rejected` only when evidence disproves your own earlier record."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",

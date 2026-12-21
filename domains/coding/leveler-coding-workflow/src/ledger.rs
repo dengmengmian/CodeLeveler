@@ -1203,6 +1203,39 @@ mod finding_tests {
         assert!(led.validate_review_report(&[], "## clean\n").is_ok());
     }
 
+    /// R3: the Lead Reviewer can merge two of its own formal findings when a
+    /// second record is later confirmed as the same root cause; the duplicate
+    /// stays traceable and leaves the formal set.
+    #[test]
+    fn the_lead_can_merge_an_own_duplicate_formal_finding() {
+        let mut led = EvidenceLedger::default();
+        let first = led.record_finding(FindingKind::Correctness, "same root", None, None);
+        let second = led.record_finding(FindingKind::Correctness, "same root symptom", None, None);
+        led.adjudicate_finding(
+            &second,
+            crate::findings::FindingAdjudication {
+                disposition: crate::findings::FindingDisposition::Duplicate,
+                duplicate_of: Some(first.clone()),
+                reason: Some("same code change and root cause".into()),
+                ..crate::findings::FindingAdjudication::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(led.formal_finding_ids(), vec![first.as_str()]);
+        assert_eq!(
+            led.finding(&second)
+                .unwrap()
+                .details
+                .duplicate_of
+                .as_deref(),
+            Some(first.as_str())
+        );
+        assert!(
+            led.validate_review_report(&[first.clone()], &format!("## {first}\n"))
+                .is_ok()
+        );
+    }
+
     #[test]
     fn report_validation_rejects_non_formal_ids_in_the_set_and_the_body() {
         let (mut led, ids) = gapped_formal_ledger();

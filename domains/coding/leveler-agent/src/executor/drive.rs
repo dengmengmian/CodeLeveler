@@ -14470,25 +14470,41 @@ fn duplicate_location_hint(
     line: Option<u32>,
 ) -> Option<String> {
     let file = file?.trim().trim_start_matches("./");
-    let line = line?;
-    let peers: Vec<&str> = existing
+    let peers: Vec<(&str, Option<u32>)> = existing
         .iter()
-        .filter(|(_, other_file, other_line)| {
+        .filter(|(_, other_file, _)| {
             other_file
                 .as_deref()
                 .map(|value| value.trim().trim_start_matches("./"))
                 == Some(file)
-                && *other_line == Some(line)
         })
-        .map(|(id, _, _)| id.as_str())
-        .filter(|id| *id != new_id)
+        .map(|(id, _, other_line)| (id.as_str(), *other_line))
+        .filter(|(id, _)| *id != new_id)
         .collect();
     if peers.is_empty() {
         return None;
     }
+    let same_line = line.and_then(|line| {
+        let matches: Vec<&str> = peers
+            .iter()
+            .filter(|(_, other_line)| *other_line == Some(line))
+            .map(|(id, _)| *id)
+            .collect();
+        (!matches.is_empty()).then(|| format!(" (same line {line}: {})", matches.join(", ")))
+    });
+    let peer_ids = peers
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first = peers[0].0;
     Some(format!(
-        "Existing formal finding(s) {} cite the same location ({file}:{line}). If this is          the same root cause, merge the manifestations and evidence into one formal finding          instead of submitting a second formal finding; if it is an independent root cause,          keep it separate.",
-        peers.join(", ")
+        "Existing formal finding(s) {peer_ids} cite the same file ({file}){}. If this finding \
+         shares their root cause (including a different symptom caused by the same code \
+         change), merge it: call adjudicate_finding with finding_id=`{new_id}`, \
+         disposition=`duplicate`, duplicate_of=`{first}`, and a reason; keep one formal \
+         finding per root cause. If it is an independent root cause, keep it separate.",
+        same_line.unwrap_or_default()
     ))
 }
 
@@ -15232,9 +15248,20 @@ mod report_finding_details_tests {
             super::duplicate_location_hint(&existing, "f-3", Some("src/orders.mjs"), Some(27))
                 .expect("same location hint");
         assert!(hint.contains("f-1"), "{hint}");
-        assert!(!hint.contains("f-2"), "{hint}");
-        assert!(
+        assert!(hint.contains("f-2"), "same-file peer is a clue: {hint}");
+        let same_file_hint =
             super::duplicate_location_hint(&existing, "f-3", Some("src/orders.mjs"), Some(12))
+                .expect("same-file hint");
+        assert!(
+            same_file_hint.contains("adjudicate_finding"),
+            "{same_file_hint}"
+        );
+        assert!(
+            same_file_hint.contains("duplicate_of=`f-1`"),
+            "{same_file_hint}"
+        );
+        assert!(
+            super::duplicate_location_hint(&existing, "f-3", Some("src/other.mjs"), Some(12))
                 .is_none()
         );
     }
