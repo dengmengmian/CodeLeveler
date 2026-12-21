@@ -13788,7 +13788,7 @@
       ],
       "properties": {
         "observations": {
-          "description": "Formal findings the reviewer recorded as observations (`kind: observation`). They remain in their severity bucket, but the count says they are observations rather than confirmed defects.",
+          "description": "Non-formal observation/risk/test notes (`kind` other than `correctness` or `suggestion`). They stay outside the formal severity buckets and total.",
           "default": 0,
           "type": "integer",
           "format": "uint32",
@@ -13816,6 +13816,13 @@
         },
         "pending_candidates": {
           "description": "Investigator candidates the Lead Reviewer has not adjudicated. Evidence, not defects; kept out of the formal total.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "suggestions": {
+          "description": "Non-formal optional improvements (`kind: suggestion`). Never a defect and never part of the formal total.",
           "default": 0,
           "type": "integer",
           "format": "uint32",
