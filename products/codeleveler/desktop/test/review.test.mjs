@@ -71,6 +71,10 @@ test('counts never promote candidates and never hide unclassified findings', () 
     reviewCountsText({ p0: 0, p1: 0, p2: 0, p3: 0, unclassified: 0, pending_candidates: 2 }),
     '共 0 条 · 候选 2',
   );
+  assert.equal(
+    reviewCountsText({ p0: 0, p1: 0, p2: 0, p3: 0, unclassified: 0, observations: 2, suggestions: 1 }),
+    '其中观察 2 · 其中建议 1 · 共 0 条',
+  );
 });
 
 test('the scope picker offers only objects the runtime facts support', () => {
@@ -175,6 +179,20 @@ test('the report keeps formal findings, dispositions and limitations apart', () 
   assert.deepEqual(view.limitations.map(item => [item.source, item.kind]), [['运行时', '工具能力']]);
   assert.equal(view.summary.scopeText, '工作区未提交变更');
   assert.match(view.object.workspace, /\/tmp\/ws/);
+});
+
+test('observations and suggestions are not formal findings on Desktop', () => {
+  const view = reviewReportView(report({
+    findings: [
+      ...report().findings,
+      { id: 'f-4', title: '潜在时钟风险', summary: '未证明', kind: 'observation', severity: 'p2', disposition: null },
+      { id: 'f-5', title: '可抽取公共校验', summary: '可选优化', kind: 'suggestion', severity: 'p3', disposition: null },
+    ],
+  }));
+  assert.deepEqual(view.formal.map(finding => finding.id), ['f-1']);
+  assert.deepEqual(view.observations.map(finding => finding.id), ['f-4']);
+  assert.deepEqual(view.suggestions.map(finding => finding.id), ['f-5']);
+  assert.deepEqual(view.decided.map(finding => finding.id), ['f-2', 'f-3']);
 });
 
 test('review events build one card per durable id and never invent progress', () => {

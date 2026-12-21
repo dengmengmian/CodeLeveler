@@ -176,8 +176,9 @@ export function reviewCountsText(counts) {
   for (const severity of ['p0', 'p1', 'p2', 'p3']) if (counts[severity]) parts.push(`${severity.toUpperCase()} ${counts[severity]}`);
   if (counts.unclassified) parts.push(`未分级 ${counts.unclassified}`);
   if (counts.observations) parts.push(`其中观察 ${counts.observations}`);
-  // The runtime's own formal total: P0-P3 plus unclassified. Candidates are
-  // reported separately and never inflate it.
+  if (counts.suggestions) parts.push(`其中建议 ${counts.suggestions}`);
+  // The runtime's own formal total: P0-P3 plus unclassified. Candidates and
+  // observations/suggestions are reported separately and never inflate it.
   const total = (counts.p0 ?? 0) + (counts.p1 ?? 0) + (counts.p2 ?? 0) + (counts.p3 ?? 0) + (counts.unclassified ?? 0);
   parts.push(`共 ${total} 条`);
   if (counts.pending_candidates) parts.push(`候选 ${counts.pending_candidates}`);
@@ -397,7 +398,13 @@ export function reviewFindingView(finding) {
     dispositionReason: finding.disposition_reason ?? null,
     duplicateOf: finding.duplicate_of ?? null,
     sourceChild: finding.source_child ?? '',
-    formal: finding.disposition === null || finding.disposition === undefined || finding.disposition === 'adopted',
+    formal: finding.kind === 'correctness'
+      && (finding.disposition === null || finding.disposition === undefined || finding.disposition === 'adopted'),
+    observation: !(finding.kind === 'correctness')
+      && finding.kind !== 'suggestion'
+      && (finding.disposition === null || finding.disposition === undefined || finding.disposition === 'adopted'),
+    suggestion: finding.kind === 'suggestion'
+      && (finding.disposition === null || finding.disposition === undefined || finding.disposition === 'adopted'),
   };
 }
 
@@ -412,7 +419,9 @@ export function reviewReportView(report) {
   const summary = report.summary;
   const findings = (report.findings ?? []).map(reviewFindingView);
   const formal = findings.filter(finding => finding.formal);
-  const decided = findings.filter(finding => !finding.formal);
+  const observations = findings.filter(finding => finding.observation);
+  const suggestions = findings.filter(finding => finding.suggestion);
+  const decided = findings.filter(finding => !finding.formal && !finding.observation && !finding.suggestion);
   const verdict = report.verdict ?? {};
   return {
     summary: reviewCardModel(summary),
@@ -441,6 +450,8 @@ export function reviewReportView(report) {
       detail: item.detail,
     })),
     formal,
+    observations,
+    suggestions,
     decided,
     findingsDeclared: findings.length > 0,
     reportText: report.report ?? '',

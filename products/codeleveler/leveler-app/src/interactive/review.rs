@@ -7500,7 +7500,10 @@ mod tests {
         ];
         let counts = counts(&findings);
         assert_eq!(counts.p1, 1, "{counts:?}");
-        assert_eq!(counts.p0, 0, "an observation is not a P0 defect: {counts:?}");
+        assert_eq!(
+            counts.p0, 0,
+            "an observation is not a P0 defect: {counts:?}"
+        );
         assert_eq!(counts.p2, 0, "a test note is not a P2 defect: {counts:?}");
         assert_eq!(counts.p3, 0, "a suggestion is not a P3 defect: {counts:?}");
         assert_eq!(counts.observations, 2, "{counts:?}");

@@ -2407,7 +2407,8 @@ fn review_report_lines(
         push_report_line(
             &mut out,
             "  ",
-            if undecided_or_rejected.is_empty() && observations.is_empty() && suggestions.is_empty() {
+            if undecided_or_rejected.is_empty() && observations.is_empty() && suggestions.is_empty()
+            {
                 t.review.no_findings_detail
             } else {
                 t.review.no_formal_findings

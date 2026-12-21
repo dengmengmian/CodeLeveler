@@ -8420,7 +8420,11 @@ impl AgentHarness for Drive<'_> {
                                     .iter()
                                     .filter(|finding| finding.is_formal())
                                     .map(|finding| {
-                                        (finding.id.clone(), finding.file.clone(), finding.details.line)
+                                        (
+                                            finding.id.clone(),
+                                            finding.file.clone(),
+                                            finding.details.line,
+                                        )
                                     })
                                     .collect();
                                 let id = self.ledger.record_finding_with(
@@ -15213,16 +15217,20 @@ mod report_finding_details_tests {
     #[test]
     fn same_location_is_only_a_merge_hint_not_an_automatic_duplicate() {
         let existing = vec![
-            ("f-1".to_string(), Some("src/orders.mjs".to_string()), Some(27)),
-            ("f-2".to_string(), Some("src/orders.mjs".to_string()), Some(10)),
+            (
+                "f-1".to_string(),
+                Some("src/orders.mjs".to_string()),
+                Some(27),
+            ),
+            (
+                "f-2".to_string(),
+                Some("src/orders.mjs".to_string()),
+                Some(10),
+            ),
         ];
-        let hint = super::duplicate_location_hint(
-            &existing,
-            "f-3",
-            Some("src/orders.mjs"),
-            Some(27),
-        )
-        .expect("same location hint");
+        let hint =
+            super::duplicate_location_hint(&existing, "f-3", Some("src/orders.mjs"), Some(27))
+                .expect("same location hint");
         assert!(hint.contains("f-1"), "{hint}");
         assert!(!hint.contains("f-2"), "{hint}");
         assert!(
@@ -15257,10 +15265,15 @@ mod report_finding_details_tests {
                 .unwrap_err()
                 .contains("4")
         );
-        assert!(super::validate_review_finding_location(Some(root), Some("src/a.mjs"), Some(3)).is_ok());
-        assert!(super::validate_review_finding_location(Some(root), Some("src/a.mjs"), None).is_ok());
         assert!(
-            super::validate_review_finding_location(Some(root), Some("src/deleted.mjs"), Some(9)).is_ok(),
+            super::validate_review_finding_location(Some(root), Some("src/a.mjs"), Some(3)).is_ok()
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("src/a.mjs"), None).is_ok()
+        );
+        assert!(
+            super::validate_review_finding_location(Some(root), Some("src/deleted.mjs"), Some(9))
+                .is_ok(),
             "a deleted/historical path has no current line count and must stay legal"
         );
         assert!(

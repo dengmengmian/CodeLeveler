@@ -8815,11 +8815,25 @@ function reviewDetailView(tab) {
   const findings = el('section', 'review-report-section');
   findings.append(el('h3', undefined, `正式问题（${report.formal.length}）`));
   if (!report.formal.length) {
+    const hasOther = report.decided.length || report.observations.length || report.suggestions.length;
     findings.append(el('p', 'settings-note',
-      report.decided.length ? '没有正式问题；存在未采纳的候选，见下方。' : '审查者没有记录正式问题。这不代表项目已被证明正确或安全。'));
+      hasOther ? '没有正式问题；观察、建议与候选见下方。' : '审查者没有记录正式问题。这不代表项目已被证明正确或安全。'));
   }
   for (const finding of report.formal) findings.append(reviewFindingNode(finding));
   view.append(findings);
+
+  if (report.observations.length) {
+    const notes = el('section', 'review-report-section');
+    notes.append(el('h3', undefined, `观察与风险（${report.observations.length}）`));
+    for (const finding of report.observations) notes.append(reviewFindingNode(finding));
+    view.append(notes);
+  }
+  if (report.suggestions.length) {
+    const notes = el('section', 'review-report-section');
+    notes.append(el('h3', undefined, `可选建议（${report.suggestions.length}）`));
+    for (const finding of report.suggestions) notes.append(reviewFindingNode(finding));
+    view.append(notes);
+  }
 
   if (report.decided.length) {
     const decided = el('section', 'review-report-section');
