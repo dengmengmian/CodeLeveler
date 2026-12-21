@@ -3,14 +3,14 @@
 use serde::Serialize;
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecordingTarget {
     Window { id: u64, pid: u32 },
     Display { id: u32 },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingState {
     Recording,
@@ -60,7 +60,7 @@ impl RecordingStatus {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{RecordingSession, available, displays};
+pub use macos::{RecordingSession, available, displays, host_displays, serve_recording};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported {

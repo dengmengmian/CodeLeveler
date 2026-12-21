@@ -381,3 +381,30 @@ fn standalone_install_uses_companion_for_mcp_and_desktop_calls() {
         expected.to_str().unwrap()
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn recording_host_rejects_invalid_targets_before_capture() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("never.mp4");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_leveler-computer-use"))
+        .arg("__record")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.as_mut().unwrap(),
+        "{}",
+        serde_json::json!({"target":{"window":{"id":0,"pid":1}},"output":output,"max_seconds":2})
+    )
+    .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("invalid recording target"),
+        "{result:?}"
+    );
+    assert!(!output.exists());
+}

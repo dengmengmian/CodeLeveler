@@ -1076,6 +1076,51 @@ impl Backend for EngineBackend {
         Ok(infos)
     }
 
+    fn verify(
+        &mut self,
+        session: &str,
+        window: u64,
+        pid: u32,
+        check: &Value,
+        admission: &Admission,
+    ) -> CuaResult<Value> {
+        self.refresh_observation_host()?;
+        let mut args = json!({"pid":pid,"window_id":window,"expect":check["expect"],"include_screenshot":false});
+        for key in ["timeout_ms", "stable_samples"] {
+            if let Some(value) = check.get(key) {
+                args[key] = value.clone();
+            }
+        }
+        let reply = self.invoke_checked(
+            session,
+            "verify_state",
+            args,
+            Some((&admission.cancel, Some(admission.deadline))),
+            Some(window),
+            Some(pid),
+        )?;
+        let mut result = reply.structured;
+        if !matches!(
+            result["status"].as_str(),
+            Some("satisfied" | "unsatisfied" | "unknown")
+        ) || (result["status"] == "satisfied" && result["stable"] != true)
+        {
+            return Err(CuaError::Backend {
+                backend: NAME,
+                detail: "invalid or unstable verification response".into(),
+            });
+        }
+        // Report the predicate outcomes without echoing unrelated UI content.
+        if let Some(predicates) = result["predicates"].as_array_mut() {
+            for predicate in predicates {
+                if let Some(object) = predicate.as_object_mut() {
+                    object.remove("observed_json");
+                }
+            }
+        }
+        Ok(result)
+    }
+
     fn tree(
         &mut self,
         session: &str,

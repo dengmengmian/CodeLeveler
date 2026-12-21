@@ -33,7 +33,9 @@ mod write;
 pub use blast_radius::BlastRadiusTool;
 pub use browser::{BrowserActTool, BrowserInspectTool, BrowserTabTool};
 pub use command::CommandTool;
-pub use computer::{ComputerActTool, ComputerActionStatus, ComputerObserveTool};
+pub use computer::{
+    ComputerActTool, ComputerActionStatus, ComputerObserveTool, ComputerVerifyTool,
+};
 #[cfg(target_os = "macos")]
 pub use computer_record::{ComputerRecordTool, RecordingActivity, RecordingEffect};
 pub use diagnostics::DiagnosticsTool;

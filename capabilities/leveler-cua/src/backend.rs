@@ -22,6 +22,18 @@ pub(crate) trait Backend: Send {
     fn availability(&mut self) -> CuaResult<Availability>;
     fn apps(&mut self) -> CuaResult<Vec<AppInfo>>;
     fn windows(&mut self, session: &str, app: Option<&str>) -> CuaResult<Vec<WindowInfo>>;
+    fn verify(
+        &mut self,
+        _session: &str,
+        _window: u64,
+        _pid: u32,
+        _check: &serde_json::Value,
+        _admission: &Admission,
+    ) -> CuaResult<serde_json::Value> {
+        Err(CuaError::Unsupported(
+            "window verification is unavailable".into(),
+        ))
+    }
     fn tree(
         &mut self,
         session: &str,
