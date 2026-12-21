@@ -104,11 +104,14 @@ async fn fixture(
     git(tmp.path(), &["config", "user.email", "t@t"]);
     git(tmp.path(), &["config", "user.name", "t"]);
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
-    std::fs::write(
-        tmp.path().join("src/billing.rs"),
-        "pub fn load(document_id: &str) { let _ = document_id; }\n",
-    )
-    .unwrap();
+    let mut billing = (1..42)
+        .map(|line| format!("// line {line}\n"))
+        .collect::<String>();
+    billing.push_str("pub fn load(document_id: &str) { let _ = document_id; }\n");
+    for line in 43..=45 {
+        billing.push_str(&format!("// line {line}\n"));
+    }
+    std::fs::write(tmp.path().join("src/billing.rs"), billing).unwrap();
     git(tmp.path(), &["add", "."]);
     git(tmp.path(), &["commit", "-qm", "base"]);
     std::fs::create_dir_all(tmp.path().join("configs/providers")).unwrap();
