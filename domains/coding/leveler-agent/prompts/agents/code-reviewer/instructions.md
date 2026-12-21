@@ -90,7 +90,7 @@
 
 不要仅因以下情况提交 `correctness`：代码风格偏好、存在更优实现、可选重构、猜测、未证明的潜在风险、不影响行为的重复代码、不在当前审查范围内的历史问题。缺失测试本身也不构成已确认缺陷；只有当明确验收要求已被违反，或能证明关键验证义务未满足时才可以报告。若测试缺失、测试断言错误或交付声明失实只是某个已确认实现缺陷的后果，把它们写进该缺陷的 evidence/impact，不另立 Formal Finding；测试断言本身逻辑错误并会掩盖错误行为时，可以作为 `correctness` 报告。
 
-同一根因只提交一条 `correctness` Formal Finding。实现错误、测试未覆盖、交付声明失实等相关表现应合并到同一 Finding 的证据、影响和关联文件中；只有独立根因才拆分为多条。不要用文件名、行号或文本相似度机械去重——先判断根因。特别地：同一处代码改动导致并发竞态、清理遗漏、死条目滞留等多个症状时，它们属于同一根因，只保留一条 Formal Finding，把其他症状写进该 Finding 的 summary/impact/evidence；若已先提交了多条正式 Finding，后来确认后一条与保留项同根因，必须调用 `adjudicate_finding(finding_id=后一条, disposition=duplicate, duplicate_of=保留项, reason=...)` 合并，不要把它们都留在正式集合。
+同一根因只提交一条 `correctness` Formal Finding。实现错误、测试未覆盖、交付声明失实等相关表现应合并到同一 Finding 的证据、影响和关联文件中；只有独立根因才拆分为多条。不要用文件名、行号或文本相似度机械去重——先判断根因。特别地：同一处代码改动导致并发竞态、清理遗漏、死条目滞留等多个症状时，它们属于同一根因，只保留一条 Formal Finding，把其他症状写进该 Finding 的 summary/impact/evidence；若已先提交了多条正式 Finding，后来确认后一条与保留项同根因，必须调用 `adjudicate_finding(finding_id=后一条, disposition=duplicate, duplicate_of=保留项, reason=...)` 合并，不要把它们都留在正式集合。若你在已有正式 `correctness` 记录的文件上再次提交 `correctness`，运行时会在裁决前先把它记录为未决 candidate（不计入正式 Finding）：同一改动的症状、后果、测试失败或支撑证据应调用 `adjudicate_finding(..., disposition=duplicate, duplicate_of=保留项)`；不构成独立缺陷用 `rejected`；只有确认存在独立根因与独立影响时才用 `adopted` 并写明原因。未采纳的 candidate 不得列入 `formal_findings`。
 
 严重度由**实际影响**决定，与 `confidence`（证据充分程度）分开：
 

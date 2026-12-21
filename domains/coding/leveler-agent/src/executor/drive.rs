@@ -8414,35 +8414,18 @@ impl AgentHarness for Drive<'_> {
                             {
                                 (false, message)
                             } else {
-                                let existing: Vec<(String, Option<String>, Option<u32>)> = self
-                                    .ledger
-                                    .findings
-                                    .iter()
-                                    .filter(|finding| finding.is_formal())
-                                    .map(|finding| {
-                                        (
-                                            finding.id.clone(),
-                                            finding.file.clone(),
-                                            finding.details.line,
-                                        )
-                                    })
-                                    .collect();
-                                let id = self.ledger.record_finding_with(
+                                let (_id, message) = record_review_finding(
+                                    &mut self.ledger,
+                                    self.executor.agent_role == AgentRole::Reviewer,
                                     kind,
                                     summary,
                                     file.clone(),
                                     field("symbol"),
                                     details,
                                 );
-                                let hint =
-                                    duplicate_location_hint(&existing, &id, file.as_deref(), line);
                                 (self.observer)(AgentEvent::EvidenceLedgerUpdated {
                                     ledger: self.ledger.clone(),
                                 });
-                                let message = match hint {
-                                    Some(hint) => format!("Finding {id} recorded. {hint}"),
-                                    None => format!("Finding {id} recorded."),
-                                };
                                 (true, message)
                             }
                         }
@@ -14460,6 +14443,93 @@ mod workspace_mutation_tests {
     }
 }
 
+/// Record one finding in a review seat's ledger. This helper keeps the
+/// same-file admission rule next to the pure ledger/hint logic so it can be
+/// tested without a provider fixture.
+fn record_review_finding(
+    ledger: &mut EvidenceLedger,
+    reviewer_seat: bool,
+    kind: FindingKind,
+    summary: String,
+    file: Option<String>,
+    symbol: Option<String>,
+    mut details: FindingDetails,
+) -> (String, String) {
+    let line = details.line;
+    let existing: Vec<(String, Option<String>, Option<u32>)> = ledger
+        .findings
+        .iter()
+        .filter(|finding| finding.is_formal())
+        .map(|finding| {
+            (
+                finding.id.clone(),
+                finding.file.clone(),
+                finding.details.line,
+            )
+        })
+        .collect();
+    let file_key = file
+        .as_deref()
+        .map(|value| value.trim().trim_start_matches("./"));
+    let peers: Vec<(String, Option<u32>)> = existing
+        .iter()
+        .filter(|(_, other_file, _)| {
+            other_file
+                .as_deref()
+                .map(|value| value.trim().trim_start_matches("./"))
+                == file_key
+        })
+        .map(|(id, _, other_line)| (id.clone(), *other_line))
+        .collect();
+    // Same file is a clue, never an automatic merge: a Reviewer's later
+    // `correctness` finding on an already-used file stays an unresolved
+    // candidate until the Lead explicitly adjudicates whether it is a
+    // same-root symptom, a non-defect, or a genuinely independent root.
+    let pending_candidate = reviewer_seat && kind.is_confirmed_defect() && !peers.is_empty();
+    if pending_candidate {
+        let peer_ids = peers
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        details.disposition = Some(leveler_coding_workflow::FindingDisposition::Candidate);
+        details.disposition_reason = Some(format!(
+            "same-file formal finding(s) {peer_ids} require explicit adjudication"
+        ));
+    }
+    let id = ledger.record_finding_with(kind, summary, file.clone(), symbol, details);
+    if pending_candidate {
+        let peer_ids = peers
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first = peers[0].0.as_str();
+        let file_label = file.as_deref().unwrap_or_default();
+        return (
+            id.clone(),
+            format!(
+                "Finding {id} recorded as an unresolved candidate (NOT formal) because \
+                 formal finding(s) {peer_ids} cite the same file ({file_label}). Do not \
+                 count it until adjudicated. If it is another symptom, consequence, test \
+                 failure, or evidence of the same code change/root cause, call \
+                 adjudicate_finding with finding_id=`{id}`, disposition=`duplicate`, \
+                 duplicate_of=`{first}`, and a reason. If it is not an independently \
+                 actionable defect, call disposition=`rejected`. Only call \
+                 disposition=`adopted` (with reason/evidence) when it has a genuinely \
+                 independent root cause and impact. Do not name `{id}` in formal_findings \
+                 unless it is adopted."
+            ),
+        );
+    }
+    let hint = duplicate_location_hint(&existing, &id, file.as_deref(), line);
+    let message = match hint {
+        Some(hint) => format!("Finding {id} recorded. {hint}"),
+        None => format!("Finding {id} recorded."),
+    };
+    (id, message)
+}
+
 /// A same-location hint for a newly recorded formal finding. It never blocks
 /// or auto-merges: same file/line is a clue to check for one root cause, not
 /// proof; only the Lead Reviewer decides whether findings are duplicates.
@@ -15264,6 +15334,84 @@ mod report_finding_details_tests {
             super::duplicate_location_hint(&existing, "f-3", Some("src/other.mjs"), Some(12))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_second_same_file_correctness_finding_waits_as_a_candidate_for_adjudication() {
+        let mut ledger = leveler_coding_workflow::EvidenceLedger::default();
+        let (first, first_message) = super::record_review_finding(
+            &mut ledger,
+            true,
+            leveler_coding_workflow::FindingKind::Correctness,
+            "race in booking".to_string(),
+            Some("src/booking.js".to_string()),
+            None,
+            leveler_coding_workflow::FindingDetails::default(),
+        );
+        assert!(first_message.contains("recorded"));
+        assert!(ledger.finding(&first).unwrap().is_formal());
+
+        let (second, message) = super::record_review_finding(
+            &mut ledger,
+            true,
+            leveler_coding_workflow::FindingKind::Correctness,
+            "same change breaks callers".to_string(),
+            Some("src/booking.js".to_string()),
+            None,
+            leveler_coding_workflow::FindingDetails::default(),
+        );
+        let record = ledger.finding(&second).unwrap();
+        assert!(!record.is_formal(), "{message}");
+        assert!(record.is_candidate(), "{message}");
+        assert!(message.contains("unresolved candidate"), "{message}");
+        assert!(message.contains("adjudicate_finding"), "{message}");
+        assert!(message.contains("duplicate_of=`f-1`"), "{message}");
+
+        ledger
+            .adjudicate_finding(
+                &second,
+                leveler_coding_workflow::FindingAdjudication {
+                    disposition: leveler_coding_workflow::FindingDisposition::Adopted,
+                    reason: Some("independent root cause".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(ledger.finding(&second).unwrap().is_formal());
+    }
+
+    #[test]
+    fn same_file_guard_does_not_touch_investigator_or_non_correctness_records() {
+        let mut ledger = leveler_coding_workflow::EvidenceLedger::default();
+        let (first, _) = super::record_review_finding(
+            &mut ledger,
+            true,
+            leveler_coding_workflow::FindingKind::Correctness,
+            "confirmed defect".to_string(),
+            Some("src/booking.js".to_string()),
+            None,
+            leveler_coding_workflow::FindingDetails::default(),
+        );
+        assert!(ledger.finding(&first).unwrap().is_formal());
+        let (_investigator, _) = super::record_review_finding(
+            &mut ledger,
+            false,
+            leveler_coding_workflow::FindingKind::Correctness,
+            "investigator candidate".to_string(),
+            Some("src/booking.js".to_string()),
+            None,
+            leveler_coding_workflow::FindingDetails::default(),
+        );
+        let (note, _) = super::record_review_finding(
+            &mut ledger,
+            true,
+            leveler_coding_workflow::FindingKind::Observation,
+            "test consequence as note".to_string(),
+            Some("src/booking.js".to_string()),
+            None,
+            leveler_coding_workflow::FindingDetails::default(),
+        );
+        assert!(!ledger.finding(&note).unwrap().is_formal());
     }
 
     #[test]

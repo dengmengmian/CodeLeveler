@@ -1339,8 +1339,13 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
             different manifestations of the same code change (for example race plus \
             stale cleanup) into one record's summary/impact/evidence. Before adding a \
             second formal defect in a file that already has one, check whether it is \
-            the same root cause; if you already recorded a split duplicate, merge it \
-            with adjudicate_finding. A structured `line` requires `file`; for a \
+            the same root cause; if it is the same change's symptom, consequence, test \
+            failure or evidence, do not file it separately. A Reviewer's subsequent \
+            `correctness` record on a file with an existing formal finding is recorded \
+            as an unresolved candidate (NOT formal) until the Lead explicitly calls \
+            `adjudicate_finding`: adopt only a genuinely independent root cause; merge \
+            same-root symptoms with disposition=`duplicate`; reject non-defects. A \
+            structured `line` requires `file`; for a \
             non-file finding omit both and put the evidence refs in `evidence`."
             .to_string(),
         input_schema: serde_json::json!({
@@ -1436,7 +1441,11 @@ pub(crate) fn adjudicate_finding_tool_definition() -> ToolDefinition {
             your own earlier formal findings when later evidence shows it shares another \
             finding's root cause: set disposition=`duplicate` and duplicate_of to the \
             surviving formal finding so the formal set contains one finding per root; use \
-            `rejected` only when evidence disproves your own earlier record."
+            `rejected` only when evidence disproves your own earlier record. A Reviewer's \
+            later `correctness` record on a file that already has a formal finding is \
+            auto-recorded as an unresolved candidate; adopt it only when it has a \
+            genuinely independent root cause and impact, merge same-root consequences \
+            with `duplicate`, or reject/leave unresolved as evidence requires."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",

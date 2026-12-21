@@ -5385,7 +5385,10 @@ fn build_brief(
            才另立 Formal Finding。同一根因只提交一条 `correctness`，多个表现和关联文件合并，\n\
            不要按文件名或行号机械拆分；同一处代码改动引发的多个症状（竞态、清理遗漏等）\n\
            属于同一根因；若已先记录多条同根因正式 Finding，用 `adjudicate_finding` 把后提交\n\
-           的标为 `duplicate` 并指向保留项。\n\
+           的标为 `duplicate` 并指向保留项。若在已有正式 `correctness` 的文件上再次提交\n\
+           `correctness`，运行时先记录为未决 candidate，不计入正式 Finding；同根症状/后果/\n\
+           测试失败应 `duplicate` 合并，非独立缺陷用 `rejected`，只有独立根因而非同一改动\n\
+           的症状才 `adopted`；未采纳 candidate 不得列入 `formal_findings`。\n\
          - 严重度由实际影响决定，与 confidence 分开：P0=关键安全/财务/数据完整性问题且现实\n\
            可达（跨租户/越权访问、退款/扣费/余额/额度累计上限绕过导致可超额的直接资金损失、\n\
            数据破坏/丢失、密钥泄露；不因单次金额小、需重复调用或伴随功能问题而降为 P1）；\n\
@@ -7544,6 +7547,7 @@ mod tests {
             "P1=",
             "P2=",
             "真实 `line`",
+            "未决 candidate",
         ] {
             assert!(brief.contains(needle), "missing `{needle}`: {brief}");
         }
