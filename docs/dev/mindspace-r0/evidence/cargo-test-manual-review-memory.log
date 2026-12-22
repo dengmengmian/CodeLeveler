@@ -1,0 +1,11 @@
+2026-12-22T03:24:07Z
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.27s
+     Running tests/manual_review.rs (target/debug/deps/manual_review-ddb709cef1813f95)
+
+running 2 tests
+test a_reviewer_reads_memory_through_the_bounded_tool ... ok
+test a_paused_memory_setting_removes_review_recall ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.94s
+

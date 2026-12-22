@@ -1,0 +1,17 @@
+captured_at_utc=2026-12-22T03:37:47Z
+path=/Users/mengmian/Develop/app/CodeLeveler
+toplevel=/Users/mengmian/Develop/app/CodeLeveler
+remote_origin=https://github.com/dengmengmian/CodeLeveler.git
+branch=main
+head=c78171b74cdbe4b3860285ee9cf25080f61e2991
+tree=66989b25cfe3bbb15a6594ef8754ec12d38bca81
+status_porcelain:
+worktrees:
+/Users/mengmian/Develop/app/CodeLeveler               c78171b7 [main]
+/private/tmp/cl-r2-before                             5cbc62b0 (detached HEAD) prunable
+/private/tmp/cl-r2-clean                              21c3f733 (detached HEAD) prunable
+/Users/mengmian/Develop/app/CodeLeveler-mindspace-r0  c78171b7 [docs/mindspace-r0]
+installed_leveler_version=1.0.30 (c78171b74cdb)
+installed_leveler_symlink=../Cellar/leveler/1.0.24/bin/leveler
+rustc=rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo=cargo 1.90.0 (840b83a10 2025-07-30)

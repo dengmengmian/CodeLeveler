@@ -1,0 +1,19 @@
+FTS5 CJK tokenization probe (Python sqlite3 3.53.4, default unicode61 tokenizer, contentless FTS5)
+Setup:
+  CREATE VIRTUAL TABLE t USING fts5(text, content='');
+  docs: "订单结算规则 终止后的订单不得进入结算", "Rust async runtime tokio", "数据库迁移 database migration"
+fts5vocab(row) terms:
+  ('async',1,1), ('database',1,1), ('migration',1,1), ('runtime',1,1), ('rust',1,1), ('tokio',1,1),
+  ('数据库迁移',1,1), ('终止后的订单不得进入结算',1,1), ('订单结算规则',1,1)
+Queries:
+  订单 -> []
+  结算 -> []
+  订单结算 -> []
+  终止 -> []
+  rust -> [(2,)]
+  runtime -> [(2,)]
+  数据库 -> []
+Conclusion: continuous CJK runs are single tokens; substring/word queries do not match.
+Note: probe used system Python SQLite; repository leveler-memory uses bundled rusqlite SQLite with the same
+default FTS5 unicode61 tokenizer and query_expansion.rs splits only on non-alphanumeric, so the code-level
+cause applies to the workspace implementation. No product database or user data was read.

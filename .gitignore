@@ -74,6 +74,14 @@ leveler-chat-*.md
 !/docs/dev/
 /docs/dev/*
 !/docs/dev/permission-model-v2/
+# MindSpace R0 (existing-memory audit, MKP V1 protocol and architecture
+# finalization) is a durable design baseline: keep documents and small
+# structured evidence logs, not environment-specific artifacts.
+!/docs/dev/mindspace-r0/
+!/docs/dev/mindspace-r0/*.md
+!/docs/dev/mindspace-r0/evidence/
+!/docs/dev/mindspace-r0/evidence/*.txt
+!/docs/dev/mindspace-r0/evidence/*.log
 # The R6 release-candidate audit is a durable pre-release record: keep the
 # report, HTML, manifests and small structured evidence, but not screenshots or
 # raw logs (those stay local under the same directory).
