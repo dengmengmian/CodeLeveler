@@ -50,7 +50,8 @@
     "leveler-vcs": "domains/coding/leveler-vcs",
     "leveler-win-confine": "capabilities/leveler-win-confine",
     "leveler-win-local-ipc": "capabilities/leveler-win-local-ipc",
-    "xtask": "tools/xtask"
+    "xtask": "tools/xtask",
+    "leveler-mindspace": "capabilities/leveler-mindspace"
   },
   "product_files": [
     "products/codeleveler/desktop/package.json",
@@ -266,6 +267,7 @@
         "leveler-lsp",
         "leveler-media",
         "leveler-memory",
+        "leveler-mindspace",
         "leveler-model",
         "leveler-model-catalog",
         "leveler-native",
@@ -343,6 +345,7 @@
         "leveler-lsp",
         "leveler-media",
         "leveler-memory",
+        "leveler-mindspace",
         "leveler-model",
         "leveler-model-catalog",
         "leveler-native",
@@ -375,6 +378,12 @@
         "leveler-provider",
         "leveler-runtime-host",
         "leveler-schedule"
+      ]
+    },
+    {
+      "package": "leveler-mindspace",
+      "allowed_internal": [
+        "leveler-memory"
       ]
     }
   ],
@@ -415,6 +424,41 @@
         "leveler-server",
         "leveler-update",
         "leveler-client-protocol"
+      ]
+    },
+    {
+      "id": "runtime-domain-no-mindspace",
+      "sources": [
+        "leveler-core",
+        "leveler-lifecycle",
+        "leveler-model",
+        "leveler-agent-core",
+        "leveler-engine-core",
+        "leveler-context",
+        "leveler-runtime-storage",
+        "leveler-protocol",
+        "leveler-provider",
+        "leveler-coding-context",
+        "leveler-coding-workflow",
+        "leveler-coding-grants",
+        "leveler-agent",
+        "leveler-engine",
+        "leveler-tools",
+        "leveler-execution",
+        "leveler-project",
+        "leveler-definition-trust",
+        "leveler-skills",
+        "leveler-lsp",
+        "leveler-vcs",
+        "leveler-foreign-session",
+        "leveler-storage",
+        "leveler-coding-core",
+        "leveler-native",
+        "leveler-os-helper",
+        "leveler-eval"
+      ],
+      "targets": [
+        "leveler-mindspace"
       ]
     }
   ],

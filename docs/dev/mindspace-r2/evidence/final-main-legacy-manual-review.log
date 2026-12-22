@@ -1,0 +1,14 @@
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.75s
+     Running tests/manual_review.rs (target/debug/deps/manual_review-3344a0b540a57fa8)
+
+running 2 tests
+test a_paused_memory_setting_removes_review_recall ... ok
+test a_reviewer_reads_memory_through_the_bounded_tool ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.80s
+

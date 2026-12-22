@@ -1,0 +1,2725 @@
+//! Durable MindSpace state (`state.sqlite`): spaces, nodes, relations, sources,
+//! revisions metadata, observations, proposals, tombstones, commit intents,
+//! leases, path history and diagnostics.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use leveler_memory::coordination::lease_is_active;
+use leveler_memory::sqlite_journal::JournalMode;
+
+use crate::error::{MindSpaceError, MindSpaceResult};
+use crate::model::{
+    AccessPolicy, EvidenceLevel, Node, NodeStatus, NodeTrust, Observation, ObservationKind,
+    ObservationStatus, Proposal, ProposalKind, ProposalRisk, ProposalState, Relation,
+    RelationStatus, RelationType, Revision, RevisionReason, Source, SourceKind, SourceStatus,
+    Space, SpaceKind, SpaceStatus,
+};
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeLease {
+    pub scope_key: String,
+    pub owner: String,
+    pub generation: u64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitIntent {
+    pub intent_id: String,
+    pub space_id: String,
+    pub proposal_id: Option<String>,
+    pub node_id: Option<String>,
+    pub target_path: String,
+    pub base_hash: Option<String>,
+    pub new_hash: String,
+    pub candidate_blob: String,
+    pub temp_path: Option<String>,
+    pub lease_generation: u64,
+    pub phase: String,
+    pub payload_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    pub tombstone_id: String,
+    pub space_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_path: Option<String>,
+    pub content_hash: String,
+    pub reason: String,
+    pub purge_revisions: bool,
+    pub status: String,
+    pub purge_blobs: Vec<String>,
+    pub detail: Option<serde_json::Value>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineRecord {
+    pub id: i64,
+    pub space_id: String,
+    pub tombstone_id: String,
+    pub path: Option<String>,
+    pub expected_hash: String,
+    pub observed_hash: Option<String>,
+    pub detail: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultIssue {
+    pub space_id: String,
+    pub path: String,
+    pub kind: String,
+    pub detail: String,
+    pub observed_hash: Option<String>,
+    pub node_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAdoption {
+    pub space_id: String,
+    pub path: String,
+    pub observed_hash: String,
+    pub error: String,
+    pub first_seen: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityConflict {
+    pub space_id: String,
+    pub node_id: String,
+    pub path_a: String,
+    pub path_b: String,
+    pub detail: Option<String>,
+    pub detected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexHealth {
+    pub space_id: String,
+    pub dirty: bool,
+    pub detail: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalEvent {
+    pub id: i64,
+    pub proposal_id: String,
+    pub action: String,
+    pub actor: Option<String>,
+    pub at: String,
+    pub detail: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub space_id: Option<String>,
+    pub actor: Option<String>,
+    pub action: String,
+    pub target_kind: Option<String>,
+    pub target_id: Option<String>,
+    pub detail: Option<serde_json::Value>,
+    pub created_at: String,
+}
+
+fn schema_sql() -> &'static str {
+    r#"
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spaces (
+    space_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    owner_id TEXT,
+    project_id TEXT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    vault_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    default_policy_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS space_workspaces (
+    workspace_key TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS access_policies (
+    policy_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    policy_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+    node_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    owner_id TEXT,
+    project_id TEXT,
+    node_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    path TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    current_revision_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    valid_from TEXT,
+    valid_until TEXT,
+    trust TEXT NOT NULL,
+    source_ids_json TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    aliases_json TEXT NOT NULL,
+    memberships_json TEXT NOT NULL,
+    UNIQUE(space_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_space_status ON nodes(space_id, status);
+
+CREATE TABLE IF NOT EXISTS relations (
+    relation_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    from_node_id TEXT NOT NULL,
+    to_node_id TEXT NOT NULL,
+    target_space_id TEXT,
+    relation_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    sources_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    valid_from TEXT,
+    valid_until TEXT,
+    confidence TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_relations_space ON relations(space_id);
+CREATE INDEX IF NOT EXISTS idx_relations_from ON relations(from_node_id);
+CREATE INDEX IF NOT EXISTS idx_relations_to ON relations(to_node_id);
+
+CREATE TABLE IF NOT EXISTS sources (
+    source_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    locator_json TEXT NOT NULL,
+    content_hash TEXT,
+    artifact_ref TEXT,
+    captured_at TEXT NOT NULL,
+    evidence_level TEXT NOT NULL,
+    verification_note TEXT,
+    status TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS revisions (
+    revision_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    parent_revision_id TEXT,
+    content_hash TEXT NOT NULL,
+    blob_ref TEXT NOT NULL,
+    author_json TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    source_ids_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    diff_summary TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_revisions_node ON revisions(node_id);
+CREATE INDEX IF NOT EXISTS idx_revisions_hash ON revisions(content_hash);
+
+CREATE TABLE IF NOT EXISTS observations (
+    observation_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    source_id TEXT,
+    kind TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    body TEXT,
+    topic_hint TEXT,
+    keywords_json TEXT NOT NULL,
+    aliases_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    consumed_by_operation TEXT,
+    origin_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proposals (
+    proposal_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    origin_json TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    state TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    base_targets_json TEXT NOT NULL,
+    changes_json TEXT NOT NULL,
+    evidence_observation_ids_json TEXT NOT NULL,
+    source_ids_json TEXT NOT NULL,
+    suppression_key TEXT NOT NULL,
+    supersedes TEXT,
+    superseded_by TEXT,
+    decision_json TEXT,
+    commit_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_space_state ON proposals(space_id, state);
+CREATE INDEX IF NOT EXISTS idx_proposals_suppression ON proposals(space_id, suppression_key);
+
+CREATE TABLE IF NOT EXISTS proposal_operations (
+    space_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    proposal_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    PRIMARY KEY(space_id, operation_id)
+);
+
+CREATE TABLE IF NOT EXISTS proposal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT,
+    at TEXT NOT NULL,
+    detail_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT,
+    actor TEXT,
+    action TEXT NOT NULL,
+    target_kind TEXT,
+    target_id TEXT,
+    detail_json TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rejected_suppressions (
+    space_id TEXT NOT NULL,
+    suppression_key TEXT NOT NULL,
+    evidence_fingerprint TEXT NOT NULL,
+    proposal_id TEXT NOT NULL,
+    reason TEXT,
+    rejected_at TEXT NOT NULL,
+    PRIMARY KEY(space_id, suppression_key, evidence_fingerprint)
+);
+
+CREATE TABLE IF NOT EXISTS suppression_overrides (
+    space_id TEXT NOT NULL,
+    suppression_key TEXT NOT NULL,
+    actor TEXT,
+    overridden_at TEXT NOT NULL,
+    PRIMARY KEY(space_id, suppression_key)
+);
+
+CREATE TABLE IF NOT EXISTS tombstones (
+    tombstone_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_path TEXT,
+    content_hash TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    purge_revisions INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    purge_blobs_json TEXT NOT NULL,
+    detail_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tombstones_space_status ON tombstones(space_id, status);
+
+CREATE TABLE IF NOT EXISTS suppressed_fingerprints (
+    space_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    tombstone_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(space_id, kind, fingerprint)
+);
+
+CREATE TABLE IF NOT EXISTS quarantine_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT NOT NULL,
+    tombstone_id TEXT NOT NULL,
+    path TEXT,
+    expected_hash TEXT NOT NULL,
+    observed_hash TEXT,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS commit_intents (
+    intent_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    proposal_id TEXT,
+    node_id TEXT,
+    target_path TEXT NOT NULL,
+    base_hash TEXT,
+    new_hash TEXT NOT NULL,
+    candidate_blob TEXT NOT NULL,
+    temp_path TEXT,
+    lease_generation INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_intents_space_phase ON commit_intents(space_id, phase);
+
+CREATE TABLE IF NOT EXISTS scope_locks (
+    scope_key TEXT PRIMARY KEY,
+    owner TEXT,
+    generation INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vault_issues (
+    space_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    observed_hash TEXT,
+    node_id TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(space_id, path, kind)
+);
+
+CREATE TABLE IF NOT EXISTS identity_conflicts (
+    space_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    path_a TEXT NOT NULL,
+    path_b TEXT NOT NULL,
+    detail TEXT,
+    detected_at TEXT NOT NULL,
+    PRIMARY KEY(space_id, node_id, path_a, path_b)
+);
+
+CREATE TABLE IF NOT EXISTS path_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    old_path TEXT,
+    new_path TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_adoptions (
+    space_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    observed_hash TEXT NOT NULL,
+    error TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    PRIMARY KEY(space_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS index_health (
+    space_id TEXT PRIMARY KEY,
+    dirty INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS parsed_wikilinks_cache (
+    space_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    wikilinks_json TEXT NOT NULL,
+    title TEXT NOT NULL,
+    aliases_json TEXT NOT NULL,
+    PRIMARY KEY(space_id, node_id)
+);
+"#
+}
+
+fn to_json<T: Serialize + ?Sized>(value: &T) -> MindSpaceResult<String> {
+    serde_json::to_string(value).map_err(MindSpaceError::from)
+}
+
+fn from_json<T: DeserializeOwned>(value: &str, field: &str) -> MindSpaceResult<T> {
+    serde_json::from_str(value).map_err(|error| {
+        MindSpaceError::StateDb(rusqlite::Error::InvalidParameterName(format!(
+            "corrupt JSON in {field}: {error}"
+        )))
+    })
+}
+
+fn parse_enum<T>(
+    value: String,
+    parse: fn(&str) -> MindSpaceResult<T>,
+    field: &str,
+) -> rusqlite::Result<T> {
+    parse(&value)
+        .map_err(|error| rusqlite::Error::InvalidParameterName(format!("{field}: {error}")))
+}
+
+pub struct StateStore {
+    conn: Connection,
+    path: std::path::PathBuf,
+}
+
+impl StateStore {
+    pub fn open_or_create(path: &Path) -> MindSpaceResult<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let journal_mode = JournalMode::for_db_path(path);
+        let conn = journal_mode.open(path)?;
+        conn.execute_batch(schema_sql())?;
+        let version: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match version {
+            None => {
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",
+                    params![STATE_SCHEMA_VERSION.to_string()],
+                )?;
+            }
+            Some(raw) => match raw.parse::<u32>() {
+                Ok(version) if version == STATE_SCHEMA_VERSION => {}
+                Ok(version) if version > STATE_SCHEMA_VERSION => {
+                    return Err(MindSpaceError::Unsupported(format!(
+                        "state schema version {version} is newer than supported {STATE_SCHEMA_VERSION}"
+                    )));
+                }
+                _ => {
+                    return Err(MindSpaceError::Unsupported(format!(
+                        "state schema version {raw:?} is invalid or requires migration"
+                    )));
+                }
+            },
+        }
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path_hint(&self) -> Option<String> {
+        Some(self.path.to_string_lossy().into_owned())
+    }
+
+    pub fn open_existing(path: &Path) -> MindSpaceResult<Self> {
+        if !path.is_file() {
+            return Err(MindSpaceError::NotInitialized(format!(
+                "state database does not exist: {}",
+                path.display()
+            )));
+        }
+        Self::open_or_create(path)
+    }
+
+    pub(crate) fn begin_immediate(&self) -> MindSpaceResult<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(
+            &self.conn,
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    pub fn get_meta(&self, key: &str) -> MindSpaceResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---- Spaces ----
+
+    pub fn insert_space(&self, space: &Space) -> MindSpaceResult<()> {
+        space.validate()?;
+        let result = self.conn.execute(
+            "INSERT INTO spaces(space_id, tenant_id, principal_id, owner_id, project_id, name, kind, \
+             vault_path, status, default_policy_id, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                space.space_id,
+                space.tenant_id,
+                space.principal_id,
+                space.owner_id,
+                space.project_id,
+                space.name,
+                space.kind.as_str(),
+                space.vault_path,
+                space.status.as_str(),
+                space.default_policy_id,
+                space.created_at,
+                space.updated_at,
+            ],
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(MindSpaceError::Conflict(format!(
+                    "space already exists: {}",
+                    space.space_id
+                )))
+            }
+            Err(error) => Err(MindSpaceError::StateDb(error)),
+        }
+    }
+
+    fn space_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Space> {
+        Ok(Space {
+            schema_version: 1,
+            space_id: row.get(0)?,
+            tenant_id: row.get(1)?,
+            principal_id: row.get(2)?,
+            owner_id: row.get(3)?,
+            project_id: row.get(4)?,
+            name: row.get(5)?,
+            kind: parse_enum(row.get(6)?, SpaceKind::parse, "space kind")?,
+            vault_path: row.get(7)?,
+            status: parse_enum(row.get(8)?, SpaceStatus::parse, "space status")?,
+            default_policy_id: row.get(9)?,
+            created_at: row.get(10)?,
+            updated_at: row.get(11)?,
+        })
+    }
+
+    pub fn get_space(&self, space_id: &str) -> MindSpaceResult<Option<Space>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT space_id, tenant_id, principal_id, owner_id, project_id, name, kind, \
+                 vault_path, status, default_policy_id, created_at, updated_at \
+                 FROM spaces WHERE space_id = ?1",
+                params![space_id],
+                Self::space_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_spaces(&self) -> MindSpaceResult<Vec<Space>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space_id, tenant_id, principal_id, owner_id, project_id, name, kind, \
+             vault_path, status, default_policy_id, created_at, updated_at \
+             FROM spaces ORDER BY created_at, space_id",
+        )?;
+        let rows = stmt
+            .query_map([], Self::space_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn find_space_by_vault_path(&self, vault_path: &str) -> MindSpaceResult<Option<Space>> {
+        let spaces = self.list_spaces()?;
+        Ok(spaces
+            .into_iter()
+            .find(|space| space.vault_path == vault_path))
+    }
+
+    pub fn update_space_vault_path(
+        &self,
+        space_id: &str,
+        vault_path: &str,
+        updated_at: &str,
+    ) -> MindSpaceResult<()> {
+        let changed = self.conn.execute(
+            "UPDATE spaces SET vault_path = ?1, updated_at = ?2 WHERE space_id = ?3",
+            params![vault_path, updated_at, space_id],
+        )?;
+        if changed == 0 {
+            return Err(MindSpaceError::NotFound(format!("space {space_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn bind_workspace(&self, workspace_key: &str, space_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO space_workspaces(workspace_key, space_id) VALUES (?1, ?2) \
+             ON CONFLICT(workspace_key) DO UPDATE SET space_id = excluded.space_id",
+            params![workspace_key, space_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_space_by_workspace(&self, workspace_key: &str) -> MindSpaceResult<Option<Space>> {
+        let space_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT space_id FROM space_workspaces WHERE workspace_key = ?1",
+                params![workspace_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match space_id {
+            Some(space_id) => self.get_space(&space_id),
+            None => Ok(None),
+        }
+    }
+
+    pub fn insert_access_policy(
+        &self,
+        created_at: &str,
+        policy: &AccessPolicy,
+    ) -> MindSpaceResult<()> {
+        policy.validate()?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO access_policies(policy_id, space_id, policy_json, created_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                policy.policy_id,
+                policy.space_id,
+                to_json(policy)?,
+                created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_access_policy(&self, policy_id: &str) -> MindSpaceResult<Option<AccessPolicy>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT policy_json FROM access_policies WHERE policy_id = ?1",
+                params![policy_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(json) => Ok(Some(from_json(&json, "access_policy")?)),
+            None => Ok(None),
+        }
+    }
+
+    // ---- Nodes ----
+
+    pub fn insert_node(&self, node: &Node) -> MindSpaceResult<()> {
+        node.validate()?;
+        let result = self.conn.execute(
+            "INSERT INTO nodes(node_id, space_id, tenant_id, principal_id, owner_id, project_id, \
+             node_type, title, status, path, content_hash, current_revision_id, created_at, updated_at, \
+             valid_from, valid_until, trust, source_ids_json, tags_json, aliases_json, memberships_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            params![
+                node.node_id,
+                node.space_id,
+                node.tenant_id,
+                node.principal_id,
+                node.owner_id,
+                node.project_id,
+                node.node_type,
+                node.title,
+                node.status.as_str(),
+                node.path,
+                node.content_hash,
+                node.current_revision_id,
+                node.created_at,
+                node.updated_at,
+                node.valid_from,
+                node.valid_until,
+                node.trust.as_str(),
+                to_json(&node.source_ids)?,
+                to_json(&node.tags)?,
+                to_json(&node.aliases)?,
+                to_json(&node.memberships)?,
+            ],
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(MindSpaceError::Conflict(format!(
+                    "node id or path already exists: {} {}",
+                    node.node_id, node.path
+                )))
+            }
+            Err(error) => Err(MindSpaceError::StateDb(error)),
+        }
+    }
+
+    pub fn update_node(&self, node: &Node) -> MindSpaceResult<()> {
+        node.validate()?;
+        let changed = self.conn.execute(
+            "UPDATE nodes SET node_type=?1, title=?2, status=?3, path=?4, content_hash=?5, \
+             current_revision_id=?6, updated_at=?7, valid_from=?8, valid_until=?9, trust=?10, \
+             source_ids_json=?11, tags_json=?12, aliases_json=?13, memberships_json=?14 \
+             WHERE node_id=?15 AND space_id=?16",
+            params![
+                node.node_type,
+                node.title,
+                node.status.as_str(),
+                node.path,
+                node.content_hash,
+                node.current_revision_id,
+                node.updated_at,
+                node.valid_from,
+                node.valid_until,
+                node.trust.as_str(),
+                to_json(&node.source_ids)?,
+                to_json(&node.tags)?,
+                to_json(&node.aliases)?,
+                to_json(&node.memberships)?,
+                node.node_id,
+                node.space_id,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(MindSpaceError::NotFound(format!("node {}", node.node_id)));
+        }
+        Ok(())
+    }
+
+    /// Rewrite node paths whose first path segment matches a migrated
+    /// top-level directory mapping. Used only by the explicit, preflighted
+    /// layout migration; node IDs, revisions and relations are untouched.
+    pub fn rename_top_level_paths(
+        &self,
+        space_id: &str,
+        mappings: &[(String, String)],
+        changed_at: &str,
+    ) -> MindSpaceResult<usize> {
+        if mappings.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.begin_immediate()?;
+        let mut updated = 0usize;
+        for (old, new) in mappings {
+            let old_slash = format!("{old}/");
+            let affected = {
+                let mut stmt = tx.prepare(
+                    "SELECT node_id, path FROM nodes WHERE space_id = ?1 AND \
+                     (path = ?2 OR substr(path, 1, length(?3)) = ?3)",
+                )?;
+                stmt.query_map(params![space_id, old, old_slash], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            for (node_id, path) in affected {
+                let next = if path == *old {
+                    new.clone()
+                } else {
+                    format!("{new}{}", &path[old.len()..])
+                };
+                tx.execute(
+                    "UPDATE nodes SET path = ?1 WHERE space_id = ?2 AND node_id = ?3",
+                    params![next, space_id, node_id],
+                )?;
+                tx.execute(
+                    "INSERT INTO path_history(space_id, node_id, old_path, new_path, changed_at, reason) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'layout_migration')",
+                    params![space_id, node_id, path, next, changed_at],
+                )?;
+                updated += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn get_node(&self, space_id: &str, node_id: &str) -> MindSpaceResult<Option<Node>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{NODE_SELECT} WHERE node_id = ?1 AND space_id = ?2"),
+                params![node_id, space_id],
+                node_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn get_node_by_path(&self, space_id: &str, path: &str) -> MindSpaceResult<Option<Node>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{NODE_SELECT} WHERE space_id = ?1 AND path = ?2"),
+                params![space_id, path],
+                node_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_nodes(&self, space_id: &str, include_deleted: bool) -> MindSpaceResult<Vec<Node>> {
+        let sql = if include_deleted {
+            format!("{NODE_SELECT} WHERE space_id = ?1 ORDER BY path, node_id")
+        } else {
+            format!(
+                "{NODE_SELECT} WHERE space_id = ?1 AND status != 'deleted' ORDER BY path, node_id"
+            )
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![space_id], node_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_node(&self, space_id: &str, node_id: &str) -> MindSpaceResult<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM nodes WHERE space_id = ?1 AND node_id = ?2",
+            params![space_id, node_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    // ---- Relations ----
+
+    pub fn upsert_relation(&self, relation: &Relation) -> MindSpaceResult<()> {
+        relation.validate()?;
+        relation_upsert_conn(&self.conn, relation)
+    }
+
+    pub fn get_relation(
+        &self,
+        space_id: &str,
+        relation_id: &str,
+    ) -> MindSpaceResult<Option<Relation>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{RELATION_SELECT} WHERE relation_id = ?1 AND space_id = ?2"),
+                params![relation_id, space_id],
+                relation_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_relations(&self, space_id: &str) -> MindSpaceResult<Vec<Relation>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{RELATION_SELECT} WHERE space_id = ?1 ORDER BY relation_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id], relation_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn replace_relations_for_node(
+        &self,
+        space_id: &str,
+        node_id: &str,
+        relations: &[Relation],
+    ) -> MindSpaceResult<()> {
+        let tx = self.begin_immediate()?;
+        relation_replace_for_node_conn(&tx, space_id, node_id, relations)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---- Sources ----
+
+    pub fn insert_source(&self, source: &Source) -> MindSpaceResult<()> {
+        source.validate()?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sources(source_id, space_id, kind, locator_json, content_hash, \
+             artifact_ref, captured_at, evidence_level, verification_note, status) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                source.source_id,
+                source.space_id,
+                source.kind.as_str(),
+                to_json(&source.locator)?,
+                source.content_hash,
+                source.artifact_ref,
+                source.captured_at,
+                source.evidence_level.as_str(),
+                source.verification_note,
+                source.status.as_str(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_source(&self, space_id: &str, source_id: &str) -> MindSpaceResult<Option<Source>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT source_id, space_id, kind, locator_json, content_hash, artifact_ref, \
+                 captured_at, evidence_level, verification_note, status \
+                 FROM sources WHERE source_id = ?1 AND space_id = ?2",
+                params![source_id, space_id],
+                |row| {
+                    let locator: String = row.get(3)?;
+                    let locator: serde_json::Value =
+                        serde_json::from_str(&locator).map_err(|error| {
+                            rusqlite::Error::InvalidParameterName(format!(
+                                "source locator JSON: {error}"
+                            ))
+                        })?;
+                    Ok(Source {
+                        schema_version: 1,
+                        source_id: row.get(0)?,
+                        space_id: row.get(1)?,
+                        kind: parse_enum(row.get(2)?, SourceKind::parse, "source kind")?,
+                        locator,
+                        content_hash: row.get(4)?,
+                        artifact_ref: row.get(5)?,
+                        captured_at: row.get(6)?,
+                        evidence_level: parse_enum(
+                            row.get(7)?,
+                            EvidenceLevel::parse,
+                            "evidence level",
+                        )?,
+                        verification_note: row.get(8)?,
+                        status: parse_enum(row.get(9)?, SourceStatus::parse, "source status")?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    // ---- Revisions ----
+
+    pub fn insert_revision(&self, revision: &Revision) -> MindSpaceResult<()> {
+        revision.validate()?;
+        revision_insert_conn(&self.conn, revision)
+    }
+
+    pub fn get_revision(
+        &self,
+        space_id: &str,
+        revision_id: &str,
+    ) -> MindSpaceResult<Option<Revision>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{REVISION_SELECT} WHERE revision_id = ?1 AND space_id = ?2"),
+                params![revision_id, space_id],
+                revision_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_revisions_for_node(
+        &self,
+        space_id: &str,
+        node_id: &str,
+    ) -> MindSpaceResult<Vec<Revision>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{REVISION_SELECT} WHERE space_id = ?1 AND node_id = ?2 ORDER BY created_at, revision_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id, node_id], revision_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_revisions(&self, space_id: &str) -> MindSpaceResult<Vec<Revision>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{REVISION_SELECT} WHERE space_id = ?1 ORDER BY created_at, revision_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id], revision_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_revisions_for_node(
+        &self,
+        space_id: &str,
+        node_id: &str,
+    ) -> MindSpaceResult<Vec<String>> {
+        let revisions = self.list_revisions_for_node(space_id, node_id)?;
+        self.conn.execute(
+            "DELETE FROM revisions WHERE space_id = ?1 AND node_id = ?2",
+            params![space_id, node_id],
+        )?;
+        Ok(revisions
+            .into_iter()
+            .map(|revision| revision.content_hash)
+            .collect())
+    }
+
+    pub fn blob_reference_count(&self, hash: &str) -> MindSpaceResult<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM revisions WHERE content_hash = ?1",
+            params![hash],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    // ---- Observations ----
+
+    pub fn insert_observation(&self, observation: &Observation) -> MindSpaceResult<()> {
+        observation.validate()?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO observations(observation_id, space_id, source_id, kind, statement, \
+             body, topic_hint, keywords_json, aliases_json, status, content_hash, created_at, \
+             consumed_by_operation, origin_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                observation.observation_id,
+                observation.space_id,
+                observation.source_id,
+                observation.kind.as_str(),
+                observation.statement,
+                observation.body,
+                observation.topic_hint,
+                to_json(&observation.keywords)?,
+                to_json(&observation.aliases)?,
+                observation.status.as_str(),
+                observation.content_hash,
+                observation.created_at,
+                observation.consumed_by_operation,
+                to_json(&observation.origin)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_observation(
+        &self,
+        space_id: &str,
+        observation_id: &str,
+    ) -> MindSpaceResult<Option<Observation>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT observation_id, space_id, source_id, kind, statement, body, topic_hint, \
+                 keywords_json, aliases_json, status, content_hash, created_at, \
+                 consumed_by_operation, origin_json \
+                 FROM observations WHERE observation_id = ?1 AND space_id = ?2",
+                params![observation_id, space_id],
+                |row| {
+                    Ok(Observation {
+                        schema_version: 1,
+                        observation_id: row.get(0)?,
+                        space_id: row.get(1)?,
+                        source_id: row.get(2)?,
+                        kind: parse_enum(
+                            row.get(3)?,
+                            |value| match value {
+                                "user" => Ok(ObservationKind::User),
+                                "feedback" => Ok(ObservationKind::Feedback),
+                                "project" => Ok(ObservationKind::Project),
+                                "reference" => Ok(ObservationKind::Reference),
+                                other => Err(MindSpaceError::InvalidModel(format!(
+                                    "unknown observation kind: {other}"
+                                ))),
+                            },
+                            "observation kind",
+                        )?,
+                        statement: row.get(4)?,
+                        body: row.get(5)?,
+                        topic_hint: row.get(6)?,
+                        keywords: from_row_json(row.get(7)?, "keywords")?,
+                        aliases: from_row_json(row.get(8)?, "aliases")?,
+                        status: parse_enum(
+                            row.get(9)?,
+                            ObservationStatus::parse,
+                            "observation status",
+                        )?,
+                        content_hash: row.get(10)?,
+                        created_at: row.get(11)?,
+                        consumed_by_operation: row.get(12)?,
+                        origin: from_row_json(row.get(13)?, "origin")?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// List Observations for inspection and bounded recall diagnostics.
+    pub fn list_observations(
+        &self,
+        space_id: &str,
+        status: Option<ObservationStatus>,
+    ) -> MindSpaceResult<Vec<Observation>> {
+        let mut observations = Vec::new();
+        let mut statement = self.conn.prepare(
+            "SELECT observation_id, space_id, source_id, kind, statement, body, topic_hint, \
+             keywords_json, aliases_json, status, content_hash, created_at, \
+             consumed_by_operation, origin_json \
+             FROM observations WHERE space_id = ?1 ORDER BY created_at, observation_id",
+        )?;
+        let rows = statement.query_map(params![space_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, String>(13)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                observation_id,
+                space_id,
+                source_id,
+                kind_raw,
+                text,
+                body,
+                topic_hint,
+                keywords_json,
+                aliases_json,
+                status_raw,
+                content_hash,
+                created_at,
+                consumed_by_operation,
+                origin_json,
+            ) = row?;
+            let kind = match kind_raw.as_str() {
+                "user" => ObservationKind::User,
+                "feedback" => ObservationKind::Feedback,
+                "project" => ObservationKind::Project,
+                "reference" => ObservationKind::Reference,
+                other => {
+                    return Err(MindSpaceError::InvalidModel(format!(
+                        "unknown observation kind: {other}"
+                    )));
+                }
+            };
+            let observation_status = ObservationStatus::parse(&status_raw)?;
+            if status.is_some_and(|wanted| wanted != observation_status) {
+                continue;
+            }
+            observations.push(Observation {
+                schema_version: 1,
+                observation_id,
+                space_id,
+                source_id,
+                kind,
+                statement: text,
+                body,
+                topic_hint,
+                keywords: serde_json::from_str(&keywords_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("keywords JSON: {error}"))
+                })?,
+                aliases: serde_json::from_str(&aliases_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("aliases JSON: {error}"))
+                })?,
+                status: observation_status,
+                content_hash,
+                created_at,
+                consumed_by_operation,
+                origin: serde_json::from_str(&origin_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("origin JSON: {error}"))
+                })?,
+            });
+        }
+        Ok(observations)
+    }
+
+    // ---- Proposals ----
+
+    pub fn insert_proposal(&self, proposal: &Proposal) -> MindSpaceResult<()> {
+        proposal.validate()?;
+        proposal_insert_conn(&self.conn, proposal)
+    }
+
+    pub fn get_proposal(
+        &self,
+        space_id: &str,
+        proposal_id: &str,
+    ) -> MindSpaceResult<Option<Proposal>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{PROPOSAL_SELECT} WHERE proposal_id = ?1 AND space_id = ?2"),
+                params![proposal_id, space_id],
+                proposal_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn find_proposal_by_operation(
+        &self,
+        space_id: &str,
+        operation_id: &str,
+    ) -> MindSpaceResult<Option<Proposal>> {
+        let proposal_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT proposal_id FROM proposal_operations
+                 WHERE space_id = ?1 AND operation_id = ?2",
+                params![space_id, operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match proposal_id {
+            Some(proposal_id) => self.get_proposal(space_id, &proposal_id),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_proposals(
+        &self,
+        space_id: &str,
+        state: Option<ProposalState>,
+    ) -> MindSpaceResult<Vec<Proposal>> {
+        let mut proposals = Vec::new();
+        match state {
+            Some(state) => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "{PROPOSAL_SELECT} WHERE space_id = ?1 AND state = ?2 ORDER BY created_at, proposal_id"
+                ))?;
+                for row in stmt.query_map(params![space_id, state.as_str()], proposal_from_row)? {
+                    proposals.push(row?);
+                }
+            }
+            None => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "{PROPOSAL_SELECT} WHERE space_id = ?1 ORDER BY created_at, proposal_id"
+                ))?;
+                for row in stmt.query_map(params![space_id], proposal_from_row)? {
+                    proposals.push(row?);
+                }
+            }
+        }
+        Ok(proposals)
+    }
+
+    pub fn update_proposal(&self, proposal: &Proposal) -> MindSpaceResult<()> {
+        proposal.validate()?;
+        proposal_update_conn(&self.conn, proposal)
+    }
+
+    pub fn append_proposal_event(
+        &self,
+        proposal_id: &str,
+        action: &str,
+        actor: Option<&str>,
+        at: &str,
+        detail: Option<&serde_json::Value>,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO proposal_events(proposal_id, action, actor, at, detail_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                proposal_id,
+                action,
+                actor,
+                at,
+                detail.map(to_json).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_proposal_events(&self, proposal_id: &str) -> MindSpaceResult<Vec<ProposalEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, proposal_id, action, actor, at, detail_json FROM proposal_events \
+             WHERE proposal_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![proposal_id], |row| {
+                let detail: Option<String> = row.get(5)?;
+                let detail = match detail {
+                    Some(text) => Some(serde_json::from_str(&text).map_err(|error| {
+                        rusqlite::Error::InvalidParameterName(format!("event detail JSON: {error}"))
+                    })?),
+                    None => None,
+                };
+                Ok(ProposalEvent {
+                    id: row.get(0)?,
+                    proposal_id: row.get(1)?,
+                    action: row.get(2)?,
+                    actor: row.get(3)?,
+                    at: row.get(4)?,
+                    detail,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn record_audit(
+        &self,
+        space_id: Option<&str>,
+        actor: Option<&str>,
+        action: &str,
+        target_kind: Option<&str>,
+        target_id: Option<&str>,
+        detail: Option<&serde_json::Value>,
+        created_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO audit_log(space_id, actor, action, target_kind, target_id, detail_json, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                space_id,
+                actor,
+                action,
+                target_kind,
+                target_id,
+                detail.map(to_json).transpose()?,
+                created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_suppressed(
+        &self,
+        space_id: &str,
+        suppression_key: &str,
+        evidence_fingerprint: &str,
+    ) -> MindSpaceResult<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM rejected_suppressions WHERE space_id = ?1 AND suppression_key = ?2 \
+                 AND evidence_fingerprint = ?3",
+                params![space_id, suppression_key, evidence_fingerprint],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn record_rejection_suppression(
+        &self,
+        space_id: &str,
+        suppression_key: &str,
+        evidence_fingerprint: &str,
+        proposal_id: &str,
+        reason: Option<&str>,
+        rejected_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO rejected_suppressions(space_id, suppression_key, \
+             evidence_fingerprint, proposal_id, reason, rejected_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                space_id,
+                suppression_key,
+                evidence_fingerprint,
+                proposal_id,
+                reason,
+                rejected_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_suppression_override(
+        &self,
+        space_id: &str,
+        suppression_key: &str,
+        actor: &str,
+        at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO suppression_overrides(space_id, suppression_key, actor, overridden_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![space_id, suppression_key, actor, at],
+        )?;
+        Ok(())
+    }
+
+    pub fn has_suppression_override(
+        &self,
+        space_id: &str,
+        suppression_key: &str,
+    ) -> MindSpaceResult<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM suppression_overrides WHERE space_id = ?1 AND suppression_key = ?2",
+                params![space_id, suppression_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    // ---- Tombstones and suppression ----
+
+    pub fn insert_tombstone(&self, tombstone: &Tombstone) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO tombstones(tombstone_id, space_id, target_kind, target_id, target_path, \
+             content_hash, reason, purge_revisions, status, purge_blobs_json, detail_json, \
+             created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                tombstone.tombstone_id,
+                tombstone.space_id,
+                tombstone.target_kind,
+                tombstone.target_id,
+                tombstone.target_path,
+                tombstone.content_hash,
+                tombstone.reason,
+                i64::from(tombstone.purge_revisions),
+                tombstone.status,
+                to_json(&tombstone.purge_blobs)?,
+                tombstone.detail.as_ref().map(to_json).transpose()?,
+                tombstone.created_at,
+                tombstone.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_tombstone(
+        &self,
+        space_id: &str,
+        tombstone_id: &str,
+    ) -> MindSpaceResult<Option<Tombstone>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{TOMBSTONE_SELECT} WHERE tombstone_id = ?1 AND space_id = ?2"),
+                params![tombstone_id, space_id],
+                tombstone_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn find_tombstone_by_target(
+        &self,
+        space_id: &str,
+        target_kind: &str,
+        target_id: &str,
+    ) -> MindSpaceResult<Option<Tombstone>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "{TOMBSTONE_SELECT} WHERE space_id = ?1 AND target_kind = ?2 AND target_id = ?3 \
+                     ORDER BY created_at DESC, tombstone_id DESC LIMIT 1"
+                ),
+                params![space_id, target_kind, target_id],
+                tombstone_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn find_tombstone_by_path(
+        &self,
+        space_id: &str,
+        path: &str,
+    ) -> MindSpaceResult<Option<Tombstone>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "{TOMBSTONE_SELECT} WHERE space_id = ?1 AND target_path = ?2 \
+                     ORDER BY created_at DESC, tombstone_id DESC LIMIT 1"
+                ),
+                params![space_id, path],
+                tombstone_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_tombstones(&self, space_id: &str) -> MindSpaceResult<Vec<Tombstone>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{TOMBSTONE_SELECT} WHERE space_id = ?1 ORDER BY created_at, tombstone_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id], tombstone_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_pending_tombstones(&self, space_id: &str) -> MindSpaceResult<Vec<Tombstone>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{TOMBSTONE_SELECT} WHERE space_id = ?1 AND status = 'pending' ORDER BY created_at, tombstone_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id], tombstone_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_tombstone_status(
+        &self,
+        space_id: &str,
+        tombstone_id: &str,
+        status: &str,
+        detail: Option<&serde_json::Value>,
+        updated_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "UPDATE tombstones SET status = ?1, detail_json = COALESCE(?2, detail_json), \
+             updated_at = ?3 WHERE space_id = ?4 AND tombstone_id = ?5",
+            params![
+                status,
+                detail.map(to_json).transpose()?,
+                updated_at,
+                space_id,
+                tombstone_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_suppressed_fingerprint(
+        &self,
+        space_id: &str,
+        kind: &str,
+        fingerprint: &str,
+        tombstone_id: &str,
+        created_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO suppressed_fingerprints(space_id, kind, fingerprint, tombstone_id, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![space_id, kind, fingerprint, tombstone_id, created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_fingerprint_suppressed(
+        &self,
+        space_id: &str,
+        kind: &str,
+        fingerprint: &str,
+    ) -> MindSpaceResult<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM suppressed_fingerprints WHERE space_id = ?1 AND kind = ?2 AND fingerprint = ?3",
+                params![space_id, kind, fingerprint],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    pub fn insert_quarantine(
+        &self,
+        space_id: &str,
+        tombstone_id: &str,
+        path: Option<&str>,
+        expected_hash: &str,
+        observed_hash: Option<&str>,
+        detail: &str,
+        created_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO quarantine_records(space_id, tombstone_id, path, expected_hash, observed_hash, \
+             detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                space_id,
+                tombstone_id,
+                path,
+                expected_hash,
+                observed_hash,
+                detail,
+                created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_quarantine(&self, space_id: &str) -> MindSpaceResult<Vec<QuarantineRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, tombstone_id, path, expected_hash, observed_hash, detail, created_at \
+             FROM quarantine_records WHERE space_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |row| {
+                Ok(QuarantineRecord {
+                    id: row.get(0)?,
+                    space_id: row.get(1)?,
+                    tombstone_id: row.get(2)?,
+                    path: row.get(3)?,
+                    expected_hash: row.get(4)?,
+                    observed_hash: row.get(5)?,
+                    detail: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ---- Commit intents ----
+
+    pub fn insert_commit_intent(&self, intent: &CommitIntent) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO commit_intents(intent_id, space_id, proposal_id, node_id, target_path, \
+             base_hash, new_hash, candidate_blob, temp_path, lease_generation, phase, payload_json, \
+             created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                intent.intent_id,
+                intent.space_id,
+                intent.proposal_id,
+                intent.node_id,
+                intent.target_path,
+                intent.base_hash,
+                intent.new_hash,
+                intent.candidate_blob,
+                intent.temp_path,
+                intent.lease_generation as i64,
+                intent.phase,
+                intent.payload_json,
+                intent.created_at,
+                intent.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_commit_intent(&self, intent: &CommitIntent) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "UPDATE commit_intents SET temp_path = ?1, phase = ?2, updated_at = ?3 \
+             WHERE intent_id = ?4",
+            params![
+                intent.temp_path,
+                intent.phase,
+                intent.updated_at,
+                intent.intent_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_commit_intent(&self, intent_id: &str) -> MindSpaceResult<Option<CommitIntent>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{INTENT_SELECT} WHERE intent_id = ?1"),
+                params![intent_id],
+                intent_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_commit_intents(
+        &self,
+        space_id: &str,
+        phases: &[&str],
+    ) -> MindSpaceResult<Vec<CommitIntent>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{INTENT_SELECT} WHERE space_id = ?1 ORDER BY created_at, intent_id"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id], intent_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|intent| phases.is_empty() || phases.contains(&intent.phase.as_str()))
+            .collect())
+    }
+
+    // ---- Scope locks ----
+
+    pub fn acquire_scope_lease(
+        &self,
+        scope_key: &str,
+        owner: &str,
+        now: i64,
+        duration: Duration,
+    ) -> MindSpaceResult<ScopeLease> {
+        let tx = self.begin_immediate()?;
+        let row: Option<(Option<String>, i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT owner, generation, expires_at FROM scope_locks WHERE scope_key = ?1",
+                params![scope_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (current_owner, generation, expires_at) = row.unwrap_or((None, 0, None));
+        if lease_is_active(current_owner.as_deref(), expires_at, now) {
+            return Err(MindSpaceError::Busy(format!(
+                "scope {scope_key} is leased by {}",
+                current_owner.unwrap_or_default()
+            )));
+        }
+        let next_generation = generation.saturating_add(1) as u64;
+        let expires_at = now.saturating_add(duration.as_secs() as i64);
+        tx.execute(
+            "INSERT INTO scope_locks(scope_key, owner, generation, expires_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(scope_key) DO UPDATE SET owner = excluded.owner, \
+             generation = excluded.generation, expires_at = excluded.expires_at, \
+             updated_at = excluded.updated_at",
+            params![scope_key, owner, next_generation as i64, expires_at, now],
+        )?;
+        tx.commit()?;
+        Ok(ScopeLease {
+            scope_key: scope_key.to_owned(),
+            owner: owner.to_owned(),
+            generation: next_generation,
+            expires_at,
+        })
+    }
+
+    pub fn validate_scope_lease(
+        &self,
+        scope_key: &str,
+        owner: &str,
+        generation: u64,
+        now: i64,
+    ) -> MindSpaceResult<bool> {
+        let row: Option<(Option<String>, i64, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT owner, generation, expires_at FROM scope_locks WHERE scope_key = ?1",
+                params![scope_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((current_owner, current_generation, expires_at)) = row else {
+            return Ok(false);
+        };
+        Ok(current_owner.as_deref() == Some(owner)
+            && current_generation as u64 == generation
+            && lease_is_active(current_owner.as_deref(), expires_at, now))
+    }
+
+    pub fn release_scope_lease(
+        &self,
+        scope_key: &str,
+        owner: &str,
+        generation: u64,
+    ) -> MindSpaceResult<bool> {
+        let changed = self.conn.execute(
+            "UPDATE scope_locks SET owner = NULL, expires_at = 0 WHERE scope_key = ?1 \
+             AND owner = ?2 AND generation = ?3",
+            params![scope_key, owner, generation as i64],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn current_lease_generation(&self, scope_key: &str) -> MindSpaceResult<u64> {
+        let generation: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT generation FROM scope_locks WHERE scope_key = ?1",
+                params![scope_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(generation.unwrap_or(0) as u64)
+    }
+
+    // ---- Vault issues and reconciliation diagnostics ----
+
+    pub fn clear_vault_issues(&self, space_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM vault_issues WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_vault_issue(
+        &self,
+        space_id: &str,
+        path: &str,
+        kind: &str,
+        detail: &str,
+        observed_hash: Option<&str>,
+        node_id: Option<&str>,
+        updated_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO vault_issues(space_id, path, kind, detail, observed_hash, node_id, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![space_id, path, kind, detail, observed_hash, node_id, updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_vault_issues(&self, space_id: &str) -> MindSpaceResult<Vec<VaultIssue>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space_id, path, kind, detail, observed_hash, node_id, updated_at \
+             FROM vault_issues WHERE space_id = ?1 ORDER BY path, kind",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |row| {
+                Ok(VaultIssue {
+                    space_id: row.get(0)?,
+                    path: row.get(1)?,
+                    kind: row.get(2)?,
+                    detail: row.get(3)?,
+                    observed_hash: row.get(4)?,
+                    node_id: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn clear_identity_conflicts(&self, space_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM identity_conflicts WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_identity_conflict(
+        &self,
+        space_id: &str,
+        node_id: &str,
+        path_a: &str,
+        path_b: &str,
+        detail: Option<&str>,
+        detected_at: &str,
+    ) -> MindSpaceResult<()> {
+        let (a, b) = if path_a <= path_b {
+            (path_a, path_b)
+        } else {
+            (path_b, path_a)
+        };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO identity_conflicts(space_id, node_id, path_a, path_b, detail, detected_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![space_id, node_id, a, b, detail, detected_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_identity_conflicts(
+        &self,
+        space_id: &str,
+    ) -> MindSpaceResult<Vec<IdentityConflict>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space_id, node_id, path_a, path_b, detail, detected_at FROM identity_conflicts \
+             WHERE space_id = ?1 ORDER BY node_id, path_a, path_b",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |row| {
+                Ok(IdentityConflict {
+                    space_id: row.get(0)?,
+                    node_id: row.get(1)?,
+                    path_a: row.get(2)?,
+                    path_b: row.get(3)?,
+                    detail: row.get(4)?,
+                    detected_at: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_path_history(
+        &self,
+        space_id: &str,
+        node_id: &str,
+        old_path: Option<&str>,
+        new_path: &str,
+        changed_at: &str,
+        reason: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO path_history(space_id, node_id, old_path, new_path, changed_at, reason) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![space_id, node_id, old_path, new_path, changed_at, reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_path_history(
+        &self,
+        space_id: &str,
+        node_id: &str,
+    ) -> MindSpaceResult<Vec<(String, String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT old_path, new_path, changed_at, reason FROM path_history \
+             WHERE space_id = ?1 AND node_id = ?2 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id, node_id], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_pending_adoption(
+        &self,
+        space_id: &str,
+        path: &str,
+        observed_hash: &str,
+        error: &str,
+        first_seen: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO pending_adoptions(space_id, path, observed_hash, error, first_seen) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(space_id, path) DO UPDATE SET observed_hash = excluded.observed_hash, \
+             error = excluded.error",
+            params![space_id, path, observed_hash, error, first_seen],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_pending_adoption(&self, space_id: &str, path: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM pending_adoptions WHERE space_id = ?1 AND path = ?2",
+            params![space_id, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_pending_adoptions(&self, space_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM pending_adoptions WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pending_adoptions(&self, space_id: &str) -> MindSpaceResult<Vec<PendingAdoption>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space_id, path, observed_hash, error, first_seen FROM pending_adoptions \
+             WHERE space_id = ?1 ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], |row| {
+                Ok(PendingAdoption {
+                    space_id: row.get(0)?,
+                    path: row.get(1)?,
+                    observed_hash: row.get(2)?,
+                    error: row.get(3)?,
+                    first_seen: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_index_health(
+        &self,
+        space_id: &str,
+        dirty: bool,
+        detail: Option<&str>,
+        updated_at: &str,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT INTO index_health(space_id, dirty, detail, updated_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(space_id) DO UPDATE SET dirty = excluded.dirty, detail = excluded.detail, \
+             updated_at = excluded.updated_at",
+            params![space_id, i64::from(dirty), detail, updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_index_health(&self, space_id: &str) -> MindSpaceResult<Option<IndexHealth>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT space_id, dirty, detail, updated_at FROM index_health WHERE space_id = ?1",
+                params![space_id],
+                |row| {
+                    Ok(IndexHealth {
+                        space_id: row.get(0)?,
+                        dirty: row.get::<_, i64>(1)? != 0,
+                        detail: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn store_wikilinks_cache(
+        &self,
+        space_id: &str,
+        node_id: &str,
+        path: &str,
+        title: &str,
+        aliases: &[String],
+        wikilinks: &[crate::markdown::Wikilink],
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO parsed_wikilinks_cache(space_id, node_id, path, wikilinks_json, title, aliases_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                space_id,
+                node_id,
+                path,
+                to_json(&wikilinks)?,
+                title,
+                to_json(aliases)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_wikilinks_cache(&self, space_id: &str, node_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM parsed_wikilinks_cache WHERE space_id = ?1 AND node_id = ?2",
+            params![space_id, node_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_wikilinks_cache(&self, space_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM parsed_wikilinks_cache WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) const NODE_SELECT: &str = "SELECT node_id, space_id, tenant_id, principal_id, owner_id, \
+    project_id, node_type, title, status, path, content_hash, current_revision_id, created_at, \
+    updated_at, valid_from, valid_until, trust, source_ids_json, tags_json, aliases_json, \
+    memberships_json FROM nodes";
+pub(crate) const RELATION_SELECT: &str = "SELECT relation_id, space_id, from_node_id, to_node_id, \
+    target_space_id, relation_type, status, sources_json, created_at, updated_at, valid_from, \
+    valid_until, confidence FROM relations";
+pub(crate) const REVISION_SELECT: &str = "SELECT revision_id, space_id, node_id, parent_revision_id, \
+    content_hash, blob_ref, author_json, reason, source_ids_json, created_at, diff_summary \
+    FROM revisions";
+pub(crate) const PROPOSAL_SELECT: &str = "SELECT proposal_id, space_id, tenant_id, kind, origin_json, \
+    risk, state, content_hash, base_targets_json, changes_json, evidence_observation_ids_json, \
+    source_ids_json, suppression_key, supersedes, superseded_by, decision_json, commit_json, \
+    created_at, updated_at, last_error FROM proposals";
+pub(crate) const TOMBSTONE_SELECT: &str = "SELECT tombstone_id, space_id, target_kind, target_id, \
+    target_path, content_hash, reason, purge_revisions, status, purge_blobs_json, detail_json, \
+    created_at, updated_at FROM tombstones";
+pub(crate) const INTENT_SELECT: &str = "SELECT intent_id, space_id, proposal_id, node_id, \
+    target_path, base_hash, new_hash, candidate_blob, temp_path, lease_generation, phase, \
+    payload_json, created_at, updated_at FROM commit_intents";
+
+fn from_row_json<T: DeserializeOwned>(value: String, field: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(&value).map_err(|error| {
+        rusqlite::Error::InvalidParameterName(format!("corrupt JSON in {field}: {error}"))
+    })
+}
+
+fn node_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Node> {
+    Ok(Node {
+        schema_version: 1,
+        node_id: row.get(0)?,
+        space_id: row.get(1)?,
+        tenant_id: row.get(2)?,
+        principal_id: row.get(3)?,
+        owner_id: row.get(4)?,
+        project_id: row.get(5)?,
+        node_type: row.get(6)?,
+        title: row.get(7)?,
+        status: parse_enum(row.get(8)?, NodeStatus::parse, "node status")?,
+        path: row.get(9)?,
+        content_hash: row.get(10)?,
+        current_revision_id: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        valid_from: row.get(14)?,
+        valid_until: row.get(15)?,
+        trust: parse_enum(row.get(16)?, NodeTrust::parse, "node trust")?,
+        source_ids: from_row_json(row.get(17)?, "node source_ids")?,
+        tags: from_row_json(row.get(18)?, "node tags")?,
+        aliases: from_row_json(row.get(19)?, "node aliases")?,
+        memberships: from_row_json(row.get(20)?, "node memberships")?,
+    })
+}
+
+fn relation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Relation> {
+    Ok(Relation {
+        relation_id: row.get(0)?,
+        space_id: row.get(1)?,
+        from_node_id: row.get(2)?,
+        to_node_id: row.get(3)?,
+        target_space_id: row.get(4)?,
+        relation_type: parse_enum(row.get(5)?, RelationType::parse, "relation type")?,
+        status: parse_enum(row.get(6)?, RelationStatus::parse, "relation status")?,
+        sources: from_row_json(row.get(7)?, "relation sources")?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        valid_from: row.get(10)?,
+        valid_until: row.get(11)?,
+        confidence: match row.get::<_, Option<String>>(12)? {
+            Some(text) => Some(parse_enum(
+                text,
+                EvidenceLevel::parse,
+                "relation confidence",
+            )?),
+            None => None,
+        },
+    })
+}
+
+fn revision_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Revision> {
+    Ok(Revision {
+        revision_id: row.get(0)?,
+        space_id: row.get(1)?,
+        node_id: row.get(2)?,
+        parent_revision_id: row.get(3)?,
+        content_hash: row.get(4)?,
+        blob_ref: row.get(5)?,
+        author: from_row_json(row.get(6)?, "revision author")?,
+        reason: parse_enum(row.get(7)?, RevisionReason::parse, "revision reason")?,
+        source_ids: from_row_json(row.get(8)?, "revision source_ids")?,
+        created_at: row.get(9)?,
+        diff_summary: row.get(10)?,
+    })
+}
+
+fn proposal_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
+    Ok(Proposal {
+        schema_version: 1,
+        proposal_id: row.get(0)?,
+        space_id: row.get(1)?,
+        tenant_id: row.get(2)?,
+        kind: parse_enum(row.get(3)?, ProposalKind::parse, "proposal kind")?,
+        origin: from_row_json(row.get(4)?, "proposal origin")?,
+        risk: parse_enum(row.get(5)?, ProposalRisk::parse, "proposal risk")?,
+        state: parse_enum(row.get(6)?, ProposalState::parse, "proposal state")?,
+        content_hash: row.get(7)?,
+        base_targets: from_row_json(row.get(8)?, "proposal base_targets")?,
+        changes: from_row_json(row.get(9)?, "proposal changes")?,
+        evidence_observation_ids: from_row_json(row.get(10)?, "evidence ids")?,
+        source_ids: from_row_json(row.get(11)?, "proposal source_ids")?,
+        suppression_key: row.get(12)?,
+        supersedes: row.get(13)?,
+        superseded_by: row.get(14)?,
+        decision: match row.get::<_, Option<String>>(15)? {
+            Some(text) => Some(from_row_json(text, "proposal decision")?),
+            None => None,
+        },
+        commit: match row.get::<_, Option<String>>(16)? {
+            Some(text) => Some(from_row_json(text, "proposal commit")?),
+            None => None,
+        },
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
+        last_error: row.get(19)?,
+    })
+}
+
+fn tombstone_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tombstone> {
+    Ok(Tombstone {
+        tombstone_id: row.get(0)?,
+        space_id: row.get(1)?,
+        target_kind: row.get(2)?,
+        target_id: row.get(3)?,
+        target_path: row.get(4)?,
+        content_hash: row.get(5)?,
+        reason: row.get(6)?,
+        purge_revisions: row.get::<_, i64>(7)? != 0,
+        status: row.get(8)?,
+        purge_blobs: from_row_json(row.get(9)?, "tombstone purge blobs")?,
+        detail: match row.get::<_, Option<String>>(10)? {
+            Some(text) => Some(from_row_json(text, "tombstone detail")?),
+            None => None,
+        },
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+fn intent_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommitIntent> {
+    Ok(CommitIntent {
+        intent_id: row.get(0)?,
+        space_id: row.get(1)?,
+        proposal_id: row.get(2)?,
+        node_id: row.get(3)?,
+        target_path: row.get(4)?,
+        base_hash: row.get(5)?,
+        new_hash: row.get(6)?,
+        candidate_blob: row.get(7)?,
+        temp_path: row.get(8)?,
+        lease_generation: row.get::<_, i64>(9)? as u64,
+        phase: row.get(10)?,
+        payload_json: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
+}
+
+pub(crate) fn proposal_get_conn(
+    conn: &Connection,
+    space_id: &str,
+    proposal_id: &str,
+) -> MindSpaceResult<Option<Proposal>> {
+    Ok(conn
+        .query_row(
+            &format!("{PROPOSAL_SELECT} WHERE proposal_id = ?1 AND space_id = ?2"),
+            params![proposal_id, space_id],
+            proposal_from_row,
+        )
+        .optional()?)
+}
+
+pub(crate) fn node_upsert_conn(conn: &Connection, node: &Node) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT INTO nodes(node_id, space_id, tenant_id, principal_id, owner_id, project_id, \
+         node_type, title, status, path, content_hash, current_revision_id, created_at, updated_at, \
+         valid_from, valid_until, trust, source_ids_json, tags_json, aliases_json, memberships_json) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
+         ON CONFLICT(node_id) DO UPDATE SET node_type=excluded.node_type, title=excluded.title, \
+         status=excluded.status, path=excluded.path, content_hash=excluded.content_hash, \
+         current_revision_id=excluded.current_revision_id, updated_at=excluded.updated_at, \
+         valid_from=excluded.valid_from, valid_until=excluded.valid_until, trust=excluded.trust, \
+         source_ids_json=excluded.source_ids_json, tags_json=excluded.tags_json, \
+         aliases_json=excluded.aliases_json, memberships_json=excluded.memberships_json",
+        params![
+            node.node_id,
+            node.space_id,
+            node.tenant_id,
+            node.principal_id,
+            node.owner_id,
+            node.project_id,
+            node.node_type,
+            node.title,
+            node.status.as_str(),
+            node.path,
+            node.content_hash,
+            node.current_revision_id,
+            node.created_at,
+            node.updated_at,
+            node.valid_from,
+            node.valid_until,
+            node.trust.as_str(),
+            to_json(&node.source_ids)?,
+            to_json(&node.tags)?,
+            to_json(&node.aliases)?,
+            to_json(&node.memberships)?,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn relation_upsert_conn(conn: &Connection, relation: &Relation) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT INTO relations(relation_id, space_id, from_node_id, to_node_id, target_space_id, \
+         relation_type, status, sources_json, created_at, updated_at, valid_from, valid_until, confidence) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+         ON CONFLICT(relation_id) DO UPDATE SET space_id=excluded.space_id, \
+         from_node_id=excluded.from_node_id, to_node_id=excluded.to_node_id, \
+         target_space_id=excluded.target_space_id, relation_type=excluded.relation_type, \
+         status=excluded.status, sources_json=excluded.sources_json, \
+         updated_at=excluded.updated_at, valid_from=excluded.valid_from, \
+         valid_until=excluded.valid_until, confidence=excluded.confidence",
+        params![
+            relation.relation_id,
+            relation.space_id,
+            relation.from_node_id,
+            relation.to_node_id,
+            relation.target_space_id,
+            relation.relation_type.as_str(),
+            relation.status.as_str(),
+            to_json(&relation.sources)?,
+            relation.created_at,
+            relation.updated_at,
+            relation.valid_from,
+            relation.valid_until,
+            relation.confidence.map(|level| level.as_str()),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn relation_replace_for_node_conn(
+    conn: &Connection,
+    space_id: &str,
+    node_id: &str,
+    relations: &[Relation],
+) -> MindSpaceResult<()> {
+    let keep: std::collections::HashSet<&str> = relations
+        .iter()
+        .map(|relation| relation.relation_id.as_str())
+        .collect();
+    let existing_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT relation_id FROM relations WHERE space_id = ?1 AND from_node_id = ?2",
+        )?;
+        stmt.query_map(params![space_id, node_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for relation_id in existing_ids {
+        if !keep.contains(relation_id.as_str()) {
+            conn.execute(
+                "DELETE FROM relations WHERE space_id = ?1 AND relation_id = ?2",
+                params![space_id, relation_id],
+            )?;
+        }
+    }
+    for relation in relations {
+        relation_upsert_conn(conn, relation)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn revision_insert_conn(conn: &Connection, revision: &Revision) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO revisions(revision_id, space_id, node_id, parent_revision_id, \
+         content_hash, blob_ref, author_json, reason, source_ids_json, created_at, diff_summary) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            revision.revision_id,
+            revision.space_id,
+            revision.node_id,
+            revision.parent_revision_id,
+            revision.content_hash,
+            revision.blob_ref,
+            to_json(&revision.author)?,
+            revision.reason.as_str(),
+            to_json(&revision.source_ids)?,
+            revision.created_at,
+            revision.diff_summary,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn proposal_insert_conn(conn: &Connection, proposal: &Proposal) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT INTO proposals(proposal_id, space_id, tenant_id, kind, origin_json, risk, state, \
+         content_hash, base_targets_json, changes_json, evidence_observation_ids_json, source_ids_json, \
+         suppression_key, supersedes, superseded_by, decision_json, commit_json, created_at, updated_at, \
+         last_error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        params![
+            proposal.proposal_id,
+            proposal.space_id,
+            proposal.tenant_id,
+            proposal.kind.as_str(),
+            to_json(&proposal.origin)?,
+            proposal.risk.as_str(),
+            proposal.state.as_str(),
+            proposal.content_hash,
+            to_json(&proposal.base_targets)?,
+            to_json(&proposal.changes)?,
+            to_json(&proposal.evidence_observation_ids)?,
+            to_json(&proposal.source_ids)?,
+            proposal.suppression_key,
+            proposal.supersedes,
+            proposal.superseded_by,
+            proposal.decision.as_ref().map(to_json).transpose()?,
+            proposal.commit.as_ref().map(to_json).transpose()?,
+            proposal.created_at,
+            proposal.updated_at,
+            proposal.last_error,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn proposal_update_conn(conn: &Connection, proposal: &Proposal) -> MindSpaceResult<()> {
+    let changed = conn.execute(
+        "UPDATE proposals SET state = ?1, content_hash = ?2, base_targets_json = ?3, \
+         changes_json = ?4, evidence_observation_ids_json = ?5, source_ids_json = ?6, \
+         suppression_key = ?7, supersedes = ?8, superseded_by = ?9, decision_json = ?10, \
+         commit_json = ?11, updated_at = ?12, last_error = ?13 \
+         WHERE proposal_id = ?14 AND space_id = ?15",
+        params![
+            proposal.state.as_str(),
+            proposal.content_hash,
+            to_json(&proposal.base_targets)?,
+            to_json(&proposal.changes)?,
+            to_json(&proposal.evidence_observation_ids)?,
+            to_json(&proposal.source_ids)?,
+            proposal.suppression_key,
+            proposal.supersedes,
+            proposal.superseded_by,
+            proposal.decision.as_ref().map(to_json).transpose()?,
+            proposal.commit.as_ref().map(to_json).transpose()?,
+            proposal.updated_at,
+            proposal.last_error,
+            proposal.proposal_id,
+            proposal.space_id,
+        ],
+    )?;
+    if changed == 0 {
+        return Err(MindSpaceError::NotFound(format!(
+            "proposal {}",
+            proposal.proposal_id
+        )));
+    }
+    Ok(())
+}
+
+/// Return existing [Relation] ownership info for a relation id if present.
+pub fn relation_owner(
+    conn: &Connection,
+    space_id: &str,
+    relation_id: &str,
+) -> MindSpaceResult<Option<Relation>> {
+    Ok(conn
+        .query_row(
+            &format!("{RELATION_SELECT} WHERE relation_id = ?1 AND space_id = ?2"),
+            params![relation_id, space_id],
+            relation_from_row,
+        )
+        .optional()?)
+}
+
+impl StateStore {
+    pub fn delete_relations_owned_by(&self, space_id: &str, node_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM relations WHERE space_id = ?1 AND from_node_id = ?2",
+            params![space_id, node_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_source_owned(&self, space_id: &str, source_id: &str) -> MindSpaceResult<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM sources WHERE space_id = ?1 AND source_id = ?2",
+            params![space_id, source_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_revision_by_id(
+        &self,
+        space_id: &str,
+        revision_id: &str,
+    ) -> MindSpaceResult<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM revisions WHERE space_id = ?1 AND revision_id = ?2",
+            params![space_id, revision_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn remove_source_from_nodes(
+        &self,
+        space_id: &str,
+        source_id: &str,
+        now: &str,
+    ) -> MindSpaceResult<()> {
+        let nodes = self.list_nodes(space_id, true)?;
+        for mut node in nodes {
+            if node.source_ids.iter().any(|id| id == source_id) {
+                node.source_ids.retain(|id| id != source_id);
+                node.updated_at = now.to_owned();
+                let encoded = to_json(&node.source_ids)?;
+                self.conn.execute(
+                    "UPDATE nodes SET source_ids_json = ?1, updated_at = ?2 WHERE space_id = ?3 AND node_id = ?4",
+                    params![encoded, node.updated_at, space_id, node.node_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn blob_intent_reference_count(&self, hash: &str) -> MindSpaceResult<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM commit_intents WHERE new_hash = ?1 AND phase IN ('prepared','exchanged','critical')",
+            params![hash],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    pub fn count_nodes(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM nodes WHERE space_id = ?1 AND status != 'deleted'",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    pub fn count_revisions(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM revisions WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::new_id;
+    use crate::model::{AccessPolicy, now_utc_rfc3339};
+
+    fn temp_state() -> (tempfile::TempDir, StateStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open_or_create(&dir.path().join("state.sqlite")).unwrap();
+        (dir, store)
+    }
+
+    fn space() -> Space {
+        Space {
+            schema_version: 1,
+            space_id: new_id("sp").unwrap(),
+            tenant_id: "local".to_owned(),
+            principal_id: "usr_local".to_owned(),
+            owner_id: Some("usr_local".to_owned()),
+            project_id: None,
+            name: "Test".to_owned(),
+            kind: SpaceKind::Personal,
+            vault_path: "/tmp/vault".to_owned(),
+            status: SpaceStatus::Active,
+            default_policy_id: None,
+            created_at: now_utc_rfc3339(),
+            updated_at: now_utc_rfc3339(),
+        }
+    }
+
+    #[test]
+    fn space_round_trip_and_duplicate_rejected() {
+        let (_dir, store) = temp_state();
+        let space = space();
+        store.insert_space(&space).unwrap();
+        assert_eq!(
+            store.get_space(&space.space_id).unwrap(),
+            Some(space.clone())
+        );
+        assert!(store.insert_space(&space).is_err());
+        assert_eq!(store.list_spaces().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn node_path_and_id_constraints() {
+        let (_dir, store) = temp_state();
+        let space = space();
+        store.insert_space(&space).unwrap();
+        let node = Node {
+            schema_version: 1,
+            tenant_id: "local".to_owned(),
+            principal_id: "usr_local".to_owned(),
+            space_id: space.space_id.clone(),
+            owner_id: Some("usr_local".to_owned()),
+            project_id: None,
+            node_id: new_id("nd").unwrap(),
+            node_type: "note".to_owned(),
+            title: "Title".to_owned(),
+            status: NodeStatus::Active,
+            path: "03-知识/a.md".to_owned(),
+            content_hash: blake3::hash(b"x").to_hex().to_string(),
+            current_revision_id: new_id("rev").unwrap(),
+            created_at: now_utc_rfc3339(),
+            updated_at: now_utc_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            trust: NodeTrust::UserAuthored,
+            source_ids: vec![],
+            tags: vec![],
+            aliases: vec![],
+            memberships: vec![],
+        };
+        store.insert_node(&node).unwrap();
+        assert_eq!(
+            store.get_node(&space.space_id, &node.node_id).unwrap(),
+            Some(node.clone())
+        );
+        // Same path with a different id is rejected by UNIQUE(space_id, path).
+        let mut duplicate = node.clone();
+        duplicate.node_id = new_id("nd").unwrap();
+        assert!(store.insert_node(&duplicate).is_err());
+        // Same id at another path is also rejected by node_id PK.
+        let mut duplicate = node.clone();
+        duplicate.path = "03-知识/b.md".to_owned();
+        assert!(store.insert_node(&duplicate).is_err());
+    }
+
+    #[test]
+    fn scope_lease_fences_generation_and_releases() {
+        let (_dir, store) = temp_state();
+        let first = store
+            .acquire_scope_lease("space:1", "111-nonce", 1_000, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(first.generation, 1);
+        assert!(matches!(
+            store.acquire_scope_lease("space:1", "222-nonce", 1_001, Duration::from_secs(10)),
+            Err(MindSpaceError::Busy(_))
+        ));
+        assert!(
+            store
+                .validate_scope_lease("space:1", "111-nonce", 1, 1_005)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .validate_scope_lease("space:1", "111-nonce", 1, 1_010)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .validate_scope_lease("space:1", "222-nonce", 1, 1_005)
+                .unwrap()
+        );
+        // After expiry a new holder gets a higher generation.
+        let second = store
+            .acquire_scope_lease("space:1", "222-nonce", 1_010, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(second.generation, 2);
+        assert!(
+            !store
+                .validate_scope_lease("space:1", "111-nonce", 1, 1_011)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .release_scope_lease("space:1", "111-nonce", 1)
+                .unwrap()
+        );
+        assert!(
+            store
+                .release_scope_lease("space:1", "222-nonce", 2)
+                .unwrap()
+        );
+        let third = store
+            .acquire_scope_lease("space:1", "333-nonce", 1_012, Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(third.generation, 3);
+    }
+
+    #[test]
+    fn policy_round_trip() {
+        let (_dir, store) = temp_state();
+        let policy = AccessPolicy {
+            schema_version: 1,
+            policy_id: new_id("pol").unwrap(),
+            space_id: new_id("sp").unwrap(),
+            tenant_id: "local".to_owned(),
+            owner_principal_id: "usr_local".to_owned(),
+            visibility: "private".to_owned(),
+            rules: vec![],
+            require_auth: true,
+            default_effect: "deny".to_owned(),
+        };
+        store.insert_access_policy("now", &policy).unwrap();
+        assert_eq!(
+            store.get_access_policy(&policy.policy_id).unwrap(),
+            Some(policy)
+        );
+    }
+}

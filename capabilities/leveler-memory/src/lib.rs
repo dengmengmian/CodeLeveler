@@ -29,10 +29,10 @@ pub mod chunker;
 mod clock;
 pub mod config;
 pub mod consolidation;
-pub mod dream_lock;
+pub mod coordination;
 pub mod index;
 mod maintenance;
-pub mod observation;
+pub mod path_safety;
 mod query_expansion;
 pub mod recall;
 pub mod schema;
@@ -49,9 +49,9 @@ pub use access_policy::{
 pub use capture_eligibility::{CaptureAdmission, CapturePlanStep, plan_capture_admissions};
 pub use capture_store::{
     CaptureCursors, CaptureError, CaptureJob, CaptureLease, CaptureOutcomeDraft, CaptureRange,
-    CaptureStore, CaptureWorkState, ClaimRequest, CommitResult, MAX_ALIASES, MAX_BODY_BYTES,
-    MAX_KEYWORDS, MAX_OBSERVATIONS, MAX_STATEMENT_BYTES, MAX_TERM_BYTES, MAX_TOPIC_BYTES,
-    ObservationDraft, ObservationType,
+    CaptureScopeLayout, CaptureStore, CaptureWorkState, ClaimRequest, CommitResult, MAX_ALIASES,
+    MAX_BODY_BYTES, MAX_KEYWORDS, MAX_OBSERVATIONS, MAX_STATEMENT_BYTES, MAX_TERM_BYTES,
+    MAX_TOPIC_BYTES, ObservationDraft, ObservationFormat, ObservationType,
 };
 pub use clock::{MemoryClock, SharedMemoryClock, SystemMemoryClock, system_memory_clock};
 pub use consolidation::{
@@ -59,12 +59,15 @@ pub use consolidation::{
     ConsolidationResult, ConsolidationStatus, ConsolidationStore, DreamClaimRequest,
     DreamEligibility, DreamEligibilityConfig, DreamTriggerDisposition, TopicOperation,
 };
-pub use index::{ChunkRecord, FtsResult, MemoryIndex, ReindexResult};
+pub use coordination::{is_process_alive, lease_is_active, owner_is_alive};
+pub use index::{
+    ChunkRecord, FtsResult, MemoryIndex, ReindexResult, build_fts_match_query, fts_delete_text,
+    fts_insert_text, fts_match, path_key, tokenize_query, tokenize_search_text,
+};
 pub use maintenance::{
     DreamLeaseState, ForgetReason, ForgetRequest, ForgetResult, GcResult, MAX_FORGET_FILE_BYTES,
     MaintenanceError, MaintenanceStore, MemoryScopeStatus, RetentionPolicy,
 };
-pub use observation::*;
 pub use scope::{
     MAX_MANUAL_OBSERVATION_BYTES, ManifestBudget, ManifestSource, MemoryManifest, MemoryScope,
     MemoryScopeError, collect_scope_manifest_source, content_hash, ensure_scope_initialized,

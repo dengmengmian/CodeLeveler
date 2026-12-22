@@ -1,0 +1,14 @@
+validated_commit=d0d8498648f4190c30f1c721c2f4ea2baaba7c95
+validated_tree=fed4c705478d8e6c61a69dfe5ae50b0be2fc153f
+date_utc=2026-12-22T09:23:00Z
+uname=Darwin s-macbook.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:29 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8122 arm64
+rustc=rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo=cargo 1.90.0 (840b83a10 2025-07-30)
+binary=target/debug/leveler
+binary_sha256=6a420d46902ca9773abf13a12775ea458f4f6f0ef66aecbe5bcaea8a7b3a27b3
+binary_version=1.0.30 (d0d8498648f4)
+installed_version=1.0.30 (c78171b74cdb)
+installed_resolved=../Cellar/leveler/1.0.24/bin/leveler
+LEVELER_LANG=<unset>
+DEEPSEEK_API_KEY_SET=yes
+validation_note=validated after concurrent origin/main merge 364ac1b5 and docs commits 84913648/d0d84986; R2+ source commits 2821c6cc/25ee1248 unchanged; installed binary not replaced

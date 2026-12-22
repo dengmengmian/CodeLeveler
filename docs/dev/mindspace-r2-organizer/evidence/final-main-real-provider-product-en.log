@@ -1,0 +1,16 @@
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.15s
+     Running tests/mindspace_real_product.rs (target/debug/deps/mindspace_real_product-1dccf5868ff4527c)
+
+running 1 test
+test real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.92s
+

@@ -1,0 +1,35 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-storage)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-update)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-coding-context)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-lsp)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-local-transport)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-tui)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.29s
+     Running tests/memory_commands.rs (target/debug/deps/memory_commands-9fef31faf9a8cde0)
+
+running 4 tests
+test help_lists_the_memory_subcommands ... ok
+test status_projects_the_configured_rollout ... ok
+test remember_writes_a_note_that_status_lists_and_show_reads ... ok
+test forget_is_bound_to_the_previewed_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.07s
+

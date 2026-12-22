@@ -2227,6 +2227,7 @@ impl InProcessRuntimeClient {
         }
         self.app.browser().shutdown().await;
         self.app.memory().shutdown_workers().await;
+        self.app.mindspace().shutdown_workers().await;
         reap.map(|_| ())
     }
 

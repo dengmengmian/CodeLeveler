@@ -1165,7 +1165,7 @@ impl Application {
         let execution = CollaborationExecution::of(collaboration);
 
         let engine = self
-            .engine_for_session(
+            .engine_for_session_with_query(
                 model,
                 mode,
                 sandbox,
@@ -1173,6 +1173,7 @@ impl Application {
                 clarifier,
                 execution.read_only(),
                 Some(session_id.as_str()),
+                Some(goal),
             )
             .await?
             .with_steering(steering)
@@ -1258,8 +1259,9 @@ impl Application {
         let repo = SessionRepository::new(&db);
         let collaboration = self.turn_axes(&repo, session_id).await?;
         let execution = CollaborationExecution::of(collaboration);
+        let goal = goal_from_content(&content);
         let engine = self
-            .engine_for_session(
+            .engine_for_session_with_query(
                 model,
                 mode,
                 sandbox,
@@ -1267,6 +1269,7 @@ impl Application {
                 clarifier,
                 execution.read_only(),
                 Some(session_id.as_str()),
+                Some(&goal),
             )
             .await?
             .with_steering(steering)
@@ -1281,7 +1284,6 @@ impl Application {
         // from the turn it is in. This read-only tool answers from the live
         // review registry plus the durable rows, bound to THIS session.
         let engine = self.with_review_status_tool(engine, &db, session_id).await;
-        let goal = goal_from_content(&content);
         // See the note in `run_in_session_with_policy`: the notice belongs to
         // the layer with a client to notify.
         let _ = ();

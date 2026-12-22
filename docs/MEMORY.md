@@ -54,6 +54,82 @@ decision use the new value. `/remember` also works while the rollout is `off`:
 it writes exactly the note the user asked for so the note survives a later
 re-enable.
 
+## Optional MindSpace backend (R2+)
+
+The legacy Markdown memory above remains the default. A separate optional
+backend, MindSpace, uses an explicit Vault and SQLite state instead of
+`~/.leveler/memory`. It is **disabled by default** and never creates a Vault or
+state until you initialize a Space explicitly:
+
+```sh
+leveler mindspace init --vault /absolute/vault --state /absolute/state --json
+```
+
+Then configure the single knowledge backend in `~/.leveler/config.toml`:
+
+```toml
+[mindspace]
+enabled = true
+vault_path = "/absolute/vault"
+state_path = "/absolute/state"
+space_id = "sp_..."          # optional once this workspace is bound
+auto_capture = true
+auto_dream = true
+dream_min_pending = 20
+idle_secs = 180
+recall_limit = 6
+recall_max_bytes = 6144
+```
+
+Relative `vault_path`/`state_path` paths resolve inside the Leveler home. While
+`[mindspace].enabled = true`, exactly one backend is active: MindSpace Capture,
+Dream proposals and bounded recall replace the legacy memory injection/capture
+(no double write/injection). Enabling without an initialized, bound Space fails
+closed rather than silently falling back to legacy memory; setting
+`enabled = false` restores the legacy backend without migrating or modifying old
+memory.
+
+MindSpace Capture stores observations in its own state/capture scope and turns
+Dream output into governed proposals. Dream never writes Vault Markdown
+directly: the host resolves evidence, base revisions/hashes and risk, then
+changes are applied only through commit authority. Manage proposals locally:
+
+```sh
+leveler mindspace proposals list --status pending
+leveler mindspace proposals show <proposal-id>
+leveler mindspace proposals approve <proposal-id> --hash <content-hash>
+leveler mindspace proposals commit <proposal-id>
+leveler mindspace proposals history <proposal-id>
+leveler mindspace observations list
+```
+
+New Vaults use the stable English system directories (`00-Inbox`,
+`01-Projects`, `02-Areas`, `03-Knowledge`, `04-Resources`, `05-Navigation`,
+`90-Templates`, `Home.md`); `.obsidian/` is never required or created by
+MindSpace. Existing Chinese-layout Vaults keep their layout until explicitly
+migrated; inspect first (non-mutating) and apply only with `--apply`:
+
+```sh
+leveler mindspace migrate-layout --vault /absolute/vault --state /absolute/state
+leveler mindspace migrate-layout --apply --vault /absolute/vault --state /absolute/state
+```
+
+`lang` in `~/.leveler/config.toml` (overridden by `LEVELER_LANG`) controls only
+the filename, title and body generated for new MindSpace nodes: `zh` uses
+Chinese, `en` uses English. Directory names are always stable per Vault layout,
+existing notes are never renamed or translated by a language change, and each
+Dream task uses an immutable language snapshot captured when the task starts.
+
+The bounded Vault watcher debounces filesystem events and reconciles external
+edits/moves through the same authority; self-writes are ignored when state and
+file hash already match, and overflow or restart performs a full bounded
+reconcile.
+
+Model file tools cannot directly write the managed Vault or state; changes go
+through proposals and commit authority. Human Vault edits are detected as
+conflicts and preserved. Full-access shell commands are still governed by the
+normal OS sandbox/permission boundary.
+
 ## Where it lives
 
 Everything is under the CodeLeveler home, never in the repository:

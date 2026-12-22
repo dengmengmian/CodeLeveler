@@ -1,0 +1,18 @@
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.96s
+     Running tests/mindspace_commands.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/mindspace_commands-2fcec934660970d1)
+
+running 3 tests
+test help_lists_mindspace_subcommands_without_starting_runtime ... ok
+test init_reconcile_search_graph_health_rebuild_and_forget_end_to_end ... ok
+test status_is_disabled_by_default_and_creates_nothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.72s
+

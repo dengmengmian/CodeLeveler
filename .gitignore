@@ -74,6 +74,42 @@ leveler-chat-*.md
 !/docs/dev/
 /docs/dev/*
 !/docs/dev/permission-model-v2/
+# MindSpace R0 (existing-memory audit, MKP V1 protocol and architecture
+# finalization) is a durable design baseline: keep documents and small
+# structured evidence logs, not environment-specific artifacts.
+!/docs/dev/mindspace-r0/
+!/docs/dev/mindspace-r0/*.md
+!/docs/dev/mindspace-r0/evidence/
+!/docs/dev/mindspace-r0/evidence/*.txt
+!/docs/dev/mindspace-r0/evidence/*.log
+# MindSpace R1 (knowledge foundation, vault consistency, proposal/forget,
+# CJK search and legacy regression) is the durable implementation record:
+# keep the reports and small structured evidence logs, not raw binaries.
+!/docs/dev/mindspace-r1/
+!/docs/dev/mindspace-r1/*.md
+!/docs/dev/mindspace-r1/evidence/
+!/docs/dev/mindspace-r1/evidence/*.txt
+!/docs/dev/mindspace-r1/evidence/*.log
+!/docs/dev/mindspace-r1/evidence/*.json
+
+# MindSpace R2 (automatic memory, Dream->Proposal, routing, recall and
+# verification) is the durable implementation record: keep reports and small
+# structured evidence logs, not raw binaries or user data.
+!/docs/dev/mindspace-r2/
+!/docs/dev/mindspace-r2/*.md
+!/docs/dev/mindspace-r2/evidence/
+!/docs/dev/mindspace-r2/evidence/*.txt
+!/docs/dev/mindspace-r2/evidence/*.log
+!/docs/dev/mindspace-r2/evidence/*.json
+# MindSpace R2+ (organizer, evolution, English layout policy, language and
+# watcher acceptance) is the durable implementation record: keep reports and
+# small structured evidence logs, not raw binaries or user data.
+!/docs/dev/mindspace-r2-organizer/
+!/docs/dev/mindspace-r2-organizer/*.md
+!/docs/dev/mindspace-r2-organizer/evidence/
+!/docs/dev/mindspace-r2-organizer/evidence/*.txt
+!/docs/dev/mindspace-r2-organizer/evidence/*.log
+!/docs/dev/mindspace-r2-organizer/evidence/*.json
 # The R6 release-candidate audit is a durable pre-release record: keep the
 # report, HTML, manifests and small structured evidence, but not screenshots or
 # raw logs (those stay local under the same directory).

@@ -5,7 +5,7 @@
 //! unchanged snapshot from an earlier ordinary read when replacing a file.
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::access::{MemoryAccess, MemoryWrite};
@@ -791,45 +791,6 @@ fn classify_against_root(path: &Path, root: &Path, scope: MemoryScope) -> Option
     Some(MemoryPathClass::Protected(scope))
 }
 
-fn resolve_nearest_existing(path: &Path) -> MemoryAccessResult<PathBuf> {
-    for ancestor in path.ancestors() {
-        match dunce::canonicalize(ancestor) {
-            Ok(canonical_ancestor) => {
-                let relative = path
-                    .strip_prefix(ancestor)
-                    .map_err(|_| MemoryAccessError::EscapesScope(path.to_path_buf()))?;
-                return normalize_path(&canonical_ancestor.join(relative), path);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(MemoryAccessError::Inspect {
-                    path: ancestor.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    }
-    Err(MemoryAccessError::EscapesScope(path.to_path_buf()))
-}
-
-fn normalize_path(candidate: &Path, original: &Path) -> MemoryAccessResult<PathBuf> {
-    let mut normalized = PathBuf::new();
-    for component in candidate.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    return Err(MemoryAccessError::Traversal(original.to_path_buf()));
-                }
-            }
-        }
-    }
-    Ok(normalized)
-}
-
 fn common_ancestor(left: &Path, right: &Path) -> PathBuf {
     let mut common = PathBuf::new();
     for (left_component, right_component) in left.components().zip(right.components()) {
@@ -841,33 +802,29 @@ fn common_ancestor(left: &Path, right: &Path) -> PathBuf {
     common
 }
 
-fn reject_symlink_components(root: &Path, path: &Path) -> MemoryAccessResult<()> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| MemoryAccessError::EscapesScope(path.to_path_buf()))?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        current.push(component);
-        // A drive prefix or root is not a file: inspecting the prefix alone
-        // (`\\?\C:`) fails with an OS error before the first real component.
-        if matches!(component, Component::Prefix(_) | Component::RootDir) {
-            continue;
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(MemoryAccessError::Symlink(current));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(source) => {
-                return Err(MemoryAccessError::Inspect {
-                    path: current,
-                    source,
-                });
-            }
-        }
+fn map_safety_error(error: crate::path_safety::PathSafetyError) -> MemoryAccessError {
+    use crate::path_safety::PathSafetyError as Safety;
+    match error {
+        Safety::RelativePath(path) => MemoryAccessError::RelativePath(path),
+        Safety::Traversal(path) => MemoryAccessError::Traversal(path),
+        Safety::EscapesScope(path) => MemoryAccessError::EscapesScope(path),
+        Safety::Symlink(path) => MemoryAccessError::Symlink(path),
+        Safety::NotRegularFile(path) => MemoryAccessError::Inspect {
+            path,
+            source: std::io::Error::other("memory path is not a regular file"),
+        },
+        Safety::TooLarge { path, limit_bytes } => MemoryAccessError::TooLarge { path, limit_bytes },
+        Safety::Inspect { path, source } => MemoryAccessError::Inspect { path, source },
+        Safety::Io { path, source } => MemoryAccessError::Inspect { path, source },
     }
-    Ok(())
+}
+
+fn resolve_nearest_existing(path: &Path) -> MemoryAccessResult<PathBuf> {
+    crate::path_safety::resolve_nearest_existing(path).map_err(map_safety_error)
+}
+
+fn reject_symlink_components(root: &Path, path: &Path) -> MemoryAccessResult<()> {
+    crate::path_safety::reject_symlink_components(root, path).map_err(map_safety_error)
 }
 
 fn read_previous_content(path: &Path) -> MemoryAccessResult<Vec<u8>> {
@@ -920,41 +877,11 @@ fn read_previous_content(path: &Path) -> MemoryAccessResult<Vec<u8>> {
 }
 
 fn persist_atomically(path: &Path, contents: &[u8], is_new: bool) -> MemoryAccessResult<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| MemoryAccessError::EscapesScope(path.to_path_buf()))?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(parent).map_err(|source| MemoryAccessError::Write {
+    crate::path_safety::persist_atomically(path, contents, is_new).map_err(|error| {
+        MemoryAccessError::Write {
             path: path.to_path_buf(),
-            source,
-        })?;
-    temporary
-        .write_all(contents)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|source| MemoryAccessError::Write {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    // A no-clobber target is absent by construction; `persist_noclobber` keeps
-    // that guarantee if a concurrent writer creates it first.
-    if is_new {
-        return temporary
-            .persist_noclobber(path)
-            .map(|_| ())
-            .map_err(|error| MemoryAccessError::Write {
-                path: path.to_path_buf(),
-                source: error.error,
-            });
-    }
-    // Overwrite must stay atomic while another reader has the old file open.
-    // On Windows `tempfile::persist` uses `MoveFileExW`, which refuses to
-    // replace a destination open with a read handle; `std::fs::rename` uses the
-    // rename API that can, and is atomic on both Unix and NTFS. The `TempPath`
-    // guard removes the temporary file if the rename fails.
-    let temporary = temporary.into_temp_path();
-    std::fs::rename(temporary, path).map_err(|source| MemoryAccessError::Write {
-        path: path.to_path_buf(),
-        source,
+            source: std::io::Error::other(error),
+        }
     })
 }
 

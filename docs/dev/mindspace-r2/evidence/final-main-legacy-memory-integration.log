@@ -1,0 +1,40 @@
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.22s
+     Running tests/memory_integration.rs (target/debug/deps/memory_integration-2d488dc49c15ffd1)
+
+running 28 tests
+test a_conflicting_fact_is_resolved_only_through_claimed_evidence ... ok
+test a_corrupt_memory_database_degrades_the_agent_without_breaking_it ... ok
+test a_dream_provider_failure_keeps_the_observations_pending ... ok
+test a_capture_provider_failure_keeps_the_job_retryable_and_never_breaks_the_turn ... ok
+test a_non_empty_flush_drains_the_retryable_queue_exactly_once ... ok
+test a_manual_dream_consolidates_captured_observations_into_a_topic ... ok
+test a_forked_session_keeps_memory_but_captures_only_its_own_turns ... ok
+test a_capture_interrupted_by_restart_is_recovered_from_its_durable_job ... ok
+test a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn ... ok
+test a_settled_turn_is_captured_into_a_durable_observation ... ok
+test a_seeded_topic_is_listed_and_readable_by_the_model ... ok
+test a_restarted_runtime_resumes_the_capture_cursor_without_recapturing ... ok
+test an_automatic_dream_runs_when_the_oldest_pending_observation_is_old ... ok
+test active_memory_injects_a_stable_index_once_per_turn ... ok
+test concurrent_dreams_consolidate_one_observation_once ... ok
+test concurrent_remember_from_two_sessions_keeps_both_notes ... ok
+test an_undrainable_queue_is_reported_instead_of_drained ... ok
+test an_interrupted_turn_settles_its_capture_range_without_inventing_memory ... ok
+test explicit_remember_survives_into_a_new_session ... ok
+test batch_dream_settles_each_note_with_typed_edits ... ok
+test forget_refuses_changed_evidence_and_a_second_concurrent_forget ... ok
+test forget_is_refused_while_a_dream_holds_the_lease ... ok
+test compaction_does_not_reset_memory_injection_or_capture_progress ... ok
+test parallel_sessions_capture_into_one_store_without_losing_each_other ... ok
+test quitting_releases_the_capture_lease_this_process_owns ... ok
+test normal_quits_do_not_exhaust_the_capture_retry_budget ... ok
+test the_session_toggle_pauses_memory_for_this_session_only ... ok
+test a_temporary_workspace_keeps_the_automatic_pipeline_off ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.56s
+

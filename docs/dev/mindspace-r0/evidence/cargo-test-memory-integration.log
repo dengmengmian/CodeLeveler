@@ -1,0 +1,100 @@
+2026-12-22T03:18:58Z
+   Compiling tokio v1.54.1
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling derive_builder_core v0.20.2
+   Compiling leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-workflow)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
+   Compiling derive_builder_macro v0.20.2
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling derive_builder v0.20.2
+   Compiling croner v3.0.1
+   Compiling tokio-util v0.7.18
+   Compiling hyper v1.10.1
+   Compiling async-compression v0.4.42
+   Compiling tower v0.5.3
+   Compiling tokio-rustls v0.26.4
+   Compiling tokio-stream v0.1.18
+   Compiling async-compat v0.2.5
+   Compiling tokio-native-tls v0.3.1
+   Compiling tokio-tungstenite v0.24.0
+   Compiling uniffi_core v0.31.0
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-os-helper)
+   Compiling tokio-tungstenite v0.26.2
+   Compiling sqlx-core v0.8.6
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-memory)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/tools/leveler-test-support)
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-model)
+   Compiling tower-http v0.6.11
+   Compiling uniffi v0.31.0
+   Compiling hyper-util v0.1.20
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling hyper-rustls v0.27.9
+   Compiling reqwest v0.12.28
+   Compiling reqwest v0.13.5
+   Compiling sqlx-sqlite v0.8.6
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-context)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-agent-core)
+   Compiling rmcp v3.9.0
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling jsonschema v0.26.2
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-browser)
+   Compiling sqlx v0.8.6
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-runtime-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-protocol)
+   Compiling leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-triggers)
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-provider)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-model-catalog)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-engine-core)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 24s
+     Running tests/memory_integration.rs (target/debug/deps/memory_integration-afea45a03b2a41e7)
+
+running 28 tests
+test a_conflicting_fact_is_resolved_only_through_claimed_evidence ... ok
+test a_dream_provider_failure_keeps_the_observations_pending ... ok
+test a_corrupt_memory_database_degrades_the_agent_without_breaking_it ... ok
+test a_capture_provider_failure_keeps_the_job_retryable_and_never_breaks_the_turn ... ok
+test a_non_empty_flush_drains_the_retryable_queue_exactly_once ... ok
+test a_manual_dream_consolidates_captured_observations_into_a_topic ... ok
+test a_forked_session_keeps_memory_but_captures_only_its_own_turns ... ok
+test a_capture_interrupted_by_restart_is_recovered_from_its_durable_job ... ok
+test a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn ... ok
+test a_seeded_topic_is_listed_and_readable_by_the_model ... ok
+test a_settled_turn_is_captured_into_a_durable_observation ... ok
+test a_restarted_runtime_resumes_the_capture_cursor_without_recapturing ... ok
+test an_automatic_dream_runs_when_the_oldest_pending_observation_is_old ... ok
+test active_memory_injects_a_stable_index_once_per_turn ... ok
+test concurrent_dreams_consolidate_one_observation_once ... ok
+test concurrent_remember_from_two_sessions_keeps_both_notes ... ok
+test an_undrainable_queue_is_reported_instead_of_drained ... ok
+test batch_dream_settles_each_note_with_typed_edits ... ok
+test an_interrupted_turn_settles_its_capture_range_without_inventing_memory ... ok
+test explicit_remember_survives_into_a_new_session ... ok
+test forget_is_refused_while_a_dream_holds_the_lease ... ok
+test forget_refuses_changed_evidence_and_a_second_concurrent_forget ... ok
+test compaction_does_not_reset_memory_injection_or_capture_progress ... ok
+test parallel_sessions_capture_into_one_store_without_losing_each_other ... ok
+test quitting_releases_the_capture_lease_this_process_owns ... ok
+test normal_quits_do_not_exhaust_the_capture_retry_budget ... ok
+test the_session_toggle_pauses_memory_for_this_session_only ... ok
+test a_temporary_workspace_keeps_the_automatic_pipeline_off ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.59s
+

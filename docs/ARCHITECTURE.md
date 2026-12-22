@@ -81,7 +81,7 @@ Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler
 | Directory | Children | Responsibility |
 | --- | --- | --- |
 | `runtime/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | Execution, provider adapters, persistence and host protocol |
-| `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | Optional capabilities and platform infrastructure |
+| `capabilities/` | extensions, triggers, memory, mindspace, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | Optional capabilities and platform infrastructure |
 | `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding adapters, authorities, product data compatibility and specialized host services |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, server, tui, update, schedule, local-transport | Product composition, client protocol, Server Mode HTTP/SSE host, scheduling and local transport |
 | `products/leveler-computer-use/` | leveler-computer-use | Local CLI and stdio MCP host for the native capability and pinned Driver SDK. Ships independently and in CLI and Desktop packages. It has no Runtime dependency |
@@ -89,6 +89,8 @@ Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler
 | `products/codeleveler/packages/` | conversation-presentation | Conversation display rules for Desktop, tested against the same fixtures as the TUI |
 | `tools/` | test-support, xtask | Development and test support |
 | `consumers/` | sales-agent, generic-lifecycle | Independent consumption tests |
+
+`capabilities/leveler-mindspace` is the optional MindSpace knowledge foundation (MKP V1 objects, Obsidian-compatible Vault reconciliation and consistency, revisions/proposals/forget, CJK search and graph projection). It depends only on shared `leveler-memory` primitives; the generic Runtime and Coding Domain never depend on it. The product CLI exposes explicit local diagnostics through `leveler mindspace` over the same store and commit authority; MindSpace is disabled by default and initialization happens only via an explicit `init` command.
 
 The reusable host protocol and driver live in `runtime/leveler-engine-core`. The standalone process in `consumers/sales-agent` supplies domain tools and configuration. The product process `leveler-runtime-host` serves CodeLeveler clients. `products/codeleveler/leveler-server` is the Server Mode product host: it adds an independent HTTP REST + SSE adapter, scoped Bearer authentication, a command allowlist and deployment policy, an exclusive home lock and a drain-first lifecycle above the existing `Application`, `InProcessRuntimeClient`, `prepare_daemon`, local Unix-socket ownership and client protocol. It does not duplicate the runtime, agent loop or state machines and introduces no cluster control plane, worker registry or external datastore. See [Server Mode](SERVER_MODE.md). Follow the [standalone build](../consumers/sales-agent/README.md) to verify versions, lockfile and minimal sources outside this repository. Source distributions preserve workspace inheritance and relative dependency paths. Registry publication requires compatible internal packages to be available first.
 

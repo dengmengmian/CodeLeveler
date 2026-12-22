@@ -80,7 +80,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | 目录 | 子目录 | 职责 |
 | --- | --- | --- |
 | `runtime/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
-| `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
+| `capabilities/` | extensions, triggers, memory, mindspace, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
 | `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, server, tui, update, schedule, local-transport | 产品组合、客户端协议、Server Mode HTTP/SSE 宿主、调度和本地传输 |
 | `products/leveler-computer-use/` | leveler-computer-use | 本地 CLI 和 stdio MCP 入口。复用可选原生能力和固定版本的 Driver SDK，独立构建，也随 CLI 与 Desktop 分发。无 Runtime 依赖 |
@@ -88,6 +88,8 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `products/codeleveler/packages/` | conversation-presentation | 桌面端使用的会话展示规则，与 TUI 共用测试样例 |
 | `tools/` | test-support, xtask | 开发与测试 |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
+
+`capabilities/leveler-mindspace` 是可选的 MindSpace 知识底座（MKP V1 对象、Obsidian 兼容 Vault 对账与一致性、Revision/Proposal/Forget、CJK 检索与图谱投影），只依赖 `leveler-memory` 的共享原语；通用 Runtime 与 Coding Domain 不依赖它。产品 CLI 通过显式的 `leveler mindspace` 诊断入口使用同一存储与提交 Authority；MindSpace 默认关闭，首次初始化只由显式 `init` 命令触发。
 
 通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。`products/codeleveler/leveler-server` 是 Server Mode 的产品 Host 层：在现有 `Application`、`InProcessRuntimeClient`、`prepare_daemon`、本地 Unix socket 所有权与客户端协议之上提供独立的 HTTP REST + SSE 适配、Bearer 作用域认证、命令 allowlist 与部署策略、home 独占锁和 drain-first 生命周期；不复制 Runtime/Agent Loop/状态机，不依赖集群控制面、Worker Registry 或外部数据库。契约见 [Server Mode](SERVER_MODE.zh-CN.md)。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 

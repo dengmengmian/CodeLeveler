@@ -1,0 +1,15 @@
+2026-12-22T03:24:07Z
+✔ a pending action is unknown only at the 35-minute bound (0.678375ms)
+✔ crossing the bound neither cancels the work nor claims success (0.09425ms)
+✔ a duplicate answer is not a second outcome (0.059875ms)
+✔ draining the pending state leaves a late answer unmatched, not duplicated (0.059375ms)
+✔ only one action may be pending at a time (0.551125ms)
+✔ the settled-answer window stays bounded (0.081875ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 53.931667

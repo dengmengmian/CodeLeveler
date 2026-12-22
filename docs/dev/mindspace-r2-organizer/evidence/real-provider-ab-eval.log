@@ -1,0 +1,120 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.85s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-653631157d80fc44)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler MKP 节点身份与目录约定` must use English/Latin characters without Han",
+      "id": "S013",
+      "new_raw": "create_new",
+      "scenario": "project_decision"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `个人知识管理` must use English/Latin characters without Han",
+      "id": "S074",
+      "new_raw": "create_new",
+      "scenario": "learning_area"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `数据库存储引擎` must use English/Latin characters without Han",
+      "id": "S071",
+      "new_raw": "create_new",
+      "scenario": "learning_area"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S089",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S118",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2922.8,
+    "avg_latency_ms": 2966.6,
+    "avg_output_tokens_per_sample": 175.7,
+    "category_match_pct": 84.6,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 3.2,
+    "exact_decision_accuracy_pct": 96.0,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {
+      "language_gate": 3,
+      "schema_gate": 1
+    },
+    "input_tokens_total": 362431,
+    "max_latency_ms": 31321,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 21785,
+    "parse_or_gate_errors": 4,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 995.1,
+    "avg_latency_ms": 2495.7,
+    "avg_output_tokens_per_sample": 133.5,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 90.3,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123389,
+    "max_latency_ms": 15535,
+    "meaningless_proposal_rate_pct": 18.4,
+    "meaningless_proposals": 7,
+    "noop_like_expected": 38,
+    "output_tokens_total": 16552,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 804 filtered out; finished in 171.97s
+

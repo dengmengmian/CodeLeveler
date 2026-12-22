@@ -81,6 +81,8 @@ pub struct ConfigChange {
     /// `[memory]`: the rollout, its per-capability switches and its extraction
     /// route are live runtime inputs. A memory-only edit is a real generation.
     pub memory: bool,
+    /// `[mindspace]`: optional knowledge backend routing and recall settings.
+    pub mindspace: bool,
     pub ui: bool,
     /// `[browser].default`: the browser capability's product is chosen when
     /// the browser handle is built, so a change is reported as restart-scoped
@@ -118,6 +120,7 @@ impl ConfigChange {
             (self.web_search, "web_search"),
             (self.retry, "retry"),
             (self.memory, "memory"),
+            (self.mindspace, "mindspace"),
             (self.ui, "ui"),
             (self.browser, "browser"),
             (self.assists, "assists"),
@@ -702,6 +705,7 @@ pub fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigChange {
         web_search: previous.web_search != next.web_search,
         retry: previous.retry != next.retry,
         memory: previous.memory != next.memory || previous.memory_model != next.memory_model,
+        mindspace: previous.mindspace != next.mindspace,
         ui: previous.lang != next.lang,
         browser: previous.browser != next.browser
             || previous.browser_default != next.browser_default,

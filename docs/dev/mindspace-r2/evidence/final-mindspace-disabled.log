@@ -1,0 +1,9 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.90s
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-a71d30cfb1a6a384)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+

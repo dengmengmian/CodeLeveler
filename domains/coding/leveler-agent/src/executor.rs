@@ -1816,7 +1816,7 @@ pub struct Executor {
     task_model_limits: StepLimits,
     background_tasks: Option<Arc<leveler_execution::BackgroundTaskRegistry>>,
     budget_scope: Option<String>,
-    /// Ask agent-created git commits to carry a model-aware CodeLeveler trailer.
+    /// Ask agent-created git commits to carry the stable CodeLeveler co-author trailer.
     commit_co_author: bool,
     /// Optional project/global permission rules (SEC-1). Behind a lock so an
     /// `ApproveAlways` decision can extend the live set after persisting the

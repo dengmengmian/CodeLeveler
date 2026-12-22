@@ -1,0 +1,35 @@
+date: 2026-12-22T04:56:03Z
+workspace: /Users/mengmian/Develop/app/CodeLeveler
+branch: main
+integrated_main_commit: a725d23d6ed89df46701f94977990d811cd2a419
+integrated_main_tree: 98972aa074c86655330913abec07472f5443ae3d
+r1_branch_tip: a725d23d6ed89df46701f94977990d811cd2a419
+remote: https://github.com/dengmengmian/CodeLeveler.git
+git_status_before_integration_record: clean (0 entries)
+worktree_list:
+/Users/mengmian/Develop/app/CodeLeveler               a725d23d [main]
+/private/tmp/cl-r2-before                             5cbc62b0 (detached HEAD) prunable
+/private/tmp/cl-r2-clean                              21c3f733 (detached HEAD) prunable
+/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1  a725d23d [mindspace-r1]
+build_command: cargo build -p leveler-cli
+build_source_commit: a725d23d6ed89df46701f94977990d811cd2a419
+build_binary: target/debug/leveler
+build_binary_sha256: 872f10a2abea1c525eecfbfb2465f42e173fd95785b4e21f84e1c44296e11a7b
+build_binary_version: 1.0.30 (a725d23d6ed8)
+installed_binary_untouched: 1.0.30 (c78171b74cdb)
+test_summary:
+  leveler-mindspace: 73 passed (41 unit + 6 forget + 1 perf + 9 proposal + 4 search + 12 vault)
+  leveler-cli mindspace_commands: 3 passed
+  leveler-cli memory_commands: 4 passed
+  leveler-memory: 248 lib + 1 namespace = 249 passed
+  leveler-app memory_integration: 28 passed
+  leveler-app memory_disabled_integration: 3 passed
+  leveler-app --lib memory: 24 passed
+  leveler-tui --lib memory: 38 passed
+  leveler-app manual_review memory: 2 passed
+  desktop memory-action: 6 passed
+  ./dev arch: PASS (50 packages / 64 rules / 0 ratchet)
+  clippy mindspace/memory/cli: PASS (-D warnings)
+pushed: no
+tagged: no
+released: no

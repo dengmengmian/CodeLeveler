@@ -14,6 +14,7 @@ members = [
     "capabilities/leveler-extensions",
     "capabilities/leveler-triggers",
     "capabilities/leveler-memory",
+    "capabilities/leveler-mindspace",
     "capabilities/leveler-model-catalog",
     "capabilities/leveler-browser",
     "capabilities/leveler-cua",
@@ -80,6 +81,7 @@ leveler-linux-confine = { version = "1.0.30", path = "capabilities/leveler-linux
 leveler-win-local-ipc = { version = "1.0.30", path = "capabilities/leveler-win-local-ipc" }
 leveler-tools = { version = "1.0.30", path = "domains/coding/leveler-tools" }
 leveler-memory = { version = "1.0.30", path = "capabilities/leveler-memory" }
+leveler-mindspace = { version = "1.0.30", path = "capabilities/leveler-mindspace" }
 leveler-agent-core = { version = "1.0.30", path = "runtime/leveler-agent-core" }
 leveler-agent = { version = "1.0.30", path = "domains/coding/leveler-agent" }
 leveler-context = { version = "1.0.30", path = "runtime/leveler-context" }

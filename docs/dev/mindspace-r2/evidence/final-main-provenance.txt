@@ -1,0 +1,8 @@
+date: 2026-12-22T07:21:39Z
+main_head_validated: 5b148f2042f64cad59a588d21ce1b677ad9b173c
+main_tree_validated: 53d15f5aa8a15621f7aab189a40472a47136d2e5
+status_porcelain_at_validation: 0
+debug_binary_sha256: 7ad65419e71c96a86f2ea56741ddd9db9bd660073c14895a2d752e1961349f69
+debug_binary_version: 1.0.30 (5b148f2042f6)
+installed_binary_version: 1.0.30 (c78171b74cdb)
+note: validation ran on fast-forwarded local main at 5b148f20 (source commit ad9606e5 + test commit 056b0fb7 + docs commit 5b148f20); final debug rebuild hash 7ad654... from clean tree; no push/tag/release/install replacement.

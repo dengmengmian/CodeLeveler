@@ -1,0 +1,21 @@
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-memory)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-mindspace)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.88s
+     Running tests/memory_commands.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/memory_commands-4834cf6ce031511e)
+
+running 4 tests
+test help_lists_the_memory_subcommands ... ok
+test status_projects_the_configured_rollout ... ok
+test remember_writes_a_note_that_status_lists_and_show_reads ... ok
+test forget_is_bound_to_the_previewed_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.78s
+

@@ -1,0 +1,28 @@
+[package]
+name = "leveler-mindspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "MindSpace knowledge foundation: MKP v1 objects, Obsidian-compatible Vault consistency, revisions, proposals, forget and CJK lexical search."
+
+[dependencies]
+leveler-memory = { workspace = true }
+blake3 = "1"
+chrono = { workspace = true }
+dunce = "1"
+getrandom = "0.2"
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+unicode-normalization = "0.1"
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

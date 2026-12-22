@@ -1,0 +1,812 @@
+//! `leveler mindspace` process-level contracts: explicit initialization,
+//! real reconcile/search/graph/health/forget paths, and no creation in disabled
+//! or uninitialized status.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn scratch(name: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("lvl-mindspace-{}-{n}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(path.join("home/leveler")).unwrap();
+    std::fs::create_dir_all(path.join("repo")).unwrap();
+    std::fs::write(
+        path.join("home/leveler/config.toml"),
+        "[memory]\nrollout = \"record_only\"\n",
+    )
+    .unwrap();
+    path
+}
+
+fn leveler(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .args(args)
+        .current_dir(root.join("repo"))
+        .env("HOME", root.join("home"))
+        .env("LEVELER_HOME", root.join("home/leveler"))
+        .env("LEVELER_LANG", "en")
+        .env("NO_COLOR", "1")
+        .env_remove("LEVELER_CONFIG_DIR")
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("LEVELER_API_KEY")
+        .output()
+        .unwrap_or_else(|error| panic!("could not run leveler {args:?}: {error}"))
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "command failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn json(output: &Output) -> serde_json::Value {
+    assert_success(output);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "not JSON ({error}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn write_file(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+#[test]
+fn help_lists_mindspace_subcommands_without_starting_runtime() {
+    let root = scratch("help");
+    let output = leveler(&root, &["mindspace", "--help"]);
+    assert_success(&output);
+    let help = String::from_utf8_lossy(&output.stdout);
+    for command in [
+        "init",
+        "status",
+        "reconcile",
+        "rebuild-index",
+        "nodes",
+        "graph",
+        "search",
+        "health",
+        "forget",
+        "observations",
+        "proposals",
+        "migrate-layout",
+    ] {
+        assert!(help.contains(command), "help omits `{command}`:\n{help}");
+    }
+    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/.leveler/mindspace").exists());
+}
+
+#[test]
+fn status_is_disabled_by_default_and_creates_nothing() {
+    let root = scratch("status");
+    let status = json(&leveler(&root, &["mindspace", "status", "--json"]));
+    assert_eq!(status["initialized"], false, "{status}");
+    assert_eq!(status["enabled"], false, "{status}");
+    assert_eq!(status["index_status"], "not_initialized", "{status}");
+    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/.leveler/mindspace").exists());
+
+    // Legacy memory status is unchanged.
+    let legacy = json(&leveler(&root, &["memory", "status", "--json"]));
+    assert_eq!(legacy["rollout"], "record_only", "{legacy}");
+}
+
+#[test]
+fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
+    let root = scratch("e2e");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "CLI Test",
+            "--kind",
+            "project",
+            "--json",
+        ],
+    ));
+    assert_eq!(init["name"], "CLI Test");
+    assert_eq!(init["kind"], "project");
+    let space_id = init["space_id"].as_str().unwrap().to_owned();
+    assert!(space_id.starts_with("sp_"));
+    for dir in [
+        "00-Inbox",
+        "01-Projects",
+        "02-Areas",
+        "03-Knowledge",
+        "04-Resources",
+        "05-Navigation",
+        "90-Templates",
+    ] {
+        assert!(vault.join(dir).is_dir(), "missing default directory {dir}");
+    }
+    assert!(vault.join("Home.md").is_file());
+    // Remove the generated homepage so result counts reflect test files.
+    std::fs::remove_file(vault.join("Home.md")).unwrap();
+
+    write_file(
+        &vault.join("03-Knowledge/订单结算规则.md"),
+        "# 订单结算规则\n\n每个自然月按订单结算规则生成账单，例外需要人工复核。\n",
+    );
+    write_file(
+        &vault.join("03-Knowledge/rust-async.md"),
+        "# Rust 异步运行时\n\nCodeLeveler 使用 tokio 运行时，参见 [[订单结算规则]]。\n",
+    );
+    let reconcile = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(reconcile["adopted"], 2, "{reconcile}");
+    assert_eq!(reconcile["index_synced"], true, "{reconcile}");
+
+    let cjk = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "订单结算规则",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(
+        cjk["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == "03-Knowledge/订单结算规则.md"),
+        "{cjk}"
+    );
+
+    let mixed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "Rust 异步",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        mixed["results"][0]["path"], "03-Knowledge/rust-async.md",
+        "{mixed}"
+    );
+
+    let nodes = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "list",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(nodes.as_array().unwrap().len(), 2, "{nodes}");
+    let shown = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-Knowledge/订单结算规则.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let node_id = shown["node_id"].as_str().unwrap().to_owned();
+    let hash = shown["content_hash"].as_str().unwrap().to_owned();
+    assert!(node_id.starts_with("nd_"));
+    assert!(hash.len() == 64);
+
+    let graph = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "graph",
+            &node_id,
+            "--depth",
+            "2",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 2, "{graph}");
+    assert!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "wikilink")
+    );
+
+    let health = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "health",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(health["status"], "ok", "{health}");
+    assert_eq!(health["index"]["status"], "ready", "{health}");
+
+    // Corrupt/remove index: search must fail explicitly; rebuild restores it.
+    std::fs::remove_file(state.join("index.sqlite")).unwrap();
+    let failed = leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "订单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    );
+    assert!(!failed.status.success(), "search without index must fail");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("index"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    let rebuilt = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "rebuild-index",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(rebuilt["indexed_nodes"], 2, "{rebuilt}");
+    let after_rebuild = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "账单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        after_rebuild["results"].as_array().unwrap().len(),
+        1,
+        "{after_rebuild}"
+    );
+
+    // Forget by path + hash cleans the file and index.
+    let forgotten = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "forget",
+            "03-Knowledge/订单结算规则.md",
+            "--hash",
+            &hash,
+            "--reason",
+            "privacy",
+            "--purge-revisions",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(forgotten["status"], "completed", "{forgotten}");
+    assert!(!vault.join("03-Knowledge/订单结算规则.md").exists());
+    let gone = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "账单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(gone["results"].as_array().unwrap().len(), 0, "{gone}");
+    let again = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "forget",
+            &node_id,
+            "--hash",
+            &hash,
+            "--reason",
+            "privacy",
+            "--purge-revisions",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(again["already_forgotten"], true, "{again}");
+}
+
+#[test]
+fn proposals_and_observations_cli_are_hash_bound_and_commit_through_authority() {
+    use leveler_mindspace::exchange::hash_bytes;
+    use leveler_mindspace::ids::new_id;
+    use leveler_mindspace::model::{
+        BaseTarget, Change, EvidenceLevel, Observation, ObservationKind, ObservationStatus,
+        ProposalKind, ProposalRisk, Source, SourceKind, SourceStatus, now_utc_rfc3339,
+    };
+    use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
+    use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
+
+    let root = scratch("proposal-cli");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let config = MindSpaceConfig::for_paths(vault.clone(), state.clone());
+    let space = init_space(&config, "Proposal CLI", SpaceKind::Project).unwrap();
+    let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+    let now = now_utc_rfc3339();
+    let source_id = new_id("src").unwrap();
+    service
+        .state()
+        .insert_source(&Source {
+            schema_version: 1,
+            source_id: source_id.clone(),
+            space_id: space.space_id.clone(),
+            kind: SourceKind::AgentSessionTurn,
+            locator: serde_json::json!({"session_id": "s-cli", "job_id": "job-cli"}),
+            content_hash: Some(hash_bytes(b"source bytes")),
+            artifact_ref: None,
+            captured_at: now.clone(),
+            evidence_level: EvidenceLevel::Claimed,
+            verification_note: Some("cli test".into()),
+            status: SourceStatus::Active,
+        })
+        .unwrap();
+    let observation_id = new_id("obs").unwrap();
+    let statement = "The CLI creates proposals and commits through authority.";
+    service
+        .state()
+        .insert_observation(&Observation {
+            schema_version: 1,
+            observation_id: observation_id.clone(),
+            space_id: space.space_id.clone(),
+            source_id: Some(source_id.clone()),
+            kind: ObservationKind::Project,
+            statement: statement.into(),
+            body: None,
+            topic_hint: Some("CLI".into()),
+            keywords: vec!["cli".into()],
+            aliases: vec![],
+            status: ObservationStatus::Pending,
+            content_hash: hash_bytes(statement.as_bytes()),
+            created_at: now.clone(),
+            consumed_by_operation: None,
+            origin: serde_json::json!({"job_id": "job-cli", "ordinal": 0}),
+        })
+        .unwrap();
+    let node_id = new_id("nd").unwrap();
+    let proposal = create_proposal(
+        service.state(),
+        &space.space_id,
+        ProposalDraft {
+            kind: ProposalKind::CreateNode,
+            origin: leveler_mindspace::model::ProposalOrigin {
+                actor: "dream".into(),
+                operation_id: Some(new_id("op").unwrap()),
+                session_id: Some("s-cli".into()),
+                model: Some("mock/m".into()),
+            },
+            risk: ProposalRisk::RequiresApproval,
+            base_targets: vec![BaseTarget {
+                node_id: Some(node_id.clone()),
+                path: Some("topics/cli-proposal.md".into()),
+                base_revision_id: None,
+                base_content_hash: None,
+            }],
+            changes: vec![Change::WriteNode {
+                node_id: Some(node_id),
+                path: "topics/cli-proposal.md".into(),
+                content: format!("# CLI proposal\n\n{statement}\n"),
+                base_hash: None,
+            }],
+            evidence_observation_ids: vec![observation_id.clone()],
+            source_ids: vec![source_id.clone()],
+            supersedes: None,
+        },
+        &now,
+        false,
+    )
+    .unwrap();
+
+    let common = ["--vault", &vault_s, "--state", &state_s];
+    let observations = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "observations",
+            "--status",
+            "pending",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(observations.as_array().unwrap().len(), 1);
+    assert_eq!(observations[0]["observation_id"], observation_id);
+
+    let listed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "list",
+            "--status",
+            "pending",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["proposal_id"], proposal.proposal_id);
+    let listed_hash = listed[0]["content_hash"].as_str().unwrap().to_owned();
+
+    let wrong = leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "approve",
+            &proposal.proposal_id,
+            "--hash",
+            &"0".repeat(64),
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    );
+    assert!(!wrong.status.success(), "stale hash must be refused");
+
+    let approved = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "approve",
+            &proposal.proposal_id,
+            "--hash",
+            &listed_hash,
+            "--reason",
+            "reviewed",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(approved["state"], "approved");
+
+    let committed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "commit",
+            &proposal.proposal_id,
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(committed["outcome"], "applied", "{committed}");
+    assert!(vault.join("topics/cli-proposal.md").is_file());
+
+    let history = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "history",
+            &proposal.proposal_id,
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    let actions: Vec<_> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"created"), "{history}");
+    assert!(actions.contains(&"approve"), "{history}");
+    assert!(actions.contains(&"applied"), "{history}");
+}
+
+#[test]
+fn migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts() {
+    let root = scratch("migrate");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    // Build an existing legacy Chinese layout before explicit init.
+    write_file(
+        &vault.join("03-知识/legacy-note.md"),
+        "# Legacy Note\n\nKept body.\n",
+    );
+    write_file(&vault.join("首页.md"), "# 首页\n\nuser home\n");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "Legacy CLI",
+            "--kind",
+            "personal",
+            "--json",
+        ],
+    ));
+    let space_id = init["space_id"].as_str().unwrap().to_owned();
+    assert!(vault.join("03-知识").is_dir());
+    assert!(!vault.join("03-Knowledge").exists());
+    let reconcile = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(reconcile["adopted"].as_u64().unwrap() >= 2, "{reconcile}");
+    let before = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-知识/legacy-note.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let node_id = before["node_id"].as_str().unwrap().to_owned();
+    let revision_id = before["current_revision_id"].as_str().unwrap().to_owned();
+
+    // Dry-run default mutates nothing.
+    let dry = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(dry["applied"], false, "{dry}");
+    assert_eq!(dry["plan"]["can_apply"], true, "{dry}");
+    assert!(
+        dry["plan"]["renames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rename| rename["from"] == "03-知识" && rename["to"] == "03-Knowledge"),
+        "{dry}"
+    );
+    assert!(vault.join("03-知识/legacy-note.md").is_file());
+    assert!(!vault.join("03-Knowledge").exists());
+
+    // Explicit apply migrates files/state/index while preserving identity.
+    let applied = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--apply",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert_eq!(applied["index_rebuilt"], true, "{applied}");
+    assert!(vault.join("03-Knowledge/legacy-note.md").is_file());
+    assert!(!vault.join("03-知识").exists());
+    assert!(vault.join("Home.md").is_file());
+    assert!(!vault.join("首页.md").exists());
+    let after = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-Knowledge/legacy-note.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(after["node_id"], node_id, "{after}");
+    assert_eq!(after["current_revision_id"], revision_id, "{after}");
+    let search = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "Legacy",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(
+        search["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == "03-Knowledge/legacy-note.md"),
+        "{search}"
+    );
+    let _ = space_id;
+
+    // Unsafe conflict path-qualified link blocks apply without modifying files.
+    let root2 = scratch("migrate-conflict");
+    let vault2 = root2.join("vault");
+    let state2 = root2.join("state");
+    write_file(
+        &vault2.join("03-知识/linked.md"),
+        "# Linked\n\nSee [ref](03-知识/other.md).\n",
+    );
+    write_file(&vault2.join("03-知识/other.md"), "# Other\n\nBody.\n");
+    let vault2_s = vault2.to_string_lossy().into_owned();
+    let state2_s = state2.to_string_lossy().into_owned();
+    let _ = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    let _ = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    let blocked = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(blocked["plan"]["can_apply"], false, "{blocked}");
+    let apply = leveler(
+        &root2,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--apply",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    );
+    assert!(!apply.status.success(), "conflicting apply must fail");
+    assert!(vault2.join("03-知识/linked.md").is_file());
+    assert!(!vault2.join("03-Knowledge").exists());
+}
