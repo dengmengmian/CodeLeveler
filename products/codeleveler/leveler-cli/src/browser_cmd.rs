@@ -216,9 +216,18 @@ fn print_capabilities(capabilities: &leveler_browser::BrowserCapabilities) {
         .filter(|f| f.state == leveler_browser::CapabilityState::Unsupported)
         .map(|f| f.name.as_str())
         .collect();
+    let unverified: Vec<&str> = capabilities
+        .facts
+        .iter()
+        .filter(|f| f.state == leveler_browser::CapabilityState::Unverified)
+        .map(|f| f.name.as_str())
+        .collect();
     println!("  supported: {}", supported.join(", "));
     if !unsupported.is_empty() {
         println!("  unsupported: {}", unsupported.join(", "));
+    }
+    if !unverified.is_empty() {
+        println!("  unverified: {}", unverified.join(", "));
     }
 }
 

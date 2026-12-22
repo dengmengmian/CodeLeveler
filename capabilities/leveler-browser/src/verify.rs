@@ -181,9 +181,13 @@ impl BrowserCapabilities {
             .collect()
     }
 
-    /// True when at least one capability is unsupported (partial support).
+    /// True when the negotiated capability set is not fully supported:
+    /// either a capability is explicitly unsupported or probe left it
+    /// unverified.
     pub fn is_partial(&self) -> bool {
-        !self.unsupported().is_empty()
+        self.facts
+            .iter()
+            .any(|fact| fact.state != CapabilityState::Supported)
     }
 }
 
@@ -637,6 +641,21 @@ mod tests {
         assert!(!wd.supports("page_errors"));
         assert!(!wd.supports("network"));
         assert!(wd.is_partial());
+    }
+
+    #[test]
+    fn unverified_capability_marks_capabilities_partial() {
+        let mut caps = BrowserCapabilities::for_protocol("cdp");
+        assert!(!caps.is_partial());
+        caps.set(
+            "scroll",
+            CapabilityState::Unverified,
+            Some("probe did not complete within 5s".into()),
+        );
+        assert!(
+            caps.is_partial(),
+            "a capability that could not be confirmed still means partial availability"
+        );
     }
 
     #[test]
