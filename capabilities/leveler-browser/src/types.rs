@@ -139,6 +139,10 @@ pub struct BrowserSnapshot {
     pub nodes_returned: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approximate_total: Option<usize>,
+    /// Host environment served this snapshot, when the capability is running
+    /// with Host-supplied environments (none in the legacy single-profile API).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::BrowserEnvironmentRef>,
 }
 
 /// The structured outcome of an act/navigate.
@@ -156,6 +160,9 @@ pub struct ActionOutcome {
     /// Which real browser/candidate served this operation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<crate::BrowserIdentity>,
+    /// Host environment that served this operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::BrowserEnvironmentRef>,
 }
 
 /// One entry of the tab list.
@@ -345,6 +352,7 @@ mod tests {
             truncated: false,
             nodes_returned: 1,
             approximate_total: None,
+            environment: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(!json.contains("approximate_total"));

@@ -180,6 +180,7 @@ async fn fixture() -> Fixture {
         },
         factory: ExecutorFactory {
             context_usage_anchor: None,
+            browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
                 leveler_storage::MemoryResourceGrantStore::default(),

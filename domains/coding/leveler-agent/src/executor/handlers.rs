@@ -1175,6 +1175,12 @@ async fn run_prepared_sub_agent(
             )
             .await;
     }
+    // A finished child no longer holds browser instances or temporary
+    // profiles; its own scope is released while the parent and siblings keep
+    // theirs. This is a no-op when the host supplied no browser handle.
+    if let Some(cleanup) = &child.browser_scope_cleanup {
+        cleanup(child.tool_context.browser_scope().to_string()).await;
+    }
     let said_before_stopping = || said.lock().map(|g| g.clone()).unwrap_or_default();
     let reported_findings = findings.lock().map(|g| g.clone()).unwrap_or_default();
     let reported_review = review.lock().ok().and_then(|g| g.clone());

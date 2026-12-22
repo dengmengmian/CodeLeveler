@@ -278,6 +278,7 @@ fn coding_runtime(db: &Database, root: &Path, script: Vec<ModelResponse>) -> Cod
         },
         factory: ExecutorFactory {
             context_usage_anchor: None,
+            browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: Arc::new(leveler_storage::MemoryResourceGrantStore::default()),
             runtime: Arc::new(Runtime::new(script)),

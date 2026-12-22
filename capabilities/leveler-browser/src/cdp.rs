@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, broadcast, oneshot};
 use crate::backend::{
     Act, BrowserBackend, RawSnapshot, RawTab, commit_snapshot_script, snapshot_script,
 };
+use crate::environment::BrowserMode;
 use crate::process::{
     bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
 };
@@ -492,6 +493,10 @@ struct BrowserProcess {
     reaped: AtomicBool,
     stderr: Arc<std::sync::Mutex<String>>,
     stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Crash-orphan cleanup guard (Unix): closes the browser group if the host
+    /// dies without running Drop. Disarmed after normal reap.
+    #[cfg(unix)]
+    orphan_guard: std::sync::Mutex<Option<crate::process::OrphanGuard>>,
 }
 
 fn spawn_stderr_reader(
@@ -550,6 +555,16 @@ impl BrowserProcess {
                 .ok_or_else(|| BrowserError::LaunchFailed("browser has no pid".into()))?;
             let stderr = child.stderr.take();
             let (buffer, task) = spawn_stderr_reader(stderr);
+            let orphan_guard = match crate::process::spawn_orphan_guard(pgid) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    unsafe {
+                        libc::killpg(pgid, libc::SIGKILL);
+                    }
+                    let _ = child.start_kill();
+                    return Err(BrowserError::LaunchFailed(error));
+                }
+            };
             Ok(Self {
                 pgid,
                 child: Mutex::new(child),
@@ -557,6 +572,7 @@ impl BrowserProcess {
                 reaped: AtomicBool::new(false),
                 stderr: buffer,
                 stderr_task: Mutex::new(Some(task)),
+                orphan_guard: std::sync::Mutex::new(Some(orphan_guard)),
             })
         }
         #[cfg(windows)]
@@ -671,6 +687,7 @@ impl BrowserProcess {
             let _ = Box::into_pin(child.kill()).await;
         }
         self.reaped.store(true, Ordering::SeqCst);
+        self.disarm_orphan_guard();
     }
 
     /// Graceful close: the browser was asked through its protocol to close,
@@ -686,6 +703,7 @@ impl BrowserProcess {
         if self.wait_exit(graceful).await {
             self.reap_remaining_group(term, kill).await;
             self.reaped.store(true, Ordering::SeqCst);
+            self.disarm_orphan_guard();
             return;
         }
         #[cfg(unix)]
@@ -700,6 +718,7 @@ impl BrowserProcess {
         if self.wait_exit(term).await {
             self.reap_remaining_group(term, kill).await;
             self.reaped.store(true, Ordering::SeqCst);
+            self.disarm_orphan_guard();
             return;
         }
         #[cfg(unix)]
@@ -714,7 +733,20 @@ impl BrowserProcess {
         let _ = self.wait_exit(kill).await;
         self.reap_remaining_group(term, kill).await;
         self.reaped.store(true, Ordering::SeqCst);
+        self.disarm_orphan_guard();
     }
+
+    #[cfg(unix)]
+    fn disarm_orphan_guard(&self) {
+        if let Ok(mut guard) = self.orphan_guard.lock()
+            && let Some(guard) = guard.take()
+        {
+            guard.disarm();
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn disarm_orphan_guard(&self) {}
 
     /// After the main browser process is gone, its process group may still
     /// contain renderer/helper descendants. Signal only that group, which was
@@ -752,11 +784,18 @@ impl BrowserProcess {
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if !self.reaped.swap(true, Ordering::SeqCst) {
-            // Best-effort synchronous group kill; explicit shutdown paths wait
-            // for a real exit, and the launch/error paths call reap too.
-            unsafe {
-                libc::killpg(self.pgid, libc::SIGKILL);
+        {
+            if !self.reaped.swap(true, Ordering::SeqCst) {
+                // Best-effort synchronous group kill; explicit shutdown paths wait
+                // for a real exit, and the launch/error paths call reap too.
+                unsafe {
+                    libc::killpg(self.pgid, libc::SIGKILL);
+                }
+            }
+            if let Ok(mut guard) = self.orphan_guard.lock()
+                && let Some(guard) = guard.take()
+            {
+                guard.disarm();
             }
         }
     }
@@ -813,9 +852,33 @@ struct ProfileLock {
     _file: std::fs::File,
 }
 
+/// Sanitize a lock owner diagnostic label: bounded, no control characters.
+fn lock_owner_label(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 impl ProfileLock {
+    /// Legacy default: lock inside the profile directory.
+    #[cfg(test)]
     fn acquire(profile_dir: &Path) -> BrowserResult<Self> {
-        let lock_path = profile_dir.join("profile.lock");
+        Self::acquire_at(
+            &profile_dir.join("profile.lock"),
+            None,
+            BrowserMode::Headless,
+        )
+    }
+
+    fn acquire_at(lock_path: &Path, owner: Option<&str>, mode: BrowserMode) -> BrowserResult<Self> {
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                BrowserError::ProfileUnavailable(format!("create profile lock dir: {error}"))
+            })?;
+        }
         let mut options = std::fs::OpenOptions::new();
         options.create(true).read(true).write(true).truncate(false);
         #[cfg(unix)]
@@ -823,13 +886,29 @@ impl ProfileLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(&lock_path).map_err(|error| {
+        let file = options.open(lock_path).map_err(|error| {
             BrowserError::ProfileUnavailable(format!("open profile lock: {error}"))
         })?;
         // Name the fs2 trait method explicitly: std's inherent lock methods
         // can take precedence and report a different error type.
         match fs2::FileExt::try_lock_exclusive(&file) {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => {
+                // Non-secret diagnostic metadata for cross-process status
+                // projection; the lock itself is the occupancy authority.
+                let owner = lock_owner_label(owner.unwrap_or("manual"));
+                let text = format!(
+                    "owner={owner}\nmode={}\npid={}\n",
+                    mode.as_str(),
+                    std::process::id()
+                );
+                let mut file = file;
+                use std::io::{Seek, SeekFrom, Write};
+                let _ = file.set_len(0);
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = file.write_all(text.as_bytes());
+                let _ = file.sync_data();
+                Ok(Self { _file: file })
+            }
             Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                 Err(BrowserError::ProfileBusy(
                     "another browser instance is already using this profile".into(),
@@ -882,12 +961,47 @@ impl CdpBackend {
         env: &EnvSnapshot,
         block_metadata: bool,
     ) -> BrowserResult<Self> {
-        std::fs::create_dir_all(profile_dir)
-            .map_err(|e| BrowserError::ProfileUnavailable(format!("create profile dir: {e}")))?;
+        Self::launch_with_options(
+            executable,
+            profile_dir,
+            &profile_dir.join("profile.lock"),
+            env,
+            block_metadata,
+            BrowserMode::Headless,
+            None,
+        )
+        .await
+    }
+
+    /// Launch with an explicit headless/headed mode and an exclusive profile
+    /// lock at `lock_path`. The lock path lets the Host lock a profile
+    /// container independently from the browser-owned data subdirectory.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn launch_with_options(
+        executable: &Path,
+        profile_dir: &Path,
+        lock_path: &Path,
+        env: &EnvSnapshot,
+        block_metadata: bool,
+        mode: BrowserMode,
+        owner: Option<&str>,
+    ) -> BrowserResult<Self> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if mode == BrowserMode::Headed
+            && env.var_os("DISPLAY").is_none()
+            && env.var_os("WAYLAND_DISPLAY").is_none()
+        {
+            return Err(BrowserError::Unsupported(
+                "headed browser requires a graphical display (DISPLAY or WAYLAND_DISPLAY); \
+                 the current environment has none"
+                    .into(),
+            ));
+        }
+        crate::environment::prepare_profile_dir(profile_dir)?;
         // Ownership comes BEFORE any file this profile already holds is
         // touched: a second instance must fail against the lock without
         // deleting the owner's DevToolsActivePort or touching its data.
-        let profile_lock = ProfileLock::acquire(profile_dir)?;
+        let profile_lock = ProfileLock::acquire_at(lock_path, owner, mode)?;
         // The existing port file is never deleted: another process that
         // ignores the Leveler lock still owns whatever is on disk. Record its
         // content and wait for THIS launch to publish a different endpoint,
@@ -895,7 +1009,7 @@ impl CdpBackend {
         let port_file = profile_dir.join("DevToolsActivePort");
         let previous_port = std::fs::read(&port_file).ok();
 
-        let args = launch_args(profile_dir);
+        let args = launch_args(profile_dir, mode);
         let process = BrowserProcess::spawn(executable, &args, env)?;
         let connection = async {
             let ws_url = wait_for_devtools(
@@ -1786,7 +1900,25 @@ impl BrowserBackend for CdpBackend {
     }
 
     async fn is_live(&self) -> bool {
-        !self.conn.is_dead() && !self.conn.closing.load(Ordering::SeqCst)
+        if self.conn.is_dead() || self.conn.closing.load(Ordering::SeqCst) {
+            return false;
+        }
+        // A browser process that already exited can never answer again, even
+        // if the socket reader has not yet observed the close. Checking the
+        // owned child makes status truth independent of event timing.
+        match self.process.try_wait().await {
+            Ok(Some(_)) => {
+                self.conn.closing.store(true, Ordering::SeqCst);
+                mark_dead(
+                    &self.conn.pending,
+                    &self.conn.dead,
+                    "the browser process exited",
+                );
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        }
     }
 
     async fn shutdown(&self) {
@@ -1894,11 +2026,15 @@ fn raw_snapshot_from(value: Value) -> BrowserResult<RawSnapshot> {
 /// The flags CodeLeveler starts a CDP browser with. Deliberately short: a
 /// remote-debugging port, an isolated profile, and the first-run interstitials
 /// off. Nothing here changes what the page can reach.
-fn launch_args(profile_dir: &Path) -> Vec<String> {
-    vec![
+fn launch_args(profile_dir: &Path, mode: BrowserMode) -> Vec<String> {
+    let mut args = vec![
         "--remote-debugging-port=0".into(),
         format!("--user-data-dir={}", profile_dir.display()),
-        "--headless=new".into(),
+    ];
+    if mode == BrowserMode::Headless {
+        args.push("--headless=new".into());
+    }
+    args.extend([
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-search-engine-choice-screen".into(),
@@ -1906,7 +2042,8 @@ fn launch_args(profile_dir: &Path) -> Vec<String> {
         // keychain; with an isolated HOME macOS Chrome otherwise stalls
         // navigation waiting for keychain access.
         "--use-mock-keychain".into(),
-    ]
+    ]);
+    args
 }
 
 /// Wait for the DevTools endpoint while also observing the child process.
@@ -2021,14 +2158,24 @@ mod tests {
 
     #[test]
     fn launch_args_carry_the_profile_and_ask_for_an_ephemeral_port() {
-        let args = launch_args(Path::new("/tmp/p"));
+        let args = launch_args(Path::new("/tmp/p"), BrowserMode::Headless);
         assert!(args.iter().any(|a| a == "--remote-debugging-port=0"));
         assert!(args.iter().any(|a| a == "--user-data-dir=/tmp/p"));
     }
 
     #[test]
+    fn headed_launch_args_omit_the_headless_flag_only() {
+        let headless = launch_args(Path::new("/tmp/p"), BrowserMode::Headless);
+        let headed = launch_args(Path::new("/tmp/p"), BrowserMode::Headed);
+        assert!(headless.iter().any(|a| a == "--headless=new"));
+        assert!(!headed.iter().any(|a| a == "--headless=new"));
+        assert!(headed.iter().any(|a| a == "--remote-debugging-port=0"));
+        assert!(headed.iter().any(|a| a == "--user-data-dir=/tmp/p"));
+    }
+
+    #[test]
     fn launch_args_keep_the_driver_owned_profile_off_the_login_keychain() {
-        let args = launch_args(Path::new("/tmp/p"));
+        let args = launch_args(Path::new("/tmp/p"), BrowserMode::Headless);
         assert!(args.iter().any(|a| a == "--use-mock-keychain"));
     }
 

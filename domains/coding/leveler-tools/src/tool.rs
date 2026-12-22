@@ -44,6 +44,10 @@ pub struct ToolContext {
     /// per-session capability state (e.g. browser pages/refs — §18). `None` for
     /// non-session contexts (eval, one-shot CLI); those share a default scope.
     pub session_scope: Option<Arc<str>>,
+    /// Browser usage scope owned by this call's Agent identity. A delegated
+    /// child gets its own `session:agent:<id>` scope so it cannot share the
+    /// parent's browser session, active tab or persistent profile grant.
+    pub browser_scope: Option<Arc<str>>,
     /// The tool call being dispatched. The host stamps this per call, so a
     /// tool can attribute a write to the exact call that requested it.
     pub tool_call_scope: Option<Arc<str>>,
@@ -598,6 +602,7 @@ impl ToolContext {
                 skill_references: Arc::default(),
             },
             session_scope: None,
+            browser_scope: None,
             tool_call_scope: None,
             background_goal: None,
             writer_scope: None,
@@ -957,6 +962,12 @@ impl ToolContext {
         self
     }
 
+    /// Bind this context to its own browser usage scope (Agent identity).
+    pub fn with_browser_scope(mut self, scope: impl Into<Arc<str>>) -> Self {
+        self.browser_scope = Some(scope.into());
+        self
+    }
+
     /// Attach the runtime's credential custody. Broker tools resolve values
     /// through this handle; without it they refuse.
     pub fn with_secret_vault(
@@ -1017,6 +1028,15 @@ impl ToolContext {
     /// when this context has no session identity.
     pub fn session_scope(&self) -> &str {
         self.session_scope.as_deref().unwrap_or("default")
+    }
+
+    /// The browser usage scope for this call: a child's own Agent identity,
+    /// otherwise the session scope.
+    pub fn browser_scope(&self) -> &str {
+        self.browser_scope
+            .as_deref()
+            .or(self.session_scope.as_deref())
+            .unwrap_or("default")
     }
 
     /// Carry the host admission lease through this one call.

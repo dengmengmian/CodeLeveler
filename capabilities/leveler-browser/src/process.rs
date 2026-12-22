@@ -159,6 +159,76 @@ pub(crate) fn exit_status_text(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// Crash-orphan cleanup for an owned browser process group.
+///
+/// Mirrors the generic runtime command guard (`leveler-execution`):
+/// on Unix without PDEATHSIG, a tiny `/bin/sh` process holds the read end of a
+/// pipe whose write end lives in this host process for the child's lifetime.
+/// Normal shutdown publishes the disarming byte; EOF without it means the
+/// host was killed (including SIGKILL), so the guard kills only the browser's
+/// own process group. The capability crate keeps its own copy because it must
+/// not depend on the coding execution domain.
+#[cfg(unix)]
+pub(crate) struct OrphanGuard {
+    child: std::process::Child,
+    disarmed: bool,
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_orphan_guard(pgid: i32) -> Result<OrphanGuard, String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if pgid <= 0 {
+        return Err("invalid browser process group for orphan cleanup".into());
+    }
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("if read -r _; then exit 0; fi; /bin/kill -KILL -- \"$1\" 2>/dev/null; exit 0")
+        .arg("leveler-browser-orphan-guard")
+        .arg(format!("-{pgid}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear();
+    command.process_group(0);
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot establish browser orphan guard: {error}"))?;
+    Ok(OrphanGuard {
+        child,
+        disarmed: false,
+    })
+}
+
+#[cfg(unix)]
+impl OrphanGuard {
+    /// Normal completion: the browser tree (and its descendants) is already
+    /// gone, so no signal should be sent when the guard exits.
+    pub(crate) fn disarm(mut self) {
+        use std::io::Write as _;
+        if let Some(mut stdin) = self.child.stdin.take() {
+            let _ = stdin.write_all(b"D\n");
+        }
+        let _ = self.child.wait();
+        self.disarmed = true;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OrphanGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        // Closing the pipe is the fail-safe: a dropped host or panicking
+        // cleanup still terminates the owned browser group.
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +284,55 @@ mod tests {
         ] {
             assert!(!child.contains_key(&OsString::from(key)), "{key} leaked");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_guard_kills_the_group_when_the_owner_pipe_closes_without_disarm() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn guarded child");
+        let pgid = child.id() as i32;
+        let mut guard = spawn_orphan_guard(pgid).unwrap();
+        // Simulate host death: close the write end without the disarm byte.
+        drop(guard.child.stdin.take());
+        let _ = guard.child.wait();
+        guard.disarmed = true;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "guard did not kill group"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_guard_disarm_does_not_kill_a_running_group() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn guarded child");
+        let guard = spawn_orphan_guard(child.id() as i32).unwrap();
+        guard.disarm();
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "disarmed guard sent a signal"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

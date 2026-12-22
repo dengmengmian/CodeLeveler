@@ -32,6 +32,7 @@
 mod backend;
 mod cdp;
 mod discover;
+mod environment;
 mod error;
 mod platform;
 mod process;
@@ -47,6 +48,15 @@ pub use discover::{
     ProtocolHint, automation_default_from_input, automation_default_product, availability,
     discover_all, discover_all_with_custom, discover_from_input, discover_from_input_with_custom,
     discovery, discovery_in, merge_custom_browsers, select_product, validate_executable, which,
+};
+pub use environment::{
+    BrowserDefaultEnvironment, BrowserEnvironment, BrowserEnvironmentBinding,
+    BrowserEnvironmentKind, BrowserEnvironmentRef, BrowserEnvironmentStatus, BrowserHostConfig,
+    BrowserInstanceState, BrowserMode, binding_from_candidate, cleanup_ephemeral_profile,
+    cleanup_managed_profile, cleanup_stale_ephemeral, cleanup_stale_managed,
+    cleanup_temporary_profile, compare_versions, create_ephemeral_profile, create_managed_profile,
+    environment_id_valid, is_child_scope, managed_profile_marker_matches, prepare_profile_dir,
+    remove_managed_profile_data, remove_tree_without_following_symlinks,
 };
 pub use error::{BrowserError, BrowserResult};
 pub use platform::{ApplicationInfo, DiscoveryInput, OsApplication, inspect_application_path};

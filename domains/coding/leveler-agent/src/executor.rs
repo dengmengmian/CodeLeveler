@@ -1709,6 +1709,15 @@ impl TurnPolicy {
 }
 
 /// A single-agent tool executor.
+/// Host-supplied cleanup for one Agent browser/profile scope. The engine keeps
+/// no browser handle; the closure lets the product release resources when a
+/// delegated child finishes without pulling browser types into this crate.
+pub type ScopeCleanup = std::sync::Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>
+        + Send
+        + Sync,
+>;
+
 pub struct Executor {
     /// How this turn runs (loop shape, gates, delegation).
     policy: TurnPolicy,
@@ -1815,6 +1824,8 @@ pub struct Executor {
     /// Spend remains authoritative in the existing scoped request store.
     task_model_limits: StepLimits,
     background_tasks: Option<Arc<leveler_execution::BackgroundTaskRegistry>>,
+    /// Release one delegated child's browser/profile scope when it finishes.
+    browser_scope_cleanup: Option<ScopeCleanup>,
     budget_scope: Option<String>,
     /// Ask agent-created git commits to carry the stable CodeLeveler co-author trailer.
     commit_co_author: bool,
@@ -1962,6 +1973,7 @@ impl Executor {
             step_limits: StepLimits::default(),
             task_model_limits: StepLimits::default(),
             background_tasks: None,
+            browser_scope_cleanup: None,
             budget_scope: None,
             permission_rules: std::sync::RwLock::new(
                 leveler_execution::PermissionRuleSet::default(),
@@ -2794,6 +2806,7 @@ impl Executor {
             seeded_objective: None,
 
             background_tasks: self.background_tasks.clone(),
+            browser_scope_cleanup: self.browser_scope_cleanup.clone(),
             // A child upgraded into a goal shares its parent's budget scope.
             budget_scope: self.model_budget_scope(),
             task_model_limits: self.task_model_limits,
@@ -3560,6 +3573,11 @@ impl Executor {
         self
     }
 
+    pub(crate) fn with_browser_scope_cleanup(mut self, cleanup: Option<ScopeCleanup>) -> Self {
+        self.browser_scope_cleanup = cleanup;
+        self
+    }
+
     async fn background_write_conflicts(&self, paths: &[String]) -> Vec<String> {
         match &self.background_tasks {
             Some(tasks) => {
@@ -3689,7 +3707,12 @@ impl Executor {
     /// recorded against it rather than looking like the parent's.
     pub fn with_agent_id(mut self, id: impl Into<String>) -> Self {
         let id = id.into();
-        self.tool_context = self.tool_context.clone().with_writer_scope(id.clone());
+        let browser_scope = format!("{}:agent:{id}", self.tool_context.session_scope());
+        self.tool_context = self
+            .tool_context
+            .clone()
+            .with_writer_scope(id.clone())
+            .with_browser_scope(browser_scope);
         self.agent_id = Some(id);
         self
     }

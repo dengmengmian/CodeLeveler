@@ -12,6 +12,7 @@ mod active_turns;
 pub mod agent_options;
 pub mod agents;
 pub mod browser_config;
+pub mod browser_profiles;
 mod budget;
 pub mod budget_config;
 mod checkpoints;
@@ -1553,6 +1554,7 @@ impl Application {
     pub async fn browser_capability_fact(&self) -> leveler_browser::BrowserCapabilityFact {
         let config = self.config.snapshot().loaded.browser.clone();
         self.browser.set_configuration(config);
+        self.sync_browser_host_config();
         self.browser.capability_fact().await
     }
 
@@ -1628,12 +1630,32 @@ impl Application {
             None => background_tasks,
         });
         // Lazy: this holds only paths and the configured product until the
-        // first navigate actually starts a browser.
-        let browser = Arc::new(leveler_browser::Browser::new_with_config(
-            (*environment).clone(),
+        // first navigate actually starts a browser. Hosted mode gives every
+        // Agent browser scope its own temporary profile and supports
+        // user-configured persistent environments behind a profile lock.
+        let home = layout.home().clone();
+        let browser_profiles_doc = browser_profiles::load_document(&home).unwrap_or_else(|error| {
+            tracing::warn!(%error, "browser profiles configuration could not be loaded; using temporary environments only");
+            browser_profiles::ProfilesDocument::default()
+        });
+        let browser_host = browser_profiles::build_host_config(
+            &home,
+            &browser_profiles_doc,
+            browser_profiles::ephemeral_root_for_layout(&layout),
             layout.browser_profile_dir(),
+        )
+        .config;
+        let browser = Arc::new(leveler_browser::Browser::new_with_host_config(
+            (*environment).clone(),
             snapshot.loaded.browser.clone(),
+            browser_host,
         ));
+        {
+            let observer_home = home.clone();
+            browser.set_version_observer(Arc::new(move |env_id, version| {
+                browser_profiles::record_browser_version(&observer_home, env_id, version);
+            }));
+        }
         let computer = leveler_cua::ComputerUse::for_current_user();
         #[cfg(target_os = "macos")]
         let computer = match companion_executable() {
@@ -1746,7 +1768,28 @@ impl Application {
         let snapshot = self.config.snapshot();
         self.browser
             .set_configuration(snapshot.loaded.browser.clone());
+        self.sync_browser_host_config();
         outcome
+    }
+
+    /// Re-read the profiles configuration and hot-sync environment metadata
+    /// into the browser capability. Live instances are preserved.
+    fn sync_browser_host_config(&self) {
+        let home = self.layout.home();
+        match browser_profiles::load_document(home) {
+            Ok(document) => {
+                let built = browser_profiles::build_host_config(
+                    home,
+                    &document,
+                    browser_profiles::ephemeral_root_for_layout(&self.layout),
+                    self.layout.browser_profile_dir(),
+                );
+                self.browser.set_host_config(built.config);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "browser profiles configuration could not be reloaded; keeping the previous environment set");
+            }
+        }
     }
 
     /// Start watching the configuration sources for this process.
@@ -2869,6 +2912,7 @@ impl Application {
         // effect without rebuilding the runtime; live sessions are preserved.
         self.browser
             .set_configuration(snapshot.loaded.browser.clone());
+        self.sync_browser_host_config();
         let browser_fact = self.browser.capability_fact().await;
         let browser_available = browser_fact.tool_available;
         CapabilityPacks {
@@ -3212,6 +3256,17 @@ impl Application {
                     self.project_config().agents.independent_review,
                 ),
                 context_usage_anchor: Some(self.context_usage_anchor_for(session_scope, model)),
+                browser_scope_cleanup: {
+                    let browser = self.browser.clone();
+                    Some(Arc::new(move |scope: String| {
+                        let browser = browser.clone();
+                        Box::pin(async move {
+                            browser
+                                .close_session(&leveler_browser::BrowserSessionId::new(scope))
+                                .await;
+                        })
+                    }))
+                },
             },
             approver,
             clarifier,

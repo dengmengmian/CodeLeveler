@@ -109,6 +109,9 @@ pub struct ExecutorFactory {
     /// Session-scoped provider usage anchor shared across turns (`None` for
     /// library/eval callers).
     pub context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
+    /// Host-supplied release of one Agent's browser/profile scope when a
+    /// delegated child finishes. `None` for hosts without a browser.
+    pub browser_scope_cleanup: Option<crate::executor::ScopeCleanup>,
 }
 
 impl ExecutorFactory {
@@ -164,6 +167,7 @@ impl ExecutorFactory {
         .with_capabilities(self.capabilities.clone())
         .with_tool_discovery_opt(self.tool_discovery.clone())
         .with_background_tasks(self.background_tasks.clone())
+        .with_browser_scope_cleanup(self.browser_scope_cleanup.clone())
         .with_continuation_policy(continuation)
         .with_max_output_tokens(resolved.max_output_tokens)
         .with_pricing(model_profile.pricing)

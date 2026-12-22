@@ -65,7 +65,7 @@ impl BrowserInspectTool {
 }
 
 fn scope(context: &ToolContext) -> BrowserSessionId {
-    BrowserSessionId::new(context.session_scope())
+    BrowserSessionId::new(context.browser_scope())
 }
 
 fn target(tab: Option<String>) -> Option<TabId> {
@@ -76,19 +76,70 @@ fn failed(e: BrowserError) -> ToolOutput {
     ToolOutput::error(e.to_string())
 }
 
+/// Failure of an operation that can cause a page/server side effect.
+///
+/// Cancellation, timeout, disconnect and action failure after dispatch cannot
+/// prove the action was not sent, so the result says `outcome: unknown` and
+/// never invites a silent retry. Failures rejected before dispatch (stale ref,
+/// denied URL, unavailable/conflicted browser) are `not_sent`.
+fn failed_effect(e: BrowserError) -> ToolOutput {
+    let uncertain = matches!(
+        e,
+        BrowserError::Disconnected(_)
+            | BrowserError::Timeout { .. }
+            | BrowserError::ActionFailed(_)
+            | BrowserError::Cancelled
+    );
+    if uncertain {
+        ToolOutput::error(format!(
+            "{e}\noutcome: unknown (the page action may have been sent; verify with snapshot/inspect)"
+        ))
+        .with_metadata(serde_json::json!({"outcome": "unknown"}))
+    } else {
+        ToolOutput::error(format!("{e}\noutcome: not_sent (no page action was sent)"))
+            .with_metadata(serde_json::json!({"outcome": "not_sent"}))
+    }
+}
+
+fn cancelled_before(effectful: bool) -> ToolOutput {
+    if effectful {
+        ToolOutput::error("browser operation cancelled before dispatch: no page action was sent")
+            .with_metadata(serde_json::json!({"outcome": "not_sent"}))
+    } else {
+        ToolOutput::error("browser operation cancelled")
+            .with_metadata(serde_json::json!({"outcome": "cancelled"}))
+    }
+}
+
+fn cancelled_after(effectful: bool) -> ToolOutput {
+    if effectful {
+        ToolOutput::error(
+            "browser operation cancelled after dispatch: outcome unknown (a page action may have been sent)",
+        )
+        .with_metadata(serde_json::json!({"outcome": "unknown"}))
+    } else {
+        ToolOutput::error("browser operation cancelled")
+            .with_metadata(serde_json::json!({"outcome": "cancelled"}))
+    }
+}
+
 /// Run one browser operation, ending it the moment the turn is cancelled.
 ///
 /// Dropping the operation's future abandons the in-flight protocol call; the
-/// browser session itself is untouched, so a cancelled click does not cost the
-/// model its page, its cookies or its tabs.
+/// browser session itself is untouched. For effectful actions the result
+/// distinguishes a cancellation before dispatch (`not_sent`) from one that may
+/// already have reached the page (`outcome: unknown`, fail-closed).
 macro_rules! cancellable {
-    ($cancel:expr, $op:expr) => {
+    ($cancel:expr, $op:expr, effectful = $effectful:expr) => {{
+        if $cancel.is_cancelled() {
+            return Ok(cancelled_before($effectful));
+        }
         tokio::select! {
             biased;
-            _ = $cancel.cancelled() => return Ok(ToolOutput::error("browser operation cancelled")),
+            _ = $cancel.cancelled() => return Ok(cancelled_after($effectful)),
             r = $op => r,
         }
-    };
+    }};
 }
 
 /// How an action result is reported. Deliberately flat facts: what the tab is,
@@ -107,6 +158,15 @@ fn describe(outcome: &leveler_browser::ActionOutcome) -> String {
     if let Some(browser) = &outcome.browser {
         s.push_str(&format!("\nbrowser: {browser}"));
     }
+    if let Some(environment) = &outcome.environment {
+        s.push_str(&format!("\nenvironment: {environment}"));
+    }
+    s
+}
+
+fn describe_act(outcome: &leveler_browser::ActionOutcome) -> String {
+    let mut s = describe(outcome);
+    s.push_str("\neffect: dispatched (page result not confirmed; verify with snapshot/inspect)");
     s
 }
 
@@ -137,14 +197,16 @@ struct TabInput {
     #[serde(default)]
     tab: Option<String>,
     /// Which browser to drive: `safari`, `chrome`, `edge`, `chromium`, or a
-    /// stable candidate id reported by the host. Omit to use the configured
-    /// browser or host automation default. The browser session uses one
-    /// project-scoped persistent profile shared by all products, so profile
-    /// data (cookies, storage) remains on disk across switches. Naming a
-    /// different browser than the one already running closes that one; its
-    /// live tabs do not carry over to the newly started browser.
+    /// stable candidate id reported by the host. Omit for the configured
+    /// browser or host automation default. A browser environment keeps its own
+    /// profile; naming a browser that conflicts with the environment binding
+    /// is refused instead of sharing its data directory.
     #[serde(default)]
     browser: Option<String>,
+    /// Host-issued browser environment id available to this session. Omit to
+    /// use the session's active or default environment.
+    #[serde(default)]
+    environment: Option<String>,
 }
 
 #[async_trait]
@@ -163,8 +225,11 @@ impl Tool for BrowserTabTool {
          snapshot's [ref] tokens are what browser_act operates on. `browser` \
          accepts safari, chrome, edge, chromium, or a candidate id reported by \
          the host; omit it for the configured browser or host automation \
-         default. Safari is opt-in and uses an isolated Automation Window with \
-         no console, page-error, or network inspection."
+         default (Chrome, Edge, Chromium order; Safari is opt-in). \
+         `environment` selects a Host-issued browser environment id \
+         available to this session; environments have separate profiles, modes \
+         and page state. Safari is opt-in and uses an isolated Automation \
+         Window with no console, page-error, or network inspection."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -199,6 +264,18 @@ impl Tool for BrowserTabTool {
             .browser
             .with_call_authority(context.policy.full_execution());
         let tab = target(input.tab);
+        let environment = input
+            .environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(value) = environment
+            && !leveler_browser::environment_id_valid(value)
+        {
+            return Ok(ToolOutput::error(
+                "environment must be a Host-issued environment id, not a path",
+            ));
+        }
 
         let selection = input
             .browser
@@ -223,18 +300,26 @@ impl Tool for BrowserTabTool {
                 };
                 match cancellable!(
                     cancellation,
-                    b.navigate_selection(&session, selection, url.trim())
+                    b.navigate_selection_in(&session, environment, selection, url.trim()),
+                    effectful = true
                 ) {
                     Ok(o) => ToolOutput::ok(describe(&o)),
-                    Err(e) => failed(e),
+                    Err(e) => failed_effect(e),
                 }
             }
-            TabAction::Snapshot => match cancellable!(cancellation, b.snapshot(&session, tab)) {
+            TabAction::Snapshot => match cancellable!(
+                cancellation,
+                b.snapshot_in(&session, environment, tab),
+                effectful = false
+            ) {
                 Ok(s) => {
                     let mut header = format!(
                         "tab: {}\nurl: {}\ntitle: {}\ngeneration: {}",
                         s.tab, s.url, s.title, s.generation
                     );
+                    if let Some(environment) = &s.environment {
+                        header.push_str(&format!("\nenvironment: {environment}"));
+                    }
                     if s.truncated {
                         header.push_str(&format!(
                             "\ntruncated: true (showing {} of ~{} nodes)",
@@ -247,21 +332,40 @@ impl Tool for BrowserTabTool {
                 Err(e) => failed(e),
             },
             TabAction::Screenshot => {
-                match cancellable!(cancellation, b.screenshot(&session, tab)) {
-                    Ok(data) => ToolOutput::ok("captured page screenshot").with_metadata(
-                        serde_json::json!({"image": {"media_type": "image/png", "data": data}}),
-                    ),
+                match cancellable!(
+                    cancellation,
+                    b.screenshot_in(&session, environment, tab),
+                    effectful = false
+                ) {
+                    Ok(data) => {
+                        let mut content = "captured page screenshot".to_string();
+                        if let Some(env) = b.session_environment(&session).await {
+                            content.push_str(&format!("\nenvironment: {env}"));
+                        }
+                        ToolOutput::ok(content).with_metadata(
+                            serde_json::json!({"image": {"media_type": "image/png", "data": data}}),
+                        )
+                    }
                     Err(e) => failed(e),
                 }
             }
-            TabAction::Reload => match cancellable!(cancellation, b.reload(&session)) {
+            TabAction::Reload => match cancellable!(
+                cancellation,
+                b.reload_in(&session, environment),
+                effectful = true
+            ) {
                 Ok(o) => ToolOutput::ok(describe(&o)),
-                Err(e) => failed(e),
+                Err(e) => failed_effect(e),
             },
-            TabAction::ListTabs => match cancellable!(cancellation, b.tabs(&session)) {
+            TabAction::ListTabs => match cancellable!(
+                cancellation,
+                b.tabs_in(&session, environment),
+                effectful = false
+            ) {
                 Ok(tabs) if tabs.is_empty() => ToolOutput::ok("no open tabs"),
-                Ok(tabs) => ToolOutput::ok(
-                    tabs.iter()
+                Ok(tabs) => {
+                    let mut content = tabs
+                        .iter()
                         .map(|t| {
                             format!(
                                 "{}{}  {}  {}",
@@ -272,19 +376,37 @@ impl Tool for BrowserTabTool {
                             )
                         })
                         .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
+                        .join("\n");
+                    if let Some(env) = b.session_environment(&session).await {
+                        content.push_str(&format!("\nenvironment: {env}"));
+                    }
+                    ToolOutput::ok(content)
+                }
                 Err(e) => failed(e),
             },
-            TabAction::NewTab => match cancellable!(cancellation, b.new_tab(&session)) {
-                Ok(t) => ToolOutput::ok(format!("tab: {t}\nurl: about:blank")),
+            TabAction::NewTab => match cancellable!(
+                cancellation,
+                b.new_tab_in(&session, environment),
+                effectful = false
+            ) {
+                Ok(t) => {
+                    let mut content = format!("tab: {t}\nurl: about:blank");
+                    if let Some(env) = b.session_environment(&session).await {
+                        content.push_str(&format!("\nenvironment: {env}"));
+                    }
+                    ToolOutput::ok(content)
+                }
                 Err(e) => failed(e),
             },
             TabAction::SelectTab => {
                 let Some(t) = tab else {
                     return Ok(ToolOutput::error("browser_tab select_tab needs a `tab`"));
                 };
-                match cancellable!(cancellation, b.select_tab(&session, &t)) {
+                match cancellable!(
+                    cancellation,
+                    b.select_tab_in(&session, environment, &t),
+                    effectful = false
+                ) {
                     Ok(o) => ToolOutput::ok(describe(&o)),
                     Err(e) => failed(e),
                 }
@@ -293,7 +415,11 @@ impl Tool for BrowserTabTool {
                 let Some(t) = tab else {
                     return Ok(ToolOutput::error("browser_tab close_tab needs a `tab`"));
                 };
-                match cancellable!(cancellation, b.close_tab(&session, &t)) {
+                match cancellable!(
+                    cancellation,
+                    b.close_tab_in(&session, environment, &t),
+                    effectful = false
+                ) {
                     Ok(()) => ToolOutput::ok(format!("closed {t}")),
                     Err(e) => failed(e),
                 }
@@ -357,7 +483,9 @@ impl Tool for BrowserActTool {
         "Act on the current page as a user would: click, fill or type into a \
          field, press a key, choose from a dropdown, or scroll. Elements are \
          addressed by the [ref] tokens from the latest browser_tab snapshot; a \
-         ref from an older snapshot is refused as stale."
+         ref from an older snapshot is refused as stale. A successful call \
+         reports only that the input was dispatched; page and server effects \
+         may complete asynchronously and are confirmed by observing the page."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -445,9 +573,14 @@ impl Tool for BrowserActTool {
         };
 
         Ok(
-            match cancellable!(cancellation, browser.act(&session, tab, act)) {
-                Ok(o) => ToolOutput::ok(describe(&o)),
-                Err(e) => failed(e),
+            match cancellable!(
+                cancellation,
+                browser.act(&session, tab, act),
+                effectful = true
+            ) {
+                Ok(o) => ToolOutput::ok(describe_act(&o))
+                    .with_metadata(serde_json::json!({"outcome": "dispatched"})),
+                Err(e) => failed_effect(e),
             },
         )
     }
@@ -532,7 +665,11 @@ impl Tool for BrowserInspectTool {
         };
 
         Ok(
-            match cancellable!(cancellation, browser.inspect(&session, tab, kind)) {
+            match cancellable!(
+                cancellation,
+                browser.inspect(&session, tab, kind),
+                effectful = false
+            ) {
                 Ok(InspectReport::Console(entries)) if entries.is_empty() => {
                     ToolOutput::ok(format!("no {} entries", kind.as_str()))
                 }
@@ -568,6 +705,123 @@ impl Tool for BrowserInspectTool {
 #[cfg(test)]
 mod network_scope_tests {
     use super::*;
+
+    fn internet_context(session: &str) -> ToolContext {
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let policy = leveler_execution::ResolvedExecutionPolicy::new(
+            leveler_execution::WriteScope::None,
+            leveler_execution::NetworkScope::Internet,
+            leveler_execution::AuthorizationEvidence::Rule,
+        );
+        ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted)
+            .with_resolved_policy(policy)
+            .with_session_scope(session)
+    }
+
+    #[tokio::test]
+    async fn environment_path_input_is_refused_before_any_browser_launch() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-env-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let tool = BrowserTabTool::new(browser.clone());
+        let cancel = CancellationToken::new();
+        for value in ["../profile", "/tmp/profile", "a\\b"] {
+            let out = tool
+                .execute(
+                    serde_json::json!({
+                        "action": "navigate",
+                        "url": "http://127.0.0.1:9/",
+                        "environment": value
+                    }),
+                    internet_context("env-path-test"),
+                    cancel.clone(),
+                )
+                .await
+                .unwrap();
+            assert!(out.is_error, "{out:?}");
+            assert!(
+                out.content.contains("Host-issued environment id"),
+                "{}",
+                out.content
+            );
+        }
+        assert!(matches!(
+            browser.status().await,
+            leveler_browser::BrowserStatus::NotStarted
+        ));
+    }
+
+    #[tokio::test]
+    async fn pre_dispatch_cancellation_is_not_sent_while_effectful_calls_never_claim_success() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-cancel-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let tab_tool = BrowserTabTool::new(browser.clone());
+        let act_tool = BrowserActTool::new(browser.clone());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let navigate = tab_tool
+            .execute(
+                serde_json::json!({"action": "navigate", "url": "http://127.0.0.1:9/"}),
+                internet_context("cancel-test"),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(navigate.is_error, "{navigate:?}");
+        assert!(
+            navigate.content.contains("cancelled before dispatch"),
+            "{}",
+            navigate.content
+        );
+        assert_eq!(navigate.metadata["outcome"], "not_sent");
+
+        let act = act_tool
+            .execute(
+                serde_json::json!({"action": "click", "ref": "0e1"}),
+                internet_context("cancel-test"),
+                cancel,
+            )
+            .await
+            .unwrap();
+        assert!(act.is_error, "{act:?}");
+        assert!(
+            act.content.contains("cancelled before dispatch"),
+            "{}",
+            act.content
+        );
+        assert_eq!(act.metadata["outcome"], "not_sent");
+        assert!(matches!(
+            browser.status().await,
+            leveler_browser::BrowserStatus::NotStarted
+        ));
+    }
+
+    /// Child agents get a separate browser scope from the parent session.
+    #[test]
+    fn browser_scope_is_its_own_agent_identity() {
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let parent = ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::Assisted)
+            .with_session_scope("parent-session");
+        assert_eq!(parent.browser_scope(), "parent-session");
+        let child = parent
+            .clone()
+            .with_writer_scope("child-1")
+            .with_browser_scope("parent-session:agent:child-1");
+        assert_eq!(child.browser_scope(), "parent-session:agent:child-1");
+        assert_eq!(child.session_scope(), "parent-session");
+        assert_eq!(
+            scope(&child),
+            BrowserSessionId::new("parent-session:agent:child-1")
+        );
+        assert_eq!(scope(&parent), BrowserSessionId::new("parent-session"));
+    }
 
     #[tokio::test]
     async fn direct_browser_calls_refuse_scoped_network_before_launch() {
