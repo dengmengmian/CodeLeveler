@@ -1,0 +1,32 @@
+//! MindSpace knowledge foundation: MKP V1 objects, Obsidian-compatible Vault
+//! consistency, revisions, proposals, forget and CJK lexical search.
+//!
+//! The crate is an optional capability. It depends only on `leveler-memory`
+//! shared primitives; the generic Runtime and Coding Domain never depend on it.
+
+pub mod blob_store;
+pub mod config;
+pub mod error;
+pub mod exchange;
+pub mod forget;
+pub mod health;
+pub mod ids;
+pub mod index;
+pub mod markdown;
+pub mod model;
+pub mod proposal;
+pub mod reconcile;
+pub mod secret;
+pub mod service;
+pub mod state;
+pub mod vault;
+
+pub use config::MindSpaceConfig;
+pub use error::{MindSpaceError, MindSpaceResult};
+pub use forget::{ForgetOutcome, ForgetReason, ForgetTarget};
+pub use model::*;
+pub use service::{
+    MindSpaceService, RebuildReport, SearchOptions, SpaceStatusReport, StatusReport, init_space,
+    rebuild_index_from_state, status,
+};
+pub use state::StateStore;

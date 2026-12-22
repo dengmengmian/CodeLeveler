@@ -1,0 +1,637 @@
+//! High-level MindSpace service used by the CLI and integration tests.
+//!
+//! This facade owns only composition: it opens the state database, Vault and
+//! blob store, routes every mutation through the shared proposal/reconcile/
+//! forget paths, and never duplicates knowledge logic.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::blob_store::BlobStore;
+use crate::config::MindSpaceConfig;
+use crate::error::{MindSpaceError, MindSpaceResult};
+use crate::exchange::hash_bytes;
+use crate::forget::{ForgetOutcome, ForgetReason, ForgetTarget, forget};
+use crate::health::{HealthReport, health};
+use crate::ids::new_id;
+use crate::index::{
+    GraphResponse, IndexNodeInput, SearchIndex, SearchResponse, rebuild_index_file,
+};
+use crate::markdown::{parse_document, parse_wikilinks};
+use crate::model::{
+    AccessPolicy, Node, NodeStatus, Space, SpaceKind, SpaceStatus, now_utc_rfc3339,
+};
+use crate::proposal::{CommitOutcome, commit_proposal, scope_key};
+use crate::reconcile::{ReconcileReport, reconcile};
+use crate::state::StateStore;
+use crate::vault::Vault;
+
+#[derive(Debug, Clone)]
+pub struct SearchOptions {
+    pub limit: usize,
+    pub offset: usize,
+    pub include_archived: bool,
+    pub statuses: Option<Vec<NodeStatus>>,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            limit: 20,
+            offset: 0,
+            include_archived: false,
+            statuses: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceStatusReport {
+    pub space_id: String,
+    pub name: String,
+    pub kind: String,
+    pub vault_path: String,
+    pub node_count: usize,
+    pub revision_count: usize,
+    pub pending_proposals: usize,
+    pub index_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusReport {
+    pub initialized: bool,
+    pub enabled: bool,
+    pub vault_path: String,
+    pub state_path: String,
+    pub index_status: String,
+    pub spaces: Vec<SpaceStatusReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebuildReport {
+    pub space_id: String,
+    pub indexed_nodes: usize,
+    pub relations: usize,
+    pub skipped_nodes: Vec<String>,
+    pub index_path: String,
+}
+
+pub struct MindSpaceService {
+    config: MindSpaceConfig,
+    space: Space,
+    state: StateStore,
+    vault: Vault,
+    blobs: BlobStore,
+}
+
+pub fn owner_token() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        new_id("op").unwrap_or_else(|_| "00000000000000000000000000".to_owned())
+    )
+}
+
+fn build_vault(config: &MindSpaceConfig) -> Vault {
+    Vault::new(
+        config.vault_path.clone(),
+        config.max_markdown_bytes,
+        config.max_scan_files,
+        config.max_scan_entries,
+        config.ignore_dirs.clone(),
+    )
+}
+
+/// Read-only status report. Never creates the Vault, state or index.
+pub fn status(config: &MindSpaceConfig) -> MindSpaceResult<StatusReport> {
+    config.validate()?;
+    let state_path = config.state_db_path();
+    if !state_path.is_file() {
+        return Ok(StatusReport {
+            initialized: false,
+            enabled: config.enabled,
+            vault_path: config.vault_path.to_string_lossy().into_owned(),
+            state_path: config.state_path.to_string_lossy().into_owned(),
+            index_status: "not_initialized".to_owned(),
+            spaces: Vec::new(),
+        });
+    }
+    let state = StateStore::open_existing(&state_path)?;
+    let index = SearchIndex::open_existing(&config.index_db_path());
+    let index_status = match &index {
+        Ok(index) => index
+            .space_status("")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "ready".to_owned()),
+        Err(error) => format!("not_ready: {error}"),
+    };
+    let mut spaces = Vec::new();
+    for space in state.list_spaces()? {
+        let index_status = match &index {
+            Ok(index) => index
+                .space_status(&space.space_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "not_ready".to_owned()),
+            Err(_) => "not_ready".to_owned(),
+        };
+        spaces.push(SpaceStatusReport {
+            space_id: space.space_id.clone(),
+            name: space.name.clone(),
+            kind: space.kind.as_str().to_owned(),
+            vault_path: space.vault_path.clone(),
+            node_count: state.count_nodes(&space.space_id)?,
+            revision_count: state.count_revisions(&space.space_id)?,
+            pending_proposals: state
+                .list_proposals(&space.space_id, Some(crate::model::ProposalState::Pending))?
+                .len(),
+            index_status,
+        });
+    }
+    Ok(StatusReport {
+        initialized: true,
+        enabled: config.enabled,
+        vault_path: config.vault_path.to_string_lossy().into_owned(),
+        state_path: config.state_path.to_string_lossy().into_owned(),
+        index_status,
+        spaces,
+    })
+}
+
+/// Explicitly initialize a Space. Creates the Vault layout and state database;
+/// never called by ordinary product startup.
+pub fn init_space(config: &MindSpaceConfig, name: &str, kind: SpaceKind) -> MindSpaceResult<Space> {
+    config.validate()?;
+    if name.trim().is_empty() {
+        return Err(MindSpaceError::InvalidModel(
+            "space name must not be empty".to_owned(),
+        ));
+    }
+    let vault = build_vault(config);
+    vault.init_layout()?;
+    let vault_path = vault.canonical_root()?.to_string_lossy().into_owned();
+    let state = StateStore::open_or_create(&config.state_db_path())?;
+    if let Some(existing) = state.find_space_by_vault_path(&vault_path)? {
+        return Ok(existing);
+    }
+    let now = now_utc_rfc3339();
+    let space_id = new_id("sp")?;
+    let policy_id = new_id("pol")?;
+    let space = Space {
+        schema_version: 1,
+        space_id: space_id.clone(),
+        tenant_id: "local".to_owned(),
+        principal_id: "usr_local".to_owned(),
+        owner_id: Some("usr_local".to_owned()),
+        project_id: None,
+        name: name.to_owned(),
+        kind,
+        vault_path,
+        status: SpaceStatus::Active,
+        default_policy_id: Some(policy_id.clone()),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let policy = AccessPolicy {
+        schema_version: 1,
+        policy_id,
+        space_id: space_id.clone(),
+        tenant_id: "local".to_owned(),
+        owner_principal_id: "usr_local".to_owned(),
+        visibility: "private".to_owned(),
+        rules: Vec::new(),
+        require_auth: true,
+        default_effect: "deny".to_owned(),
+    };
+    let tx = state.begin_immediate()?;
+    state.insert_space(&space)?;
+    state.insert_access_policy(&now, &policy)?;
+    state.record_audit(
+        Some(&space_id),
+        Some("user"),
+        "space_initialized",
+        Some("space"),
+        Some(&space_id),
+        Some(&serde_json::json!({"name": name, "kind": kind.as_str()})),
+        &now,
+    )?;
+    tx.commit()?;
+    vault.write_space_helper(&space_id, name, kind.as_str())?;
+    Ok(space)
+}
+
+/// Rebuild the derived index from state + Vault bytes atomically.
+pub fn rebuild_index_from_state(
+    state: &StateStore,
+    vault: &Vault,
+    space_id: &str,
+    index_path: &Path,
+    now: &str,
+) -> MindSpaceResult<RebuildReport> {
+    state
+        .get_space(space_id)?
+        .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
+    let nodes = state.list_nodes(space_id, false)?;
+    let relations = state.list_relations(space_id)?;
+    let mut inputs = Vec::with_capacity(nodes.len());
+    let mut skipped = Vec::new();
+    for node in nodes {
+        if node.status == NodeStatus::Deleted {
+            continue;
+        }
+        let absolute = match vault.absolute_for_node_path(&node.path) {
+            Ok(path) => path,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", node.node_id));
+                continue;
+            }
+        };
+        let bytes = match leveler_memory::path_safety::read_regular_nofollow(
+            &absolute,
+            vault.max_markdown_bytes(),
+        ) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", node.node_id));
+                continue;
+            }
+        };
+        if hash_bytes(&bytes) != node.content_hash {
+            skipped.push(format!("{}: hash mismatch", node.node_id));
+            continue;
+        }
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                skipped.push(format!("{}: invalid UTF-8", node.node_id));
+                continue;
+            }
+        };
+        let document = match parse_document(&text) {
+            Ok(document) => document,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", node.node_id));
+                continue;
+            }
+        };
+        let wikilinks = parse_wikilinks(&document.body);
+        inputs.push(IndexNodeInput {
+            node,
+            content: Some(document.body),
+            wikilinks,
+        });
+    }
+    let relation_count = relations
+        .iter()
+        .filter(|relation| relation.space_id == space_id)
+        .count();
+    rebuild_index_file(index_path, |index| {
+        index.sync_space(space_id, &inputs, &relations)?;
+        Ok(())
+    })?;
+    state.set_index_health(space_id, false, None, now)?;
+    state.record_audit(
+        Some(space_id),
+        Some("system"),
+        "index_rebuilt",
+        Some("space"),
+        Some(space_id),
+        Some(&serde_json::json!({
+            "indexed_nodes": inputs.len(),
+            "relations": relation_count,
+            "skipped": skipped,
+        })),
+        now,
+    )?;
+    Ok(RebuildReport {
+        space_id: space_id.to_owned(),
+        indexed_nodes: inputs.len(),
+        relations: relation_count,
+        skipped_nodes: skipped,
+        index_path: index_path.to_string_lossy().into_owned(),
+    })
+}
+
+impl MindSpaceService {
+    /// Open an initialized Space. `space_id` overrides automatic resolution.
+    pub fn open_existing(
+        config: &MindSpaceConfig,
+        space_id: Option<&str>,
+    ) -> MindSpaceResult<Self> {
+        config.validate()?;
+        let state_path = config.state_db_path();
+        if !state_path.is_file() {
+            return Err(MindSpaceError::NotInitialized(format!(
+                "MindSpace state is not initialized at {}; run `leveler mindspace init` explicitly",
+                config.state_path.display()
+            )));
+        }
+        let state = StateStore::open_existing(&state_path)?;
+        let mut space = match space_id {
+            Some(space_id) => state
+                .get_space(space_id)?
+                .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?,
+            None => {
+                let spaces = state.list_spaces()?;
+                if spaces.is_empty() {
+                    return Err(MindSpaceError::NotInitialized(
+                        "no Space is registered in state".to_owned(),
+                    ));
+                }
+                let config_path = config.vault_path.to_string_lossy().into_owned();
+                let config_canonical = dunce::canonicalize(&config.vault_path)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .ok();
+                let matched = spaces.iter().find(|space| {
+                    space.vault_path == config_path
+                        || config_canonical
+                            .as_deref()
+                            .is_some_and(|path| path == space.vault_path)
+                });
+                match matched {
+                    Some(space) => space.clone(),
+                    None if spaces.len() == 1 => spaces[0].clone(),
+                    None => {
+                        return Err(MindSpaceError::Config(format!(
+                            "multiple Spaces are registered and none matches vault_path {}; pass --space",
+                            config.vault_path.display()
+                        )));
+                    }
+                }
+            }
+        };
+        // Support an explicit Vault move: only when the old configured path no
+        // longer exists and the new path does, update the space record instead
+        // of treating the new directory as a different Space.
+        let new_vault = build_vault(config);
+        if new_vault.exists() {
+            let new_canonical = new_vault.canonical_root()?.to_string_lossy().into_owned();
+            if new_canonical != space.vault_path {
+                let old_exists = Path::new(&space.vault_path).is_dir();
+                if old_exists {
+                    return Err(MindSpaceError::Conflict(format!(
+                        "vault_path {} differs from registered {} and the old path still exists; refusing to bind both locations to Space {}",
+                        new_canonical, space.vault_path, space.space_id
+                    )));
+                }
+                let now = now_utc_rfc3339();
+                state.update_space_vault_path(&space.space_id, &new_canonical, &now)?;
+                state.record_audit(
+                    Some(&space.space_id),
+                    Some("user"),
+                    "vault_path_relocated",
+                    Some("space"),
+                    Some(&space.space_id),
+                    Some(&serde_json::json!({
+                        "old_vault_path": space.vault_path,
+                        "new_vault_path": new_canonical,
+                    })),
+                    &now,
+                )?;
+                space.vault_path = new_canonical;
+            }
+        }
+        let blobs = BlobStore::new(&config.revisions_dir());
+        Ok(Self {
+            config: config.clone(),
+            space,
+            state,
+            vault: new_vault,
+            blobs,
+        })
+    }
+
+    pub fn config(&self) -> &MindSpaceConfig {
+        &self.config
+    }
+
+    pub fn space(&self) -> &Space {
+        &self.space
+    }
+
+    pub fn state(&self) -> &StateStore {
+        &self.state
+    }
+
+    pub fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
+    pub fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
+    fn lease_duration(&self) -> Duration {
+        Duration::from_secs(self.config.commit_lease_secs.max(1) as u64)
+    }
+
+    pub fn reconcile(&self) -> MindSpaceResult<ReconcileReport> {
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let owner = owner_token();
+        let index_result = SearchIndex::open_existing(&self.config.index_db_path());
+        match &index_result {
+            Ok(index) => reconcile(
+                &self.state,
+                &self.vault,
+                &self.blobs,
+                Some(index),
+                &self.config.conflicts_dir(),
+                &self.space.space_id,
+                &owner,
+                self.lease_duration(),
+                now_unix,
+                &now,
+            ),
+            Err(MindSpaceError::Unsupported(message)) => {
+                Err(MindSpaceError::Unsupported(message.clone()))
+            }
+            Err(_) => {
+                let mut report = reconcile(
+                    &self.state,
+                    &self.vault,
+                    &self.blobs,
+                    None,
+                    &self.config.conflicts_dir(),
+                    &self.space.space_id,
+                    &owner,
+                    self.lease_duration(),
+                    now_unix,
+                    &now,
+                )?;
+                // Index was missing/corrupt: rebuild it from the freshly
+                // reconciled state and Vault.
+                match rebuild_index_from_state(
+                    &self.state,
+                    &self.vault,
+                    &self.space.space_id,
+                    &self.config.index_db_path(),
+                    &now,
+                ) {
+                    Ok(_) => {
+                        report.index_synced = true;
+                        report.index_error = None;
+                    }
+                    Err(error) => {
+                        report.index_synced = false;
+                        report.index_error = Some(error.to_string());
+                        let _ = self.state.set_index_health(
+                            &self.space.space_id,
+                            true,
+                            Some(&error.to_string()),
+                            &now,
+                        );
+                    }
+                }
+                Ok(report)
+            }
+        }
+    }
+
+    pub fn rebuild_index(&self) -> MindSpaceResult<RebuildReport> {
+        let now = now_utc_rfc3339();
+        rebuild_index_from_state(
+            &self.state,
+            &self.vault,
+            &self.space.space_id,
+            &self.config.index_db_path(),
+            &now,
+        )
+    }
+
+    pub fn list_nodes(&self, include_deleted: bool) -> MindSpaceResult<Vec<Node>> {
+        self.state.list_nodes(&self.space.space_id, include_deleted)
+    }
+
+    pub fn get_node(&self, id_or_path: &str) -> MindSpaceResult<Node> {
+        let node = if id_or_path.starts_with("nd_") {
+            self.state.get_node(&self.space.space_id, id_or_path)?
+        } else {
+            let path = crate::model::validate_markdown_path(id_or_path)?;
+            self.state.get_node_by_path(&self.space.space_id, &path)?
+        };
+        node.ok_or_else(|| MindSpaceError::NotFound(format!("node {id_or_path}")))
+    }
+
+    pub fn search(&self, query: &str, options: &SearchOptions) -> MindSpaceResult<SearchResponse> {
+        let index = SearchIndex::open_existing(&self.config.index_db_path())?;
+        let mut response = index.search(
+            &self.space.space_id,
+            query,
+            options.limit,
+            options.offset,
+            options.include_archived,
+            options.statuses.as_deref(),
+        )?;
+        let mut filtered = Vec::with_capacity(response.results.len());
+        let mut removed = false;
+        for hit in response.results {
+            match self.state.get_node(&self.space.space_id, &hit.node_id)? {
+                Some(node)
+                    if node.status != NodeStatus::Deleted
+                        && node.content_hash == hit.content_hash =>
+                {
+                    filtered.push(hit);
+                }
+                _ => removed = true,
+            }
+        }
+        response.results = filtered;
+        if removed {
+            response.truncated = true;
+        }
+        Ok(response)
+    }
+
+    pub fn graph(&self, root_node_id: &str, depth: u32) -> MindSpaceResult<GraphResponse> {
+        let index = SearchIndex::open_existing(&self.config.index_db_path())?;
+        let depth = depth.min(self.config.max_graph_depth);
+        index.graph(
+            &self.space.space_id,
+            root_node_id,
+            depth,
+            self.config.max_graph_depth,
+            self.config.max_graph_nodes,
+        )
+    }
+
+    pub fn health(&self) -> MindSpaceResult<HealthReport> {
+        let index = SearchIndex::open_existing(&self.config.index_db_path()).ok();
+        let now = now_utc_rfc3339();
+        health(
+            &self.state,
+            &self.vault,
+            &self.blobs,
+            index.as_ref(),
+            &self.space.space_id,
+            Some(&now),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn forget(
+        &self,
+        target: ForgetTarget,
+        expected_hash: &str,
+        reason: ForgetReason,
+        purge_revisions: bool,
+    ) -> MindSpaceResult<ForgetOutcome> {
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let owner = owner_token();
+        let index = SearchIndex::open_existing(&self.config.index_db_path()).ok();
+        forget(
+            &self.state,
+            &self.vault,
+            &self.blobs,
+            index.as_ref(),
+            &self.space.space_id,
+            target,
+            expected_hash,
+            reason,
+            purge_revisions,
+            &owner,
+            self.lease_duration(),
+            now_unix,
+            &now,
+        )
+    }
+
+    pub fn commit_proposal(&self, proposal_id: &str) -> MindSpaceResult<CommitOutcome> {
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let owner = owner_token();
+        let index = SearchIndex::open_existing(&self.config.index_db_path()).ok();
+        let outcome = commit_proposal(
+            &self.state,
+            &self.vault,
+            &self.blobs,
+            index.as_ref(),
+            &self.config.conflicts_dir(),
+            &self.space.space_id,
+            proposal_id,
+            &owner,
+            self.config.max_markdown_bytes,
+            self.lease_duration(),
+            now_unix,
+            &now,
+        )?;
+        if matches!(outcome, CommitOutcome::Applied { .. }) && index.is_none() {
+            let _ = self.state.set_index_health(
+                &self.space.space_id,
+                true,
+                Some("index unavailable after commit; rebuild required"),
+                &now,
+            );
+        }
+        Ok(outcome)
+    }
+
+    /// Run one transaction-free lease probe used by tests/CLI diagnostics.
+    pub fn scope_key(&self) -> String {
+        scope_key(&self.space.space_id)
+    }
+}

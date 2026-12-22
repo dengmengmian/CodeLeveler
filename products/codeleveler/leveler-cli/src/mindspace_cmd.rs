@@ -1,0 +1,299 @@
+//! `leveler mindspace` — explicit local diagnostics for the MindSpace
+//! knowledge foundation.
+//!
+//! Commands compose the same `leveler-mindspace` service and storage APIs the
+//! runtime uses later; they never drive an agent turn or create a Vault before
+//! an explicit `init`.
+
+use leveler_mindspace::{
+    ForgetReason, ForgetTarget, MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind,
+    init_space,
+};
+use serde::Serialize;
+
+use crate::cli::{MindspaceCommand, MindspaceNodesCommand, MindspacePaths};
+
+fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
+    let mut config = MindSpaceConfig::default();
+    if let Some(vault) = &paths.vault {
+        config.vault_path = vault.clone();
+    }
+    if let Some(state) = &paths.state {
+        config.state_path = state.clone();
+    }
+    config
+}
+
+fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::process::ExitCode> {
+    match command {
+        MindspaceCommand::Init {
+            paths,
+            name,
+            kind,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let kind = SpaceKind::parse(&kind).map_err(anyhow::Error::msg)?;
+            let name = name.unwrap_or_else(|| "MindSpace".to_owned());
+            let space = init_space(&config, &name, kind)?;
+            if json {
+                print_json(&space)?;
+            } else {
+                println!("space: {}", space.space_id);
+                println!("name: {}", space.name);
+                println!("kind: {}", space.kind.as_str());
+                println!("vault: {}", space.vault_path);
+                println!("state: {}", config.state_path.display());
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Status { paths, json } => {
+            let config = build_config(&paths);
+            let status = leveler_mindspace::status(&config)?;
+            if json {
+                print_json(&status)?;
+            } else {
+                println!(
+                    "initialized: {}  enabled: {}  index: {}",
+                    status.initialized, status.enabled, status.index_status
+                );
+                println!("vault: {}", status.vault_path);
+                println!("state: {}", status.state_path);
+                for space in &status.spaces {
+                    println!(
+                        "space {} ({}, {}): nodes {} revisions {} pending proposals {} index {}",
+                        space.space_id,
+                        space.name,
+                        space.kind,
+                        space.node_count,
+                        space.revision_count,
+                        space.pending_proposals,
+                        space.index_status
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Reconcile { paths, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let report = service.reconcile()?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "scanned: {}  unchanged: {}  adopted: {}  external edits: {}  moves: {}  renames: {}  deleted: {}  parse errors: {}  identity conflicts: {}  pending adoptions: {}  index synced: {}",
+                    report.scanned_files,
+                    report.unchanged,
+                    report.adopted,
+                    report.external_edits,
+                    report.moves,
+                    report.renames,
+                    report.deleted,
+                    report.parse_errors,
+                    report.identity_conflicts,
+                    report.pending_adoptions,
+                    report.index_synced
+                );
+                if let Some(error) = &report.index_error {
+                    println!("index error: {error}");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::RebuildIndex { paths, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let report = service.rebuild_index()?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "rebuilt {}: indexed {} nodes, {} relations, skipped {}",
+                    report.index_path,
+                    report.indexed_nodes,
+                    report.relations,
+                    report.skipped_nodes.len()
+                );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Nodes { command } => match command {
+            MindspaceNodesCommand::List { paths, limit, json } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let nodes: Vec<_> = service.list_nodes(false)?.into_iter().take(limit).collect();
+                if json {
+                    print_json(&nodes)?;
+                } else {
+                    for node in nodes {
+                        println!(
+                            "{}  {:<8}  {}  {}",
+                            node.node_id,
+                            node.status.as_str(),
+                            node.path,
+                            node.title
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceNodesCommand::Show { paths, node, json } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let node = service.get_node(&node)?;
+                if json {
+                    print_json(&node)?;
+                } else {
+                    println!("node: {}", node.node_id);
+                    println!("path: {}", node.path);
+                    println!("title: {}", node.title);
+                    println!("type: {}", node.node_type);
+                    println!("status: {}", node.status.as_str());
+                    println!("hash: {}", node.content_hash);
+                    println!("revision: {}", node.current_revision_id);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+        },
+        MindspaceCommand::Graph {
+            paths,
+            node_id,
+            depth,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let graph = service.graph(&node_id, depth)?;
+            if json {
+                print_json(&graph)?;
+            } else {
+                println!("root: {}  depth: {}", graph.root_node_id, graph.depth);
+                for node in &graph.nodes {
+                    println!("node {} {} {}", node.node_id, node.path, node.title);
+                }
+                for edge in &graph.edges {
+                    let label = edge
+                        .relation_type
+                        .as_ref()
+                        .map(|relation| relation.as_str())
+                        .unwrap_or("wikilink");
+                    println!(
+                        "edge {} {} -> {}{}",
+                        label,
+                        edge.from_node_id,
+                        edge.to_node_id,
+                        if edge.dangling { " (dangling)" } else { "" }
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Search {
+            paths,
+            query,
+            limit,
+            offset,
+            include_archived,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let response = service.search(
+                &query,
+                &SearchOptions {
+                    limit,
+                    offset,
+                    include_archived,
+                    statuses: None,
+                },
+            )?;
+            if json {
+                print_json(&response)?;
+            } else if response.results.is_empty() {
+                println!("no results");
+            } else {
+                for hit in &response.results {
+                    println!(
+                        "{:.3}  {}  {}  {}",
+                        hit.score, hit.node_id, hit.path, hit.title
+                    );
+                    if !hit.snippet.is_empty() {
+                        println!("  {}", hit.snippet);
+                    }
+                }
+                if response.truncated {
+                    println!("(more results available)");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Health { paths, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let report = service.health()?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!("status: {}", report.status);
+                println!("index: {}", report.index.status);
+                println!("identity conflicts: {}", report.identity_conflicts.len());
+                println!("parse errors: {}", report.parse_errors.len());
+                println!("broken links: {}", report.broken_links.len());
+                println!("dangling relations: {}", report.dangling_relations.len());
+                println!("missing files: {}", report.missing_files.len());
+                println!("hash mismatches: {}", report.hash_mismatches.len());
+                println!("missing blobs: {}", report.missing_blobs.len());
+                println!("pending adoptions: {}", report.pending_adoptions.len());
+                println!("pending intents: {}", report.pending_intents.len());
+                println!("critical intents: {}", report.critical_intents.len());
+                println!("pending tombstones: {}", report.pending_tombstones.len());
+                println!("quarantine records: {}", report.quarantine.len());
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Forget {
+            paths,
+            target,
+            content_hash,
+            reason,
+            purge_revisions,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let target = if target.starts_with("nd_") {
+                ForgetTarget::Node { node_id: target }
+            } else if target.starts_with("src_") {
+                ForgetTarget::Source { source_id: target }
+            } else if target.starts_with("rev_") {
+                ForgetTarget::Revision {
+                    revision_id: target,
+                }
+            } else {
+                ForgetTarget::Path { path: target }
+            };
+            let reason = ForgetReason::parse(&reason).map_err(anyhow::Error::msg)?;
+            let outcome = service.forget(target, &content_hash, reason, purge_revisions)?;
+            if json {
+                print_json(&outcome)?;
+            } else {
+                println!(
+                    "tombstone: {}  status: {}  already forgotten: {}  files removed: {}  blobs removed: {}  quarantined: {}",
+                    outcome.tombstone_id,
+                    outcome.status,
+                    outcome.already_forgotten,
+                    outcome.files_removed.len(),
+                    outcome.blobs_removed.len(),
+                    outcome.quarantined
+                );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+}

@@ -248,6 +248,13 @@ pub enum Command {
     #[command(subcommand)]
     Memory(MemoryCommand),
 
+    /// Manage the MindSpace knowledge foundation (explicit local diagnostics).
+    ///
+    /// None of these commands starts a model turn or a session. Nothing is
+    /// created until an explicit `init`.
+    #[command(subcommand)]
+    Mindspace(MindspaceCommand),
+
     /// Inspect and stop background tasks on this repository's local runtime.
     ///
     /// A background task (a dev server, a watcher) outlives the turn that
@@ -852,6 +859,151 @@ pub enum SessionsCommand {
     },
     /// Delete a session by id.
     Delete { id: String },
+}
+
+/// Shared path/space selectors for MindSpace commands.
+#[derive(Debug, Clone, clap::Args)]
+pub struct MindspacePaths {
+    /// Vault root (defaults to ~/Documents/MindSpace).
+    #[arg(long, value_name = "PATH")]
+    pub vault: Option<PathBuf>,
+    /// State directory (defaults to ~/.leveler/mindspace).
+    #[arg(long, value_name = "PATH")]
+    pub state: Option<PathBuf>,
+    /// Space id when multiple Spaces share the state directory.
+    #[arg(long, value_name = "ID")]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceCommand {
+    /// Explicitly initialize a Space, its Vault layout and state database.
+    Init {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Space display name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Space kind: personal | project | organization.
+        #[arg(long, default_value = "personal")]
+        kind: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show initialization and index status without creating anything.
+    Status {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reconcile Vault edits, renames, moves and deletions with state/index.
+    Reconcile {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rebuild the derived search/graph index from Vault and state.
+    RebuildIndex {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List or show indexed knowledge nodes.
+    Nodes {
+        #[command(subcommand)]
+        command: MindspaceNodesCommand,
+    },
+    /// Traverse typed relations and derived Wikilinks from a node.
+    Graph {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Root node id.
+        node_id: String,
+        /// Traversal depth (bounded by configuration).
+        #[arg(long, default_value_t = 2)]
+        depth: u32,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the MindSpace lexical index (CJK and mixed terms).
+    Search {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Query text.
+        query: String,
+        /// Maximum results.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Result offset.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Include archived nodes.
+        #[arg(long)]
+        include_archived: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report missing files, dangling relations, parse errors and index state.
+    Health {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly forget (tombstone) a Node, Source or Revision bound to a hash.
+    Forget {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id, Source id, Revision id, or Vault-relative Markdown path.
+        target: String,
+        /// Exact BLAKE3 hash the caller inspected (64 hex characters).
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: String,
+        /// Reason: user_request | privacy | incorrect | obsolete.
+        #[arg(long, default_value = "privacy")]
+        reason: String,
+        /// Also purge revision history (forget always clears node revisions).
+        #[arg(long)]
+        purge_revisions: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceNodesCommand {
+    /// List current nodes.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Maximum rows.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one node by id or Vault-relative path.
+    Show {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id or Vault-relative path.
+        node: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

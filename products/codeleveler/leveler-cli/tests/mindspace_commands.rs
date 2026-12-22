@@ -1,0 +1,387 @@
+//! `leveler mindspace` process-level contracts: explicit initialization,
+//! real reconcile/search/graph/health/forget paths, and no creation in disabled
+//! or uninitialized status.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn scratch(name: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("lvl-mindspace-{}-{n}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(path.join("home/leveler")).unwrap();
+    std::fs::create_dir_all(path.join("repo")).unwrap();
+    std::fs::write(
+        path.join("home/leveler/config.toml"),
+        "[memory]\nrollout = \"record_only\"\n",
+    )
+    .unwrap();
+    path
+}
+
+fn leveler(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .args(args)
+        .current_dir(root.join("repo"))
+        .env("HOME", root.join("home"))
+        .env("LEVELER_HOME", root.join("home/leveler"))
+        .env("LEVELER_LANG", "en")
+        .env("NO_COLOR", "1")
+        .env_remove("LEVELER_CONFIG_DIR")
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("LEVELER_API_KEY")
+        .output()
+        .unwrap_or_else(|error| panic!("could not run leveler {args:?}: {error}"))
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "command failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn json(output: &Output) -> serde_json::Value {
+    assert_success(output);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "not JSON ({error}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn write_file(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+#[test]
+fn help_lists_mindspace_subcommands_without_starting_runtime() {
+    let root = scratch("help");
+    let output = leveler(&root, &["mindspace", "--help"]);
+    assert_success(&output);
+    let help = String::from_utf8_lossy(&output.stdout);
+    for command in [
+        "init",
+        "status",
+        "reconcile",
+        "rebuild-index",
+        "nodes",
+        "graph",
+        "search",
+        "health",
+        "forget",
+    ] {
+        assert!(help.contains(command), "help omits `{command}`:\n{help}");
+    }
+    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/.leveler/mindspace").exists());
+}
+
+#[test]
+fn status_is_disabled_by_default_and_creates_nothing() {
+    let root = scratch("status");
+    let status = json(&leveler(&root, &["mindspace", "status", "--json"]));
+    assert_eq!(status["initialized"], false, "{status}");
+    assert_eq!(status["enabled"], false, "{status}");
+    assert_eq!(status["index_status"], "not_initialized", "{status}");
+    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/.leveler/mindspace").exists());
+
+    // Legacy memory status is unchanged.
+    let legacy = json(&leveler(&root, &["memory", "status", "--json"]));
+    assert_eq!(legacy["rollout"], "record_only", "{legacy}");
+}
+
+#[test]
+fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
+    let root = scratch("e2e");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "CLI Test",
+            "--kind",
+            "project",
+            "--json",
+        ],
+    ));
+    assert_eq!(init["name"], "CLI Test");
+    assert_eq!(init["kind"], "project");
+    let space_id = init["space_id"].as_str().unwrap().to_owned();
+    assert!(space_id.starts_with("sp_"));
+    for dir in [
+        "00-收件箱",
+        "01-项目",
+        "02-领域",
+        "03-知识",
+        "04-资料",
+        "05-导航",
+        "90-模板",
+    ] {
+        assert!(vault.join(dir).is_dir(), "missing default directory {dir}");
+    }
+    assert!(vault.join("首页.md").is_file());
+    // Remove the generated homepage so result counts reflect test files.
+    std::fs::remove_file(vault.join("首页.md")).unwrap();
+
+    write_file(
+        &vault.join("03-知识/订单结算规则.md"),
+        "# 订单结算规则\n\n每个自然月按订单结算规则生成账单，例外需要人工复核。\n",
+    );
+    write_file(
+        &vault.join("03-知识/rust-async.md"),
+        "# Rust 异步运行时\n\nCodeLeveler 使用 tokio 运行时，参见 [[订单结算规则]]。\n",
+    );
+    let reconcile = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(reconcile["adopted"], 2, "{reconcile}");
+    assert_eq!(reconcile["index_synced"], true, "{reconcile}");
+
+    let cjk = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "订单结算规则",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(
+        cjk["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == "03-知识/订单结算规则.md"),
+        "{cjk}"
+    );
+
+    let mixed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "Rust 异步",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        mixed["results"][0]["path"], "03-知识/rust-async.md",
+        "{mixed}"
+    );
+
+    let nodes = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "list",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(nodes.as_array().unwrap().len(), 2, "{nodes}");
+    let shown = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-知识/订单结算规则.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let node_id = shown["node_id"].as_str().unwrap().to_owned();
+    let hash = shown["content_hash"].as_str().unwrap().to_owned();
+    assert!(node_id.starts_with("nd_"));
+    assert!(hash.len() == 64);
+
+    let graph = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "graph",
+            &node_id,
+            "--depth",
+            "2",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 2, "{graph}");
+    assert!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "wikilink")
+    );
+
+    let health = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "health",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(health["status"], "ok", "{health}");
+    assert_eq!(health["index"]["status"], "ready", "{health}");
+
+    // Corrupt/remove index: search must fail explicitly; rebuild restores it.
+    std::fs::remove_file(state.join("index.sqlite")).unwrap();
+    let failed = leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "订单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    );
+    assert!(!failed.status.success(), "search without index must fail");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("index"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    let rebuilt = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "rebuild-index",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(rebuilt["indexed_nodes"], 2, "{rebuilt}");
+    let after_rebuild = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "账单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        after_rebuild["results"].as_array().unwrap().len(),
+        1,
+        "{after_rebuild}"
+    );
+
+    // Forget by path + hash cleans the file and index.
+    let forgotten = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "forget",
+            "03-知识/订单结算规则.md",
+            "--hash",
+            &hash,
+            "--reason",
+            "privacy",
+            "--purge-revisions",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(forgotten["status"], "completed", "{forgotten}");
+    assert!(!vault.join("03-知识/订单结算规则.md").exists());
+    let gone = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "账单",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(gone["results"].as_array().unwrap().len(), 0, "{gone}");
+    let again = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "forget",
+            &node_id,
+            "--hash",
+            &hash,
+            "--reason",
+            "privacy",
+            "--purge-revisions",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(again["already_forgotten"], true, "{again}");
+}
