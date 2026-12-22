@@ -1,6 +1,6 @@
 # MindSpace R2 · Final Report
 
-## 1. 最终结论（草稿/待主线复验记录补齐）
+## 1. 最终结论
 
 ```text
 R1_INHERITANCE = PASS
@@ -26,9 +26,12 @@ R2 在当前 R1 知识底座上完成了真实闭环：Session settle → 共用
 
 - 实现提交：`ad9606e5c33061ee250f1f07d439ab959c10d108`（R2 功能）
 - 测试加固提交：`056b0fb7c70e14be65a46f5680d6dc5a031659af`（真实产品测试等待/提示加固）
-- 分支：`mindspace-r2`（worktree 独立；未 Push/Tag/Release）
+- 分支文档/证据提交：`5b148f2042f64cad59a588d21ce1b677ad9b173c`（已 fast-forward 合入本地 `main`）
 - 基线：`main = 8380b4f2fb5c2c3c5854001d851e9b7c94539b93`（R1 已合入）
-- 安装二进制未替换：`1.0.30 (c78171b74cdb)`
+- 合入后 `main`（验证提交）：`5b148f2042f64cad59a588d21ce1b677ad9b173c` / tree `53d15f5aa8a15621f7aab189a40472a47136d2e5`
+- 本地 `main` 最终 clean build 二进制：`1.0.30 (5b148f2042f6)`，debug binary SHA-256 `7ad65419e71c96a86f2ea56741ddd9db9bd660073c14895a2d752e1961349f69`
+- 分支：`mindspace-r2`（保留，未强制删除；临时 worktree 已清理；未 Push/Tag/Release）
+- 安装二进制未替换：`/opt/homebrew/bin/leveler` 仍为 `1.0.30 (c78171b74cdb)`
 
 ## 2. 改动摘要
 
@@ -94,4 +97,9 @@ R2 在当前 R1 知识底座上完成了真实闭环：Session settle → 共用
 
 ## 6. 主线集成与清理记录
 
-（最终快速合入、main 复验与 worktree 清理结果将在主线上完成最终复验后更新本节；本轮未 push/tag/release/替换本机安装二进制。）
+- **IMPLEMENTATION COMPLETE**：R2 功能/测试/文档完成于 `mindspace-r2`。
+- **VALIDATION COMPLETE**：分支与合入后 `main` 均在干净提交树重跑确定性套件、真实 DeepSeek App 闭环与真实 `leveler` 二进制 daemon+CLI 闭环，全部 PASS；主线上日志保存在 `evidence/final-main-*.log`，来源见 `evidence/final-main-provenance.txt`。
+- **COMMITTED / INTEGRATED**：`main` 从 `8380b4f2fb5c2c3c5854001d851e9b7c94539b93` 以 `--ff-only` 快进到 `5b148f2042f64cad59a588d21ce1b677ad9b173c`（无 merge commit）；随后本文件与 `final-main-*` 证据的 docs-only 提交落在 `main`（不改变编译源码）。
+- **INSTALLED（未替换）**：本轮没有替换 `/opt/homebrew/bin/leveler`；本机安装仍为 `1.0.30 (c78171b74cdb)`。
+- **RELEASED（否）**：未 Push、未 Tag、未 Release。
+- **R2_CLEANUP**：临时 worktree `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2` 已移除，分支 `mindspace-r2` 保留；无残留未归属源码修改（`main` 仅 docs/evidence 变更）。

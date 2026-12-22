@@ -43,6 +43,6 @@
 | ARCHITECTURE_GATE | PASS | `./dev arch` 50 packages/64 rules/0 ratchet；runtime/coding domain no-mindspace 保持 |
 | R3_READINESS | READY_FOR_UI_INTEGRATION | 接口/CLI/投影可用；typed protocol/UI 尚未实现，不宣称 R3 验收 |
 | OVERALL_R2 | PASS（R1–R15 中 R2-13 为 R3 范围内未实现；所有 R2 必测 Gate 通过） | 汇总见 report.md |
-| LOCAL_MAIN_INTEGRATION | 见 report.md 最终记录 | 快速合入 main；未 push |
-| FINAL_MAIN_VALIDATION | 见 report.md 最终记录 | main 上重新运行验证日志 |
-| R2_CLEANUP | 见 report.md 最终记录 | 移除临时 worktree；保留分支，未强制删除 |
+| LOCAL_MAIN_INTEGRATION | PASS | `main --ff-only` 8380b4f2 → 5b148f2042f64cad59a588d21ce1b677ad9b173c（tree 53d15f5a…）；无 merge commit；未 push |
+| FINAL_MAIN_VALIDATION | PASS | main 干净树重跑全部确定性套件、arch、clippy、真实 Provider/Product；`evidence/final-main-*.log`、provenance version 1.0.30 (5b148f2042f6) |
+| R2_CLEANUP | PASS | 移除临时 worktree；保留 `mindspace-r2` 分支；删除该 worktree 构建 target；无未归属源码改动；未 push/tag/release/替换安装 |
