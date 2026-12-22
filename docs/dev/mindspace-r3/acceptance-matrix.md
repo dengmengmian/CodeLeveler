@@ -52,7 +52,7 @@
 | `CLIENT_RECONNECT_RECOVERY` | PASS | Desktop runtime/bridge SIGKILL 恢复 E2E；TUI 超时 unknown 单测；Rust 幂等/恢复；说明：30s 慢动作未单独注入 |
 | `LEGACY_MEMORY_REGRESSION` | PASS | precommit log 全部回归套件通过；FullAccess Shell 未改 |
 | `ARCHITECTURE_GATE` | PASS | `./dev arch` PASS（50 packages / 64 rules / 0 ratchet） |
-| `R4_READINESS` | READY_NOT_STARTED | R4 未开始；见 `r4-readiness.md` |
+| `R4_READINESS` | PASS | READY_NOT_STARTED：R3 接口/证据/前置条件就绪；R4 未开始/未实现；见 `r4-readiness.md` |
 | `LOCAL_MAIN_INTEGRATION` | PASS | `50c70ab9`→`c3d37831` fast-forward（tree `7df4e485`）；main 随后 docs/evidence 提交 `c54c5be7`（tree `3d058f48`）；未 push |
 | `FINAL_MAIN_VALIDATION` | PASS | `evidence/final-main-validation.log`（干净 main 冷构建、MindSpace 全套、App 16/16、Legacy memory、Schema、CLI、TUI 1979、Clippy、arch）；`evidence/final-main-provenance.txt`（二进制 `36b671...` / `1.0.30 (c54c5be7ba1c)`）；`evidence/final-main-tui-pty.log` 与 `evidence/final-main-desktop-fixture-evidence.json` 真实产品冒烟通过 |
 | `R3_CLEANUP` | PASS | `git worktree remove --force /Users/mengmian/Develop/app/CodeLeveler-mindspace-r3` 成功；branch `mindspace-r3` 保留；其他 worktree 未触碰；main 跟踪树 clean（本 docs-only 提交后） |

@@ -79,7 +79,7 @@ R3 的目标是把 R0–R2+ 的 MindSpace 知识底座变成可用的个人知�
 | `REAL_DESKTOP_ACCEPTANCE` | PASS | 真实 Electron + Bridge + Runtime + 真实 DeepSeek Provider（隔离 HOME/Vault）全流程通过 |
 | `LEGACY_MEMORY_REGRESSION` | PASS | `memory_disabled_integration`、`memory_integration`、mindspace disabled/switch/fail_closed/language/scheduler/watcher、TUI/Desktop 既有测试；FullAccess Shell 行为未改 |
 | `ARCHITECTURE_GATE` | PASS | `./dev arch` |
-| `R4_READINESS` | READY_NOT_STARTED | R3 接口/证据闭环，R4 未实现；详见 `r4-readiness.md` |
+| `R4_READINESS` | PASS | READY_NOT_STARTED：R3 接口/证据/前置条件就绪；R4 本身未实现、未开始，详见 `r4-readiness.md` |
 | `OVERALL_R3` | PASS | 以上 R3 关键 Gate 全部通过（真实阻塞为 0；未验证项已在各文档与矩阵披露） |
 | `LOCAL_MAIN_INTEGRATION` | PASS | `50c70ab9`→`c3d37831` fast-forward（tree `7df4e485`）；main 随后 docs/evidence 提交 `c54c5be7`（tree `3d058f48`）；未 push |
 | `FINAL_MAIN_VALIDATION` | PASS | `evidence/final-main-validation.log`（干净 main 冷构建、MindSpace 全套、App 16/16、Legacy memory、Schema、CLI、TUI 1979、Clippy、arch）；`evidence/final-main-provenance.txt`（二进制 `36b671...` / `1.0.30 (c54c5be7ba1c)`）；`evidence/final-main-tui-pty.log` 与 `evidence/final-main-desktop-fixture-evidence.json` 真实产品冒烟通过 |

@@ -1,6 +1,6 @@
 # R4 Readiness
 
-状态：`R4 = NOT_STARTED`；本专项未实现 R4 功能（未做 R4 需求规格范围外能力）。R3 为后续 R4 提供的就绪基础如下；这些不宣称 R4 已完成。
+状态：`R4_READINESS = PASS（READY_NOT_STARTED）`；`R4 = NOT_STARTED`；本专项未实现 R4 功能（未做 R4 需求规格范围外能力）。R3 为后续 R4 提供的就绪基础如下；这些不宣称 R4 已完成。
 
 ## 已就绪能力
 
