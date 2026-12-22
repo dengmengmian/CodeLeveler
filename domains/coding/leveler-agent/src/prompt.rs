@@ -225,12 +225,10 @@ impl PromptBuilder {
                     PromptAuthority::CoreContract,
                     SegmentLifecycle::Turn,
                     true,
-                    format!(
-                        "\n\nWhen you create a git commit, append this exact trailer after a blank \
-                         line (unless it is already present):\nCo-Authored-By: CodeLeveler ({}) \
-                         <noreply@codeleveler.com>",
-                        context.model
-                    ),
+                    "\n\nWhen you create a git commit, append this exact trailer after a blank \
+                     line (unless it is already present):\nCo-Authored-By: CodeLeveler \
+                     <noreply@codeleveler.com>"
+                        .to_owned(),
                 ));
             }
         }
@@ -546,9 +544,8 @@ mod tests {
         assert!(prompt.contains("network: denied"));
         assert!(prompt.contains("approval prompt: default deny"));
         assert!(prompt.contains("cwd: /repo"));
-        assert!(prompt.contains(
-            "Co-Authored-By: CodeLeveler (deepseek/deepseek-chat) <noreply@codeleveler.com>"
-        ));
+        assert!(prompt.contains("Co-Authored-By: CodeLeveler <noreply@codeleveler.com>"));
+        assert!(!prompt.contains("Co-Authored-By: CodeLeveler (deepseek"));
 
         let disabled = PromptBuilder::new()
             .commit_co_author(false)

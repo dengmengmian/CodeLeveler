@@ -28,7 +28,7 @@
 //! # base_url = "https://api.deepseek.com/v1/tools"
 //!
 //! [vcs]
-//! co_author = true             # optional; append the CodeLeveler/model commit trailer
+//! co_author = true             # optional; append the CodeLeveler commit trailer (stable, no model name)
 //!
 //! [update]
 //! auto_update = true           # optional; check + install stable releases at start-up

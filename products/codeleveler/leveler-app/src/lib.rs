@@ -220,7 +220,7 @@ pub struct LoadedConfig {
     pub global_provider_ids: Vec<String>,
     /// TUI language from global config (`zh` / `en`), if set.
     pub lang: Option<String>,
-    /// Whether CodeLeveler-authored commits include a model-aware co-author trailer.
+    /// Whether CodeLeveler-authored commits include the stable CodeLeveler co-author trailer.
     pub vcs_co_author: bool,
     /// External MCP servers to expose to the model.
     pub mcp_servers: Vec<leveler_tools::mcp::McpServerConfig>,

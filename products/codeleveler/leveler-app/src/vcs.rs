@@ -31,7 +31,7 @@ impl Application {
         &self,
         goal: &str,
         modified_files: &[String],
-        model: &ModelRef,
+        _model: &ModelRef,
         options: &ShipOptions,
         cancellation: CancellationToken,
     ) -> Result<WorkflowOutcome, AppError> {
@@ -49,7 +49,6 @@ impl Application {
             commit_message: commit_message(
                 &title,
                 &body,
-                model,
                 self.config.snapshot().loaded.vcs_co_author,
             ),
             commit: options.commit,
@@ -104,17 +103,12 @@ fn commit_body(goal: &str, modified_files: &[String]) -> String {
     s
 }
 
-fn commit_message(title: &str, body: &str, model: &ModelRef, co_author: bool) -> String {
+fn commit_message(title: &str, body: &str, co_author: bool) -> String {
     let mut message = format!("{title}\n\n{body}");
     if co_author {
-        let model_label: String = model
-            .to_string()
-            .chars()
-            .filter(|c| !matches!(c, '\r' | '\n' | '<' | '>'))
-            .collect();
-        message.push_str(&format!(
-            "\n\nCo-Authored-By: CodeLeveler ({model_label}) <noreply@codeleveler.com>"
-        ));
+        // Stable tool identity only. Model/provider names are mutable runtime
+        // details and must not leak into permanent commit attribution.
+        message.push_str("\n\nCo-Authored-By: CodeLeveler <noreply@codeleveler.com>");
     }
     message
 }
@@ -142,26 +136,16 @@ mod tests {
     }
 
     #[test]
-    fn commit_message_adds_model_aware_co_author_by_default() {
-        let message = commit_message(
-            "feat: goal",
-            "body",
-            &ModelRef::new("deepseek", "deepseek-v4-pro"),
-            true,
-        );
-        assert!(message.ends_with(
-            "Co-Authored-By: CodeLeveler (deepseek/deepseek-v4-pro) <noreply@codeleveler.com>"
-        ));
+    fn commit_message_adds_stable_co_author_by_default() {
+        let message = commit_message("feat: goal", "body", true);
+        assert!(message.ends_with("Co-Authored-By: CodeLeveler <noreply@codeleveler.com>"));
+        assert!(!message.contains("deepseek"));
+        assert!(!message.contains("model"));
     }
 
     #[test]
     fn commit_message_omits_co_author_when_disabled() {
-        let message = commit_message(
-            "feat: goal",
-            "body",
-            &ModelRef::new("deepseek", "deepseek-v4-pro"),
-            false,
-        );
+        let message = commit_message("feat: goal", "body", false);
         assert!(!message.contains("Co-Authored-By:"));
     }
 }
