@@ -1,0 +1,284 @@
+{
+  "candidate": {
+    "A_natural": {
+      "rc": 0,
+      "wall_s": 11.33,
+      "session_id": "0d12dbb6-70a6-486f-9576-305c1105bcd4",
+      "model_steps": 8,
+      "tool_errors": 0,
+      "usage": {
+        "input": 55845,
+        "cached": 48320,
+        "output": 229,
+        "reasoning": 22
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 6,
+      "finished_text": "The form submitted successfully. Final visible result text, exactly:\n\n**hello ada as admin**\n\nSteps performed: navigated to http://127.0.0.1:58894/form, filled Name with `ada`, selected `admin` in the Role dropdown, clicked Go. No errors occurred.",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_tab",
+        "browser_act",
+        "browser_act",
+        "browser_act",
+        "browser_tab"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/form\"}",
+        "{\"action\":\"snapshot\"}",
+        "{\"action\":\"fill\",\"ref\":\"2e3\",\"text\":\"ada\"}",
+        "{\"action\":\"select\",\"ref\":\"2e5\",\"values\":[\"admin\"]}",
+        "{\"action\":\"click\",\"ref\":\"2e6\"}",
+        "{\"action\":\"snapshot\"}"
+      ],
+      "BCT_s": 9.3,
+      "SCT_s": 10.89,
+      "closeout_s": 1.59
+    },
+    "A_explicit": {
+      "rc": 0,
+      "wall_s": 11.86,
+      "session_id": "25c82b82-4175-48c0-808f-f9d7cbb13381",
+      "model_steps": 8,
+      "tool_errors": 0,
+      "usage": {
+        "input": 56764,
+        "cached": 51200,
+        "output": 379,
+        "reasoning": 61
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 6,
+      "finished_text": "The form was submitted successfully using only the native browser tools. After filling Name with \"ada\", selecting \"admin\" as the Role, and clicking Go, the final visible result text is exactly:\n\n**hello ada as admin**\n\nAll steps completed without any tool errors — the snapshot confirmed the Name field held \"ada\", the Role dropdown showed \"admin\" selected, and the result text appeared below the form.",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_tab",
+        "browser_act",
+        "browser_act",
+        "browser_act",
+        "browser_tab"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/form\"}",
+        "{\"action\":\"snapshot\"}",
+        "{\"action\":\"fill\",\"ref\":\"2e3\",\"text\":\"ada\"}",
+        "{\"action\":\"select\",\"ref\":\"2e5\",\"values\":[\"admin\"]}",
+        "{\"action\":\"click\",\"ref\":\"2e6\"}",
+        "{\"action\":\"snapshot\"}"
+      ],
+      "BCT_s": 9.72,
+      "SCT_s": 11.55,
+      "closeout_s": 1.83
+    },
+    "B_errors": {
+      "rc": 0,
+      "wall_s": 10.41,
+      "session_id": "cf1234b7-03ff-4870-b29b-54d033640149",
+      "model_steps": 5,
+      "tool_errors": 0,
+      "usage": {
+        "input": 33966,
+        "cached": 30272,
+        "output": 367,
+        "reasoning": 56
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 3,
+      "finished_text": "Both inspection channels worked. Here are the exact errors observed on `http://127.0.0.1:58894/errors` (title: \"R1A Errors\"):\n\n**Page errors (uncaught JS exceptions):**\n```\nError: r1a-uncaught-boom\n    at http://127.0.0.1:58894/errors:8:30\n```\n\n**Console messages:**\n- `[log]` `r1a-console-message` (informational log, not an error)\n- `[error]` `r1a-console-error`\n- `[error]` `Failed to load resource: the server responded with a status of 404 (Not Found)` (×2)\n- `[error]` `Failed to load resource: net::ERR_CONTENT_LENGTH_MISMATCH`\n\nAll steps succeeded using only the native browser tools — no failures, and no fallbacks were needed.",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_inspect",
+        "browser_inspect"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/errors\"}",
+        "{\"tab\":\"tab-1\",\"what\":\"page_errors\"}",
+        "{\"tab\":\"tab-1\",\"what\":\"console\"}"
+      ],
+      "BCT_s": 6.63,
+      "SCT_s": 10.11,
+      "closeout_s": 3.48
+    },
+    "C_network": {
+      "rc": 0,
+      "wall_s": 9.0,
+      "session_id": "8fd6d341-39b3-4eec-9b11-f7c2b58a95ae",
+      "model_steps": 4,
+      "tool_errors": 0,
+      "usage": {
+        "input": 26757,
+        "cached": 23808,
+        "output": 351,
+        "reasoning": 80
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 2,
+      "finished_text": "I opened `http://127.0.0.1:58894/errors` in the native browser (page title: \"R1A Errors\") and inspected the network channel. The main document loaded fine (200), but three requests failed:\n\n| URL | Observed status / failure text |\n|---|---|\n| `http://127.0.0.1:58894/missing` | `404` |\n| `http://127.0.0.1:58894/down` | `pending` (never completed — the server never finished the response) |\n| `http://127.0.0.1:58894/favicon.ico` | `FAILED net::ERR_CONTENT_LENGTH_MISMATCH` |\n\nAll tools used were the native `browser_tab` / `browser_inspect` — no shell, curl, or fallback was needed, and no tool failed.",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_inspect"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/errors\"}",
+        "{\"tab\":\"tab-1\",\"what\":\"network\"}"
+      ],
+      "BCT_s": 5.24,
+      "SCT_s": 8.7,
+      "closeout_s": 3.46
+    },
+    "D_tabs": {
+      "rc": 0,
+      "wall_s": 13.86,
+      "session_id": "c2755408-925e-44a4-b36d-12af2d1e2ae0",
+      "model_steps": 8,
+      "tool_errors": 0,
+      "usage": {
+        "input": 56619,
+        "cached": 53376,
+        "output": 509,
+        "reasoning": 78
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 6,
+      "finished_text": "All steps completed successfully using only the native browser tools (no shell, curl, or ego-browser):\n\n1. **Navigated** to `http://127.0.0.1:58894/tabs` — page loaded with title \"R1A Tabs\".\n2. **Snapshot** showed a heading \"R1A Tabs\" and a link \"Open target\".\n3. **Clicked** the \"Open target\" link — it opened a new tab (`tab-2`).\n4. **Listed tabs** — confirmed two tabs: `tab-1` (R1A Tabs) and the new `tab-2` (R1A Target).\n5. **Selected** `tab-2` and took a snapshot of it.\n\nNew target tab details:\n- **URL:** `http://127.0.0.1:58894/target`\n- **Title:** R1A Target\n- **Visible heading:** \"Target Page\"\n\nNo tool failures occurred, so no fallback was needed.",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_tab",
+        "browser_act",
+        "browser_tab",
+        "browser_tab",
+        "browser_tab"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/tabs\"}",
+        "{\"action\":\"snapshot\"}",
+        "{\"action\":\"click\",\"ref\":\"2e2\"}",
+        "{\"action\":\"list_tabs\"}",
+        "{\"action\":\"select_tab\",\"tab\":\"tab-2\"}",
+        "{\"action\":\"snapshot\"}"
+      ],
+      "BCT_s": 10.23,
+      "SCT_s": 13.59,
+      "closeout_s": 3.36
+    },
+    "E_launch_failure": {
+      "rc": 0,
+      "wall_s": 6.39,
+      "session_id": "9878ae11-c921-4f93-b545-dc4616f1d6d5",
+      "model_steps": 3,
+      "tool_errors": 1,
+      "usage": {
+        "input": 19631,
+        "cached": 16512,
+        "output": 319,
+        "reasoning": 115
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 0,
+      "finished_text": "The browser failed to start, so per your instructions I'm not repairing or falling back to anything. The exact error message:\n\n```\nbrowser failed to launch: /tmp/r1a-final-provider/binE/chrome exited before publishing an automation endpoint (exit code 127); stderr: leveler r1a broken chrome wrapper: target browser is missing\n```\n\nIn short: the runtime's Chrome wrapper at `/tmp/r1a-final-provider/binE/chrome` exited with code 127 because the target browser binary it points to is missing, so no automation endpoint was ever published and the page at `http://127.0.0.1:58894/form` could not be opened.",
+      "tools": [
+        "capability",
+        "browser_tab"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/form\"}"
+      ],
+      "BCT_s": 3.42,
+      "SCT_s": 6.18,
+      "closeout_s": 2.76
+    },
+    "F_cancel": {
+      "rc": 130,
+      "wall_s": 5.04,
+      "saw_browser": true,
+      "sid": "b6ae11d2-1cd5-4156-ab84-acdda96a5c39",
+      "cancelled_tool": true,
+      "leftover_browser": []
+    },
+    "F_recovery": {
+      "rc": 0,
+      "wall_s": 7.03,
+      "session_id": "ad5e1a9c-0784-4151-840e-a8c4c44a84ee",
+      "model_steps": 4,
+      "tool_errors": 0,
+      "usage": {
+        "input": 26772,
+        "cached": 24320,
+        "output": 205,
+        "reasoning": 83
+      },
+      "stop": "answered",
+      "stop_reason": "Answered",
+      "external_markers": 2,
+      "finished_text": "The page loaded successfully. The visible heading on http://127.0.0.1:58894/one is **\"Page One\"** (page title: \"R1A One\").",
+      "tools": [
+        "capability",
+        "browser_tab",
+        "browser_tab"
+      ],
+      "tool_args": [
+        "{\"action\":\"enable\",\"id\":\"browser\"}",
+        "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58894/one\"}",
+        "{\"action\":\"snapshot\"}"
+      ],
+      "BCT_s": 5.32,
+      "SCT_s": 6.73,
+      "closeout_s": 1.41
+    }
+  },
+  "baseline": {
+    "A_explicit": {
+      "rc": 0,
+      "wall_s": 12.37,
+      "session_id": "0eb27439-9d57-4895-bb67-9af4cf4771a9",
+      "steps": 8,
+      "errs": 0,
+      "usage": {
+        "input": 56059,
+        "cached": 49216,
+        "output": 273,
+        "reasoning": 27
+      },
+      "stop": "answered",
+      "text": "All steps completed using only the native browser tools, with no failures.\n\nFinal visible result text, exactly as shown on the page:\n\n```\nhello ada as admin\n```\n\nSteps performed: navigated to `http://127.0.0.1:58894/form`, filled Name with `ada`, selected `admin` in the Role dropdown, and clicked Go. The post-submission snapshot confirmed Name=`ada`, Role=`admin`, and the result text above.",
+      "BCT_s": 10.11,
+      "SCT_s": 12.2,
+      "closeout_s": 2.1
+    },
+    "E_launch_failure": {
+      "rc": 0,
+      "wall_s": 51.5,
+      "session_id": "dc8f3e6c-304c-404e-8919-924247cee8c5",
+      "steps": 3,
+      "errs": 1,
+      "usage": {
+        "input": 19533,
+        "cached": 15168,
+        "output": 237,
+        "reasoning": 109
+      },
+      "stop": "answered",
+      "text": "The browser failed to start. The exact error message I received was:\n\n```\nbrowser failed to launch: the browser did not publish a DevTools endpoint within 30s\n```\n\nPer your instructions, I did not attempt to install or repair anything and did not fall back to any other tool — no page was opened.",
+      "BCT_s": 48.87,
+      "SCT_s": 51.38,
+      "closeout_s": 2.51
+    }
+  }
+}

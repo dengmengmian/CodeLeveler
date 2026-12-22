@@ -1185,6 +1185,8 @@ async fn run_eval_case(
                 }
             }
         };
+    // Every eval app owns its browser until this point, including error paths.
+    app.browser().shutdown().await;
 
     // Usage and the observed round count both come from the persisted model
     // requests. `rounds` is 0 on the error paths above (the outcome that carries

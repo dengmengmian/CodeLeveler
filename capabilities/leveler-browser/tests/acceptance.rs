@@ -9,8 +9,11 @@
 //! LEVELER_BROWSER_ACCEPTANCE=safari  cargo test -p leveler-browser --test acceptance -- --test-threads=1
 //! ```
 //!
-//! Unset, every test here reports SKIP and does nothing. A skip is never a
-//! pass: the acceptance report records it as SKIP with the reason.
+//! The real-browser tests are `#[ignore]`d by default so a plain workspace test
+//! run can never report browser acceptance as passed. Run them explicitly with
+//! `--ignored` and `LEVELER_BROWSER_ACCEPTANCE=<product>`; at run time a missing
+//! browser or prerequisite fails loudly as BLOCKED instead of printing a
+//! SKIP that looks like a pass.
 //!
 //! Each test owns a unique temp profile and an ephemeral fixture port, so
 //! nothing is shared between tests or between runs (§41).
@@ -24,24 +27,33 @@ use leveler_browser::{Act, Browser, BrowserProduct, BrowserSessionId, InspectKin
 use support::{LocalServer, ref_for};
 
 /// The product this run drives, or `None` when acceptance was not requested.
-fn requested() -> Option<BrowserProduct> {
-    let raw = std::env::var("LEVELER_BROWSER_ACCEPTANCE").ok()?;
-    match BrowserProduct::parse(&raw) {
-        Some(p) => Some(p),
-        None => panic!("LEVELER_BROWSER_ACCEPTANCE={raw} is not a browser CodeLeveler drives"),
-    }
+fn requested() -> BrowserProduct {
+    let raw = std::env::var("LEVELER_BROWSER_ACCEPTANCE").unwrap_or_else(|_| {
+        panic!("BLOCKED: LEVELER_BROWSER_ACCEPTANCE is unset; real-browser acceptance must be requested explicitly")
+    });
+    BrowserProduct::parse(&raw).unwrap_or_else(|| {
+        panic!("LEVELER_BROWSER_ACCEPTANCE={raw} is not a browser CodeLeveler drives")
+    })
 }
 
-/// A browser handle over a private profile, or a printed SKIP.
+/// The frozen host environment for an explicit acceptance run. Integration
+/// tests do not inherit an installed process snapshot, so capture the real
+/// process environment here rather than using the empty library-default snapshot.
+fn acceptance_env() -> leveler_core::EnvSnapshot {
+    leveler_core::EnvSnapshot::new(
+        std::env::vars_os(),
+        std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()),
+        std::env::temp_dir(),
+    )
+}
+
+/// A browser handle over a private profile. A missing product/prerequisite
+/// fails as BLOCKED: an explicit acceptance run must not pass by skipping.
 fn browser(test: &str) -> Option<(Browser, BrowserProduct, PathBuf)> {
-    let Some(product) = requested() else {
-        println!("SKIP {test}: LEVELER_BROWSER_ACCEPTANCE is unset");
-        return None;
-    };
-    let env = leveler_core::environment().clone();
+    let product = requested();
+    let env = acceptance_env();
     if let Err(e) = leveler_browser::availability(&env, product) {
-        println!("SKIP {test}: {product} is not drivable here — {e}");
-        return None;
+        panic!("BLOCKED {test}: {product} is not drivable here — {e}");
     }
     let profile = std::env::temp_dir().join(format!(
         "leveler-browser-acceptance-{}-{}",
@@ -67,9 +79,8 @@ fn session() -> BrowserSessionId {
 /// printed, so a test that needed it never reads as a first-try pass.
 ///
 /// A prerequisite only the user can satisfy — Safari's Remote Automation
-/// toggle — surfaces here rather than from `availability`, so this is where a
-/// run turns into a SKIP. `false` means the test printed SKIP and must return;
-/// anything else is a real failure and panics.
+/// toggle — surfaces as a loud BLOCKED failure; it never turns into a silent
+/// skip that looks like a pass.
 async fn started(
     b: &Browser,
     s: &BrowserSessionId,
@@ -80,8 +91,7 @@ async fn started(
     match b.navigate(s, Some(p), url).await {
         Ok(_) => true,
         Err(leveler_browser::BrowserError::Unavailable(why)) => {
-            println!("SKIP {test}: {why}");
-            false
+            panic!("BLOCKED {test}: {why}")
         }
         Err(e @ leveler_browser::BrowserError::Timeout { .. }) => {
             println!("RETRY {test}: first navigate did not answer: {e}");
@@ -89,8 +99,7 @@ async fn started(
             match b.navigate(s, Some(p), url).await {
                 Ok(_) => true,
                 Err(leveler_browser::BrowserError::Unavailable(why)) => {
-                    println!("SKIP {test}: {why}");
-                    false
+                    panic!("BLOCKED {test} after retry: {why}")
                 }
                 Err(e) => panic!("{test}: navigate failed after one retry: {e}"),
             }
@@ -113,6 +122,7 @@ fn routes(pairs: &[(&str, String)]) -> HashMap<String, String> {
 // ── B1: interaction ─────────────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn b1_click_changes_the_page() {
     let Some((b, product, profile)) = browser("b1") else {
         return;
@@ -164,6 +174,7 @@ async fn b1_click_changes_the_page() {
 // ── B2: form ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn b2_fill_and_submit_a_form() {
     let Some((b, product, profile)) = browser("b2") else {
         return;
@@ -235,6 +246,7 @@ async fn b2_fill_and_submit_a_form() {
 // ── B3: navigation + state ──────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn b3_state_survives_navigation() {
     let Some((b, product, profile)) = browser("b3") else {
         return;
@@ -293,6 +305,7 @@ async fn b3_state_survives_navigation() {
 // ── network: localhost and the public internet are both reachable ───────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn localhost_is_reachable() {
     let Some((b, product, profile)) = browser("localhost") else {
         return;
@@ -312,6 +325,7 @@ async fn localhost_is_reachable() {
 /// The browser is a network-authorised capability: the public internet is
 /// reachable, with no per-request gate to satisfy.
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn the_public_internet_is_reachable() {
     let Some((b, product, profile)) = browser("public") else {
         return;
@@ -320,8 +334,7 @@ async fn the_public_internet_is_reachable() {
     let outcome = match b.navigate(&s, Some(product), "https://example.com/").await {
         Ok(o) => o,
         Err(leveler_browser::BrowserError::Unavailable(why)) => {
-            println!("SKIP public: {why}");
-            return;
+            panic!("BLOCKED public: {why}")
         }
         Err(e) => panic!("the public internet must be reachable: {e}"),
     };
@@ -348,9 +361,96 @@ async fn the_public_internet_is_reachable() {
     let _ = std::fs::remove_dir_all(&profile);
 }
 
+// ── metadata target guard ───────────────────────────────────────────────────
+
+/// The navigation-target guard survives a real browser: a literal metadata
+/// target is refused before the page is navigated, a link click that lands on
+/// metadata is refused and reset to about:blank, and a local server redirect
+/// toward metadata is blocked. The same live session and localhost navigation
+/// must keep working afterwards.
+#[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
+async fn metadata_navigation_guard_blocks_literal_click_and_redirect() {
+    let Some((b, product, profile)) = browser("metadata") else {
+        return;
+    };
+    let server = LocalServer::start(routes(&[(
+        "/",
+        page(
+            r#"<h1>Guard</h1>
+               <a href="http://169.254.169.254/latest/meta-data/">metadata link</a>"#,
+        ),
+    )]));
+    let s = session();
+    if !started(&b, &s, product, &server.base, "metadata").await {
+        return;
+    }
+
+    // Literal target is refused before navigation; the existing session stays live.
+    let err = b
+        .navigate(
+            &s,
+            Some(product),
+            "http://169.254.169.254/latest/meta-data/",
+        )
+        .await
+        .expect_err("literal metadata navigation must be denied");
+    assert!(
+        matches!(err, leveler_browser::BrowserError::Denied(_)),
+        "{err:?}"
+    );
+    assert!(matches!(
+        b.status().await,
+        leveler_browser::BrowserStatus::Live { .. }
+    ));
+
+    // A click whose outcome is a metadata URL is refused and the page reset.
+    let snap = b.snapshot(&s, None).await.expect("snapshot");
+    let link = ref_for(&snap.text, "link").expect("a ref for the metadata link");
+    let err = b
+        .act(&s, None, Act::Click { r#ref: &link })
+        .await
+        .expect_err("clicking a metadata link must be denied");
+    assert!(
+        matches!(err, leveler_browser::BrowserError::Denied(_)),
+        "{err:?}"
+    );
+    let cleared = b.snapshot(&s, None).await.expect("snapshot after reset");
+    assert!(
+        !cleared.url.contains("169.254"),
+        "page must be reset: {}",
+        cleared.url
+    );
+
+    // A local server 302 to metadata is denied (post-navigation check sees
+    // the redirected request) and the page is reset to about:blank.
+    let redirect_server = LocalServer::start_with_redirects(
+        routes(&[("/", page("<h1>redirect source</h1>"))]),
+        routes(&[(
+            "/redirect",
+            "http://169.254.169.254/latest/meta-data/".into(),
+        )]),
+    );
+    let redirect = format!("{}/redirect", redirect_server.base);
+    match b.navigate(&s, Some(product), &redirect).await {
+        Err(leveler_browser::BrowserError::Denied(_)) => {}
+        Err(e) => panic!("redirect to metadata must be denied, got: {e}"),
+        Ok(outcome) => panic!("redirect to metadata must not succeed: {outcome:?}"),
+    }
+
+    // Ordinary localhost navigation still works on the same session.
+    b.navigate(&s, Some(product), &server.base)
+        .await
+        .expect("local navigation after guard");
+    println!("PASS metadata-guard {product}");
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&profile);
+}
+
 // ── tabs ────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn tabs_open_list_and_close() {
     let Some((b, product, profile)) = browser("tabs") else {
         return;
@@ -382,6 +482,7 @@ async fn tabs_open_list_and_close() {
 // ── screenshot ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn screenshot_returns_a_png() {
     let Some((b, product, profile)) = browser("screenshot") else {
         return;
@@ -402,6 +503,7 @@ async fn screenshot_returns_a_png() {
 // ── inspect: real where the protocol has it, explicit where it does not ─────
 
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn inspect_reports_what_the_backend_can_actually_see() {
     let Some((b, product, profile)) = browser("inspect") else {
         return;
@@ -473,6 +575,7 @@ async fn inspect_reports_what_the_backend_can_actually_see() {
 /// A cancelled call ends when the token fires, not when the deadline expires,
 /// and it does NOT take the session down with it (§23).
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn cancelling_an_operation_ends_it_without_ending_the_session() {
     let Some((b, product, profile)) = browser("cancel") else {
         return;
@@ -547,6 +650,7 @@ async fn cancelling_an_operation_ends_it_without_ending_the_session() {
 /// Killing the browser must produce a disconnected status and a disconnected
 /// error — never a Live status over a dead connection (§24).
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn killing_the_browser_is_reported_as_a_disconnect() {
     let Some((b, product, profile)) = browser("crash") else {
         return;
@@ -617,6 +721,7 @@ async fn killing_the_browser_is_reported_as_a_disconnect() {
 
 /// After shutdown no browser process of ours is left behind (§25).
 #[tokio::test]
+#[ignore = "real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE"]
 async fn shutdown_leaves_no_process_behind() {
     let Some((b, product, profile)) = browser("cleanup") else {
         return;

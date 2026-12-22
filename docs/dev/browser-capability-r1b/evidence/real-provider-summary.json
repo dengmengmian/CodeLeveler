@@ -1,0 +1,124 @@
+{
+  "zero_config_e2e": {
+    "session_id": "7e0effe1-eb5b-40a7-bd0b-fb36098a5ca8",
+    "rc": 0,
+    "wall_s": 15.97,
+    "usage": {
+      "input": 56757,
+      "cached": 53658,
+      "output": 418,
+      "reasoning": 104
+    },
+    "model_steps": 8,
+    "stop_reason": "Answered",
+    "tool_errors": 0,
+    "external_markers": 6,
+    "BCT_s": 12.94,
+    "SCT_s": 15.61,
+    "closeout_s": 2.67,
+    "finished_text": "Done — all steps completed with the native browser tools and no failures:\n\n1. Opened `http://127.0.0.1:50049/form` (page title \"R1B Form\")\n2. Filled Name with **ada**\n3. Selected **admin** in the Role dropdown\n4. Clicked Submit — the browser navigated to `http://127.0.0.1:50049/submit` (title \"Submitted\")\n\nThe final visible result text, exactly as shown on the page:\n\n```\nsubmitted: ada as admin\n```",
+    "tools": [
+      "capability",
+      "browser_tab",
+      "browser_tab",
+      "browser_act",
+      "browser_act",
+      "browser_act",
+      "browser_tab"
+    ],
+    "tool_args": [
+      "{\"action\":\"enable\",\"id\":\"browser\"}",
+      "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:50049/form\"}",
+      "{\"action\":\"snapshot\"}",
+      "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"ada\"}",
+      "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}",
+      "{\"action\":\"click\",\"ref\":\"2e7\"}",
+      "{\"action\":\"snapshot\"}"
+    ]
+  },
+  "default_failure_explicit_chrome": {
+    "session_id": "68a7b989-90cd-4480-8fe9-9fac4c1e72a5",
+    "rc": 0,
+    "wall_s": 20.05,
+    "usage": {
+      "input": 67216,
+      "cached": 61572,
+      "output": 905,
+      "reasoning": 340
+    },
+    "model_steps": 9,
+    "stop_reason": "Answered",
+    "tool_errors": 1,
+    "external_markers": 6,
+    "BCT_s": 17.17,
+    "SCT_s": 19.68,
+    "closeout_s": 2.51,
+    "finished_text": "Done. Here's the summary of both steps:\n\n**Step 1** — `browser_tab` navigate without a `browser` field failed. The exact error text:\n\n> browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation), chrome (Google Chrome for Testing); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]\n\n**Step 2** — Navigate with `browser: chrome` succeeded on the \"R1B Form\" page. I filled Name with `ada`, selected `admin` in the Role combobox, and clicked Submit. The page navigated to `/submit` (\"Submission result\" heading), and the final visible result text is exactly:\n\n> submitted: ada as admin",
+    "tools": [
+      "capability",
+      "browser_tab",
+      "browser_tab",
+      "browser_tab",
+      "browser_act",
+      "browser_act",
+      "browser_act",
+      "browser_tab"
+    ],
+    "tool_args": [
+      "{\"action\":\"enable\",\"id\":\"browser\"}",
+      "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:50049/form\"}",
+      "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:50049/form\"}",
+      "{\"action\":\"snapshot\",\"browser\":\"chrome\"}",
+      "{\"action\":\"fill\",\"ref\":\"2e4\",\"tab\":\"tab-1\",\"text\":\"ada\"}",
+      "{\"action\":\"select\",\"ref\":\"2e6\",\"tab\":\"tab-1\",\"values\":[\"admin\"]}",
+      "{\"action\":\"click\",\"ref\":\"2e7\",\"tab\":\"tab-1\"}",
+      "{\"action\":\"snapshot\",\"browser\":\"chrome\"}"
+    ]
+  },
+  "zero_config_server_post": {
+    "path": "/submit",
+    "raw": "name=ada&role=admin",
+    "name": "ada",
+    "role": "admin"
+  },
+  "default_failure_server_post": {
+    "path": "/submit",
+    "raw": "name=ada&role=admin",
+    "name": "ada",
+    "role": "admin"
+  },
+  "capability_exposure": {
+    "zero_config_initial_catalog_browser": {
+      "available": true,
+      "permitted": true,
+      "exposed": false
+    },
+    "after_enable_tool_count": 13,
+    "after_enable_loaded_schema_tokens": 886,
+    "after_enable_tools": [
+      "browser_act",
+      "browser_inspect",
+      "browser_tab",
+      "capability",
+      "command",
+      "edit",
+      "read",
+      "read_project_rules",
+      "secret_apply",
+      "secret_generate",
+      "secret_inspect",
+      "update_plan",
+      "write"
+    ],
+    "default_failure_initial_catalog_browser": {
+      "available": true,
+      "permitted": true,
+      "exposed": false
+    },
+    "default_failure_explicit_after_enable": true
+  },
+  "binary_identity": {
+    "version": "1.0.30 (0af443adb498)",
+    "sha256": "c796895a06b921ccd8e5f792b5123e58cdd02e4d817818cd7a8f21ce90701e30"
+  }
+}

@@ -133,9 +133,11 @@ struct TabInput {
     #[serde(default)]
     tab: Option<String>,
     /// Which browser to drive: `safari`, `chrome`, `edge` or `chromium`.
-    /// Omit to use the configured browser or host CDP automation default. Naming a
-    /// different browser than the one already running closes that one and
-    /// starts this one, so its tabs and login state do not carry over.
+    /// Omit to use the configured browser or host CDP automation default. The
+    /// browser session uses one project-scoped persistent profile shared by
+    /// all products, so profile data (cookies, storage) remains on disk across
+    /// switches. Naming a different browser than the one already running closes
+    /// that one; its live tabs do not carry over to the newly started browser.
     #[serde(default)]
     browser: Option<String>,
 }
@@ -190,7 +192,7 @@ impl Tool for BrowserTabTool {
         let session = scope(&context);
         let b = self
             .browser
-            .with_call_authority(context.policy.unrestricted_execution());
+            .with_call_authority(context.policy.full_execution());
         let tab = target(input.tab);
 
         let product = match input
@@ -204,7 +206,7 @@ impl Tool for BrowserTabTool {
                 Some(p) => Some(p),
                 None => {
                     return Ok(ToolOutput::error(format!(
-                        "`{name}` is not a browser CodeLeveler drives (safari, chrome, edge, chromium)"
+                        "`{name}` is not a browser this capability drives (safari, chrome, edge, chromium)"
                     )));
                 }
             },
@@ -381,7 +383,7 @@ impl Tool for BrowserActTool {
         let session = scope(&context);
         let browser = self
             .browser
-            .with_call_authority(context.policy.unrestricted_execution());
+            .with_call_authority(context.policy.full_execution());
         let tab = target(input.tab);
         let element = input.element.as_deref().filter(|r| !r.is_empty());
         let values = input.values.unwrap_or_default();
@@ -485,7 +487,7 @@ impl Tool for BrowserInspectTool {
     }
 
     fn risk(&self) -> RiskLevel {
-        RiskLevel::Safe
+        RiskLevel::Network
     }
 
     fn supports_parallel(&self) -> bool {
@@ -514,7 +516,7 @@ impl Tool for BrowserInspectTool {
         let session = scope(&context);
         let browser = self
             .browser
-            .with_call_authority(context.policy.unrestricted_execution());
+            .with_call_authority(context.policy.full_execution());
         let tab = target(input.tab);
         let kind = match input.what {
             InspectWhat::Console => InspectKind::Console,
@@ -562,10 +564,11 @@ mod network_scope_tests {
 
     #[tokio::test]
     async fn direct_browser_calls_refuse_scoped_network_before_launch() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-scope-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let tools: Vec<Box<dyn Tool>> = vec![
             Box::new(BrowserTabTool::new(browser.clone())),
@@ -590,5 +593,196 @@ mod network_scope_tests {
             browser.status().await,
             leveler_browser::BrowserStatus::NotStarted
         ));
+    }
+
+    #[test]
+    fn browser_inspect_is_network_risk_not_safe() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-risk-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let tool = BrowserInspectTool::new(browser);
+        assert_eq!(tool.risk(), RiskLevel::Network);
+    }
+
+    #[test]
+    fn browser_tab_description_does_not_claim_login_state_is_cleared() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-desc-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let tool = BrowserTabTool::new(browser);
+        let schema = tool.input_schema().to_string();
+        assert!(
+            !schema.contains("login state do not carry over"),
+            "schema must not claim login state is discarded: {schema}"
+        );
+        assert!(
+            schema.contains("profile"),
+            "schema must disclose shared profile"
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_evidence_never_unlocks_full_browser_authority() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-authz-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let metadata = "http://169.254.169.254/latest/meta-data/";
+        let evidence = [
+            leveler_execution::AuthorizationEvidence::ApprovedOnce,
+            leveler_execution::AuthorizationEvidence::SessionGrant {
+                signature: "test-signature".into(),
+            },
+            leveler_execution::AuthorizationEvidence::ApprovedAlways,
+            leveler_execution::AuthorizationEvidence::Rule,
+        ];
+        for authorization in evidence {
+            let is_rule = matches!(
+                authorization,
+                leveler_execution::AuthorizationEvidence::Rule
+            );
+            let resolved = leveler_execution::ResolvedExecutionPolicy::new(
+                leveler_execution::WriteScope::None,
+                leveler_execution::NetworkScope::Internet,
+                authorization,
+            );
+            if !is_rule {
+                assert!(resolved.unrestricted_execution());
+            }
+            assert!(!resolved.full_execution());
+            let ctx = ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::Assisted)
+                .with_resolved_policy(resolved);
+            let tool = BrowserTabTool::new(browser.clone());
+            let out = tool
+                .execute(
+                    serde_json::json!({"action": "navigate", "url": metadata}),
+                    ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(out.is_error, "{out:?}");
+            assert!(
+                out.content.contains("cloud instance-metadata address"),
+                "approval must not bypass metadata refusal: {}",
+                out.content
+            );
+            assert!(matches!(
+                browser.status().await,
+                leveler_browser::BrowserStatus::NotStarted
+            ));
+        }
+    }
+    #[tokio::test]
+    async fn full_mode_bypasses_metadata_guard_while_auto_still_refuses_it() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-mode-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let metadata = "http://169.254.169.254/latest/meta-data/";
+
+        let full = ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::FullAccess);
+        let out = BrowserTabTool::new(browser.clone())
+            .execute(
+                serde_json::json!({"action": "navigate", "url": metadata}),
+                full,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            !out.content.contains("cloud instance-metadata address"),
+            "Full mode must not apply the metadata guard: {}",
+            out.content
+        );
+
+        let auto = ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::Assisted);
+        let out = BrowserTabTool::new(browser.clone())
+            .execute(
+                serde_json::json!({"action": "navigate", "url": metadata}),
+                auto,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content.contains("cloud instance-metadata address"),
+            "Auto must keep the metadata guard: {}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn full_mode_with_explicit_network_denial_still_refuses_browser_calls() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-deny-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess)
+            .with_sandbox(true);
+        let out = BrowserTabTool::new(browser)
+            .execute(
+                serde_json::json!({"action": "navigate", "url": "http://localhost:3000/"}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            out.content.contains("UnsupportedNetworkScope"),
+            "explicit --deny-network must survive Full: {}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_restricted_inspect_passes_network_gate_but_never_gets_full_authority() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-inspect-auth-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let resolved = leveler_execution::ResolvedExecutionPolicy::new(
+            leveler_execution::WriteScope::None,
+            leveler_execution::NetworkScope::Internet,
+            leveler_execution::AuthorizationEvidence::ApprovedOnce,
+        );
+        assert!(!resolved.full_execution());
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::RequestApproval)
+            .with_resolved_policy(resolved);
+        let out = BrowserInspectTool::new(browser)
+            .execute(
+                serde_json::json!({"what": "console"}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            !out.content.contains("UnsupportedNetworkScope"),
+            "an approved Restricted inspect must pass the network gate: {}",
+            out.content
+        );
     }
 }

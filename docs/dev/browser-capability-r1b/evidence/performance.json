@@ -1,0 +1,92 @@
+{
+  "candidate_version": "1.0.30 (0af443adb498)",
+  "cli_startup": {
+    "n": 20,
+    "median_ms": 9.55,
+    "min_ms": 8.33,
+    "max_ms": 10.19
+  },
+  "settings_discovery_scan": {
+    "cold_ms": 16.61,
+    "hot": {
+      "n": 20,
+      "median_ms": 2.3,
+      "min_ms": 1.96,
+      "max_ms": 2.84
+    },
+    "discovered_count": 5,
+    "extra_processes": 0,
+    "before": 0,
+    "during": 0,
+    "after": 0
+  },
+  "r1a_reference": {
+    "cli_startup_candidate": {
+      "n": 20,
+      "median_ms": 8.71,
+      "min_ms": 7.63,
+      "max_ms": 9.33
+    },
+    "browser_settings_scan_candidate": {
+      "cold_ms": 8.53,
+      "hot": {
+        "n": 20,
+        "median_ms": 0.34,
+        "min_ms": 0.32,
+        "max_ms": 0.5
+      },
+      "extra_processes": 0,
+      "before": 0,
+      "during": 0,
+      "after": 0,
+      "option_count": 4
+    },
+    "normal_browser_first_navigation_provider_tool_ms": 556,
+    "zero_config_e2e_first_navigate_tool_ms": 484,
+    "zero_config_e2e_followup_tools_ms": [
+      6,
+      4,
+      5,
+      9,
+      2
+    ],
+    "default_failure_error_tool_ms": 23,
+    "default_failure_explicit_chrome_navigate_tool_ms": 543,
+    "provider_tasks": {
+      "zero_config_e2e": {
+        "wall_s": 15.97,
+        "BCT_s": 12.94,
+        "SCT_s": 15.61,
+        "closeout_s": 2.67,
+        "usage": {
+          "input": 56757,
+          "cached": 53658,
+          "output": 418,
+          "reasoning": 104
+        },
+        "model_steps": 8
+      },
+      "default_failure_explicit_chrome": {
+        "wall_s": 20.05,
+        "BCT_s": 17.17,
+        "SCT_s": 19.68,
+        "closeout_s": 2.51,
+        "usage": {
+          "input": 67216,
+          "cached": 61572,
+          "output": 905,
+          "reasoning": 340
+        },
+        "model_steps": 9
+      }
+    },
+    "browser_tools": {
+      "count": 3,
+      "after_enable_loaded_schema_tokens": 886,
+      "initial_schema_tokens": 2996,
+      "after_enable_schema_tokens": 3882
+    },
+    "resource_residue": "0 Chrome for Testing/safaridriver processes after settings/rescan and provider runs; 0 processes spawned by discovery",
+    "note": "R1-A reference measured on 27fca3fb release; R1-B measured on 0af443ad release; same machine, warm binaries; provider single samples not statistical proof"
+  }
+}

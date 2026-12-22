@@ -1,0 +1,4 @@
+R1-B development evidence (no fabricated Red):
+- Pre-fix defects reproduced in R0 and R1-A evidence: R0 Run 2 dangling Chromium wrapper waited 30.014s; R0 Run 3 configured Chrome missing hid Browser pack (browser entry available=false, permitted=true, exposed=false without detail/candidates); R0 Run 4 needed PATH wrapper; R0 macOS Launch Services probe found CFT in nonstandard dogfood path while production found only fixed paths/PATH; R1-A Task E showed default Chrome missing (exposed because no other supported candidate? config direct) but OS discovery absent.
+- During R1-B implementation, the Flatpak/desktop fixture test `linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable` failed (unwrap None) because `org.chromium.Chromium.desktop` was not mapped by the shared preset table; fixed by adding Flatpak/desktop preset IDs, then passed.
+- New deterministic tests cover each 10.1 contract; all green on final commit as recorded in tests.txt.

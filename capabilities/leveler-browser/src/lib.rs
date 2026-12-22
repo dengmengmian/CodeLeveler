@@ -33,13 +33,21 @@ mod backend;
 mod cdp;
 mod discover;
 mod error;
+mod platform;
+mod process;
 mod session;
 mod types;
 mod webdriver;
 
 pub use backend::Act;
-pub use discover::{Launcher, automation_default_product, availability, select_product, which};
+pub use discover::{
+    BrowserCandidate, BrowserDiscovery, CandidateOrigin, CandidateStatus, CandidateTrust,
+    DiscoveredBrowser, DiscoveryReport, Launcher, ProtocolHint, automation_default_from_input,
+    automation_default_product, availability, discover_all, discover_from_input, discovery,
+    discovery_in, select_product, validate_executable, which,
+};
 pub use error::{BrowserError, BrowserResult};
+pub use platform::{DiscoveryInput, OsApplication};
 pub use session::Browser;
 pub use types::{
     ActionOutcome, BrowserProduct, BrowserSessionId, BrowserSnapshot, BrowserStatus, ConsoleEntry,

@@ -1,0 +1,16 @@
+test b1_click_changes_the_page ... PASS b1 chromium
+test b2_fill_and_submit_a_form ... PASS b2 chromium
+test b3_state_survives_navigation ... PASS b3 chromium
+test cancelling_an_operation_ends_it_without_ending_the_session ... PASS cancellation chromium (call ended in 301.521708ms, session reusable after 19.43325ms)
+test inspect_reports_what_the_backend_can_actually_see ... PASS inspect/console chromium
+PASS inspect/page_errors chromium
+PASS inspect/network chromium
+test killing_the_browser_is_reported_as_a_disconnect ... after kill: browser session disconnected: chromium: the browser closed its DevTools connection
+PASS crash-lifecycle chromium
+test localhost_is_reachable ... PASS localhost chromium
+test metadata_navigation_guard_blocks_literal_click_and_redirect ... PASS metadata-guard chromium
+test screenshot_returns_a_png ... PASS screenshot chromium
+test shutdown_leaves_no_process_behind ... PASS process-cleanup chromium (10 → 0, unrelated process untouched)
+test tabs_open_list_and_close ... PASS tabs chromium
+test the_public_internet_is_reachable ... PASS public-internet chromium
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 11.84s

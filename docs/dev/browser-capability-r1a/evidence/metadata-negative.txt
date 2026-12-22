@@ -1,0 +1,16 @@
+Unit test `instance_metadata_endpoints_are_refused` covers:
+http://169.254.169.254/latest/meta-data/
+http://169.254.169.254./latest/meta-data/
+http://[fe80::1]/
+http://[::ffff:169.254.169.254]/
+http://[::ffff:a9fe:a9fe]/
+http://2852039166/latest/meta-data/
+http://0xa9fea9fe/latest/meta-data/
+http://0251.0376.0251.0376/latest/meta-data/
+http://metadata.google.internal/computeMetadata/v1/
+http://metadata.google.internal./computeMetadata/v1/
+http://metadata.goog./computeMetadata/v1/
+http://[fd00:ec2::254]/latest/meta-data/
+Ordinary navigation test allows localhost, 127.0.0.1, [::1], 192.168.1.50, 10.0.0.7, example.com, api.github.com.
+Real CFT acceptance covers literal navigation, anchor click, and local 302 redirect; all Denied, then localhost navigation still works.
+Known limitation: this is a navigation/target guard, not an OS/network egress boundary. It does not prevent a page's own fetch/WebSocket/subresource request from attempting metadata; CDP Network.setBlockedURLs is best-effort and did not prove top-level redirect interception in Chrome for Testing 159. Non-Full is checked on navigate, click pre-check, post-navigate/click URL and Network.requestWillBeSent; Full bypasses the guard by product contract.

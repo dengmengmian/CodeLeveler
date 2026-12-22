@@ -15,14 +15,19 @@
 //!   never made to look like Chrome (§32), and never silently served by it.
 
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use leveler_core::EnvSnapshot;
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
+use crate::process::{bounded_excerpt, browser_child_env, exit_status_text};
 use crate::{BrowserError, BrowserResult, InspectKind, InspectReport, TabId};
 
 const DRIVER_READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -34,7 +39,7 @@ const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 const SAFARI_PREREQUISITE: &str = "Safari Remote Automation is off. Turn it on in two steps: \
      Safari → Settings → Advanced → tick “Show features for web developers”, \
      then in the menu bar Develop → tick “Allow Remote Automation”. \
-     To drive a different browser instead, set [browser].default in ~/.leveler/config.toml";
+     To drive a different browser instead, select another supported browser default in the host’s browser settings.";
 
 /// Safari allows exactly ONE WebDriver session per running instance, and the
 /// pairing is held by Safari, not by the driver. If CodeLeveler is killed
@@ -42,7 +47,7 @@ const SAFARI_PREREQUISITE: &str = "Safari Remote Automation is off. Turn it on i
 /// and Safari stays paired to a driver that no longer exists. Every later
 /// session then fails, and safaridriver's own wording does not say what to do.
 const SAFARI_ALREADY_PAIRED: &str = "Safari is still paired to a WebDriver session that no \
-     longer exists, which happens when CodeLeveler was killed rather than shut down. Safari \
+     longer exists, which happens when the host process was killed rather than shut down. Safari \
      holds that pairing until it quits, so quit Safari (Cmd+Q) and try again. To drive a \
      different browser instead, set [browser].default in ~/.leveler/config.toml";
 
@@ -67,13 +72,50 @@ struct DriverProcess {
     #[cfg(unix)]
     pgid: i32,
     #[cfg(unix)]
-    _child: tokio::process::Child,
+    child: Mutex<tokio::process::Child>,
     #[cfg(not(unix))]
     _unused: (),
+    reaped: AtomicBool,
+    stderr: Arc<std::sync::Mutex<String>>,
+    stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+fn spawn_stderr_reader(
+    stderr: Option<tokio::process::ChildStderr>,
+) -> (Arc<std::sync::Mutex<String>>, tokio::task::JoinHandle<()>) {
+    let buffer = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = buffer.clone();
+    let task = tokio::spawn(async move {
+        let Some(mut stderr) = stderr else {
+            return;
+        };
+        let mut chunk = [0u8; 512];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    if let Ok(mut guard) = sink.lock()
+                        && guard.len() < 4096
+                    {
+                        guard.push_str(&text);
+                        if guard.len() > 4096 {
+                            let mut cut = 4096;
+                            while !guard.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            guard.truncate(cut);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (buffer, task)
 }
 
 impl DriverProcess {
-    fn spawn(driver: &Path, port: u16) -> BrowserResult<Self> {
+    fn spawn(driver: &Path, port: u16, env: &EnvSnapshot) -> BrowserResult<Self> {
         #[cfg(unix)]
         {
             let mut cmd = tokio::process::Command::new(driver);
@@ -81,80 +123,167 @@ impl DriverProcess {
                 .arg(port.to_string())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true)
                 .process_group(0);
-            let child = cmd
+            cmd.env_clear();
+            cmd.envs(browser_child_env(env));
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| BrowserError::LaunchFailed(format!("spawn safaridriver: {e}")))?;
             let pgid = child
                 .id()
                 .map(|p| p as i32)
                 .ok_or_else(|| BrowserError::LaunchFailed("safaridriver has no pid".into()))?;
+            let stderr = child.stderr.take();
+            let (buffer, task) = spawn_stderr_reader(stderr);
             Ok(Self {
                 pgid,
-                _child: child,
+                child: Mutex::new(child),
+                reaped: AtomicBool::new(false),
+                stderr: buffer,
+                stderr_task: Mutex::new(Some(task)),
             })
         }
         #[cfg(not(unix))]
         {
-            let _ = (driver, port);
+            let _ = (driver, port, env);
             Err(BrowserError::Unavailable(
                 "Safari exists only on macOS".into(),
             ))
         }
     }
 
+    #[cfg(unix)]
+    async fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.lock().await.try_wait()
+    }
+
+    async fn collect_stderr(&self) -> String {
+        if let Some(task) = self.stderr_task.lock().await.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(150), task).await;
+        }
+        let raw = self
+            .stderr
+            .lock()
+            .map(|buffer| buffer.clone())
+            .unwrap_or_default();
+        bounded_excerpt(&raw, 400)
+    }
+
+    #[cfg(unix)]
+    async fn exited(&self, driver: &Path, status: ExitStatus) -> BrowserError {
+        let stderr = self.collect_stderr().await;
+        let mut message = format!(
+            "{} exited before publishing a WebDriver endpoint ({})",
+            driver.display(),
+            exit_status_text(status)
+        );
+        if !stderr.is_empty() {
+            message.push_str("; stderr: ");
+            message.push_str(&stderr);
+        }
+        BrowserError::LaunchFailed(message)
+    }
+
+    async fn is_running(&self) -> bool {
+        #[cfg(unix)]
+        {
+            matches!(self.try_wait().await, Ok(None))
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     async fn reap(&self) {
+        if self.reaped.swap(true, Ordering::SeqCst) {
+            return;
+        }
         #[cfg(unix)]
         unsafe {
             libc::killpg(self.pgid, libc::SIGTERM);
             tokio::time::sleep(Duration::from_millis(200)).await;
             libc::killpg(self.pgid, libc::SIGKILL);
+            let mut child = self.child.lock().await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        }
+    }
+}
+
+impl Drop for DriverProcess {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if !self.reaped.swap(true, Ordering::SeqCst) {
+            unsafe {
+                libc::killpg(self.pgid, libc::SIGKILL);
+            }
         }
     }
 }
 
 impl WebDriverBackend {
     /// Start safaridriver on a free ephemeral port and open one session.
-    pub async fn launch(driver: &Path) -> BrowserResult<Self> {
+    pub async fn launch(driver: &Path, env: &EnvSnapshot) -> BrowserResult<Self> {
         let port = free_port()?;
-        let process = DriverProcess::spawn(driver, port)?;
+        let process = DriverProcess::spawn(driver, port, env)?;
         let base = format!("http://127.0.0.1:{port}");
-        let http = reqwest::Client::builder()
+        let http = match reqwest::Client::builder()
             .timeout(NAV_TIMEOUT + Duration::from_secs(5))
             .build()
-            .map_err(|e| BrowserError::LaunchFailed(format!("http client: {e}")))?;
-        wait_for_driver(&http, &base, DRIVER_READY_TIMEOUT).await?;
+        {
+            Ok(http) => http,
+            Err(error) => {
+                process.reap().await;
+                return Err(BrowserError::LaunchFailed(format!("http client: {error}")));
+            }
+        };
+        if let Err(error) =
+            wait_for_driver(&process, &http, &base, driver, DRIVER_READY_TIMEOUT).await
+        {
+            process.reap().await;
+            return Err(error);
+        }
 
         let body = json!({"capabilities": {"alwaysMatch": {"browserName": "safari"}}});
-        let res = request(
+        let res = match request(
             &http,
             reqwest::Method::POST,
             &format!("{base}/session"),
             Some(body),
         )
         .await
-        .map_err(|e| match e {
-            // The one prerequisite only the user can satisfy. safaridriver is
-            // the only thing on this machine that can answer it reliably —
-            // Safari's own preference is sealed inside a TCC-protected
-            // container — so its refusal is where the instruction lives.
-            BrowserError::ActionFailed(m)
-                if m.to_ascii_lowercase().contains("remote automation") =>
-            {
-                BrowserError::Unavailable(SAFARI_PREREQUISITE.into())
+        {
+            Ok(res) => res,
+            Err(error) => {
+                process.reap().await;
+                return Err(match error {
+                    // The one prerequisite only the user can satisfy. safaridriver is
+                    // the only thing on this machine that can answer it reliably —
+                    // Safari's own preference is sealed inside a TCC-protected
+                    // container — so its refusal is where the instruction lives.
+                    BrowserError::ActionFailed(m)
+                        if m.to_ascii_lowercase().contains("remote automation") =>
+                    {
+                        BrowserError::Unavailable(SAFARI_PREREQUISITE.into())
+                    }
+                    BrowserError::ActionFailed(m) if m.contains("already paired") => {
+                        BrowserError::Unavailable(SAFARI_ALREADY_PAIRED.into())
+                    }
+                    other => other,
+                });
             }
-            BrowserError::ActionFailed(m) if m.contains("already paired") => {
-                BrowserError::Unavailable(SAFARI_ALREADY_PAIRED.into())
+        };
+        let session = match res.get("sessionId").and_then(Value::as_str) {
+            Some(session) => session.to_string(),
+            None => {
+                process.reap().await;
+                return Err(BrowserError::LaunchFailed(
+                    "safaridriver returned no sessionId".into(),
+                ));
             }
-            other => other,
-        })?;
-        let session = res
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BrowserError::LaunchFailed("safaridriver returned no sessionId".into()))?
-            .to_string();
+        };
         // WebDriver has no "cancel this command": a command runs to completion
         // on the server, and the session accepts nothing else until it does.
         // A bounded page-load timeout is therefore what lets an abandoned
@@ -499,7 +628,7 @@ impl BrowserBackend for WebDriverBackend {
     }
 
     async fn is_live(&self) -> bool {
-        self.live.load(std::sync::atomic::Ordering::SeqCst)
+        self.live.load(Ordering::SeqCst) && self.driver.is_running().await
     }
 
     async fn shutdown(&self) {
@@ -567,24 +696,42 @@ fn map_webdriver_error(value: &Value) -> BrowserError {
     }
 }
 
-/// Wait until safaridriver's HTTP server answers `/status`.
+/// Wait until safaridriver's HTTP server answers `/status` while observing
+/// the driver process; an exited driver is reported immediately.
 async fn wait_for_driver(
+    process: &DriverProcess,
     http: &reqwest::Client,
     base: &str,
+    driver: &Path,
     timeout: Duration,
 ) -> BrowserResult<()> {
     let deadline = Instant::now() + timeout;
     loop {
+        #[cfg(unix)]
+        match process.try_wait().await {
+            Ok(Some(status)) => return Err(process.exited(driver, status).await),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(BrowserError::LaunchFailed(format!(
+                    "cannot observe {}: {error}",
+                    driver.display()
+                )));
+            }
+        }
         if http.get(format!("{base}/status")).send().await.is_ok() {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(BrowserError::LaunchFailed(format!(
-                "safaridriver did not start listening within {}s",
-                timeout.as_secs()
-            )));
+            return Err(BrowserError::Timeout {
+                stage: "launch".into(),
+                message: format!(
+                    "{} did not start listening within {}s",
+                    driver.display(),
+                    timeout.as_secs()
+                ),
+            });
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -654,6 +801,113 @@ mod tests {
         assert!(matches!(win, BrowserError::TabClosed(_)), "{win:?}");
         let dead = map_webdriver_error(&json!({"error":"invalid session id","message":"x"}));
         assert!(matches!(dead, BrowserError::Disconnected(_)), "{dead:?}");
+    }
+
+    fn test_env() -> EnvSnapshot {
+        EnvSnapshot::new(
+            std::env::vars_os(),
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn r1a_driver_fixture(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "leveler-webdriver-r1a-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let driver = root.join("safaridriver");
+        std::fs::write(&driver, body).unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (root.clone(), driver)
+    }
+
+    #[cfg(unix)]
+    fn r1a_pid_alive(pid: i32) -> bool {
+        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_driver_exit_returns_fast_and_scrubs_environment() {
+        let dump = std::env::temp_dir().join(format!(
+            "leveler-webdriver-r1a-env-{}.txt",
+            std::process::id()
+        ));
+        let body = format!(
+            "#!/bin/sh\necho \"SECRET=$R1A_DRIVER_SECRET\" > '{}'\nexit 8\n",
+            dump.display()
+        );
+        let (root, driver) = r1a_driver_fixture("env", &body);
+        let marker = format!("driver-secret-{}", std::process::id());
+        unsafe { std::env::set_var("R1A_DRIVER_SECRET", &marker) };
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            WebDriverBackend::launch(&driver, &test_env()),
+        )
+        .await;
+        let leaked = std::fs::read_to_string(&dump).unwrap_or_default();
+        unsafe { std::env::remove_var("R1A_DRIVER_SECRET") };
+        let _ = std::fs::remove_file(&dump);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!leaked.contains(&marker), "secret leaked: {leaked}");
+        assert!(result.is_ok(), "driver exit must return before 2s watchdog");
+        let error = result.unwrap().err().expect("exited driver cannot launch");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let text = error.to_string();
+        assert!(text.contains("exited") || text.contains("exit"), "{text}");
+        assert!(text.contains('8'), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_cancelled_driver_launch_reaps_descendants_and_preserves_unrelated() {
+        let pidfile = std::env::temp_dir().join(format!(
+            "leveler-webdriver-r1a-cancel-{}.pid",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&pidfile);
+        let body = format!(
+            "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+            pidfile.display()
+        );
+        let (root, driver) = r1a_driver_fixture("cancel", &body);
+        let mut unrelated = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn unrelated sleep");
+        let unrelated_pid = unrelated.id() as i32;
+        let timed = tokio::time::timeout(
+            Duration::from_millis(400),
+            WebDriverBackend::launch(&driver, &test_env()),
+        )
+        .await;
+        assert!(timed.is_err());
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let descendant_alive = r1a_pid_alive(pid);
+        let unrelated_alive = r1a_pid_alive(unrelated_pid);
+        if descendant_alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        let _ = std::fs::remove_file(&pidfile);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !descendant_alive,
+            "descendant {pid} survived cancelled driver launch"
+        );
+        assert!(unrelated_alive, "unrelated process was killed");
     }
 
     #[test]

@@ -2846,6 +2846,13 @@ impl Application {
         snapshot: &ConfigSnapshot,
         model: &leveler_model::ModelRef,
     ) -> CapabilityPacks {
+        // Turn-boundary refresh: one read-only discovery pass per composed
+        // surface, never per protocol call and never a background scan. Live
+        // sessions are preserved; a newly installed OS app participates from
+        // this turn's tool surface.
+        self.browser.refresh_discovery();
+        let browser_available =
+            self.browser.has_supported_candidate() || self.browser.live_product().await.is_some();
         CapabilityPacks {
             // The symbol tools ask a language server when one is installed and
             // otherwise answer from a scan that needs nothing, so the
@@ -2874,7 +2881,11 @@ impl Application {
             // browser is exactly what the no-fallback rule forbids, so a user
             // whose default is a browser CodeLeveler cannot drive sees no
             // browser tools rather than a surprise one.
-            browser: self.browser.resolve(None).is_ok(),
+            // Default failure alone must not hide a still-usable explicit
+            // path: expose the pack when ANY supported candidate exists (or a
+            // session is already live) and let default calls return a
+            // structured error listing the candidates.
+            browser: browser_available,
             // A compiled platform backend is the mechanical half. TCC grants
             // and the interactive session are call-time facts reported by
             // `computer_observe availability`, so this does not start a
@@ -3061,6 +3072,9 @@ impl Application {
         // A configured MCP server that is not up yet leaves the pack with no
         // tools; say so instead of presenting the gap as "nothing configured".
         let mut unavailable = std::collections::BTreeMap::new();
+        if !available_packs.browser {
+            unavailable.insert(CapabilityId::Browser, self.browser.unavailable_detail());
+        }
         if !registry
             .definitions()
             .iter()
