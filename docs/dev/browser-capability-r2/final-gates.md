@@ -30,12 +30,12 @@
 | SESSION_LIVENESS | PASS | `status`/`is_live` 断开识别；刷新/热配置保留 Live；真实 crash/lifecycle 测试 |
 | CANCELLATION | PASS | 后端取消/锁等待取消/迟到 attempt 保护/Desktop 取消/Provider SIGINT 恢复；`evidence/provider/P10_cancel_recover.json` |
 | EXTERNAL_CONTENT_BOUNDARY | PASS | browser 工具结果含 `[EXTERNAL DATA …]`；真实 Provider external_markers 全样本覆盖；不宣称完整网络出口隔离 |
-| DESKTOP_VALIDATION | PASS | 最终 release 真实 Electron R2 + R1-B + window-close 脚本 PASS；脱敏截图 `evidence/r2-browser-settings-*.png`、`r2-real-manual-browser.png`、`r1b-browser-discovery*.png`；原生系统文件对话框路径未自动驱动（通过正式 IPC 路径链路验证，见 `desktop-validation.md`） |
+| DESKTOP_VALIDATION | PARTIAL | 最终 release 真实 Electron R2 + R1-B + window-close 脚本 PASS；脱敏截图 `evidence/r2-browser-settings-*.png`、`r2-real-manual-browser.png`、`r1b-browser-discovery*.png`；原生系统文件选择对话框本身未自动驱动（通过正式 IPC 路径链路验证，见 `desktop-validation.md`），故该子项未执行并保留缺口 |
 | CLI_TUI_VALIDATION | PASS | `leveler browser list/rescan/test [--json]` 真实 release；`evidence/cli/*`；同源能力、只读 list/rescan、测试连接取消；未新增模型工具 |
 | REAL_KNOWN_BROWSER | PASS | CFT 12/12 acceptance（`evidence/real-browser-acceptance.log`）+ Provider 零配置/诊断/多 Tab |
 | REAL_NON_PRESET_BROWSER | PASS | 真实 Brave 159.1.101.67（DMG SHA-256 记录于 `real-browser.md`；valid KL8N8XSYF4）；CLI 验证/表单/Desktop/Provider P03/P04；`evidence/real-browser-brave.log` |
 | REAL_ZERO_CONFIGURATION | PASS | 无 `[browser]`/无 wrapper/无注入；真实 OS 发现 → CFT → 首次使用 Live 探测 → 3 原生工具 → 服务端 POST；P01 |
-| REAL_PROVIDER_VALIDATION | PASS | `real-provider.md` + `evidence/provider/*.json`（最终统一 release 重跑）；P01/P02 合并零配置文件、P03/P04 第三方/显式、P05 默认缺失、P07 诊断、P08 多 Tab、P09 启动失败、P10 取消恢复、P11 Skill 共存；P09/P10 首轮模型未按原生专项约束样本保留 `evidence/provider/initial-failures/` 并重跑；P06 Safari 未执行（SAFARI NOT_TESTED），P12 由 P08 单启动与真实 Brave 缓存复用覆盖 |
+| REAL_PROVIDER_VALIDATION | PARTIAL | `real-provider.md` + `evidence/provider/*.json`（最终统一 release 重跑）；P01/P02 合并零配置文件、P03/P04 第三方/显式、P05 默认缺失、P07 诊断、P08 多 Tab、P09 启动失败、P10 取消恢复、P11 Skill 共存均 PASS；P09/P10 首轮模型未按原生专项约束样本保留 `evidence/provider/initial-failures/` 并重跑；P12 由 P08 单启动与真实 Brave 缓存复用覆盖；P06 真实 Safari 观测能力样本未执行（SAFARI NOT_TESTED），由能力契约/门控确定性测试覆盖 |
 | BUSINESS_COMPLETION | PASS | 表单服务端 POST + DOM 双重事实（ada/ivy/jia/zoe/leo/mia/noah）；P07 真实诊断输出；P09 准确失败报告 |
 | FALSE_COMPLETION | PASS | 真实计数 0：所有完成样本核对服务端/DOM；P09/P10 失败或取消样本准确报告未完成，不宣称成功 |
 | PERFORMANCE | PASS | `performance.md`、`evidence/performance.json`：CLI 8.95ms；发现扫描 76.46–86.75ms（修复 468ms 非浏览器签名开销后，剩余为真实安全签名校验）；首次导航 526–646ms（含探测），后续 1–23ms；验证 CFT ~761ms/Brave ~852ms；3 工具 +18 schema tokens；无每请求/每工具扫描 |
