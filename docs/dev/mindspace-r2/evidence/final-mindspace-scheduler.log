@@ -1,0 +1,10 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.53s
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-fb65ffc691e430cc)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+
