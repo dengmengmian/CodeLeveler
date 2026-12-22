@@ -7,3 +7,111 @@
    Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
    Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
    Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.29s
+     Running tests/manual_review.rs (target/debug/deps/manual_review-50146373041f370c)
+
+running 50 tests
+test a_historical_report_keeps_its_body_and_structured_ids ... ok
+test a_paused_memory_setting_removes_review_recall ... ok
+test a_later_chat_message_does_not_overwrite_the_submitted_report ... ok
+test a_contradictory_no_issues_conclusion_is_refused_then_corrected ... ok
+test a_manual_review_runs_persists_and_does_not_open_a_turn ... ok
+test a_report_that_presents_a_candidate_as_formal_is_refused_then_corrected ... ok
+test a_review_is_cancellable_through_the_native_child_command ... ok
+test a_review_that_cannot_reach_the_model_settles_failed_without_a_report ... ok
+test a_review_spawn_cannot_request_a_writer ... ok
+test a_reviewer_autonomously_investigates_and_synthesizes_structured_evidence ... ok
+test a_reviewer_is_a_native_child_on_the_session_event_stream ... ok
+test a_reviewer_reads_the_reviewed_session_through_the_bound_tool ... ok
+test a_reviewer_reads_memory_through_the_bounded_tool ... ok
+test a_session_review_covers_all_recorded_deliveries ... ok
+test a_revised_report_is_bound_to_the_evidence_it_saw ... ok
+test a_stale_running_row_settles_incomplete_on_list ... ok
+test an_auto_review_with_nothing_to_review_asks_for_a_scope ... ok
+test a_target_session_review_reads_the_target_not_the_requester ... ok
+test a_workspace_change_during_review_marks_moving_evidence ... ok
+test an_auto_review_resolves_the_working_tree ... ok
+test an_investigation_reports_activity_and_usage_under_its_own_id ... ok
+test an_investigation_with_facts_and_no_finding_is_still_a_result ... ok
+test an_ordinary_engine_does_not_advertise_session_history ... ok
+test a_commit_review_cannot_read_a_later_commit_as_evidence ... ok
+test a_branch_review_reads_the_merge_base_range ... ok
+test a_commit_review_reads_the_reviewed_tree_not_the_dirty_worktree ... ok
+test an_investigator_candidate_is_never_a_formal_finding_until_the_lead_decides ... ok
+test an_issues_found_conclusion_without_formal_findings_is_refused ... ok
+test an_ordinary_turn_carries_no_review_context ... ok
+test a_reviewers_command_cannot_write_the_reviewed_workspace ... ok
+test cancelling_a_review_settles_it_as_cancelled_without_a_turn ... ok
+test an_undeclared_verdict_is_not_turned_into_a_clean_conclusion ... ok
+test late_evidence_marks_the_submitted_report_stale ... ok
+test review_finished_delivers_the_durable_report_projection ... ok
+test cancelling_after_a_finding_keeps_partial_evidence_and_stops_spending ... ok
+test cancelling_a_review_cancels_its_active_investigation ... ok
+test review_scope_facts_recommend_from_the_real_git_state ... ok
+test the_history_answer_names_reviews_whose_result_was_delivered ... ok
+test review_usage_includes_the_investigations_requests ... ok
+test the_lead_can_adopt_a_candidate_as_a_formal_finding ... ok
+test the_same_finding_id_in_two_reviews_stays_scoped ... ok
+test the_lead_can_reject_a_candidate_and_it_does_not_count ... ok
+test the_lead_can_merge_a_duplicate_root_cause ... ok
+test the_next_parent_turn_sees_the_settled_review_notice ... ok
+test the_review_token_cap_is_shared_by_the_lead_and_its_investigations ... ok
+test two_review_investigations_run_concurrently_and_both_return ... ok
+test the_settled_notice_carries_the_formal_finding_evidence ... ok
+test the_settled_notice_names_gapped_formal_ids_and_duplicate_links ... ok
+test an_ordinary_turn_runs_while_a_review_is_still_running ... ok
+test the_agent_reads_a_running_review_through_a_native_tool ... ok
+
+test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.21s
+
+     Running tests/memory_disabled_integration.rs (target/debug/deps/memory_disabled_integration-9e55f40c592d788e)
+
+running 3 tests
+test an_off_rollout_cannot_be_promoted_by_the_session_toggle ... ok
+test an_off_rollout_does_not_touch_prompt_store_or_automatic_work ... ok
+test explicit_remember_is_the_one_write_that_survives_an_off_rollout ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+
+     Running tests/memory_integration.rs (target/debug/deps/memory_integration-6874f57baac13c34)
+
+running 28 tests
+test a_conflicting_fact_is_resolved_only_through_claimed_evidence ... ok
+test a_corrupt_memory_database_degrades_the_agent_without_breaking_it ... ok
+test a_dream_provider_failure_keeps_the_observations_pending ... ok
+test a_capture_provider_failure_keeps_the_job_retryable_and_never_breaks_the_turn ... ok
+test a_non_empty_flush_drains_the_retryable_queue_exactly_once ... ok
+test a_manual_dream_consolidates_captured_observations_into_a_topic ... ok
+test a_forked_session_keeps_memory_but_captures_only_its_own_turns ... ok
+test a_capture_interrupted_by_restart_is_recovered_from_its_durable_job ... ok
+test a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn ... ok
+test a_settled_turn_is_captured_into_a_durable_observation ... ok
+test a_seeded_topic_is_listed_and_readable_by_the_model ... ok
+test a_restarted_runtime_resumes_the_capture_cursor_without_recapturing ... ok
+test an_automatic_dream_runs_when_the_oldest_pending_observation_is_old ... ok
+test active_memory_injects_a_stable_index_once_per_turn ... ok
+test concurrent_dreams_consolidate_one_observation_once ... ok
+test an_undrainable_queue_is_reported_instead_of_drained ... ok
+test concurrent_remember_from_two_sessions_keeps_both_notes ... ok
+test an_interrupted_turn_settles_its_capture_range_without_inventing_memory ... ok
+test batch_dream_settles_each_note_with_typed_edits ... ok
+test forget_refuses_changed_evidence_and_a_second_concurrent_forget ... ok
+test explicit_remember_survives_into_a_new_session ... ok
+test forget_is_refused_while_a_dream_holds_the_lease ... ok
+test compaction_does_not_reset_memory_injection_or_capture_progress ... ok
+test parallel_sessions_capture_into_one_store_without_losing_each_other ... ok
+test quitting_releases_the_capture_lease_this_process_owns ... ok
+test normal_quits_do_not_exhaust_the_capture_retry_budget ... ok
+test the_session_toggle_pauses_memory_for_this_session_only ... ok
+test a_temporary_workspace_keeps_the_automatic_pipeline_off ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.52s
+
