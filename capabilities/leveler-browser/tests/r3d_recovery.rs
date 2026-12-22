@@ -345,15 +345,27 @@ fn spawn_child(test_name: &str, env: &[(&str, &str)]) -> std::process::Child {
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
-            Ok(0) => panic!("child exited before READY"),
+            Ok(0) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child exited before READY");
+            }
             Ok(_) => {
                 if line.contains("READY") {
                     return child;
                 }
             }
-            Err(_) => panic!("child stdout read failed"),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child stdout read failed");
+            }
         }
-        assert!(Instant::now() < deadline, "child never printed READY");
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child never printed READY");
+        }
     }
 }
 

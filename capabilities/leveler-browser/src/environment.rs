@@ -469,10 +469,10 @@ pub fn cleanup_managed_profile(root: &Path, container: &Path, kinds: &[&str]) ->
         return false;
     }
     let data = container.join("data");
-    if let Ok(data_meta) = std::fs::symlink_metadata(&data) {
-        if data_meta.file_type().is_symlink() || !data_meta.is_dir() {
-            return false;
-        }
+    if let Ok(data_meta) = std::fs::symlink_metadata(&data)
+        && (data_meta.file_type().is_symlink() || !data_meta.is_dir())
+    {
+        return false;
     }
     if !lock_is_free(container) {
         return false;
@@ -607,12 +607,12 @@ pub fn cleanup_stale_managed(root: &Path, kinds: &[&str]) -> usize {
 /// owner-only permissions for managed profiles.
 pub fn prepare_profile_dir(profile_dir: &Path) -> BrowserResult<()> {
     if let Some(parent) = profile_dir.parent() {
-        if let Ok(meta) = std::fs::symlink_metadata(parent) {
-            if meta.file_type().is_symlink() {
-                return Err(BrowserError::ProfileUnavailable(
-                    "profile parent must not be a symbolic link".into(),
-                ));
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(parent)
+            && meta.file_type().is_symlink()
+        {
+            return Err(BrowserError::ProfileUnavailable(
+                "profile parent must not be a symbolic link".into(),
+            ));
         }
         std::fs::create_dir_all(parent).map_err(|error| {
             BrowserError::ProfileUnavailable(format!("create profile parent: {error}"))
@@ -729,6 +729,7 @@ mod tests {
         // Held lock blocks cleanup.
         let lock_file = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(container.join("profile.lock"))

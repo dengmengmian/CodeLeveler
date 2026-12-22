@@ -1054,10 +1054,10 @@ pub fn enable_legacy_profile(
 }
 
 pub fn acquire_profile_lock(paths: &ProfilePaths) -> Result<std::fs::File, ProfileError> {
-    if let Some(parent) = paths.lock.parent() {
-        if !parent.is_dir() {
-            return Err(rejected("profile container is unavailable"));
-        }
+    if let Some(parent) = paths.lock.parent()
+        && !parent.is_dir()
+    {
+        return Err(rejected("profile container is unavailable"));
     }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).read(true).write(true).truncate(false);
