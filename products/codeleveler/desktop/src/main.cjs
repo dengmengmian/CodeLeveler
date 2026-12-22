@@ -547,6 +547,93 @@ app.whenReady().then(async()=>{
     if(!/^[A-Za-z0-9_-]{1,80}$/.test(id))throw new Error('Invalid browser test');
     return bridge.request('browser_test_cancel',{test_id:id});
   });
+  // Named Agent browser environments (profiles). The renderer only passes
+  // stable ids, names and host-issued browser selectors, never paths/pids.
+  const browserProfileId=value=>{
+    if(typeof value!=='string')throw new Error('Invalid browser environment');
+    const text=value.trim();
+    if(!/^prof_[a-z0-9]{1,32}$/.test(text))throw new Error('Invalid browser environment');
+    return text;
+  };
+  const browserProfileName=value=>{
+    if(typeof value!=='string')throw new Error('Invalid environment name');
+    const text=value.trim();
+    if(!text||text.length>120||/[ -]/.test(text))throw new Error('Invalid environment name');
+    return text;
+  };
+  const browserProfileMode=value=>{
+    if(typeof value!=='string'||!['headless','headed'].includes(value))throw new Error('Invalid browser mode');
+    return value;
+  };
+  const browserProfileKind=value=>{
+    if(typeof value!=='string'||!['persistent','temporary'].includes(value))throw new Error('Invalid environment kind');
+    return value;
+  };
+  const browserProfileSettingsSelector=value=>{
+    if(typeof value!=='string')throw new Error('Invalid default environment');
+    const text=value.trim();
+    if(text==='ephemeral')return text;
+    return browserProfileId(text);
+  };
+  handle('desktop:browser-profiles',()=>bridge.request('browser_profiles',{}));
+  handle('desktop:browser-profile-create',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    const name=browserProfileName(request.name);
+    const browser=browserSelector(request.browser);
+    const mode=browserProfileMode(request.mode??'headless');
+    const kind=browserProfileKind(request.kind??'persistent');
+    const agent_accessible=request.agent_accessible===undefined?true:Boolean(request.agent_accessible);
+    return bridge.request('browser_profile_create',{name,browser,mode,kind,agent_accessible});
+  });
+  handle('desktop:browser-profile-update',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    const id=browserProfileId(request.id);
+    const payload={id};
+    if(request.display_name!==undefined)payload.display_name=browserProfileName(request.display_name);
+    if(request.preferred_mode!==undefined)payload.preferred_mode=browserProfileMode(request.preferred_mode);
+    if(request.agent_accessible!==undefined)payload.agent_accessible=Boolean(request.agent_accessible);
+    if(request.browser!==undefined)payload.browser=browserSelector(request.browser);
+    if(Object.keys(payload).length===1)throw new Error('No browser environment change');
+    return bridge.request('browser_profile_update',payload);
+  });
+  handle('desktop:browser-profile-remove',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    return bridge.request('browser_profile_remove',{id:browserProfileId(request.id)});
+  });
+  handle('desktop:browser-profile-delete-data',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    if(request.confirm!==true)throw new Error('Confirmation required');
+    return bridge.request('browser_profile_delete_data',{id:browserProfileId(request.id),confirm:true});
+  });
+  handle('desktop:browser-profile-open',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    const payload={id:browserProfileId(request.id)};
+    if(request.mode!==undefined&&request.mode!=='')payload.mode=browserProfileMode(request.mode);
+    return bridge.request('browser_profile_open',payload);
+  });
+  handle('desktop:browser-profile-close',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment');
+    return bridge.request('browser_profile_close',{id:browserProfileId(request.id)});
+  });
+  handle('desktop:browser-profiles-settings',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser environment settings');
+    const payload={};
+    if(request.default_environment!==undefined)payload.default_environment=browserProfileSettingsSelector(request.default_environment);
+    if(request.ephemeral_mode!==undefined)payload.ephemeral_mode=browserProfileMode(request.ephemeral_mode);
+    if(!Object.keys(payload).length)throw new Error('No browser environment setting');
+    return bridge.request('browser_profiles_settings',payload);
+  });
+  handle('desktop:browser-profile-enable-legacy',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid legacy browser environment');
+    const raw=String(request.project_key??'').trim();
+    if(!raw||raw.length>160||raw==='.'||raw==='..'||raw.includes('..')||!/^[A-Za-z0-9_.-]+$/.test(raw))throw new Error('Invalid legacy browser environment');
+    const browser=browserSelector(request.browser);
+    const mode=browserProfileMode(request.mode??'headed');
+    const agent_accessible=request.agent_accessible===undefined?true:Boolean(request.agent_accessible);
+    const payload={project_key:raw,browser,mode,agent_accessible};
+    if(request.name!==undefined)payload.name=browserProfileName(request.name);
+    return bridge.request('browser_profile_enable_legacy',payload);
+  });
   handle('desktop:storage-usage',()=>bridge.request('storage_usage'));
   handle('desktop:storage-sessions',params=>bridge.request('storage_sessions',params));
   handle('desktop:storage-session-export',async task=>{

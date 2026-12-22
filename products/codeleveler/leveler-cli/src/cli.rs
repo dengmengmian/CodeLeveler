@@ -729,6 +729,115 @@ pub enum BrowserCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Manage named browser environments (profiles), their modes and data.
+    Profiles {
+        #[command(subcommand)]
+        command: BrowserProfileCommand,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BrowserModeArg {
+    Headless,
+    Headed,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BrowserProfileKindArg {
+    Persistent,
+    Temporary,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserProfileCommand {
+    /// List configured browser environments, runtime occupancy and legacy data.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a named browser environment bound to a browser family/channel.
+    Create {
+        #[arg(long)]
+        name: String,
+        /// Built-in product id or host candidate id (never a path).
+        #[arg(long)]
+        browser: String,
+        #[arg(long, value_enum, default_value_t = BrowserModeArg::Headless)]
+        mode: BrowserModeArg,
+        #[arg(long, value_enum, default_value_t = BrowserProfileKindArg::Persistent)]
+        kind: BrowserProfileKindArg,
+        /// Do not allow top-level Agent sessions to select this environment.
+        #[arg(long)]
+        hide_from_agents: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one environment's configuration and real runtime occupancy.
+    Show {
+        /// Stable id or display name.
+        selector: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a configured environment's display name, launch mode, browser
+    /// binding, or Agent accessibility. The stable id and browser data stay.
+    Update {
+        /// Stable id or display name.
+        selector: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_enum)]
+        mode: Option<BrowserModeArg>,
+        /// Built-in product id or host candidate id (never a path).
+        #[arg(long)]
+        browser: Option<String>,
+        /// Whether top-level Agent sessions may select this environment.
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        agent_accessible: Option<bool>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the default environment for new top-level sessions (`ephemeral`
+    /// or a configured environment id/name).
+    SetDefault { selector: String },
+    /// Set the launch mode used for the default temporary environment.
+    SetEphemeralMode { mode: BrowserModeArg },
+    /// Open a configured environment. Headed mode waits until the window is
+    /// closed; headless mode verifies the launch then closes cleanly.
+    Open {
+        selector: String,
+        #[arg(long, conflicts_with = "headless")]
+        headed: bool,
+        #[arg(long, conflicts_with = "headed")]
+        headless: bool,
+    },
+    /// Close a manually opened environment held by this process.
+    Close { selector: String },
+    /// Remove the environment configuration and keep browser data on disk.
+    Remove { selector: String },
+    /// Permanently delete a managed environment's browser data (requires --confirm).
+    DeleteData {
+        selector: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Enable a detected legacy project profile as a named environment without
+    /// moving, copying or renaming its data.
+    EnableLegacy {
+        /// Legacy project key from `profiles list`; omitted when only one is detected.
+        #[arg(long, allow_hyphen_values = true)]
+        project: Option<String>,
+        /// Optional display name; defaults to `Legacy <repository>`.
+        #[arg(long)]
+        name: Option<String>,
+        /// Browser product id or candidate id that matches the legacy data.
+        #[arg(long)]
+        browser: String,
+        #[arg(long, value_enum, default_value_t = BrowserModeArg::Headed)]
+        mode: BrowserModeArg,
+        #[arg(long)]
+        hide_from_agents: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -2680,5 +2789,44 @@ mod native_command_tests {
             "body.txt",
         ]);
         assert!(conflict.is_err(), "body and body-file must conflict");
+    }
+}
+
+#[cfg(test)]
+mod browser_profile_command_tests {
+    use clap::Parser;
+
+    #[test]
+    fn update_and_legacy_naming_parse() {
+        let update = super::Cli::try_parse_from([
+            "leveler",
+            "browser",
+            "profiles",
+            "update",
+            "Personal",
+            "--name",
+            "Personal QA",
+            "--mode",
+            "headed",
+            "--browser",
+            "chrome",
+            "--agent-accessible",
+            "false",
+            "--json",
+        ]);
+        assert!(update.is_ok(), "{update:?}");
+        let legacy = super::Cli::try_parse_from([
+            "leveler",
+            "browser",
+            "profiles",
+            "enable-legacy",
+            "--project",
+            "-demo",
+            "--name",
+            "Legacy Demo",
+            "--browser",
+            "chrome",
+        ]);
+        assert!(legacy.is_ok(), "{legacy:?}");
     }
 }

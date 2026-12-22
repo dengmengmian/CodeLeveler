@@ -1479,6 +1479,64 @@ impl Bridge {
             "browser_test_cancel" => {
                 crate::desktop_browser::cancel_test(&self.browser_tests, &params)
             }
+            "browser_profiles" => {
+                crate::desktop_browser::profiles_view(&self.home, &self.browser).await
+            }
+            "browser_profile_create" => {
+                crate::desktop_browser::profiles_create(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_update" => {
+                crate::desktop_browser::profiles_update(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_remove" => {
+                crate::desktop_browser::profiles_remove(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_delete_data" => {
+                crate::desktop_browser::profiles_delete_data(&self.home, &self.browser, &params)
+                    .await
+            }
+            "browser_profile_open" => {
+                crate::desktop_browser::profiles_open(&self.home, &self.browser, &params).await
+            }
+            "browser_profile_close" => {
+                crate::desktop_browser::profiles_close(&self.home, &self.browser, &params).await
+            }
+            "browser_profiles_settings" => {
+                crate::desktop_browser::profiles_settings(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_enable_legacy" => {
+                crate::desktop_browser::profiles_enable_legacy(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
             "delete_session" => {
                 let source = required_string(&params, "source_id")?;
                 let session = SessionId::new(required_string(&params, "session_id")?);
@@ -1904,12 +1962,16 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         runtime_info: None,
         output: output.clone(),
         storage: Default::default(),
-        browser,
+        browser: browser.clone(),
         browser_tests: Default::default(),
     };
-    serve_requests(bridge, BufReader::new(tokio::io::stdin())).await?;
+    let served = serve_requests(bridge, BufReader::new(tokio::io::stdin())).await;
+    // Always close any manually opened browser gracefully before the bridge
+    // process exits, including protocol/IO error paths.
+    browser.shutdown().await;
     drop(output);
     writer.await??;
+    served?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 // EOF releases this attachment; dropping Bridge never sends Quit to the daemon.

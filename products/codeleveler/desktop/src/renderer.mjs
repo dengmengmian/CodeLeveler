@@ -204,6 +204,12 @@ let browserNote = null;
 let browserTestStates = new Map();
 let browserTestSeq = 0;
 let browserCustomBusy = false;
+let browserProfilesState = { status: 'idle', data: null, error: null, request: 0 };
+let browserProfileBusy = false;
+let browserProfileNote = null;
+let browserProfileEditor = null;
+let browserProfileConfirm = null;
+let browserProfilesFingerprint = '';
 let agentsRead = null;
 // Skills projection: the runtime registry is the only row source. The same
 // answer feeds the settings page and the composer's slash catalog, so a Skill
@@ -13464,6 +13470,8 @@ async function refreshBrowserSettings() {
   try {
     const data = await api.browserSettings();
     if (request !== browserSettingsState.request) return;
+    const previousLanguage = browserSettingsState.data?.language;
+    if (previousLanguage !== data.language) browserProfileNote = null;
     browserSettingsState = { status: 'ready', data, error: null, request };
     if (browserDraft === undefined) browserDraft = data.configured ?? null;
     // The authoritative verification state now lives in the refreshed view;
@@ -13660,6 +13668,728 @@ function browserSourceLabel(source, isEn) {
   return isEn ? entry[0] : entry[1];
 }
 
+
+function browserProfileKindLabel(kind, isEn) {
+  if (kind === 'persistent') return browserText(isEn, 'Persistent', '持久化');
+  if (kind === 'temporary') return browserText(isEn, 'Temporary', '临时');
+  if (kind === 'legacy') return browserText(isEn, 'Legacy', '旧版兼容');
+  return kind;
+}
+
+function browserProfileModeLabel(mode, isEn) {
+  return mode === 'headed'
+    ? browserText(isEn, 'Headed', '有界面')
+    : browserText(isEn, 'Headless', '无界面');
+}
+
+function browserProfileStateLabel(profile, isEn) {
+  const owner = profile.owner ? ` · ${profile.owner}` : '';
+  const labels = {
+    closed: browserText(isEn, 'Closed', '未打开'),
+    starting: browserText(isEn, 'Starting…', '启动中…'),
+    in_use: browserText(isEn, 'In use', '使用中'),
+    busy: browserText(isEn, 'Busy (another process)', '被其他任务占用'),
+    disconnected: browserText(isEn, 'Disconnected', '已断开'),
+    closing: browserText(isEn, 'Closing…', '正在关闭…'),
+    invalid: browserText(isEn, 'Configuration invalid', '配置失效'),
+    unavailable: browserText(isEn, 'Unavailable', '浏览器不可用'),
+  };
+  return `${labels[profile.state] ?? profile.state}${owner}`;
+}
+
+function browserProfileBrowserLabel(profile) {
+  const browser = profile.browser ?? {};
+  const family = browser.product ?? browser.family ?? 'browser';
+  const channel = browser.channel ? ` · ${browser.channel}` : '';
+  const candidate = browser.candidate_id ? ` · ${browser.candidate_id}` : '';
+  return `${family}${channel}${candidate}`;
+}
+
+async function refreshBrowserProfiles(silent = false) {
+  const request = ++browserProfilesState.request;
+  if (!silent) {
+    browserProfilesState = { ...browserProfilesState, status: 'loading', error: null, request };
+    paintBrowserProfilesSection();
+  }
+  try {
+    const data = await api.browserProfiles();
+    if (request !== browserProfilesState.request) return;
+    const fingerprint = JSON.stringify(data);
+    const changed = fingerprint !== browserProfilesFingerprint;
+    browserProfilesState = { status: 'ready', data, error: null, request };
+    if (!silent || changed) {
+      browserProfilesFingerprint = fingerprint;
+      paintBrowserProfilesSection();
+    }
+  } catch (error) {
+    if (request !== browserProfilesState.request) return;
+    if (silent) return;
+    browserProfilesState = { status: 'error', data: null, error: error?.message ?? '无法读取浏览器环境', request };
+    paintBrowserProfilesSection();
+  }
+}
+
+function paintBrowserProfilesSection(focusFirst = false) {
+  const host = $('browser-profiles-section');
+  if (!host) return;
+  const scroll = host.getBoundingClientRect?.().top;
+  host.replaceChildren();
+  renderBrowserProfilesSection(host);
+  if (focusFirst) {
+    const first = host.querySelector('input, button, select');
+    if (first) first.focus({ preventScroll: true });
+  }
+  if (scroll !== undefined && window.scrollY > 0) {
+    // Keep the settings content scroll stable after a section repaint.
+  }
+}
+
+function profileBrowserChoices() {
+  const data = browserSettingsState.data;
+  const choices = [];
+  const seen = new Set();
+  for (const item of data?.discovered ?? []) {
+    if (!item?.id || !item.available || item.state !== 'candidate') continue;
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const label = item.product
+      ? `${item.label}${item.channel && item.channel !== 'stable' ? ` · ${item.channel}` : ''}`
+      : item.label;
+    choices.push({ value: item.id, label });
+  }
+  for (const option of data?.options ?? []) {
+    if (!option?.id || seen.has(option.id) || !option.available) continue;
+    seen.add(option.id);
+    choices.push({ value: option.id, label: option.label });
+  }
+  if (!choices.length) {
+    const fallback = data?.effective ?? 'chrome';
+    choices.push({ value: fallback, label: data?.effective_label ?? fallback });
+  }
+  return choices;
+}
+
+function defaultProfileBrowserSelector() {
+  const data = browserSettingsState.data;
+  const choices = profileBrowserChoices();
+  const preferred = data?.configured ?? data?.effective ?? choices[0]?.value;
+  return choices.find(choice => choice.value === preferred)?.value ?? choices[0]?.value ?? 'chrome';
+}
+
+function editorBrowserSelectorFor(profile) {
+  const browser = profile.browser ?? {};
+  if (browser.product) {
+    const match = (browserSettingsState.data?.discovered ?? []).find(item =>
+      item.product === browser.product && item.channel === browser.channel && item.available && item.state === 'candidate');
+    if (match) return match.id;
+    return browser.product;
+  }
+  return browser.candidate_id ?? defaultProfileBrowserSelector();
+}
+
+function openProfileEditor(profile = null, legacy = null) {
+  browserProfileNote = null;
+  browserProfileConfirm = null;
+  if (profile) {
+    browserProfileEditor = {
+      id: profile.id,
+      original: profile,
+      name: profile.display_name,
+      browser: editorBrowserSelectorFor(profile),
+      browserChanged: false,
+      mode: profile.preferred_mode,
+      kind: profile.kind,
+      agent_accessible: profile.agent_accessible,
+      projectKey: null,
+    };
+  } else if (legacy) {
+    browserProfileEditor = {
+      id: null,
+      original: null,
+      name: `Legacy ${legacy.repository_name}`,
+      browser: defaultProfileBrowserSelector(),
+      browserChanged: true,
+      mode: 'headed',
+      kind: 'legacy',
+      agent_accessible: true,
+      projectKey: legacy.project_key,
+    };
+  } else {
+    browserProfileEditor = {
+      id: null,
+      original: null,
+      name: '',
+      browser: defaultProfileBrowserSelector(),
+      browserChanged: true,
+      mode: 'headless',
+      kind: 'persistent',
+      agent_accessible: true,
+      projectKey: null,
+    };
+  }
+  paintBrowserProfilesSection();
+  requestAnimationFrame(() => {
+    const host = $('browser-profiles-section');
+    host?.querySelector('input[aria-label="环境名称"], input[aria-label="Environment name"]')?.focus();
+    host?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+async function saveBrowserProfileEditor() {
+  if (browserProfileBusy || !browserProfileEditor) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  const name = (browserProfileEditor.name ?? '').trim();
+  if (!name || name.length > 120 || /[\x00-\x1f\x7f]/.test(name)) {
+    browserProfileNote = { text: browserText(isEn, 'Environment name must be 1–120 characters without control characters.', '环境名称需为 1–120 个字符且不含控制字符。'), tone: 'error' };
+    paintBrowserProfilesSection();
+    return;
+  }
+  browserProfileBusy = true;
+  browserProfileNote = null;
+  paintBrowserProfilesSection();
+  try {
+    let result;
+    if (browserProfileEditor.projectKey) {
+      result = await api.enableLegacyBrowserProfile({
+        name,
+        project_key: browserProfileEditor.projectKey,
+        browser: browserProfileEditor.browser,
+        mode: browserProfileEditor.mode,
+        agent_accessible: browserProfileEditor.agent_accessible,
+      });
+    } else if (browserProfileEditor.id) {
+      const payload = {
+        id: browserProfileEditor.id,
+        display_name: name,
+        preferred_mode: browserProfileEditor.mode,
+        agent_accessible: browserProfileEditor.agent_accessible,
+      };
+      if (browserProfileEditor.browserChanged) payload.browser = browserProfileEditor.browser;
+      result = await api.updateBrowserProfile(payload);
+    } else {
+      result = await api.createBrowserProfile({
+        name,
+        browser: browserProfileEditor.browser,
+        mode: browserProfileEditor.mode,
+        kind: browserProfileEditor.kind,
+        agent_accessible: browserProfileEditor.agent_accessible,
+      });
+    }
+    browserProfilesState = { status: 'ready', data: result, error: null, request: browserProfilesState.request };
+    browserProfilesFingerprint = JSON.stringify(result);
+    browserProfileNote = {
+      text: browserText(isEn, 'Saved. Applied from the next turn without restarting the Runtime.', '已保存，从下一回合起生效，无需重启 Runtime。'),
+      tone: 'ok',
+    };
+    toast(browserText(isEn, 'Browser environment saved', '浏览器环境已保存'), { tone: 'success' });
+    browserProfileEditor = null;
+  } catch (error) {
+    browserProfileNote = {
+      text: `${browserText(isEn, 'Save failed', '保存失败')}：${error?.message ?? 'unknown error'}`,
+      tone: 'error',
+    };
+  } finally {
+    browserProfileBusy = false;
+    paintBrowserProfilesSection();
+  }
+}
+
+async function saveBrowserProfilesSettings(patch, successText) {
+  if (browserProfileBusy) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  browserProfileBusy = true;
+  browserProfileNote = null;
+  paintBrowserProfilesSection();
+  try {
+    const result = await api.saveBrowserProfilesSettings(patch);
+    browserProfilesState = { status: 'ready', data: result, error: null, request: browserProfilesState.request };
+    browserProfilesFingerprint = JSON.stringify(result);
+    browserProfileNote = {
+      text: successText ?? browserText(isEn, 'Saved. Applied from the next turn without restarting the Runtime.', '已保存，从下一回合起生效，无需重启 Runtime。'),
+      tone: 'ok',
+    };
+    toast(browserText(isEn, 'Browser environment settings saved', '浏览器环境设置已保存'), { tone: 'success' });
+  } catch (error) {
+    browserProfileNote = {
+      text: `${browserText(isEn, 'Save failed', '保存失败')}：${error?.message ?? 'unknown error'}`,
+      tone: 'error',
+    };
+  } finally {
+    browserProfileBusy = false;
+    paintBrowserProfilesSection();
+  }
+}
+
+async function openBrowserProfile(profile, modeOverride = null) {
+  if (browserProfileBusy) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  browserProfileBusy = true;
+  browserProfileNote = null;
+  paintBrowserProfilesSection();
+  try {
+    const request = { id: profile.id };
+    if (modeOverride) request.mode = modeOverride;
+    const result = await api.openBrowserProfile(request);
+    browserProfilesState = { status: 'ready', data: result, error: null, request: browserProfilesState.request };
+    browserProfilesFingerprint = JSON.stringify(result);
+    const opened = result.opened ?? {};
+    browserProfileNote = opened.mode === 'headed'
+      ? { text: browserText(isEn, 'Browser window opened. Sign in yourself, then close the window; environment data is kept.', '浏览器窗口已打开。请在窗口中自行完成登录，完成后关闭窗口；环境数据会保留。'), tone: 'ok' }
+      : { text: browserText(isEn, 'Environment opened in headless mode.', '环境已以无界面模式打开。'), tone: 'ok' };
+  } catch (error) {
+    browserProfileNote = {
+      text: `${browserText(isEn, 'Open failed', '打开失败')}：${error?.message ?? 'unknown error'}`,
+      tone: 'error',
+    };
+  } finally {
+    browserProfileBusy = false;
+    paintBrowserProfilesSection();
+  }
+}
+
+async function closeBrowserProfile(profile) {
+  if (browserProfileBusy) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  browserProfileBusy = true;
+  browserProfileNote = null;
+  paintBrowserProfilesSection();
+  try {
+    const result = await api.closeBrowserProfile({ id: profile.id });
+    browserProfilesState = { status: 'ready', data: result, error: null, request: browserProfilesState.request };
+    browserProfilesFingerprint = JSON.stringify(result);
+    browserProfileNote = {
+      text: browserText(isEn, 'Browser closed gracefully; environment data is kept.', '浏览器已正常关闭；环境数据已保留。'),
+      tone: 'ok',
+    };
+  } catch (error) {
+    browserProfileNote = {
+      text: `${browserText(isEn, 'Close failed', '关闭失败')}：${error?.message ?? 'unknown error'}`,
+      tone: 'error',
+    };
+  } finally {
+    browserProfileBusy = false;
+    paintBrowserProfilesSection();
+  }
+}
+
+async function confirmBrowserProfileAction() {
+  if (browserProfileBusy || !browserProfileConfirm) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  const action = browserProfileConfirm;
+  browserProfileBusy = true;
+  browserProfileNote = null;
+  paintBrowserProfilesSection();
+  try {
+    const result = action.kind === 'delete'
+      ? await api.deleteBrowserProfileData({ id: action.profile.id, confirm: true })
+      : await api.removeBrowserProfile({ id: action.profile.id });
+    browserProfilesState = { status: 'ready', data: result, error: null, request: browserProfilesState.request };
+    browserProfilesFingerprint = JSON.stringify(result);
+    if (action.kind === 'delete') {
+      const freed = result.deleted?.freed_bytes;
+      browserProfileNote = {
+        text: browserText(isEn, `Browser data deleted${freed !== undefined ? ` (${freed} bytes freed)` : ''}; configuration retained.`, `浏览器数据已删除${freed !== undefined ? `（释放 ${freed} 字节）` : ''}；配置保留。`),
+        tone: 'ok',
+      };
+      toast(browserText(isEn, 'Browser data deleted', '浏览器数据已删除'), { tone: 'success' });
+    } else {
+      const cleared = result.removed?.default_cleared === true;
+      browserProfileNote = {
+        text: cleared
+          ? browserText(isEn, 'Configuration removed and default reset; browser data kept on disk.', '配置已移除并重置默认环境；浏览器数据仍保留在磁盘。')
+          : browserText(isEn, 'Configuration removed; browser data kept on disk.', '配置已移除；浏览器数据仍保留在磁盘。'),
+        tone: 'ok',
+      };
+      toast(browserText(isEn, 'Browser environment removed', '已移除浏览器环境'), { tone: 'success' });
+    }
+    browserProfileConfirm = null;
+  } catch (error) {
+    browserProfileNote = {
+      text: `${browserText(isEn, 'Action failed', '操作失败')}：${error?.message ?? 'unknown error'}`,
+      tone: 'error',
+    };
+  } finally {
+    browserProfileBusy = false;
+    paintBrowserProfilesSection();
+  }
+}
+
+function renderBrowserProfileEditor(host, isEn) {
+  const editor = browserProfileEditor;
+  const card = el('div', 'settings-card browser-profile-editor');
+  const header = el('div', 'browser-profile-editor-head');
+  header.append(el('h3', undefined,
+    editor.projectKey
+      ? browserText(isEn, 'Enable legacy project data', '启用旧版项目数据')
+      : editor.id
+        ? browserText(isEn, 'Edit browser environment', '编辑浏览器环境')
+        : browserText(isEn, 'New browser environment', '新建浏览器环境')));
+  if (editor.id) header.append(el('span', 'browser-profile-id', editor.id));
+  card.append(header);
+  if (editor.projectKey) {
+    card.append(el('p', 'settings-lead', browserText(isEn,
+      'The detected legacy directory stays in place: nothing is moved, copied, renamed or deleted. Enabling only adds a named reference after explicit browser selection.',
+      '检测到的旧版目录保持原位：不移动、不复制、不重命名、不删除。启用只会创建命名引用并明确选择浏览器。')));
+  }
+  const fields = el('div', 'browser-profile-fields');
+  const nameField = el('label', 'browser-profile-field');
+  nameField.append(el('span', 'setting-label', browserText(isEn, 'Name', '名称')));
+  const nameInput = el('input', 'settings-input');
+  nameInput.type = 'text';
+  nameInput.maxLength = 120;
+  nameInput.value = editor.name ?? '';
+  nameInput.setAttribute('aria-label', browserText(isEn, 'Environment name', '环境名称'));
+  nameInput.disabled = browserProfileBusy;
+  nameInput.addEventListener('input', () => { editor.name = nameInput.value; });
+  nameInput.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); browserProfileEditor = null; paintBrowserProfilesSection(); }
+    if (event.key === 'Enter') { event.preventDefault(); void saveBrowserProfileEditor(); }
+  });
+  nameField.append(nameInput);
+  fields.append(nameField);
+
+  const choices = profileBrowserChoices();
+  const browserLabel = required => browserText(isEn, required ? 'Browser (required)' : 'Browser', required ? '浏览器（必选）' : '浏览器');
+  const browserOptions = choices.some(choice => choice.value === editor.browser)
+    ? choices
+    : [...choices, {
+        value: editor.browser,
+        label: editor.original ? browserProfileBrowserLabel(editor.original) : editor.browser,
+      }];
+  const browserField = el('label', 'browser-profile-field');
+  browserField.append(el('span', 'setting-label', browserLabel(true)));
+  browserField.append(menuControl(
+    editor.browser,
+    browserOptions,
+    value => {
+      editor.browser = value;
+      editor.browserChanged = !editor.original || value !== editorBrowserSelectorFor(editor.original);
+      paintBrowserProfilesSection();
+    },
+    { disabled: browserProfileBusy, label: browserText(isEn, 'Environment browser', '环境浏览器') },
+  ));
+  fields.append(browserField);
+
+  const modeField = el('label', 'browser-profile-field');
+  modeField.append(el('span', 'setting-label', browserText(isEn, 'Default launch mode', '默认运行模式')));
+  modeField.append(menuControl(
+    editor.mode,
+    [
+      { value: 'headless', label: browserText(isEn, 'Headless', '无界面运行') },
+      { value: 'headed', label: browserText(isEn, 'Headed', '有界面运行') },
+    ],
+    value => { editor.mode = value; paintBrowserProfilesSection(); },
+    { disabled: browserProfileBusy, label: browserText(isEn, 'Environment default mode', '环境默认运行模式') },
+  ));
+  fields.append(modeField);
+
+  if (!editor.id && !editor.projectKey) {
+    const kindField = el('label', 'browser-profile-field');
+    kindField.append(el('span', 'setting-label', browserText(isEn, 'Type', '类型')));
+    kindField.append(menuControl(
+      editor.kind,
+      [
+        { value: 'persistent', label: browserText(isEn, 'Persistent (data kept until deleted)', '持久化（数据保留直至主动删除）') },
+        { value: 'temporary', label: browserText(isEn, 'Temporary (data removed on close)', '临时（关闭时清理数据）') },
+      ],
+      value => { editor.kind = value; paintBrowserProfilesSection(); },
+      { disabled: browserProfileBusy, label: browserText(isEn, 'Environment type', '环境类型') },
+    ));
+    fields.append(kindField);
+  }
+  const accessibleField = el('label', 'browser-profile-field browser-profile-switch');
+  accessibleField.append(el('span', 'setting-label', browserText(isEn, 'Allow Agent use', '允许 Agent 使用')));
+  accessibleField.append(switchControl(editor.agent_accessible, value => {
+    editor.agent_accessible = value;
+  }, { disabled: browserProfileBusy, label: browserText(isEn, 'Allow Agent use', '允许 Agent 使用') }));
+  fields.append(accessibleField);
+  card.append(fields);
+  if (editor.original?.last_browser_version) {
+    card.append(el('p', 'settings-lead', browserText(isEn,
+      `Last verified browser version: ${editor.original.last_browser_version}`,
+      `上次验证的浏览器版本：${editor.original.last_browser_version}`)));
+  }
+  const actions = el('div', 'browser-profile-actions');
+  const cancel = el('button', 'button ghost small', browserText(isEn, 'Cancel', '取消'));
+  cancel.type = 'button';
+  cancel.disabled = browserProfileBusy;
+  cancel.addEventListener('click', () => { browserProfileEditor = null; browserProfileNote = null; paintBrowserProfilesSection(); });
+  const save = el('button', 'button primary small', browserProfileBusy
+    ? browserText(isEn, 'Saving…', '正在保存…')
+    : editor.projectKey
+      ? browserText(isEn, 'Enable environment', '启用为环境')
+      : browserText(isEn, 'Save environment', '保存环境'));
+  save.type = 'button';
+  save.disabled = browserProfileBusy;
+  save.addEventListener('click', () => void saveBrowserProfileEditor());
+  actions.append(cancel, save);
+  card.append(actions);
+  host.append(card);
+}
+
+function renderBrowserProfileConfirm(host, isEn) {
+  const confirm = browserProfileConfirm;
+  const deleting = confirm.kind === 'delete';
+  const card = el('div', 'settings-card browser-profile-confirm');
+  card.append(el('h3', undefined, deleting
+    ? browserText(isEn, `Delete browser data for "${confirm.profile.display_name}"?`, `删除「${confirm.profile.display_name}」的浏览器数据？`)
+    : browserText(isEn, `Remove configuration for "${confirm.profile.display_name}"?`, `移除「${confirm.profile.display_name}」的配置？`)));
+  card.append(el('p', 'browser-profile-warning', deleting
+    ? browserText(isEn,
+      'This permanently deletes the browser profile data kept by this environment (cookies, localStorage, IndexedDB and site data). It cannot be undone. The browser application, other environments and your personal browser are not deleted.',
+      '此操作会永久删除该环境保存的浏览器数据（Cookies、localStorage、IndexedDB 与站点数据），无法恢复。不会删除浏览器应用、其他环境或你的日常浏览器。')
+    : browserText(isEn,
+      'The configuration entry is removed, but the browser data stays on disk. No browser application or other environment is deleted.',
+      '只移除环境配置，浏览器数据仍保留在磁盘。不会删除浏览器应用或其他环境。')));
+  const actions = el('div', 'browser-profile-actions');
+  const cancel = el('button', 'button ghost small', browserText(isEn, 'Cancel', '取消'));
+  cancel.type = 'button';
+  cancel.dataset.action = 'cancel-confirm';
+  cancel.disabled = browserProfileBusy;
+  cancel.addEventListener('click', () => { browserProfileConfirm = null; browserProfileNote = null; paintBrowserProfilesSection(); });
+  const submit = el('button', deleting ? 'button danger small' : 'button primary small',
+    browserProfileBusy
+      ? browserText(isEn, 'Working…', '正在处理…')
+      : deleting
+        ? browserText(isEn, 'Delete data', '确认删除数据')
+        : browserText(isEn, 'Remove configuration', '确认移除配置'));
+  submit.type = 'button';
+  submit.disabled = browserProfileBusy;
+  submit.addEventListener('click', () => void confirmBrowserProfileAction());
+  actions.append(cancel, submit);
+  card.append(actions);
+  host.append(card);
+  requestAnimationFrame(() => cancel.focus({ preventScroll: true }));
+}
+
+function renderBrowserProfilesSection(host) {
+  const isEn = browserSettingsState.data?.language === 'en';
+  const titleRow = el('div', 'browser-profiles-title');
+  titleRow.append(el('h3', 'settings-block-title', browserText(isEn, 'Browser environments', '浏览器环境')));
+  const refresh = el('button', 'button ghost small', browserText(isEn, 'Refresh', '刷新'));
+  refresh.type = 'button';
+  refresh.disabled = browserProfilesState.status === 'loading' || browserProfileBusy;
+  refresh.addEventListener('click', () => void refreshBrowserProfiles());
+  titleRow.append(refresh);
+  host.append(titleRow);
+  host.append(el('p', 'settings-lead', browserText(
+    isEn,
+    'Named Agent browser environments keep separate browser data and sign-in state. Normal tasks use an isolated temporary environment automatically without configuration. This configures Agent browser environments, not the manual browser panel.',
+    '命名环境使用独立的浏览器数据与登录状态；普通任务无需配置，会自动使用隔离的临时环境。这里配置的是 Agent 浏览器环境，不是右侧手动浏览器。',
+  )));
+  if (browserProfilesState.status === 'loading' || browserProfilesState.status === 'idle') {
+    host.append(el('div', 'settings-note', browserText(isEn, 'Reading browser environments…', '正在读取浏览器环境…')));
+    if (browserProfilesState.status === 'idle') void refreshBrowserProfiles();
+    return;
+  }
+  if (browserProfilesState.status === 'error') {
+    host.append(el('div', 'settings-note', `${browserText(isEn, 'Failed to read browser environments', '读取浏览器环境失败')}：${browserProfilesState.error}`));
+    return;
+  }
+  const data = browserProfilesState.data;
+  const profiles = data.profiles ?? [];
+  const group = el('div', 'settings-group');
+  const defaultOptions = [
+    {
+      value: 'ephemeral',
+      label: browserText(isEn, 'Temporary isolated environment (per session)', '临时隔离环境（按会话）'),
+    },
+    ...profiles.map(profile => ({
+      value: profile.id,
+      label: `${profile.display_name} (${profile.id})`,
+    })),
+  ];
+  if (!defaultOptions.some(option => option.value === data.default_environment)) {
+    defaultOptions.push({ value: data.default_environment, label: data.default_environment });
+  }
+  group.append(settingRow(
+    browserText(isEn, 'Default environment', '默认环境'),
+    browserText(isEn, 'Used by new top-level sessions when no environment is named. Child agents always start with their own temporary environment.', '新顶层会话未显式指定环境时使用；子 Agent 始终从自己的临时环境开始。'),
+    menuControl(
+      data.default_environment,
+      defaultOptions,
+      value => void saveBrowserProfilesSettings({ default_environment: value }),
+      { disabled: browserProfileBusy, label: browserText(isEn, 'Default browser environment', '默认浏览器环境') },
+    ),
+  ));
+  group.append(settingRow(
+    browserText(isEn, 'Temporary launch mode', '临时环境运行模式'),
+    browserText(isEn, 'Headed shows a real browser window; headless runs in the background. Mode changes apply to new launches only.', '有界面会显示真实浏览器窗口；无界面在后台运行。模式修改只影响后续启动。'),
+    menuControl(
+      data.ephemeral_mode,
+      [
+        { value: 'headless', label: browserText(isEn, 'Headless', '无界面运行') },
+        { value: 'headed', label: browserText(isEn, 'Headed', '有界面运行') },
+      ],
+      value => void saveBrowserProfilesSettings({ ephemeral_mode: value }),
+      { disabled: browserProfileBusy, label: browserText(isEn, 'Temporary launch mode', '临时环境运行模式') },
+    ),
+  ));
+  host.append(group);
+
+  const list = el('div', 'browser-profile-list');
+  if (!profiles.length) {
+    list.append(el('div', 'settings-note', browserText(
+      isEn,
+      'No named browser environments yet. Normal tasks automatically use a temporary environment and need no configuration.',
+      '还没有命名浏览器环境。普通任务会自动使用临时环境，无需配置。',
+    )));
+  }
+  for (const profile of profiles) {
+    const row = el('div', 'browser-profile-item');
+    row.dataset.profileId = profile.id;
+    const head = el('div', 'browser-discovery-head');
+    const names = el('div', 'browser-profile-names');
+    names.append(el('div', 'browser-discovery-name', profile.display_name));
+    names.append(el('div', 'browser-profile-id', profile.id));
+    head.append(names);
+    const badges = el('span', 'browser-discovery-badges');
+    if (data.default_environment === profile.id) {
+      badges.append(el('span', 'browser-status-badge default', browserText(isEn, 'Default', '默认')));
+    }
+    const stateClass = profile.state === 'invalid' ? 'invalid' : profile.state === 'closed' ? 'candidate' : 'verified';
+    badges.append(el('span', `browser-status-badge ${stateClass}`, browserProfileStateLabel(profile, isEn)));
+    head.append(badges);
+    row.append(head);
+    const meta = [
+      browserProfileBrowserLabel(profile),
+      browserProfileKindLabel(profile.kind, isEn),
+      browserProfileModeLabel(profile.preferred_mode, isEn),
+    ];
+    if (profile.data_present) meta.push(browserText(isEn, 'data on disk', '数据在磁盘'));
+    if (!profile.agent_accessible) meta.push(browserText(isEn, 'hidden from Agent', 'Agent 不可选'));
+    if (profile.last_browser_version) meta.push(`${browserText(isEn, 'last version', '上次版本')} ${profile.last_browser_version}`);
+    row.append(el('div', 'browser-discovery-meta', meta.join(' · ')));
+    if (profile.reason) row.append(el('div', 'browser-discovery-reason', profile.reason));
+    if (profile.kind === 'legacy') {
+      row.append(el('div', 'browser-discovery-reason', browserText(isEn, 'References the original legacy directory in place; data was not moved or copied.', '原位引用原始旧版目录；数据未移动或复制。')));
+    }
+    const actions = el('div', 'browser-discovery-actions');
+    const desktopOwned = profile.state === 'in_use' && profile.owner === 'desktop';
+    if (desktopOwned) {
+      const close = el('button', 'button ghost small', browserText(isEn, 'Close browser', '关闭浏览器'));
+      close.type = 'button';
+      close.disabled = browserProfileBusy;
+      close.addEventListener('click', () => void closeBrowserProfile(profile));
+      actions.append(close);
+    } else {
+      const blocked = ['in_use', 'busy', 'starting', 'disconnected', 'invalid'].includes(profile.state);
+      const open = el('button', 'button ghost small',
+        blocked && profile.state === 'in_use'
+          ? browserText(isEn, 'In use', '使用中')
+          : blocked && profile.state === 'busy'
+            ? browserText(isEn, 'Busy', '占用中')
+            : profile.state === 'starting'
+              ? browserText(isEn, 'Starting…', '启动中…')
+              : profile.preferred_mode === 'headed'
+                ? browserText(isEn, 'Open browser', '打开浏览器')
+                : browserText(isEn, 'Open (headless)', '打开（无界面）'));
+      open.type = 'button';
+      open.disabled = browserProfileBusy || blocked;
+      open.addEventListener('click', () => void openBrowserProfile(profile));
+      actions.append(open);
+    }
+    if (data.default_environment !== profile.id) {
+      const setDefault = el('button', 'button ghost small', browserText(isEn, 'Set default', '设为默认'));
+      setDefault.type = 'button';
+      setDefault.disabled = browserProfileBusy;
+      setDefault.addEventListener('click', () => void saveBrowserProfilesSettings({ default_environment: profile.id }));
+      actions.append(setDefault);
+    }
+    const edit = el('button', 'button ghost small', browserText(isEn, 'Edit', '编辑'));
+    edit.type = 'button';
+    edit.disabled = browserProfileBusy;
+    edit.addEventListener('click', () => openProfileEditor(profile));
+    actions.append(edit);
+    const occupied = ['in_use', 'busy', 'starting'].includes(profile.state);
+    const remove = el('button', 'button ghost small', browserText(isEn, 'Remove config', '移除配置'));
+    remove.type = 'button';
+    remove.disabled = browserProfileBusy || occupied;
+    remove.addEventListener('click', () => {
+      browserProfileEditor = null;
+      browserProfileNote = null;
+      browserProfileConfirm = { kind: 'remove', profile };
+      paintBrowserProfilesSection();
+    });
+    actions.append(remove);
+    const removeData = el('button', 'button ghost small', browserText(isEn, 'Delete data…', '删除数据…'));
+    removeData.type = 'button';
+    removeData.disabled = browserProfileBusy || occupied || profile.state === 'invalid' || !profile.data_present;
+    removeData.addEventListener('click', () => {
+      browserProfileEditor = null;
+      browserProfileNote = null;
+      browserProfileConfirm = { kind: 'delete', profile };
+      paintBrowserProfilesSection();
+    });
+    actions.append(removeData);
+    row.append(actions);
+    list.append(row);
+  }
+  host.append(list);
+
+  const pendingLegacy = (data.legacy_candidates ?? []).filter(candidate => !candidate.adopted_profile_id);
+  if (pendingLegacy.length) {
+    host.append(el('h3', 'settings-block-title', browserText(isEn, 'Legacy project data', '旧版项目数据')));
+    host.append(el('p', 'settings-lead', browserText(
+      isEn,
+      'Detected browser data from earlier versions remains in its original location. It is not used by default and is never deleted automatically.',
+      '检测到旧版本保存的浏览器数据，仍在原位置。默认不会使用，也永远不会自动删除。',
+    )));
+    const legacyList = el('div', 'browser-profile-list');
+    for (const candidate of pendingLegacy) {
+      const row = el('div', 'browser-profile-item');
+      const head = el('div', 'browser-discovery-head');
+      head.append(el('span', 'browser-discovery-name', candidate.repository_name));
+      head.append(el('span', 'browser-status-badge candidate', browserText(isEn, 'Kept in place', '原位保留')));
+      row.append(head);
+      row.append(el('div', 'browser-discovery-meta', `${browserText(isEn, 'project', '项目')} ${candidate.project_key}`));
+      const actions = el('div', 'browser-discovery-actions');
+      const enable = el('button', 'button ghost small', browserText(isEn, 'Enable as environment…', '启用为环境…'));
+      enable.type = 'button';
+      enable.disabled = browserProfileBusy;
+      enable.addEventListener('click', () => openProfileEditor(null, candidate));
+      actions.append(enable);
+      row.append(actions);
+      legacyList.append(row);
+    }
+    host.append(legacyList);
+  }
+
+  const createRow = el('div', 'search-save-row');
+  const create = el('button', 'button primary small', browserText(isEn, 'New environment', '新建环境'));
+  create.type = 'button';
+  create.disabled = browserProfileBusy || !!browserProfileEditor;
+  create.addEventListener('click', () => openProfileEditor());
+  createRow.append(create);
+  if (browserProfileNote) {
+    createRow.append(el('span', `search-save-note ${browserProfileNote.tone ?? ''}`, browserProfileNote.text));
+  }
+  host.append(createRow);
+  if (browserProfileConfirm) renderBrowserProfileConfirm(host, isEn);
+  if (browserProfileEditor) renderBrowserProfileEditor(host, isEn);
+}
+
+setInterval(() => {
+  const dialog = $('settings-dialog');
+  if (!dialog?.open || settingsSection !== 'presets' || browserProfilesState.status !== 'ready') return;
+  if (browserProfileBusy || browserProfileEditor || browserProfileConfirm) return;
+  const section = $('browser-profiles-section');
+  const active = document.activeElement;
+  if (section && active && section.contains(active) && active.tagName === 'INPUT') return;
+  void refreshBrowserProfiles(true);
+}, 2000);
+
+function appendBrowserProfilesSection(content) {
+  const host = el('div', 'browser-profiles-section');
+  host.id = 'browser-profiles-section';
+  content.append(host);
+  if (browserProfilesState.status === 'idle') {
+    void refreshBrowserProfiles();
+  } else {
+    renderBrowserProfilesSection(host);
+  }
+}
+
 function renderBrowserSettings(content) {
   const isEn = browserSettingsState.data?.language === 'en';
   content.append(el('h3', 'settings-block-title', browserText(isEn, 'Agent browser', 'Agent 浏览器')));
@@ -13761,6 +14491,7 @@ function renderBrowserSettings(content) {
   const discovered = data.discovered ?? [];
   if (!discovered.length) {
     content.append(el('div', 'settings-note', browserText(isEn, 'No browser candidates discovered. Install a supported browser and click Rescan.', '没有发现浏览器候选。安装受支持的浏览器后点击“重新扫描”。')));
+    appendBrowserProfilesSection(content);
     return;
   }
   const list = el('div', 'browser-discovery-list');
@@ -13871,6 +14602,7 @@ function renderBrowserSettings(content) {
     list.append(row);
   }
   content.append(list);
+  appendBrowserProfilesSection(content);
 }
 
 function renderAgentOptions(content) {

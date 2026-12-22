@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use leveler_app::browser_config;
-use leveler_browser::{Browser, BrowserConfiguration, BrowserSelection};
+use leveler_app::{browser_config, browser_profiles};
+use leveler_browser::{Browser, BrowserConfiguration, BrowserMode, BrowserSelection};
 use leveler_core::LevelerHome;
 use leveler_local_transport::LocalSocketRuntimeClient;
 use serde_json::{Value, json};
@@ -27,22 +27,335 @@ pub(crate) type BrowserTests = Arc<Mutex<HashMap<String, Arc<CancellationToken>>
 pub(crate) fn probe_browser(home: &LevelerHome) -> Arc<Browser> {
     let config = browser_config::current_configuration(&home.config_file())
         .unwrap_or_else(|_| BrowserConfiguration::default());
-    Arc::new(Browser::new_with_config(
-        leveler_core::environment().clone(),
+    let document = browser_profiles::load_document(home).unwrap_or_else(|error| {
+        tracing::warn!(%error, "desktop browser profiles configuration could not be loaded");
+        browser_profiles::ProfilesDocument::default()
+    });
+    let host = browser_profiles::build_host_config(
+        home,
+        &document,
+        browser_profiles::ephemeral_root_for_home(home),
         home.root()
             .join("cache")
-            .join("browser-verification-profile"),
+            .join("browser-profiles-legacy-unused"),
+    )
+    .config;
+    let browser = Arc::new(Browser::new_with_host_config(
+        leveler_core::environment().clone(),
         config,
-    ))
+        host,
+    ));
+    let observer_home = home.clone();
+    browser.set_version_observer(Arc::new(move |env_id, version| {
+        browser_profiles::record_browser_version(&observer_home, env_id, version);
+    }));
+    browser
 }
 
 fn refresh_probe_configuration(home: &LevelerHome, browser: &Browser) {
     if let Ok(config) = browser_config::current_configuration(&home.config_file()) {
         browser.set_configuration(config);
     }
+    match browser_profiles::load_document(home) {
+        Ok(document) => {
+            let host = browser_profiles::build_host_config(
+                home,
+                &document,
+                browser_profiles::ephemeral_root_for_home(home),
+                home.root()
+                    .join("cache")
+                    .join("browser-profiles-legacy-unused"),
+            )
+            .config;
+            browser.set_host_config(host);
+        }
+        Err(error) => {
+            tracing::warn!(%error, "desktop browser profiles could not be reloaded; keeping previous environments");
+        }
+    }
+}
+
+fn parse_mode(raw: &str) -> anyhow::Result<BrowserMode> {
+    BrowserMode::parse(raw).ok_or_else(|| anyhow::anyhow!("mode must be headless or headed"))
+}
+
+fn parse_kind(raw: &str) -> anyhow::Result<browser_profiles::ProfileKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "persistent" => Ok(browser_profiles::ProfileKind::Persistent),
+        "temporary" => Ok(browser_profiles::ProfileKind::Temporary),
+        _ => anyhow::bail!("kind must be persistent or temporary"),
+    }
+}
+
+async fn profiles_payload(home: &LevelerHome, browser: &Browser) -> anyhow::Result<Value> {
+    let view = browser_profiles::view_profiles(
+        home,
+        browser_profiles::ephemeral_root_for_home(home),
+        home.root()
+            .join("cache")
+            .join("browser-profiles-legacy-unused"),
+        Some(browser),
+    )
+    .await?;
+    Ok(serde_json::to_value(view)?)
+}
+
+pub(crate) async fn profiles_view(home: &LevelerHome, browser: &Browser) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    profiles_payload(home, browser).await
+}
+
+pub(crate) async fn profiles_create(
+    home: &LevelerHome,
+    client: Option<&Arc<LocalSocketRuntimeClient>>,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("name must be a nonempty string"))?;
+    let selector = params
+        .get("browser")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("browser must name a supported browser"))?;
+    let binding = browser_profiles::resolve_binding_for_selector(browser, selector)?;
+    let mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(parse_mode)
+        .transpose()?
+        .unwrap_or(BrowserMode::Headless);
+    let kind = params
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(parse_kind)
+        .transpose()?
+        .unwrap_or(browser_profiles::ProfileKind::Persistent);
+    let agent_accessible = params
+        .get("agent_accessible")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let created = browser_profiles::create_profile(
+        home,
+        browser_profiles::ProfileCreateSpec {
+            display_name: name.to_string(),
+            binding,
+            preferred_mode: mode,
+            kind,
+            agent_accessible,
+        },
+    )?;
+    refresh_probe_configuration(home, browser);
+    let reloaded = crate::desktop_provider::reload(client).await;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["created"] = serde_json::to_value(&created)?;
+    payload["runtime_reload"] = reloaded;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_update(
+    home: &LevelerHome,
+    client: Option<&Arc<LocalSocketRuntimeClient>>,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("id must name a browser environment"))?;
+    let display_name = params
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let preferred_mode = params
+        .get("preferred_mode")
+        .and_then(Value::as_str)
+        .map(parse_mode)
+        .transpose()?;
+    let agent_accessible = params.get("agent_accessible").and_then(Value::as_bool);
+    let binding = match params.get("browser").and_then(Value::as_str) {
+        Some(selector) => Some(browser_profiles::resolve_binding_for_selector(
+            browser, selector,
+        )?),
+        None => None,
+    };
+    let updated = browser_profiles::update_profile(
+        home,
+        id,
+        browser_profiles::ProfileUpdate {
+            display_name,
+            preferred_mode,
+            agent_accessible,
+            binding,
+        },
+    )?;
+    refresh_probe_configuration(home, browser);
+    let reloaded = crate::desktop_provider::reload(client).await;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["updated"] = serde_json::to_value(&updated)?;
+    payload["runtime_reload"] = reloaded;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_remove(
+    home: &LevelerHome,
+    client: Option<&Arc<LocalSocketRuntimeClient>>,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("id must name a browser environment"))?;
+    let removed = browser_profiles::remove_profile_config(home, id)?;
+    refresh_probe_configuration(home, browser);
+    let reloaded = crate::desktop_provider::reload(client).await;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["removed"] = serde_json::to_value(&removed)?;
+    payload["runtime_reload"] = reloaded;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_delete_data(
+    home: &LevelerHome,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("id must name a browser environment"))?;
+    let confirm = params
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deleted = browser_profiles::delete_profile_data(home, id, confirm)?;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["deleted"] = serde_json::to_value(&deleted)?;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_open(
+    home: &LevelerHome,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("id must name a browser environment"))?;
+    let document = browser_profiles::load_document(home)?;
+    let profile = browser_profiles::find_profile(&document, id)?.clone();
+    let mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(parse_mode)
+        .transpose()?;
+    browser_profiles::prepare_profile_open(home, &profile)?;
+    refresh_probe_configuration(home, browser);
+    let opened = browser
+        .open_environment(&profile.id, mode, "desktop", true)
+        .await?;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["opened"] = serde_json::to_value(&opened)?;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_close(
+    home: &LevelerHome,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("id must name a browser environment"))?;
+    let closed = browser.close_environment(id).await?;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["closed"] = serde_json::to_value(&closed)?;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_settings(
+    home: &LevelerHome,
+    client: Option<&Arc<LocalSocketRuntimeClient>>,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    if let Some(default) = params.get("default_environment").and_then(Value::as_str) {
+        browser_profiles::set_default_environment(home, default)?;
+    }
+    if let Some(mode) = params.get("ephemeral_mode").and_then(Value::as_str) {
+        browser_profiles::set_ephemeral_mode(home, parse_mode(mode)?)?;
+    }
+    refresh_probe_configuration(home, browser);
+    let reloaded = crate::desktop_provider::reload(client).await;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["runtime_reload"] = reloaded;
+    Ok(payload)
+}
+
+pub(crate) async fn profiles_enable_legacy(
+    home: &LevelerHome,
+    client: Option<&Arc<LocalSocketRuntimeClient>>,
+    browser: &Browser,
+    params: &Value,
+) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
+    let project = params
+        .get("project_key")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("project_key must name detected legacy data"))?;
+    let selector = params
+        .get("browser")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("browser must name a supported browser"))?;
+    let binding = browser_profiles::resolve_binding_for_selector(browser, selector)?;
+    let mode = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(parse_mode)
+        .transpose()?
+        .unwrap_or(BrowserMode::Headed);
+    let agent_accessible = params
+        .get("agent_accessible")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let display_name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let created = browser_profiles::enable_legacy_profile(
+        home,
+        project,
+        display_name,
+        binding,
+        mode,
+        agent_accessible,
+    )?;
+    refresh_probe_configuration(home, browser);
+    let reloaded = crate::desktop_provider::reload(client).await;
+    let mut payload = profiles_payload(home, browser).await?;
+    payload["created"] = serde_json::to_value(&created)?;
+    payload["runtime_reload"] = reloaded;
+    Ok(payload)
 }
 
 pub(crate) fn view(home: &LevelerHome, browser: &Browser) -> anyhow::Result<Value> {
+    refresh_probe_configuration(home, browser);
     Ok(serde_json::to_value(browser_config::view_for_browser(
         &home.config_file(),
         leveler_core::environment(),
