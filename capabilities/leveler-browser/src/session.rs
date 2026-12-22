@@ -963,6 +963,31 @@ impl Browser {
         }
     }
 
+    async fn validate_commit_state(&self, lease: &TabLease, tab: &TabId) -> BrowserResult<()> {
+        let guard = self.live.lock().await;
+        let live = guard.as_ref().ok_or_else(|| {
+            BrowserError::Disconnected("the browser session ended during the operation".into())
+        })?;
+        if let Some(reason) = &live.disconnected {
+            return Err(BrowserError::Disconnected(reason.clone()));
+        }
+        if !Arc::ptr_eq(&live.backend, &lease.backend) {
+            return Err(BrowserError::Disconnected(
+                "the browser instance was replaced during the operation".into(),
+            ));
+        }
+        let state = live
+            .tabs
+            .get(tab)
+            .ok_or_else(|| BrowserError::TabClosed(format!("tab {tab} is closed")))?;
+        if state.generation != lease.generation {
+            return Err(BrowserError::RefStale(format!(
+                "tab {tab} generation moved concurrently"
+            )));
+        }
+        Ok(())
+    }
+
     /// Publish a generation only after the operation succeeded and the tab,
     /// session and browser instance are still the ones the operation ran on.
     async fn commit_generation(
@@ -1171,6 +1196,13 @@ impl Browser {
             .ok_or_else(|| BrowserError::ActionFailed("snapshot generation overflow".into()))?;
         let raw = self
             .guarded(lease.backend.snapshot(&tab, next).await)
+            .await?;
+        // Validate the live instance/tab/generation again, then commit the
+        // page's pending DOM markers and finally publish the generation.
+        // A failed/timed-out/cancelled prepare never reaches this commit, so
+        // the previous snapshot's DOM markers stay intact.
+        self.validate_commit_state(&lease, &tab).await?;
+        self.guarded(lease.backend.commit_snapshot(&tab, next).await)
             .await?;
         self.commit_generation(&lease, &tab, lease.generation, next)
             .await?;
@@ -1471,6 +1503,7 @@ async fn probe_backend(
         let core = async {
             backend.navigate(&tab, &probe_data_url()).await?;
             let snap = backend.snapshot(&tab, 1).await?;
+            backend.commit_snapshot(&tab, 1).await?;
             let field = ref_for_role(&snap.text, "textbox");
             let select = ref_for_role(&snap.text, "combobox");
             let button = ref_for_role(&snap.text, "button");
@@ -2647,6 +2680,8 @@ mod tests {
         snapshot_sleep_ms: u64,
         snapshot_calls: Arc<AtomicU64>,
         act_calls: Arc<AtomicU64>,
+        fail_commit: Arc<std::sync::atomic::AtomicBool>,
+        commit_calls: Arc<AtomicU64>,
     }
 
     impl ScriptedBackend {
@@ -2658,6 +2693,8 @@ mod tests {
                 snapshot_sleep_ms: 0,
                 snapshot_calls: Arc::new(AtomicU64::new(0)),
                 act_calls: Arc::new(AtomicU64::new(0)),
+                fail_commit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                commit_calls: Arc::new(AtomicU64::new(0)),
             })
         }
 
@@ -2708,6 +2745,16 @@ mod tests {
                 nodes: 1,
                 total: 1,
             })
+        }
+        async fn commit_snapshot(&self, _tab: &TabId, _generation: u64) -> BrowserResult<()> {
+            self.commit_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_commit.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(BrowserError::ActionFailed(
+                    "snapshot page state changed before commit".into(),
+                ));
+            }
+            Ok(())
         }
         async fn act(&self, _tab: &TabId, _act: &Act<'_>) -> BrowserResult<()> {
             self.act_calls
@@ -3288,5 +3335,40 @@ mod tests {
         assert!(fact.candidates.is_empty());
         assert!(fact.reason.is_some());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn failed_snapshot_commit_keeps_generation_and_old_ref_valid() {
+        let browser = test_browser();
+        let backend = ScriptedBackend::new(vec![raw("t1", "http://a", "A")]);
+        *browser.live.lock().await =
+            Some(scripted_live(backend.clone(), 0, &[("t1", Some("A"), 0)]));
+        let session = BrowserSessionId::new("A");
+        let first = browser.snapshot(&session, None).await.unwrap();
+        assert_eq!(first.generation, 1);
+        assert_eq!(
+            backend
+                .commit_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        backend
+            .fail_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let error = browser
+            .snapshot(&session, None)
+            .await
+            .expect_err("commit failure must fail the snapshot");
+        assert!(matches!(error, BrowserError::ActionFailed(_)), "{error:?}");
+        // Generation is still 1; the old ref stays valid.
+        browser
+            .act(&session, None, Act::Click { r#ref: "1e1" })
+            .await
+            .expect("old ref remains valid after failed commit");
+        backend
+            .fail_commit
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let second = browser.snapshot(&session, None).await.unwrap();
+        assert_eq!(second.generation, 2);
     }
 }

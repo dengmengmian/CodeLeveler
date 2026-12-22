@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
+use crate::backend::{
+    Act, BrowserBackend, RawSnapshot, RawTab, commit_snapshot_script, snapshot_script,
+};
 use crate::process::{
     bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
 };
@@ -524,6 +526,22 @@ impl BrowserBackend for WebDriverBackend {
             nodes: num("nodes"),
             total: num("total"),
         })
+    }
+
+    async fn commit_snapshot(&self, tab: &TabId, generation: u64) -> BrowserResult<()> {
+        self.focus(tab).await?;
+        let value = self
+            .execute(
+                &format!("return (\n{}\n);", commit_snapshot_script(generation)),
+                vec![],
+            )
+            .await?;
+        if value.as_bool() != Some(true) {
+            return Err(BrowserError::ActionFailed(
+                "snapshot page state changed before commit".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn act(&self, tab: &TabId, act: &Act<'_>) -> BrowserResult<()> {

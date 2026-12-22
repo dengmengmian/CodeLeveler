@@ -157,13 +157,11 @@
 
   if (document.body) walk(document.body, 0);
 
-  // The walk completed: commit the new markers atomically from the script's
-  // point of view, removing markers from the previous generation first.
-  var old = document.querySelectorAll('[' + ATTR + ']');
-  for (var i = 0; i < old.length; i++) old[i].removeAttribute(ATTR);
-  for (var j = 0; j < pending.length; j++) {
-    pending[j][0].setAttribute(ATTR, pending[j][1]);
-  }
+  // Keep the computed markers pending: the host commits them only after it
+  // has validated the generation and confirmed the snapshot. A prepare that
+  // later fails, is cancelled or times out therefore never clears or replaces
+  // the previous snapshot's DOM markers.
+  window.__levelerSnapshotPending = { generation: generation, entries: pending };
 
   return {
     url: location.href,

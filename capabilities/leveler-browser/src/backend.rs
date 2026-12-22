@@ -116,8 +116,20 @@ pub trait BrowserBackend: Send + Sync {
     async fn reload(&self, tab: &TabId) -> BrowserResult<()>;
     async fn locate(&self, tab: &TabId) -> BrowserResult<(String, String)>;
 
-    /// Run the shared snapshot script, stamping `generation` into every ref.
+    /// Run the shared snapshot script, computing the snapshot whose refs are
+    /// bound to `generation`. The DOM markers are NOT written yet: the caller
+    /// commits them only after validating and committing the generation, so a
+    /// failed, cancelled or timed-out prepare never destroys the previous
+    /// snapshot's DOM markers.
     async fn snapshot(&self, tab: &TabId, generation: u64) -> BrowserResult<RawSnapshot>;
+
+    /// Atomically commit the DOM markers prepared by the matching `snapshot`
+    /// call. Backends whose prepare step already stamped markers keep the
+    /// default no-op; real CDP/WebDriver backends apply the stored pending
+    /// markers only if the page still holds them connected and un-navigated.
+    async fn commit_snapshot(&self, _tab: &TabId, _generation: u64) -> BrowserResult<()> {
+        Ok(())
+    }
 
     async fn act(&self, tab: &TabId, act: &Act<'_>) -> BrowserResult<()>;
     async fn screenshot(&self, tab: &TabId) -> BrowserResult<String>;
@@ -165,9 +177,34 @@ pub fn css_string_literal(s: &str) -> String {
     out
 }
 
-/// The shared snapshot script, with `GENERATION` bound.
+/// The shared snapshot script, with `GENERATION` bound. It only computes the
+/// snapshot and stores its pending DOM markers on the page.
 pub fn snapshot_script(generation: u64) -> String {
     include_str!("js/snapshot.js").replace("GENERATION", &generation.to_string())
+}
+
+/// The second half of the shared snapshot contract: commit the pending
+/// markers prepared for `generation`. Returns `false` without touching the
+/// old markers when the page navigated, changed document, or no matching
+/// pending snapshot exists.
+pub fn commit_snapshot_script(generation: u64) -> String {
+    format!(
+        "(function (generation) {{\n\
+         var ATTR = 'data-leveler-ref';\n\
+         var pending = window.__levelerSnapshotPending;\n\
+         if (!pending || pending.generation !== generation) return false;\n\
+         for (var i = 0; i < pending.entries.length; i++) {{\n\
+           if (!pending.entries[i][0].isConnected) return false;\n\
+         }}\n\
+         var old = document.querySelectorAll('[' + ATTR + ']');\n\
+         for (var j = 0; j < old.length; j++) old[j].removeAttribute(ATTR);\n\
+         for (var k = 0; k < pending.entries.length; k++) {{\n\
+           pending.entries[k][0].setAttribute(ATTR, pending.entries[k][1]);\n\
+         }}\n\
+         window.__levelerSnapshotPending = null;\n\
+         return true;\n\
+         }})({generation})"
+    )
 }
 
 #[cfg(test)]

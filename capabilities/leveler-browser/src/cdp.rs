@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, broadcast, oneshot};
 
-use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
+use crate::backend::{
+    Act, BrowserBackend, RawSnapshot, RawTab, commit_snapshot_script, snapshot_script,
+};
 use crate::process::{
     bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
 };
@@ -1588,6 +1590,19 @@ impl BrowserBackend for CdpBackend {
         let session = self.session_of(tab).await?;
         let value = self.eval(&session, &snapshot_script(generation)).await?;
         raw_snapshot_from(value)
+    }
+
+    async fn commit_snapshot(&self, tab: &TabId, generation: u64) -> BrowserResult<()> {
+        let session = self.session_of(tab).await?;
+        let ok = self
+            .eval(&session, &commit_snapshot_script(generation))
+            .await?;
+        if ok.as_bool() != Some(true) {
+            return Err(BrowserError::ActionFailed(
+                "snapshot page state changed before commit".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn act(&self, tab: &TabId, act: &Act<'_>) -> BrowserResult<()> {
