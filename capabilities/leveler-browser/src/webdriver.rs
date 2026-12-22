@@ -39,7 +39,7 @@ const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 const SAFARI_PREREQUISITE: &str = "Safari Remote Automation is off. Turn it on in two steps: \
      Safari → Settings → Advanced → tick “Show features for web developers”, \
      then in the menu bar Develop → tick “Allow Remote Automation”. \
-     To drive a different browser instead, set [browser].default in ~/.leveler/config.toml";
+     To drive a different browser instead, select another supported browser default in the host’s browser settings.";
 
 /// Safari allows exactly ONE WebDriver session per running instance, and the
 /// pairing is held by Safari, not by the driver. If CodeLeveler is killed
@@ -47,7 +47,7 @@ const SAFARI_PREREQUISITE: &str = "Safari Remote Automation is off. Turn it on i
 /// and Safari stays paired to a driver that no longer exists. Every later
 /// session then fails, and safaridriver's own wording does not say what to do.
 const SAFARI_ALREADY_PAIRED: &str = "Safari is still paired to a WebDriver session that no \
-     longer exists, which happens when CodeLeveler was killed rather than shut down. Safari \
+     longer exists, which happens when the host process was killed rather than shut down. Safari \
      holds that pairing until it quits, so quit Safari (Cmd+Q) and try again. To drive a \
      different browser instead, set [browser].default in ~/.leveler/config.toml";
 

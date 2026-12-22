@@ -206,7 +206,7 @@ impl Tool for BrowserTabTool {
                 Some(p) => Some(p),
                 None => {
                     return Ok(ToolOutput::error(format!(
-                        "`{name}` is not a browser CodeLeveler drives (safari, chrome, edge, chromium)"
+                        "`{name}` is not a browser this capability drives (safari, chrome, edge, chromium)"
                     )));
                 }
             },
