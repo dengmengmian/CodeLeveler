@@ -1,0 +1,9 @@
+date_utc=2026-12-22T08:50:33Z
+uname=Darwin s-macbook.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:29 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8122 arm64
+branch=mindspace-r2-organizer
+head=cd643b87dcba90160c99190ca20e44e4f0a82612
+tree=dfb1869a3de5af3518ede51863fabdac82388625
+rustc=rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo=cargo 1.90.0 (840b83a10 2025-07-30)
+LEVELER_LANG=<unset>
+DEEPSEEK_API_KEY_SET=yes

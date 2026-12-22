@@ -1,0 +1,473 @@
+   Compiling libc v0.2.186
+   Compiling serde_core v1.0.228
+   Compiling serde v1.0.228
+   Compiling memchr v2.8.2
+   Compiling syn v2.0.118
+   Compiling typenum v1.20.1
+   Compiling futures-core v0.3.32
+   Compiling smallvec v1.15.2
+   Compiling num-traits v0.2.19
+   Compiling parking_lot_core v0.9.12
+   Compiling futures-io v0.3.32
+   Compiling parking_lot v0.12.5
+   Compiling getrandom v0.4.3
+   Compiling rand_core v0.10.1
+   Compiling hybrid-array v0.4.13
+   Compiling futures-task v0.3.32
+   Compiling slab v0.4.12
+   Compiling serde_derive v1.0.228
+   Compiling zeroize_derive v1.5.0
+   Compiling tokio-macros v2.7.0
+   Compiling synstructure v0.13.2
+   Compiling thiserror-impl v2.0.18
+   Compiling generic-array v0.14.7
+   Compiling serde_json v1.0.157
+   Compiling zeroize v1.9.0
+   Compiling crypto-common v0.2.2
+   Compiling jobserver v0.1.35
+   Compiling tokio v1.54.1
+   Compiling zerofrom-derive v0.1.7
+   Compiling cc v1.2.66
+   Compiling yoke-derive v0.8.2
+   Compiling allocator-api2 v0.2.21
+   Compiling foldhash v0.2.0
+   Compiling futures-sink v0.3.32
+   Compiling stable_deref_trait v1.2.1
+   Compiling block-buffer v0.12.1
+   Compiling futures-channel v0.3.32
+   Compiling zerovec-derive v0.11.3
+   Compiling displaydoc v0.2.6
+   Compiling futures-macro v0.3.32
+   Compiling thiserror v2.0.18
+   Compiling inout v0.2.6
+   Compiling subtle v2.6.1
+   Compiling zerofrom v0.1.8
+   Compiling log v0.4.33
+   Compiling cipher v0.5.2
+   Compiling writeable v0.6.3
+   Compiling litemap v0.8.2
+   Compiling icu_normalizer_data v2.1.1
+   Compiling chacha20 v0.10.2
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties_data v2.1.2
+   Compiling yoke v0.8.3
+   Compiling rand v0.10.2
+   Compiling futures-util v0.3.32
+   Compiling zerocopy v0.8.53
+   Compiling getrandom v0.3.4
+   Compiling uuid v1.23.4
+   Compiling hashbrown v0.17.1
+   Compiling zerovec v0.11.6
+   Compiling zerotrie v0.2.4
+   Compiling zerocopy-derive v0.8.53
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling indexmap v2.14.0
+   Compiling digest v0.10.7
+   Compiling tracing-attributes v0.1.31
+   Compiling utf8_iter v1.0.4
+   Compiling form_urlencoded v1.2.3
+   Compiling cpufeatures v0.2.17
+   Compiling getrandom v0.2.17
+   Compiling rustix v1.1.6
+   Compiling crossbeam-utils v0.8.22
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling icu_collections v2.1.1
+   Compiling icu_locale_core v2.1.1
+   Compiling sha2 v0.10.9
+   Compiling icu_provider v2.1.1
+   Compiling simd-adler32 v0.3.9
+   Compiling base64 v0.22.1
+   Compiling chrono v0.4.45
+   Compiling crc32fast v1.5.0
+   Compiling icu_properties v2.1.2
+   Compiling icu_normalizer v2.1.1
+   Compiling tracing v0.1.44
+   Compiling adler2 v2.0.1
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-core)
+   Compiling idna_adapter v1.2.1
+   Compiling miniz_oxide v0.8.9
+   Compiling idna v1.1.0
+   Compiling http v1.4.2
+   Compiling async-trait v0.1.89
+   Compiling url v2.5.9
+   Compiling ipnet v2.12.0
+   Compiling heck v0.5.0
+   Compiling httparse v1.10.1
+   Compiling aho-corasick v1.1.4
+   Compiling objc2-encode v4.1.0
+   Compiling tokio-util v0.7.18
+   Compiling flate2 v1.1.9
+   Compiling tempfile v3.27.0
+   Compiling regex-automata v0.4.16
+   Compiling cmake v0.1.58
+   Compiling fs_extra v1.3.0
+   Compiling crossbeam-queue v0.3.13
+   Compiling futures-executor v0.3.32
+   Compiling ahash v0.8.12
+   Compiling aws-lc-sys v0.47.0
+   Compiling serde_yaml_ng v0.10.0
+   Compiling objc2 v0.6.4
+   Compiling ref-cast v1.0.25
+   Compiling anyhow v1.0.103
+   Compiling ring v0.17.14
+   Compiling ref-cast-impl v1.0.25
+   Compiling aws-lc-rs v1.19.0
+   Compiling http-body v1.0.1
+   Compiling rustls-pki-types v1.15.0
+   Compiling num-integer v0.1.46
+   Compiling core-foundation v0.10.1
+   Compiling untrusted v0.9.0
+   Compiling siphasher v1.0.4
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling objc2-core-foundation v0.3.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling regex v1.13.1
+   Compiling borrow-or-share v0.2.4
+   Compiling toml_write v0.1.2
+   Compiling winnow v0.7.15
+   Compiling rustls v0.23.46
+   Compiling foldhash v0.1.5
+   Compiling hashbrown v0.15.5
+   Compiling num-bigint v0.4.8
+   Compiling half v2.7.1
+   Compiling futures v0.3.32
+   Compiling libsqlite3-sys v0.30.1
+   Compiling concurrent-queue v2.5.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling security-framework-sys v2.17.0
+   Compiling parking v2.2.1
+   Compiling tower-service v0.3.3
+   Compiling try-lock v0.2.5
+   Compiling bit-vec v0.8.0
+   Compiling crc-catalog v2.5.0
+   Compiling want v0.3.1
+   Compiling crc v3.4.0
+   Compiling bit-set v0.8.0
+   Compiling event-listener v5.4.1
+   Compiling security-framework v3.7.0
+   Compiling num-rational v0.4.2
+   Compiling hashlink v0.10.0
+   Compiling num-iter v0.1.45
+   Compiling errno v0.3.14
+   Compiling mio v1.2.1
+   Compiling socket2 v0.6.4
+   Compiling num-complex v0.4.6
+   Compiling spin v0.9.9
+   Compiling syn v3.0.10
+   Compiling compression-core v0.4.32
+   Compiling data-encoding v2.11.0
+   Compiling atomic-waker v1.1.2
+   Compiling fnv v1.0.7
+   Compiling num v0.4.3
+   Compiling compression-codecs v0.4.38
+   Compiling hyper v1.10.1
+   Compiling nix v0.29.0
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-model)
+   Compiling block2 v0.6.2
+   Compiling uniffi_internal_macros v0.31.0
+   Compiling http-body-util v0.1.3
+   Compiling sha1 v0.10.6
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling vsimd v0.8.0
+   Compiling outref v0.5.2
+   Compiling quick-error v2.0.1
+   Compiling bytemuck v1.25.0
+   Compiling zune-core v0.4.12
+   Compiling weezl v0.1.12
+   Compiling lazy_static v1.5.0
+   Compiling uuid-simd v0.8.0
+   Compiling fraction v0.15.4
+   Compiling zune-jpeg v0.4.21
+   Compiling tower v0.5.3
+   Compiling tokio-stream v0.1.18
+   Compiling objc2-foundation v0.3.2
+   Compiling hyper-util v0.1.20
+   Compiling futures-intrusive v0.5.0
+   Compiling async-compression v0.4.42
+   Compiling phf_shared v0.12.1
+   Compiling webpki-roots v1.0.11
+   Compiling toml_datetime v0.6.11
+   Compiling either v1.16.0
+   Compiling serde_spanned v0.6.9
+   Compiling fdeflate v0.3.7
+   Compiling email_address v0.2.9
+   Compiling fs-err v2.11.0
+   Compiling bytecount v0.6.9
+   Compiling byteorder v1.5.0
+   Compiling zune-core v0.5.1
+   Compiling color_quant v1.1.0
+   Compiling io-lifetimes v2.0.4
+   Compiling chrono-tz v0.10.4
+   Compiling byteorder-lite v0.1.0
+   Compiling num-cmp v0.1.0
+   Compiling pxfm v0.1.30
+   Compiling camino v1.2.6
+   Compiling utf-8 v0.7.6
+   Compiling fax v0.2.7
+   Compiling io-lifetimes v3.0.1
+   Compiling native-tls v0.2.18
+   Compiling objc-sys v0.3.5
+   Compiling tree-sitter-language v0.1.7
+   Compiling moxcms v0.7.11
+   Compiling tiff v0.10.3
+   Compiling image-webp v0.2.4
+   Compiling sqlx-core v0.8.6
+   Compiling gif v0.14.2
+   Compiling zune-jpeg v0.5.15
+   Compiling png v0.18.1
+   Compiling toml_edit v0.22.27
+   Compiling phf v0.12.1
+   Compiling tower-http v0.6.11
+   Compiling uniffi_pipeline v0.31.0
+   Compiling flume v0.11.1
+   Compiling atoi v2.0.0
+   Compiling rand_core v0.6.4
+   Compiling zstd-sys v2.2.0+zstd.1.6.0
+   Compiling rquickjs-sys v0.14.0
+   Compiling semver v1.0.28
+   Compiling bstr v1.13.0
+   Compiling unicode-general-category v1.1.0
+   Compiling thiserror v1.0.69
+   Compiling cmov v0.5.4
+   Compiling io-extras v0.19.0
+   Compiling dyn-clone v1.0.20
+   Compiling ctutils v0.4.8
+   Compiling globset v0.4.19
+   Compiling rand_chacha v0.3.1
+   Compiling sqlx-sqlite v0.8.6
+   Compiling uniffi_meta v0.31.0
+   Compiling toml v0.8.23
+   Compiling image v0.25.9
+   Compiling serde_derive_internals v0.30.0
+   Compiling fluent-uri v0.4.1
+   Compiling cargo-platform v0.1.9
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-grants)
+   Compiling async-compat v0.2.5
+   Compiling hashbrown v0.16.1
+   Compiling thiserror-impl v1.0.69
+   Compiling static_assertions v1.1.0
+   Compiling dotenvy v0.15.7
+   Compiling ciborium-io v0.2.2
+   Compiling micromap v0.3.0
+   Compiling hex v0.4.3
+   Compiling cap-primitives v4.0.3
+   Compiling msvc_spectre_libs v0.1.3
+   Compiling referencing v0.46.10
+   Compiling sqlx-macros-core v0.8.6
+   Compiling ciborium-ll v0.2.2
+   Compiling uniffi_core v0.31.0
+   Compiling cargo_metadata v0.19.2
+   Compiling schemars_derive v1.2.3
+   Compiling objc2 v0.5.2
+   Compiling uniffi_macros v0.31.0
+   Compiling fs-set-times v0.20.3
+   Compiling rand v0.8.6
+   Compiling universal-hash v0.6.1
+   Compiling fancy-regex v0.18.0
+   Compiling regorus v0.10.2
+   Compiling jsonschema-regex v0.46.10
+   Compiling cobs v0.3.0
+   Compiling ambient-authority v0.0.2
+   Compiling zstd-safe v7.4.2
+   Compiling cap-std v4.0.3
+   Compiling strsim v0.11.1
+   Compiling ident_case v1.0.1
+   Compiling maybe-owned v0.3.4
+   Compiling darling_core v0.20.11
+   Compiling schemars v1.2.3
+   Compiling jsonschema v0.46.10
+   Compiling postcard v1.1.3
+   Compiling tungstenite v0.24.0
+   Compiling poly1305 v0.9.1
+   Compiling objc2-core-image v0.3.2
+   Compiling objc2-quartz-core v0.3.2
+   Compiling objc2-cloud-kit v0.3.2
+   Compiling objc2-core-data v0.3.2
+   Compiling rquickjs-core v0.14.0
+   Compiling block2 v0.5.1
+   Compiling sqlx-macros v0.8.6
+   Compiling ciborium v0.2.2
+   Compiling tokio-native-tls v0.3.1
+   Compiling objc2-core-graphics v0.3.2
+   Compiling objc2-core-video v0.3.2
+   Compiling objc2-core-text v0.3.2
+   Compiling tree-sitter v0.25.10
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-lifecycle)
+   Compiling hmac v0.12.1
+   Compiling aead v0.6.1
+   Compiling tree-sitter-bash v0.25.1
+   Compiling deranged v0.5.9
+   Compiling arrayref v0.3.9
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling strict-num v0.1.1
+   Compiling lru v0.18.1
+   Compiling apple-cf v0.9.3
+   Compiling apple-metal v0.6.0
+   Compiling powerfmt v0.2.1
+   Compiling spin v0.10.1
+   Compiling tiny-skia-path v0.11.4
+   Compiling time v0.3.55
+   Compiling sqlx v0.8.6
+   Compiling chacha20poly1305 v0.11.0
+   Compiling uniffi v0.31.0
+   Compiling hkdf v0.12.4
+   Compiling objc2-app-kit v0.3.2
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling coset v0.4.2
+   Compiling tokio-tungstenite v0.24.0
+   Compiling rquickjs v0.14.0
+   Compiling objc2-foundation v0.2.2
+   Compiling darling_macro v0.20.11
+   Compiling foreign-types-macros v0.2.4
+   Compiling doom-fish-utils v0.3.2
+   Compiling rand_core v0.9.5
+   Compiling crossbeam-epoch v0.9.20
+   Compiling streaming-iterator v0.1.9
+   Compiling screencapturekit v8.0.1
+   Compiling ttf-parser v0.21.1
+   Compiling foreign-types-shared v0.3.1
+   Compiling foreign-types v0.5.0
+   Compiling fontdue v0.9.3
+   Compiling rand_chacha v0.9.0
+   Compiling darling v0.20.11
+   Compiling zstd v0.13.6
+   Compiling tiny-skia v0.11.4
+   Compiling fluent-uri v0.3.2
+   Compiling core-graphics-types v0.2.0
+   Compiling hashbrown v0.14.5
+   Compiling leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-extensions)
+   Compiling cua-cursor-motion v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-cursor-motion)
+   Compiling blake3 v1.8.7
+   Compiling leveler-win-confine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-win-confine)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling crossbeam-deque v0.8.7
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-os-helper)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling hashlink v0.9.1
+   Compiling core-graphics v0.24.0
+   Compiling referencing v0.26.2
+   Compiling derive_builder_core v0.20.2
+   Compiling rand v0.9.5
+   Compiling objc2-quartz-core v0.2.2
+   Compiling objc2-app-kit v0.2.2
+   Compiling leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-workflow)
+   Compiling fancy-regex v0.14.0
+   Compiling serde_derive_internals v0.29.1
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling same-file v1.0.6
+   Compiling const-oid v0.10.2
+   Compiling schemars v0.8.22
+   Compiling digest v0.11.3
+   Compiling rusqlite v0.32.1
+   Compiling walkdir v2.5.0
+   Compiling schemars_derive v0.8.22
+   Compiling tungstenite v0.26.2
+   Compiling derive_builder_macro v0.20.2
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-runtime-storage)
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-context)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling cfb v0.7.3
+   Compiling strum_macros v0.27.2
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling async-stream-impl v0.3.6
+   Compiling cpufeatures v0.3.0
+   Compiling base64 v0.23.1
+   Compiling rmcp v3.9.0
+   Compiling strum v0.27.2
+   Compiling sha2 v0.11.0
+   Compiling async-stream v0.3.6
+   Compiling infer v0.16.0
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling clipboard-rs v0.3.5
+   Compiling derive_builder v0.20.2
+   Compiling tokio-tungstenite v0.26.2
+   Compiling ignore v0.4.31
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-memory)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-agent-core)
+   Compiling sse-stream v0.2.6
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
+   Compiling croner v3.0.1
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-media v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-media)
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-protocol)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-foreign-session)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling similar v2.7.0
+   Compiling leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-triggers)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling arboard v3.6.1
+   Compiling leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/tools/leveler-test-support)
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+   Compiling rustls-webpki v0.103.16
+   Compiling tokio-rustls v0.26.4
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling hyper-rustls v0.27.9
+   Compiling reqwest v0.12.28
+   Compiling reqwest v0.13.5
+   Compiling jsonschema v0.26.2
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-browser)
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-provider)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-engine-core)
+   Compiling leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-model-catalog)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 58s
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-a71d30cfb1a6a384)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running tests/mindspace_fail_closed.rs (target/debug/deps/mindspace_fail_closed-a64b2a13c1753f9c)
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-4b268fb4e8a97feb)
+
+running 10 tests
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.12s
+
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-fb65ffc691e430cc)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+     Running tests/mindspace_switch.rs (target/debug/deps/mindspace_switch-8e4a18540583a757)
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.98s
+
