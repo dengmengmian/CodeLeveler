@@ -1,0 +1,22 @@
+canonical_repository_path: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler
+git_common_dir: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler/.git
+worktree: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r1b
+branch: browser/r1b-zero-config-discovery
+base_main_commit: ce744431c01e670d2d52455b692f6d4d364c8c89
+base_tree: 19306df496d40d7c7d6c264afe4dda971c70121a
+product_commits: d1db043a344e52f155b599a13b6f1fc3103dca84 (implementation), 0af443adb498b8664c7bdc93990165beade67449 (final host-neutral wording)
+final_product_commit: 0af443adb498b8664c7bdc93990165beade67449
+final_product_tree: a78c4f9a47fe5e2043a37becdbf08a36494d8419
+remote: gitcode	https://gitcode.com/dengmengmian/CodeLeveler.git (fetch)
+remote: gitcode	https://gitcode.com/dengmengmian/CodeLeveler.git (push)
+remote: origin	https://github.com/dengmengmian/CodeLeveler.git (fetch)
+remote: origin	https://github.com/dengmengmian/CodeLeveler.git (push)
+installed_leveler: 1.0.30 (712a3e40b852)
+installed_leveler_sha256: 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+candidate_release_binary: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r1b/target/release/leveler
+candidate_release_version: 1.0.30 (0af443adb498)
+candidate_release_sha256: c796895a06b921ccd8e5f792b5123e58cdd02e4d817818cd7a8f21ce90701e30
+build_command: CARGO_PROFILE_RELEASE_STRIP=false env -u NODE_OPTIONS cargo build --release --locked -p leveler-cli --bin leveler
+rustc: rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo: cargo 1.90.0 (840b83a10 2025-07-30)
+timestamp_utc: 2026-12-22T07:38:26Z

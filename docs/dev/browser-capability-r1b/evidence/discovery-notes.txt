@@ -1,0 +1,12 @@
+R1-B real macOS Discovery (2026-12-22, candidate commit d1db043a release):
+default handler: com.apple.Safari
+discovered:
+- Google Chrome for Testing 159.0.8154.112, LaunchServices, Registered, Candidate, auto=true, dogfood nonstandard path (id chrome-for-testing:6b400d65)
+- Google Chrome for Testing 159.0.8154.112, LaunchServices, Registered, Candidate, auto=true, /Applications path (id chrome-for-testing:dd44fdab)
+- Chromium, PATH /opt/homebrew/bin/chromium, Unverified, Candidate, auto=false (stale wrapper target not proven statically; first launch verifies)
+- Safari 27.2, LaunchServices, Registered, Candidate, auto=false, os_default=true (Remote Automation required)
+- ego lite 0.6.5.39, LaunchServices, Registered, Unsupported, product None (Skill boundary)
+- Firefox Developer Edition 139.0, LaunchServices, Registered, Unsupported, product None (native protocol not supported)
+filtered non-browser handlers: iTerm2, Downie 4, ima.copilot, cmux, DoubaoWork helper
+process delta during 5 discovery scans: 0 Chrome for Testing/safaridriver processes
+selected auto default: Chrome / Google Chrome for Testing via LaunchServices

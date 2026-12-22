@@ -1,0 +1,16 @@
+Final product commit: 0af443adb498b8664c7bdc93990165beade67449 (tree a78c4f9a47fe5e2043a37becdbf08a36494d8419; implementation d1db043a + host-neutral wording 0af443ad)
+Commands (env -u NODE_OPTIONS; cargo/rustc 1.90.0):
+- cargo test -p leveler-browser --lib -> 75 passed, 0 failed
+- cargo test -p leveler-browser --test selection -> 10 passed, 0 failed (deterministic OS/PATH discovery, selection, trust, refresh, default failure, untrusted no-exec, unsupported visibility, localization independence)
+- LEVELER_BROWSER_DISCOVERY_ACCEPTANCE=1 cargo test -p leveler-browser --test discovery_macos -- --ignored --nocapture -> 1 passed (real Launch Services finds CFT /Applications and dogfood nonstandard path, Safari default opt-in, ego lite/Firefox unsupported, non-browser handlers filtered, 0 process spawn)
+- LEVELER_BROWSER_ACCEPTANCE=chromium PATH=<temp wrapper> cargo test -p leveler-browser --test acceptance -- --ignored --test-threads=1 -> 12 passed (R1-A regression)
+- cargo test -p leveler-browser (default) -> 75 lib + 10 selection + 1 acceptance helper passed; 13 real/OS tests ignored by default (no false PASS)
+- cargo test -p leveler-tools --lib -> 472 passed, 0 failed, 3 ignored
+- cargo test -p leveler-app --lib -> 783 passed, 0 failed, 2 ignored
+- cargo test --workspace --all-features --locked --exclude leveler-execution --exclude leveler-tools --exclude leveler-agent --exclude leveler-app --exclude leveler-cli -> PASS
+- cargo check --workspace --all-features --locked -> PASS
+- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -> PASS
+- cargo fmt --all -- --check -> PASS
+- ./dev arch -> PASS (packages 49, rules 62, ratchet 0)
+- node --check renderer.mjs / r1b-browser-discovery.mjs -> PASS
+- Real Electron Desktop acceptance (release binary d1db043a) -> PASS; see desktop-validation.txt and screenshots
