@@ -70,11 +70,11 @@ pub fn check_or_initialize_schema_version(conn: &rusqlite::Connection) -> rusqli
         }
         Some(raw) => match raw.parse::<u32>() {
             Ok(version) if version == SCHEMA_VERSION => Ok(version),
-            Ok(version) if version > SCHEMA_VERSION => Err(rusqlite::Error::InvalidParameterName(
-                format!(
+            Ok(version) if version > SCHEMA_VERSION => {
+                Err(rusqlite::Error::InvalidParameterName(format!(
                     "memory index schema version {version} is newer than supported {SCHEMA_VERSION}; rebuild the index"
-                ),
-            )),
+                )))
+            }
             Ok(version) => Err(rusqlite::Error::InvalidParameterName(format!(
                 "memory index schema version {version} requires an explicit migration or rebuild (supported: {SCHEMA_VERSION})"
             ))),
@@ -102,8 +102,14 @@ mod tests {
     fn schema_version_absent_is_adopted_and_newer_is_rejected() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(&schema_sql()).unwrap();
-        assert_eq!(check_or_initialize_schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(check_or_initialize_schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            check_or_initialize_schema_version(&conn).unwrap(),
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            check_or_initialize_schema_version(&conn).unwrap(),
+            SCHEMA_VERSION
+        );
 
         conn.execute(
             UPSERT_META_SQL,

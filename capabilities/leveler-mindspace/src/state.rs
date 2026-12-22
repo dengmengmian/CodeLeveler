@@ -2653,8 +2653,9 @@ mod tests {
     #[test]
     fn scope_lease_fences_generation_and_releases() {
         let (_dir, store) = temp_state();
+        let owner = format!("{}-nonce", std::process::id());
         let first = store
-            .acquire_scope_lease("space:1", "111-nonce", 1_000, Duration::from_secs(10))
+            .acquire_scope_lease("space:1", &owner, 1_000, Duration::from_secs(10))
             .unwrap();
         assert_eq!(first.generation, 1);
         assert!(matches!(
@@ -2663,12 +2664,12 @@ mod tests {
         ));
         assert!(
             store
-                .validate_scope_lease("space:1", "111-nonce", 1, 1_005)
+                .validate_scope_lease("space:1", &owner, 1, 1_005)
                 .unwrap()
         );
         assert!(
             !store
-                .validate_scope_lease("space:1", "111-nonce", 1, 1_010)
+                .validate_scope_lease("space:1", &owner, 1, 1_010)
                 .unwrap()
         );
         assert!(
@@ -2683,14 +2684,10 @@ mod tests {
         assert_eq!(second.generation, 2);
         assert!(
             !store
-                .validate_scope_lease("space:1", "111-nonce", 1, 1_011)
+                .validate_scope_lease("space:1", &owner, 1, 1_011)
                 .unwrap()
         );
-        assert!(
-            !store
-                .release_scope_lease("space:1", "111-nonce", 1)
-                .unwrap()
-        );
+        assert!(!store.release_scope_lease("space:1", &owner, 1).unwrap());
         assert!(
             store
                 .release_scope_lease("space:1", "222-nonce", 2)
