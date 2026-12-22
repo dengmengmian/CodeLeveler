@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running tests/performance.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/performance-d9b87c0cfb34b8cf)
+
+running 1 test
+1000 nodes reconcile: 17.892693792s
+1000 nodes search: 819.375µs
+1000 nodes index rebuild: 190.123417ms
+1000 nodes unchanged reconcile: 110.651916ms
+test thousand_nodes_reconcile_search_and_rebuild_are_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.38s
+

@@ -1,0 +1,11 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.37s
+     Running tests/memory_disabled_integration.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/memory_disabled_integration-936ba0bed65968ba)
+
+running 3 tests
+test an_off_rollout_cannot_be_promoted_by_the_session_toggle ... ok
+test an_off_rollout_does_not_touch_prompt_store_or_automatic_work ... ok
+test explicit_remember_is_the_one_write_that_survives_an_off_rollout ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
