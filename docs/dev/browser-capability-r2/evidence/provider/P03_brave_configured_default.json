@@ -1,0 +1,114 @@
+{
+  "label": "P03_brave_configured_default",
+  "session_id": "517d33e9-b5d2-4914-88e5-625087062b25",
+  "stop_reason": "Answered",
+  "model_steps": 9,
+  "wall_s": 14.675,
+  "requests": 9,
+  "usage": {
+    "input": 71922,
+    "cached": 64836,
+    "output": 338,
+    "reasoning": 105
+  },
+  "tool_calls": 8,
+  "tool_errors": 0,
+  "external_markers": 6,
+  "tools": [
+    "capability",
+    "capability",
+    "browser_tab",
+    "browser_tab",
+    "browser_act",
+    "browser_act",
+    "browser_act",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"list\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"ivy\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    }
+  ],
+  "tool_result_errors": [],
+  "browser_identities": [
+    "Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113"
+  ],
+  "timings": {
+    "BCT_s": 12.424,
+    "closeout_s": 1.806,
+    "SCT_s": 14.23
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_or0mwhryzn2nkm8uq2j342qn",
+      "elapsed_ms": 835
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_ur8sx6g6poc2scue0d692el5",
+      "elapsed_ms": 5
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_k0gqdax0q91z94r3rlusla1n",
+      "elapsed_ms": 10
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_4kz043ipd7ddk75sc74htqty",
+      "elapsed_ms": 6
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_fo2gfhm2ralkuqj8ghk8vbjl",
+      "elapsed_ms": 14
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_tjkurnygk44f8kpdtyjeuruz",
+      "elapsed_ms": 4
+    }
+  ],
+  "final_text": "Done. The form was filled and submitted in the browser:\n\n- Name: `ivy`\n- Role: `admin`\n- After clicking Submit, the page navigated to `http://127.0.0.1:18991/submit` (title: \"Submitted\"), and the final page text is:\n\n> **Submission result**\n> submitted: ivy as admin",
+  "rc": 0,
+  "server_records": [
+    {
+      "path": "/submit",
+      "raw": "name=ivy&role=admin",
+      "name": "ivy",
+      "role": "admin",
+      "at": 1797935221.449842
+    }
+  ],
+  "evidence_notes": {}
+}

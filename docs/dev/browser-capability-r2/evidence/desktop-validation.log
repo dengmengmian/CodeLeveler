@@ -1,0 +1,33 @@
+
+> leveler-desktop@0.1.0 test:browser-r2
+> node scripts/r2-browser-settings.mjs
+
+{
+  "scope": "real Electron/Runtime/DesktopBridge/browser R2; isolated test home; test-only SSE provider",
+  "test_connection_success": "CFT verified through isolated temp profile",
+  "capabilities_shown": true,
+  "manual_added": {
+    "application": null,
+    "executable": "/var/folders/dq/pdzs3dyx6wq8snm7lg573kcm0000gn/T/leveler-desktop-r2-browser-RO77zn/Slow Browser.app/Contents/MacOS/Slow Browser",
+    "id": "custom-slow-browser",
+    "name": "Slow Browser"
+  },
+  "duplicate_add_rejected": true,
+  "test_connection_cancel": "cancelled slow test connection, no process left",
+  "default_persisted": "custom-slow-browser",
+  "manual_remove": "removed config only",
+  "app_preserved": true,
+  "real_manual_details": "路径与技术信息 /tmp/r2-brave-app/Brave Browser.app 签名 valid · 发布者 KL8N8XSYF4 · 信任 unverified · 协议提示 cdp · 协议 cdp Chrome/159.0.8154.113 · 能力 navigate, tabs, snapshot, click, fill, type, press, select, scroll, screenshot, console, page_errors, network, headless, shutdown",
+  "real_manual_browser": {
+    "id": "custom-brave-browser",
+    "name": "Brave Browser"
+  },
+  "overflow": {
+    "doc": 0,
+    "content": 0,
+    "dialog": 0
+  },
+  "bilingual": "zh + en browser settings labels rendered",
+  "empty_state": "rendered from empty IPC payload",
+  "passed": true
+}

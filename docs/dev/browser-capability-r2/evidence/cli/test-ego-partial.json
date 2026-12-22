@@ -1,0 +1,84 @@
+{
+  "state": "partial",
+  "candidate_id": "custom-ego",
+  "fingerprint": "fc884d76a449ff87",
+  "identity": {
+    "signature": "valid",
+    "publisher": "JGQLC6YQYJ",
+    "identifier": "com.citrolabs.ego.lite",
+    "source": "manual",
+    "auto_trusted": false,
+    "reason": "manual browser is user-configured, not auto-selected"
+  },
+  "protocol": "cdp",
+  "version": "Chrome/158.0.8127.89",
+  "capabilities": {
+    "protocol": "cdp",
+    "facts": [
+      {
+        "name": "navigate",
+        "state": "supported"
+      },
+      {
+        "name": "tabs",
+        "state": "supported"
+      },
+      {
+        "name": "snapshot",
+        "state": "supported"
+      },
+      {
+        "name": "click",
+        "state": "unverified",
+        "detail": "probe did not complete within 5s"
+      },
+      {
+        "name": "fill",
+        "state": "supported"
+      },
+      {
+        "name": "type",
+        "state": "supported"
+      },
+      {
+        "name": "press",
+        "state": "supported"
+      },
+      {
+        "name": "select",
+        "state": "supported"
+      },
+      {
+        "name": "scroll",
+        "state": "unverified",
+        "detail": "probe did not complete within 5s"
+      },
+      {
+        "name": "screenshot",
+        "state": "supported"
+      },
+      {
+        "name": "console",
+        "state": "supported"
+      },
+      {
+        "name": "page_errors",
+        "state": "supported"
+      },
+      {
+        "name": "network",
+        "state": "supported"
+      },
+      {
+        "name": "headless",
+        "state": "supported"
+      },
+      {
+        "name": "shutdown",
+        "state": "supported"
+      }
+    ]
+  },
+  "verified_at_ms": 1797935187679,
+  "via_live_session": false
+}

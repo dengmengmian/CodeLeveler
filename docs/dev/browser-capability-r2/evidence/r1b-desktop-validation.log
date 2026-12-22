@@ -1,0 +1,20 @@
+
+> leveler-desktop@0.1.0 test:browser-discovery
+> node scripts/r1b-browser-discovery.mjs
+
+{
+  "scope": "real Electron/Runtime/DesktopBridge/browser discovery; isolated test home; test-only SSE provider",
+  "empty_state": "rendered from empty IPC payload (UI branch)",
+  "discovered_count": 5,
+  "chrome_for_testing": "candidate / Launch Services / 待首次启动验证",
+  "safari": "os default / remote automation caveat",
+  "unsupported": "ego lite + Firefox visible; non-browser handlers filtered",
+  "rescan": "re-scanned with keyboard, no browser process",
+  "save_restart": "saved chrome, reopened, restored auto",
+  "overflow": {
+    "doc": 0,
+    "content": 0,
+    "dialog": 0
+  },
+  "passed": true
+}

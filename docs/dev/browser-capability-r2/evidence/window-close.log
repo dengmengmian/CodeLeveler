@@ -1,0 +1,11 @@
+
+> leveler-desktop@0.1.0 test:browser-r2-close
+> node scripts/r2-browser-window-close.mjs
+
+{
+  "scope": "Desktop window close cancels in-flight isolated browser verification",
+  "child_pid": 23397,
+  "child_alive_after_close": false,
+  "profile_leftovers": [],
+  "passed": true
+}

@@ -1,0 +1,69 @@
+{
+  "label": "P09_launch_failure",
+  "session_id": "b9123259-f1ef-4dc6-991d-ff5b89adbdbf",
+  "stop_reason": "Answered",
+  "model_steps": 6,
+  "wall_s": 13.778,
+  "requests": 6,
+  "usage": {
+    "input": 49494,
+    "cached": 42803,
+    "output": 507,
+    "reasoning": 290
+  },
+  "tool_calls": 5,
+  "tool_errors": 1,
+  "external_markers": 0,
+  "tools": [
+    "capability",
+    "native_capabilities",
+    "capability",
+    "capability",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+    },
+    {
+      "tool": "native_capabilities",
+      "arguments": "{}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"list\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    }
+  ],
+  "tool_result_errors": [
+    {
+      "tool": "browser_tab",
+      "preview": "browser failed to launch: Broken Browser exited before publishing an automation endpoint (exit code 7)"
+    }
+  ],
+  "browser_identities": [],
+  "timings": {
+    "BCT_s": 9.271,
+    "closeout_s": 4.266,
+    "SCT_s": 13.537
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_l4ighlwun3j8uqtiou4efdrm",
+      "elapsed_ms": 320
+    }
+  ],
+  "final_text": "The browser could not launch. Exact failure reason from the automation runtime:\n\n> `browser failed to launch: Broken Browser exited before publishing an automation endpoint (exit code 7)`\n\nIn other words, the native browser process (\"Broken Browser\") terminated during startup — before it could expose its automation endpoint — with exit code 7. No page was loaded, so I can't report anything about `http://127.0.0.1:18991/form` itself. Per your instruction, I did not substitute another browser.",
+  "rc": 0,
+  "server_records": [],
+  "evidence_notes": {}
+}

@@ -1,0 +1,2 @@
+VERIFIED chrome-for-testing:6b400d65 (chrome) protocol=cdp version=Chrome/159.0.8154.112
+  supported: navigate, tabs, snapshot, click, fill, type, press, select, scroll, screenshot, console, page_errors, network, headless, shutdown

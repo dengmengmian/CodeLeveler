@@ -1,0 +1,29 @@
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2/capabilities/leveler-browser)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.86s
+     Running tests/r2_real_browser.rs (target/debug/deps/r2_real_browser-036ec30cc93db352)
+
+running 1 test
+test real_open_candidate_verification_real_use_and_page_operations ... R2_REAL_VERIFIED real-candidate valid protocol=cdp version=Some("Chrome/159.0.8154.113") partial=false
+CAP navigate supported
+CAP tabs supported
+CAP snapshot supported
+CAP click supported
+CAP fill supported
+CAP type supported
+CAP press supported
+CAP select supported
+CAP scroll supported
+CAP screenshot supported
+CAP console supported
+CAP page_errors supported
+CAP network supported
+CAP headless supported
+CAP shutdown supported
+R2_REAL_CACHE_REUSE after test connection
+R2_REAL_LIVE Brave Browser (real-candidate, cdp) Chrome/159.0.8154.113
+R2_REAL_FIRST_USE_CACHE_HIT via_live_session=true
+R2_REAL_PAGE_OPS_OK
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.51s
+

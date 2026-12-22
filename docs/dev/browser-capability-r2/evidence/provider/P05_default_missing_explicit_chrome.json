@@ -1,0 +1,124 @@
+{
+  "label": "P05_default_missing_explicit_chrome",
+  "session_id": "b0dfdfdb-b518-44c8-a5ca-255aadaebd4d",
+  "stop_reason": "Answered",
+  "model_steps": 9,
+  "wall_s": 16.562,
+  "requests": 9,
+  "usage": {
+    "input": 71798,
+    "cached": 65364,
+    "output": 510,
+    "reasoning": 116
+  },
+  "tool_calls": 8,
+  "tool_errors": 1,
+  "external_markers": 6,
+  "tools": [
+    "capability",
+    "browser_tab",
+    "browser_tab",
+    "browser_tab",
+    "browser_act",
+    "browser_act",
+    "browser_act",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"tab\":\"tab-2\",\"text\":\"zoe\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"tab\":\"tab-2\",\"values\":[\"admin\"]}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\",\"tab\":\"tab-2\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
+    }
+  ],
+  "tool_result_errors": [
+    {
+      "tool": "browser_tab",
+      "preview": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]"
+    }
+  ],
+  "browser_identities": [
+    "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+  ],
+  "timings": {
+    "BCT_s": 13.544,
+    "closeout_s": 2.601,
+    "SCT_s": 16.145
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_6qb1tdfxtkk12uawv9scz1av",
+      "elapsed_ms": 132
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_gk5p6fn9xmgi1u9ifx9zaior",
+      "elapsed_ms": 755
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_8il77dfsfm3x7ho1kot056k0",
+      "elapsed_ms": 4
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_7019vy5m8yz6lkgsq5n6sxck",
+      "elapsed_ms": 10
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_4td6dpeydu5627d9gfhbvqwj",
+      "elapsed_ms": 5
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_cx19jugkceo0llctow2jqv2q",
+      "elapsed_ms": 4
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_gkvcr57iny0taxvjxr7sqz4c",
+      "elapsed_ms": 4
+    }
+  ],
+  "final_text": "Done. The form was submitted successfully in Google Chrome.\n\n**Final page text:** `submitted: zoe as admin`\n\nDetails:\n- The default browser couldn't be used — the configured default (Edge) isn't installed on this machine, so I explicitly selected Google Chrome as instructed.\n- On the form at `http://127.0.0.1:18991/form`, I filled Name with `zoe`, selected Role = `admin`, and clicked Submit.\n- The page navigated to `http://127.0.0.1:18991/submit` and displayed: **\"submitted: zoe as admin\"**",
+  "rc": 0,
+  "server_records": [
+    {
+      "path": "/submit",
+      "raw": "name=zoe&role=admin",
+      "name": "zoe",
+      "role": "admin",
+      "at": 1797935258.550366
+    }
+  ],
+  "evidence_notes": {}
+}
