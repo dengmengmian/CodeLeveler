@@ -226,9 +226,11 @@ pub struct LoadedConfig {
     pub agents_delegation: bool,
     /// Whether the harness launches an independent reviewer (default Off).
     pub agents_independent_review: leveler_project::IndependentReview,
-    /// `[browser].default`: the browser the browser capability drives. `None`
-    /// uses the host's CDP automation default.
+    /// `[browser].default`, parsed when it names a built-in product.
     pub browser_default: Option<leveler_browser::BrowserProduct>,
+    /// Complete browser configuration: product/candidate/default plus manual
+    /// `[[browser.custom]]` entries. Consumed by the browser capability.
+    pub browser: leveler_browser::BrowserConfiguration,
     /// `[assist].prompt_suggestions`: the idle prompt-suggestion affordance.
     pub assist_prompt_suggestions: bool,
     /// `[assist].away_summary`: the one-line recap after each successful turn.
@@ -483,6 +485,7 @@ pub(crate) fn load_config_with_global(
         agents_delegation: global.agents_delegation,
         agents_independent_review: global.agents_independent_review,
         browser_default: global.browser_default,
+        browser: global.browser,
         assist_prompt_suggestions: global.assist_prompt_suggestions,
         assist_away_summary: global.assist_away_summary,
         context_soft_percent: global.context_soft_percent,
@@ -510,6 +513,7 @@ impl Default for LoadedConfig {
             agents_delegation: true,
             agents_independent_review: leveler_project::IndependentReview::default(),
             browser_default: None,
+            browser: leveler_browser::BrowserConfiguration::default(),
             assist_prompt_suggestions: true,
             assist_away_summary: true,
             context_soft_percent: None,
@@ -1607,10 +1611,10 @@ impl Application {
         });
         // Lazy: this holds only paths and the configured product until the
         // first navigate actually starts a browser.
-        let browser = Arc::new(leveler_browser::Browser::new(
+        let browser = Arc::new(leveler_browser::Browser::new_with_config(
             (*environment).clone(),
             layout.browser_profile_dir(),
-            snapshot.loaded.browser_default,
+            snapshot.loaded.browser.clone(),
         ));
         let computer = leveler_cua::ComputerUse::for_current_user();
         #[cfg(target_os = "macos")]
@@ -1718,7 +1722,11 @@ impl Application {
     /// Re-read the configured sources and publish the result. The caller owns
     /// the user-facing report; this returns the mechanical outcome.
     pub async fn reload_config(&self, origin: ReloadOrigin, force: bool) -> ReloadOutcome {
-        self.config.reload(origin, force).await
+        let outcome = self.config.reload(origin, force).await;
+        let snapshot = self.config.snapshot();
+        self.browser
+            .set_configuration(snapshot.loaded.browser.clone());
+        outcome
     }
 
     /// Start watching the configuration sources for this process.
@@ -2803,13 +2811,14 @@ impl Application {
         snapshot: &ConfigSnapshot,
         model: &leveler_model::ModelRef,
     ) -> CapabilityPacks {
-        // Turn-boundary refresh: one read-only discovery pass per composed
-        // surface, never per protocol call and never a background scan. Live
-        // sessions are preserved; a newly installed OS app participates from
-        // this turn's tool surface.
-        self.browser.refresh_discovery();
+        // Turn-boundary configuration apply + refresh: one read-only
+        // discovery pass per composed surface, never per protocol call and
+        // never a background scan. A config edit saved in the meantime takes
+        // effect without rebuilding the runtime; live sessions are preserved.
+        self.browser
+            .set_configuration(snapshot.loaded.browser.clone());
         let browser_available =
-            self.browser.has_supported_candidate() || self.browser.live_product().await.is_some();
+            self.browser.has_supported_candidate() || self.browser.has_live_session().await;
         CapabilityPacks {
             // The symbol tools ask a language server when one is installed and
             // otherwise answer from a scan that needs nothing, so the

@@ -17,8 +17,14 @@
 //! theme = "auto"               # optional TUI theme: auto | dark | light | high-contrast
 //!
 //! [browser]
-//! default = "chrome"           # optional: safari | chrome | edge | chromium.
-//!                              # Unset prefers installed CDP browsers.
+//! default = "chrome"           # optional: safari | chrome | edge | chromium,
+//!                              # a [[browser.custom]].id, or a host candidate id.
+//!                              # Unset prefers a qualified auto-selectable browser.
+//! # Advanced manual browser (native app/executable; no shell command):
+//! # [[browser.custom]]
+//! # id = "my-browser"
+//! # name = "My Browser"
+//! # executable = "/absolute/path/to/browser"
 //!
 //! [web.search]                 # optional; search backend, independent of models
 //! provider = "deepseek"        # deepseek | tavily
@@ -455,6 +461,44 @@ impl Default for GlobalAgents {
     }
 }
 
+/// A program path, never a shell command: absolute, bounded, no control bytes.
+fn validate_absolute_program_path(value: &str, field: &str) -> Result<(), GlobalConfigError> {
+    let trimmed = value.trim();
+    let path = std::path::Path::new(trimmed);
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(char::is_control)
+        || !path.is_absolute()
+        || trimmed.contains('\0')
+    {
+        return Err(GlobalConfigError::Parse(format!(
+            "{field} must be an absolute executable path (no shell command); got `{value}`"
+        )));
+    }
+    Ok(())
+}
+
+/// Host candidate ids are `prefix:hex` (preset/unknown/manual) or the legacy
+/// PATH form `path-<product>-<hex>`. Paths and commands never match.
+fn is_candidate_id(value: &str) -> bool {
+    let is_hex = |s: &str| s.len() >= 8 && s.chars().all(|c| c.is_ascii_hexdigit());
+    let prefix_ok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 80
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if let Some((prefix, hash)) = value.split_once(':') {
+        return prefix_ok(prefix) && is_hex(hash);
+    }
+    for product in ["chrome", "edge", "chromium", "safari"] {
+        if let Some(rest) = value.strip_prefix(&format!("path-{product}-")) {
+            return is_hex(rest);
+        }
+    }
+    false
+}
+
 /// `[browser]`. One key: which browser to drive.
 ///
 /// Unset lets the host choose the first installed browser with the CDP
@@ -464,9 +508,24 @@ impl Default for GlobalAgents {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalBrowser {
-    /// `safari` | `chrome` | `edge` | `chromium`.
+    /// Built-in product id, a custom id from `[[browser.custom]]`, or a host
+    /// candidate id (`prefix:hash`).
     #[serde(default)]
     default: Option<String>,
+    /// Advanced manual browser definitions. The executable is always an
+    /// absolute program path: no shell command, arguments or profile path.
+    #[serde(default)]
+    custom: Vec<GlobalCustomBrowser>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobalCustomBrowser {
+    id: String,
+    name: String,
+    executable: String,
+    #[serde(default)]
+    application: Option<String>,
 }
 
 /// `[context]`. Harness context policy for EVERY model.
@@ -787,6 +846,8 @@ pub struct GlobalBundle {
     pub agents_independent_review: leveler_project::IndependentReview,
     /// `[browser].default`, parsed after validation rejects unrecognised values.
     pub browser_default: Option<leveler_browser::BrowserProduct>,
+    /// Complete browser configuration: default selector plus manual browsers.
+    pub browser: leveler_browser::BrowserConfiguration,
     /// Idle automatic affordances the user may switch off.
     pub assist_prompt_suggestions: bool,
     pub assist_away_summary: bool,
@@ -1019,14 +1080,86 @@ impl GlobalConfig {
     }
 
     fn validate_browser(&self) -> Result<(), GlobalConfigError> {
-        if let Some(value) = self.browser.default.as_deref()
-            && leveler_browser::BrowserProduct::parse(value).is_none()
-        {
-            return Err(GlobalConfigError::Parse(format!(
-                "[browser].default must be safari, chrome, edge or chromium; got `{value}`"
-            )));
+        let mut ids = std::collections::BTreeSet::new();
+        for entry in &self.browser.custom {
+            let id = entry.id.trim();
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                return Err(GlobalConfigError::Parse(format!(
+                    "[[browser.custom]].id must be 1-64 characters of [A-Za-z0-9._-]; got `{}`",
+                    entry.id
+                )));
+            }
+            if leveler_browser::BrowserProduct::parse(id).is_some() || id.contains(':') {
+                return Err(GlobalConfigError::Parse(format!(
+                    "[[browser.custom]].id `{id}` must not shadow a built-in product or candidate id"
+                )));
+            }
+            if !ids.insert(id.to_string()) {
+                return Err(GlobalConfigError::Parse(format!(
+                    "duplicate [[browser.custom]].id `{id}`"
+                )));
+            }
+            let name = entry.name.trim();
+            if name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
+                return Err(GlobalConfigError::Parse(format!(
+                    "[[browser.custom]] `{id}` needs a 1-120 character name without control characters"
+                )));
+            }
+            validate_absolute_program_path(&entry.executable, "[browser.custom].executable")?;
+            if let Some(application) = &entry.application {
+                validate_absolute_program_path(application, "[browser.custom].application")?;
+            }
+        }
+        if let Some(value) = self.browser.default.as_deref() {
+            let value = value.trim();
+            if value.is_empty() || value.len() > 160 || value.chars().any(char::is_control) {
+                return Err(GlobalConfigError::Parse(
+                    "[browser].default must be a non-empty browser id".into(),
+                ));
+            }
+            let builtin = leveler_browser::BrowserProduct::parse(value).is_some();
+            let custom = ids.contains(value);
+            if !builtin && !custom && !is_candidate_id(value) {
+                return Err(GlobalConfigError::Parse(format!(
+                    "[browser].default must be safari, chrome, edge, chromium, a configured [[browser.custom]].id, or a discovered candidate id; got `{value}`"
+                )));
+            }
         }
         Ok(())
+    }
+
+    /// Validated browser configuration consumed by the capability handle.
+    pub fn browser_configuration(&self) -> leveler_browser::BrowserConfiguration {
+        leveler_browser::BrowserConfiguration {
+            default: self
+                .browser
+                .default
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            custom: self
+                .browser
+                .custom
+                .iter()
+                .map(|entry| leveler_browser::CustomBrowser {
+                    id: entry.id.trim().to_string(),
+                    name: entry.name.trim().to_string(),
+                    executable: std::path::PathBuf::from(entry.executable.trim()),
+                    application_path: entry
+                        .application
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(std::path::PathBuf::from),
+                })
+                .collect(),
+        }
     }
 
     /// A custom provider must declare its endpoint. A built-in provider may
@@ -1704,6 +1837,11 @@ impl GlobalConfig {
         repo_models: Vec<ModelConfigFile>,
         cache: &leveler_provider::CapabilityCache,
     ) -> Result<GlobalBundle, String> {
+        let browser_configuration = self.browser_configuration();
+        let browser_default = browser_configuration
+            .default
+            .as_deref()
+            .and_then(leveler_browser::BrowserProduct::parse);
         let provider_overlays = self.provider_overlays();
         let model_overlays = self.model_overlays().map_err(|error| error.to_string())?;
         let default_model_for_resolve = self.default_model.clone();
@@ -1805,11 +1943,8 @@ impl GlobalConfig {
             mcp_servers,
             agents_delegation: self.agents.delegation,
             agents_independent_review: self.agents.independent_review,
-            browser_default: self
-                .browser
-                .default
-                .as_deref()
-                .and_then(leveler_browser::BrowserProduct::parse),
+            browser_default,
+            browser: browser_configuration,
             assist_prompt_suggestions: self.assist.prompt_suggestions,
             assist_away_summary: self.assist.away_summary,
             context_soft_percent,

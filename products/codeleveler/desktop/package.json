@@ -22,6 +22,8 @@
     "test:smoke": "node scripts/product.mjs && node scripts/session-actions.mjs && node scripts/composer.mjs && node scripts/schedules.mjs && node scripts/schedules-layout.mjs && node scripts/schedule-tool-card.mjs && node scripts/definition-trust.mjs && node scripts/secret-custody.mjs && node scripts/modes.mjs",
     "test:modes": "node scripts/modes.mjs",
     "test:browser-discovery": "node scripts/r1b-browser-discovery.mjs",
+    "test:browser-r2": "node scripts/r2-browser-settings.mjs",
+    "test:browser-r2-close": "node scripts/r2-browser-window-close.mjs",
     "test:mcp": "node scripts/mcp-desktop.mjs",
     "test:mcp:dogfood": "node scripts/mcp-dogfood.mjs",
     "test:review": "node scripts/review-desktop.mjs",

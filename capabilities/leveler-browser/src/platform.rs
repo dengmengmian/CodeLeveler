@@ -15,6 +15,7 @@ use crate::discover::{
     CandidateOrigin, CandidateTrust, preset_bundle_ids, preset_mac_app_names, validate_executable,
     which,
 };
+use crate::verify::{SignatureInfo, SignatureState};
 
 /// One raw app/registration before browser-preset classification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,9 @@ pub struct OsApplication {
     /// A discovered app that cannot be launched safely in this version (for
     /// example a sandboxed Flatpak/Snap entry).
     pub launch_block: Option<String>,
+    /// Read-only code identity facts (macOS code signature, system package
+    /// ownership on Linux, Authenticode on Windows).
+    pub signature: SignatureInfo,
 }
 
 /// The complete read-only OS input for one discovery pass.
@@ -65,8 +69,138 @@ impl DiscoveryInput {
     }
 }
 
+/// Resolved application/executable metadata for an explicitly user-selected
+/// browser path (Desktop manual add). Read-only; never starts the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationInfo {
+    pub display_name: String,
+    pub executable: PathBuf,
+    pub application_path: Option<PathBuf>,
+    pub bundle_id: Option<String>,
+    pub version: Option<String>,
+    pub signature: SignatureInfo,
+    pub framework_hint: Option<String>,
+}
+
+/// Resolve a path chosen by the user (`.app` bundle or a direct executable)
+/// into a launchable absolute executable. Rejects scripts/directories.
+pub fn inspect_application_path(path: &Path) -> Result<ApplicationInfo, String> {
+    if !path.is_absolute() {
+        return Err("browser path must be absolute".into());
+    }
+    if !path.exists() {
+        return Err("selected path does not exist".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            || path.join("Contents/Info.plist").is_file()
+        {
+            return macos::application_info(path);
+        }
+    }
+    if !path.is_file() {
+        return Err("select a browser application (.app) or executable file".into());
+    }
+    validate_executable(path)?;
+    let display_name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Browser".into());
+    Ok(ApplicationInfo {
+        display_name,
+        executable: path.to_path_buf(),
+        application_path: None,
+        bundle_id: None,
+        version: None,
+        signature: evaluate_signature(path),
+        framework_hint: None,
+    })
+}
+
 pub(crate) fn system_discovery_input(env: &EnvSnapshot) -> DiscoveryInput {
     DiscoveryInput::system(env)
+}
+
+// ── Platform code identity (read-only) ───────────────────────────────────────
+
+/// Evaluate the platform's code identity facts for an application bundle or
+/// executable. Read-only metadata: never runs the candidate.
+#[cfg(target_os = "macos")]
+pub(crate) fn evaluate_signature(path: &Path) -> SignatureInfo {
+    macos::signature_of(path)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn evaluate_signature(path: &Path) -> SignatureInfo {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return SignatureInfo {
+            state: SignatureState::Unknown,
+            ..SignatureInfo::default()
+        };
+    };
+    let Ok(meta) = std::fs::metadata(&canonical) else {
+        return SignatureInfo {
+            state: SignatureState::Unknown,
+            ..SignatureInfo::default()
+        };
+    };
+    let text = canonical.to_string_lossy();
+    let system_path = [
+        "/usr/bin/",
+        "/usr/lib/",
+        "/bin/",
+        "/opt/",
+        "/snap/",
+        "/app/",
+        "/var/lib/flatpak/app/",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix));
+    let writable_by_others = meta.mode() & 0o022 != 0;
+    if system_path && meta.uid() == 0 && !writable_by_others {
+        SignatureInfo {
+            state: SignatureState::Valid,
+            identifier: None,
+            publisher: Some("system-package".into()),
+        }
+    } else {
+        SignatureInfo {
+            state: SignatureState::Unsigned,
+            identifier: None,
+            publisher: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn evaluate_signature(path: &Path) -> SignatureInfo {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy().to_ascii_lowercase();
+    let system_path = text.starts_with("c:\\windows\\")
+        || text.starts_with("c:\\program files\\")
+        || text.starts_with("c:\\program files (x86)\\");
+    if !system_path {
+        return SignatureInfo {
+            state: SignatureState::Unsigned,
+            ..SignatureInfo::default()
+        };
+    }
+    SignatureInfo {
+        state: SignatureState::Unknown,
+        identifier: None,
+        publisher: None,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn evaluate_signature(_path: &Path) -> SignatureInfo {
+    SignatureInfo::default()
 }
 
 // ── macOS: Launch Services + Info.plist (read-only FFI) ─────────────────────
@@ -328,19 +462,200 @@ mod macos {
         })
     }
 
+    pub(super) fn application_info(app: &Path) -> Result<ApplicationInfo, String> {
+        let meta = read_plist(&app.join("Contents/Info.plist"))
+            .ok_or_else(|| "application Info.plist could not be read".to_string())?;
+        let exec_name = meta
+            .executable
+            .ok_or_else(|| "application has no CFBundleExecutable".to_string())?;
+        if exec_name.contains('/') || exec_name.contains("..") {
+            return Err("application executable name is invalid".into());
+        }
+        let executable = app.join("Contents/MacOS").join(&exec_name);
+        validate_executable(&executable)?;
+        let display_name = meta
+            .display_name
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| app.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Browser".into());
+        Ok(ApplicationInfo {
+            display_name,
+            executable,
+            application_path: Some(app.to_path_buf()),
+            bundle_id: meta.bundle_id,
+            version: meta.version,
+            signature: signature_of(app),
+            framework_hint: framework_hint(app),
+        })
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecStaticCodeCreateWithPath(
+            path: *const c_void,
+            flags: u32,
+            static_code: *mut *const c_void,
+        ) -> i32;
+        fn SecCodeCopySigningInformation(
+            code: *const c_void,
+            flags: u32,
+            information: *mut *const c_void,
+        ) -> i32;
+        fn SecStaticCodeCheckValidity(
+            code: *const c_void,
+            flags: u32,
+            requirement: *const c_void,
+        ) -> i32;
+        static kSecCodeInfoIdentifier: *const c_void;
+        static kSecCodeInfoTeamIdentifier: *const c_void;
+        static kSecCodeInfoFlags: *const c_void;
+    }
+
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(
+            alloc: *const c_void,
+            bytes: *const c_char,
+            len: isize,
+            is_directory: u8,
+        ) -> *const c_void;
+        fn CFNumberGetValue(number: *const c_void, kind: i32, value: *mut c_void) -> u8;
+    }
+
+    pub(super) fn signature_of(path: &Path) -> SignatureInfo {
+        use std::os::unix::ffi::OsStrExt;
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let bytes = canonical.as_os_str().as_bytes();
+        let Ok(cbytes) = CString::new(bytes) else {
+            return SignatureInfo {
+                state: SignatureState::Unknown,
+                ..SignatureInfo::default()
+            };
+        };
+        let url = unsafe {
+            CFURLCreateFromFileSystemRepresentation(
+                std::ptr::null(),
+                cbytes.as_ptr(),
+                bytes.len() as isize,
+                u8::from(canonical.is_dir()),
+            )
+        };
+        if url.is_null() {
+            return SignatureInfo {
+                state: SignatureState::Unknown,
+                ..SignatureInfo::default()
+            };
+        }
+        let url = Cf(url);
+        let mut code: *const c_void = std::ptr::null();
+        let created = unsafe { SecStaticCodeCreateWithPath(url.0, 0, &mut code) };
+        if created != 0 || code.is_null() {
+            return SignatureInfo {
+                state: SignatureState::Unsigned,
+                ..SignatureInfo::default()
+            };
+        }
+        let code = Cf(code);
+        let mut info: *const c_void = std::ptr::null();
+        let copied = unsafe { SecCodeCopySigningInformation(code.0, 1 << 1, &mut info) };
+        if copied != 0 || info.is_null() {
+            return SignatureInfo {
+                state: SignatureState::Unsigned,
+                ..SignatureInfo::default()
+            };
+        }
+        let info = Cf(info);
+        let dict = info.0;
+        let dict_has = |key: *const c_void| -> *const c_void {
+            if key.is_null() {
+                return std::ptr::null();
+            }
+            let mut out: *const c_void = std::ptr::null();
+            let found = unsafe { CFDictionaryGetValueIfPresent(dict, key, &mut out) };
+            if found == 0 { std::ptr::null() } else { out }
+        };
+        let identifier = cfstring_to_string(unsafe {
+            let mut out: *const c_void = std::ptr::null();
+            if CFDictionaryGetValueIfPresent(dict, kSecCodeInfoIdentifier, &mut out) == 0 {
+                std::ptr::null()
+            } else {
+                out
+            }
+        });
+        let team = cfstring_to_string(unsafe {
+            let mut out: *const c_void = std::ptr::null();
+            if CFDictionaryGetValueIfPresent(dict, kSecCodeInfoTeamIdentifier, &mut out) == 0 {
+                std::ptr::null()
+            } else {
+                out
+            }
+        });
+        let flags_ptr = dict_has(unsafe { kSecCodeInfoFlags });
+        let mut flags: i64 = 0;
+        if !flags_ptr.is_null() {
+            unsafe {
+                CFNumberGetValue(flags_ptr, 4, (&mut flags as *mut i64) as *mut c_void);
+            }
+        }
+        let adhoc = flags & 0x2 != 0;
+        let state = if adhoc {
+            SignatureState::AdHoc
+        } else if identifier.is_none() && team.is_none() {
+            SignatureState::Unsigned
+        } else {
+            let valid = unsafe { SecStaticCodeCheckValidity(code.0, 0, std::ptr::null()) };
+            if valid == 0 {
+                SignatureState::Valid
+            } else {
+                SignatureState::Invalid
+            }
+        };
+        SignatureInfo {
+            state,
+            identifier,
+            publisher: team,
+        }
+    }
+
     fn framework_hint(app: &Path) -> Option<String> {
         let dir = app.join("Contents/Frameworks");
         let entries = std::fs::read_dir(dir).ok()?;
+        let mut gecko = false;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if name.contains("chrom") {
                 return Some("Chromium".into());
             }
+            // Third-party Chromium bundles keep their own framework name
+            // (for example "Brave Browser Framework.framework"), so also look
+            // for Chromium's versioned framework layout rather than a brand.
+            let path = entry.path();
+            if name.ends_with(".framework") {
+                if let Ok(versions) = std::fs::read_dir(path.join("Versions")) {
+                    for version in versions.flatten() {
+                        let vname = version.file_name().to_string_lossy().to_string();
+                        let mut parts = vname.split('.');
+                        let numeric_version = (0..4).all(|_| {
+                            parts.next().is_some_and(|p| {
+                                !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())
+                            })
+                        }) && parts.next().is_none();
+                        if numeric_version && version.path().join("Libraries/libEGL.dylib").exists()
+                        {
+                            return Some("Chromium".into());
+                        }
+                    }
+                }
+                if path.join("Resources/icudtl.dat").exists()
+                    && path.join("Resources/v8_context_snapshot.bin").exists()
+                {
+                    return Some("Chromium".into());
+                }
+            }
             if name.contains("gecko") || name.contains("xul") {
-                return Some("Gecko".into());
+                gecko = true;
             }
         }
-        None
+        gecko.then(|| "Gecko".into())
     }
 
     fn app_from_path(
@@ -384,6 +699,7 @@ mod macos {
             origin,
             trust,
             launch_block: None,
+            signature: signature_of(app),
         }
     }
 
@@ -871,6 +1187,7 @@ fn linux_system(env: &EnvSnapshot) -> DiscoveryInput {
             let schemes = desktop_url_schemes(&parsed);
             match resolve_desktop_entry(&parsed, env) {
                 Ok((executable, launch_block)) => {
+                    let signature = evaluate_signature(&executable);
                     let mut executable = Some(executable);
                     if launch_block.is_some() {
                         executable = None;
@@ -895,6 +1212,7 @@ fn linux_system(env: &EnvSnapshot) -> DiscoveryInput {
                             CandidateTrust::Unverified
                         },
                         launch_block,
+                        signature,
                     });
                 }
                 Err(reason) => {
@@ -918,6 +1236,7 @@ fn linux_system(env: &EnvSnapshot) -> DiscoveryInput {
                             CandidateTrust::Unverified
                         },
                         launch_block: Some(reason),
+                        signature: SignatureInfo::default(),
                     });
                 }
             }
@@ -1056,19 +1375,23 @@ pub(crate) fn windows_registrations_to_input(
     let mut applications = Vec::new();
     for record in records {
         match parse_registry_command(&record.command, env) {
-            Ok(executable) => applications.push(OsApplication {
-                bundle_id: None,
-                desktop_id: record.desktop_id,
-                display_name: record.name,
-                executable: Some(executable),
-                application_path: None,
-                version: None,
-                url_schemes: vec!["http".into(), "https".into()],
-                framework_hint: None,
-                origin: record.origin,
-                trust: record.trust,
-                launch_block: None,
-            }),
+            Ok(executable) => {
+                let signature = evaluate_signature(&executable);
+                applications.push(OsApplication {
+                    bundle_id: None,
+                    desktop_id: record.desktop_id,
+                    display_name: record.name,
+                    executable: Some(executable),
+                    application_path: None,
+                    version: None,
+                    url_schemes: vec!["http".into(), "https".into()],
+                    framework_hint: None,
+                    origin: record.origin,
+                    trust: record.trust,
+                    launch_block: None,
+                    signature,
+                })
+            }
             Err(reason) => applications.push(OsApplication {
                 bundle_id: None,
                 desktop_id: record.desktop_id,
@@ -1081,6 +1404,7 @@ pub(crate) fn windows_registrations_to_input(
                 origin: record.origin,
                 trust: record.trust,
                 launch_block: Some(reason),
+                signature: SignatureInfo::default(),
             }),
         }
     }

@@ -119,6 +119,28 @@ pub(crate) fn bounded_excerpt(raw: &str, max_chars: usize) -> String {
     compact.trim().to_string()
 }
 
+/// Model-visible executable label: basename only, never the host path.
+pub(crate) fn executable_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "browser".into())
+}
+
+/// Replace any occurrence of the program path in diagnostic text with its
+/// basename so model-visible errors do not disclose host directory layout.
+pub(crate) fn redact_program_path(text: &str, path: &std::path::Path) -> String {
+    let label = executable_label(path);
+    let mut out = text.replace(&path.to_string_lossy().into_owned(), &label);
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        let canonical_text = canonical.to_string_lossy().into_owned();
+        if canonical_text != path.to_string_lossy() {
+            out = out.replace(&canonical_text, &label);
+        }
+    }
+    out
+}
+
 #[cfg(unix)]
 pub(crate) fn exit_status_text(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;

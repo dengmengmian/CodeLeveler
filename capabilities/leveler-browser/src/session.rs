@@ -2,35 +2,42 @@
 //! own.
 //!
 //! Refs and generations, tab ownership between agent sessions, lazy start,
-//! disconnect lifecycle, and the product decision. A backend below this line
-//! knows nothing about any of it; this module never speaks CDP or WebDriver.
-//!
-//! Ref ownership is single (§18): the generation is decided HERE, the DOM
-//! carries the label the snapshot script stamped, and there is no third copy.
-//! Every snapshot mints a new generation, so exactly one generation's labels
-//! exist in a page at a time and a superseded ref matches nothing.
+//! disconnect lifecycle, candidate selection, on-demand protocol verification
+//! and capability negotiation. A backend below this line knows nothing about
+//! any of it; this module never speaks CDP or WebDriver directly.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use leveler_core::EnvSnapshot;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::backend::{Act, BrowserBackend};
 use crate::cdp::CdpBackend;
-use crate::discover::discover_from_input;
-use crate::discover::{BrowserCandidate, DiscoveryReport, Launcher, select_product};
+use crate::discover::{
+    BrowserCandidate, BrowserConfiguration, BrowserSelection, CandidateStatus, DiscoveryReport,
+    Launcher, discover_from_input_with_custom, fingerprint_now, select_product,
+};
 use crate::platform::DiscoveryInput;
+use crate::verify::{
+    BrowserCapabilities, BrowserIdentity, CapabilityState, ProbeOutcome, VerificationFailure,
+    VerificationFailureKind, VerificationResult, VerificationState, VerificationStore,
+};
 use crate::webdriver::WebDriverBackend;
 use crate::{
     ActionOutcome, BrowserError, BrowserProduct, BrowserResult, BrowserSessionId, BrowserSnapshot,
-    BrowserStatus, InspectKind, InspectReport, ProductSource, SelectedProduct, TabId, TabInfo,
+    BrowserStatus, InspectKind, InspectReport, ProductSource, SelectedTarget, TabId, TabInfo,
 };
 
 /// Snapshot output budget. Never truncates silently.
 const MAX_SNAPSHOT_LINES: usize = 500;
 const MAX_SNAPSHOT_CHARS: usize = 24_000;
+
+/// One verification probe counter for isolated temporary profile directories.
+static PROBE_PROFILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// What one tab's refs are currently keyed to.
 struct TabState {
@@ -41,7 +48,8 @@ struct TabState {
 /// The live half: one browser, its tabs, and who owns them.
 struct Live {
     backend: Arc<dyn BrowserBackend>,
-    product: BrowserProduct,
+    identity: BrowserIdentity,
+    capabilities: BrowserCapabilities,
     tabs: HashMap<TabId, TabState>,
     active: HashMap<BrowserSessionId, TabId>,
     /// Set the moment the protocol connection drops. A live-looking status
@@ -61,24 +69,34 @@ enum DiscoveryMode {
 pub struct Browser {
     env: EnvSnapshot,
     profile_dir: PathBuf,
-    /// `[browser].default`, when the user set one.
-    configured: Option<BrowserProduct>,
+    config: Arc<std::sync::RwLock<BrowserConfiguration>>,
     live: Arc<Mutex<Option<Live>>>,
     unrestricted: bool,
     discovery_mode: Arc<DiscoveryMode>,
     /// One in-process discovery snapshot; refreshed at turn/rescan/failure
     /// boundaries, never per protocol call and never by polling.
     discovery: Arc<std::sync::Mutex<Option<DiscoveryReport>>>,
+    /// In-process verification facts keyed by executable identity fingerprint.
+    verification: Arc<VerificationStore>,
 }
 
 impl Browser {
     pub fn new(env: EnvSnapshot, profile_dir: PathBuf, configured: Option<BrowserProduct>) -> Self {
-        Self::new_inner(
+        Self::new_with_config(
             env,
             profile_dir,
-            configured,
-            Arc::new(DiscoveryMode::System),
+            BrowserConfiguration::from_product(configured),
         )
+    }
+
+    /// Construct with full browser configuration: default selector and manual
+    /// `[[browser.custom]]` definitions.
+    pub fn new_with_config(
+        env: EnvSnapshot,
+        profile_dir: PathBuf,
+        config: BrowserConfiguration,
+    ) -> Self {
+        Self::new_inner(env, profile_dir, config, Arc::new(DiscoveryMode::System))
     }
 
     /// Deterministic discovery input for tests/embedded hosts. `refresh_discovery`
@@ -89,10 +107,24 @@ impl Browser {
         configured: Option<BrowserProduct>,
         input: DiscoveryInput,
     ) -> Self {
+        Self::new_with_discovery_and_config(
+            env,
+            profile_dir,
+            BrowserConfiguration::from_product(configured),
+            input,
+        )
+    }
+
+    pub fn new_with_discovery_and_config(
+        env: EnvSnapshot,
+        profile_dir: PathBuf,
+        config: BrowserConfiguration,
+        input: DiscoveryInput,
+    ) -> Self {
         Self::new_inner(
             env,
             profile_dir,
-            configured,
+            config,
             Arc::new(DiscoveryMode::Input(input)),
         )
     }
@@ -100,17 +132,18 @@ impl Browser {
     fn new_inner(
         env: EnvSnapshot,
         profile_dir: PathBuf,
-        configured: Option<BrowserProduct>,
+        config: BrowserConfiguration,
         discovery_mode: Arc<DiscoveryMode>,
     ) -> Self {
         Self {
             env,
             profile_dir,
-            configured,
+            config: Arc::new(std::sync::RwLock::new(config)),
             live: Arc::new(Mutex::new(None)),
             unrestricted: false,
             discovery_mode,
             discovery: Arc::new(std::sync::Mutex::new(None)),
+            verification: Arc::new(VerificationStore::new()),
         }
     }
 
@@ -120,12 +153,31 @@ impl Browser {
         Self {
             env: self.env.clone(),
             profile_dir: self.profile_dir.clone(),
-            configured: self.configured,
+            config: self.config.clone(),
             live: self.live.clone(),
             unrestricted,
             discovery_mode: self.discovery_mode.clone(),
             discovery: self.discovery.clone(),
+            verification: self.verification.clone(),
         }
+    }
+
+    /// Apply a new configuration generation without rebuilding the runtime.
+    /// A live session and its tabs are untouched; subsequent selection uses
+    /// the new default/manual list.
+    pub fn set_configuration(&self, config: BrowserConfiguration) {
+        *self
+            .config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+        self.refresh_discovery();
+    }
+
+    pub fn configuration(&self) -> BrowserConfiguration {
+        self.config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Refresh the in-process discovery snapshot without touching a live
@@ -135,7 +187,22 @@ impl Browser {
             DiscoveryMode::System => DiscoveryInput::system(&self.env),
             DiscoveryMode::Input(input) => input.clone(),
         };
-        let report = discover_from_input(&self.env, &input);
+        let config = self.configuration();
+        let report = discover_from_input_with_custom(&self.env, &input, &config.custom);
+        // Prune verification states whose candidate disappeared or whose
+        // executable identity changed. A live session is not touched.
+        let mut current: HashMap<String, String> = report
+            .browsers
+            .iter()
+            .filter(|b| b.status == CandidateStatus::Candidate && b.launcher.is_some())
+            .map(|b| (b.id.clone(), b.identity_fingerprint.clone()))
+            .collect();
+        for (alias, target) in &report.manual_aliases {
+            if let Some(browser) = report.browsers.iter().find(|b| &b.id == target) {
+                current.insert(alias.clone(), browser.identity_fingerprint.clone());
+            }
+        }
+        self.verification.retain_current(&current);
         *self
             .discovery
             .lock()
@@ -171,75 +238,130 @@ impl Browser {
         self.discovery_snapshot().unavailable_detail()
     }
 
-    /// Which product this host would drive, and whether it can. The answer the
-    /// composition root turns into capability availability.
-    ///
-    /// Explicit and configured products are authoritative. With neither set,
-    /// the host chooses its first available CDP automation product before any
-    /// browser session starts.
+    /// Compatibility resolver for a built-in product only.
     pub fn resolve(&self, explicit: Option<BrowserProduct>) -> BrowserResult<BrowserProduct> {
-        let report = self.discovery_snapshot();
-        self.resolve_selection(explicit, &report)
-            .map(|(selected, _)| selected.product)
+        let target = self.resolve_target(explicit.map(BrowserSelection::Product))?;
+        target.product.ok_or_else(|| {
+            BrowserError::Unavailable("selected candidate has no built-in product id".into())
+        })
     }
 
-    pub(crate) fn resolve_selection(
+    /// Resolve a product id, a configured default, or a host candidate id.
+    pub fn resolve_target(
         &self,
-        explicit: Option<BrowserProduct>,
-        report: &DiscoveryReport,
-    ) -> BrowserResult<(SelectedProduct, BrowserCandidate)> {
-        if let Some(product) = explicit {
-            let selected = SelectedProduct {
-                product,
-                source: ProductSource::Explicit,
-            };
-            let candidate = report
-                .select_candidate(product)
-                .map_err(|error| enrich_unavailable(error, selected, report))?;
-            return Ok((selected, candidate));
+        explicit: Option<BrowserSelection>,
+    ) -> BrowserResult<SelectedTarget> {
+        let report = self.discovery_snapshot();
+        match self.resolve_target_with_report(explicit.as_ref(), &report) {
+            Ok(target) => Ok(target),
+            Err(_) => {
+                self.refresh_discovery();
+                let refreshed = self.discovery_snapshot();
+                self.resolve_target_with_report(explicit.as_ref(), &refreshed)
+            }
         }
-        if let Some(product) = self.configured {
-            let selected = SelectedProduct {
-                product,
-                source: ProductSource::Configured,
-            };
-            let candidate = report
-                .select_candidate(product)
-                .map_err(|error| enrich_unavailable(error, selected, report))?;
-            return Ok((selected, candidate));
+    }
+
+    fn resolve_target_with_report(
+        &self,
+        explicit: Option<&BrowserSelection>,
+        report: &DiscoveryReport,
+    ) -> BrowserResult<SelectedTarget> {
+        if let Some(selection) = explicit {
+            return self.select_with_source(selection, ProductSource::Explicit, report);
+        }
+        let config = self.configuration();
+        if let Some(selection) = config.selection() {
+            return self.select_with_source(&selection, ProductSource::Configured, report);
         }
         if let Some(candidate) = report.automation_default() {
-            return Ok((
-                SelectedProduct {
-                    product: candidate.product,
-                    source: ProductSource::AutomationDefault,
-                },
+            return Ok(SelectedTarget {
+                product: candidate.product,
+                source: ProductSource::AutomationDefault,
                 candidate,
-            ));
+            });
         }
-        let _ = select_product(explicit, self.configured, None);
+        let _ = select_product(None, None, None);
         Err(BrowserError::Unavailable(format!(
             "no browser selected: no supported auto-selectable candidate is available; candidates: {}",
             report.candidates_summary()
         )))
     }
 
-    /// Resolve a launcher, refreshing the discovery snapshot once when the
-    /// cached facts cannot satisfy the request (for example a browser installed
-    /// during a long turn).
-    fn resolve_launcher(
+    fn select_with_source(
         &self,
-        explicit: Option<BrowserProduct>,
-    ) -> BrowserResult<(SelectedProduct, BrowserCandidate)> {
-        let report = self.discovery_snapshot();
-        match self.resolve_selection(explicit, &report) {
-            Ok(selected) => Ok(selected),
-            Err(_) => {
-                self.refresh_discovery();
-                let refreshed = self.discovery_snapshot();
-                self.resolve_selection(explicit, &refreshed)
+        selection: &BrowserSelection,
+        source: ProductSource,
+        report: &DiscoveryReport,
+    ) -> BrowserResult<SelectedTarget> {
+        match selection {
+            BrowserSelection::Product(product) => {
+                let candidate = report
+                    .select_candidate(*product)
+                    .map_err(|error| enrich_unavailable(error, selection, source, report))?;
+                Ok(SelectedTarget {
+                    product: Some(*product),
+                    source,
+                    candidate,
+                })
+            }
+            BrowserSelection::Candidate(id) => {
+                let candidate = report
+                    .select_candidate_id(id)
+                    .map_err(|error| enrich_unavailable(error, selection, source, report))?;
+                Ok(SelectedTarget {
+                    product: candidate.product,
+                    source,
+                    candidate,
+                })
             }
         }
+    }
+
+    /// Resolve a candidate whose executable identity still matches discovery.
+    /// A replaced/upgraded binary triggers one discovery refresh so its cache
+    /// and verification facts cannot be inherited.
+    fn resolve_current_target(
+        &self,
+        explicit: Option<BrowserSelection>,
+    ) -> BrowserResult<SelectedTarget> {
+        let target = self.resolve_target(explicit.clone())?;
+        let system = matches!(self.discovery_mode.as_ref(), DiscoveryMode::System);
+        if fingerprint_now(&target.candidate, system) == target.candidate.identity_fingerprint {
+            return Ok(target);
+        }
+        self.refresh_discovery();
+        let report = self.discovery_snapshot();
+        let target = self.resolve_target_with_report(explicit.as_ref(), &report)?;
+        if fingerprint_now(&target.candidate, system) == target.candidate.identity_fingerprint {
+            Ok(target)
+        } else {
+            Err(BrowserError::IdentityChanged(format!(
+                "{} no longer matches the discovered executable identity; retry after rescanning",
+                target.candidate.display_name
+            )))
+        }
+    }
+
+    /// Verification state for a host candidate id, bound to its current
+    /// executable fingerprint. Also used by Desktop and CLI diagnostics.
+    pub fn verification_state(&self, candidate_id: &str) -> VerificationState {
+        let report = self.discovery_snapshot();
+        let Some(browser) = report.find(candidate_id) else {
+            return VerificationState::Unverified {
+                reason: Some("candidate is not currently discovered".into()),
+            };
+        };
+        if browser.status != CandidateStatus::Candidate {
+            return VerificationState::Unverified {
+                reason: browser
+                    .reason
+                    .clone()
+                    .or_else(|| Some(format!("candidate state: {}", browser.status.as_str()))),
+            };
+        }
+        self.verification
+            .state_for(candidate_id, &browser.identity_fingerprint)
     }
 
     /// Current lifecycle state, without starting anything. A live handle
@@ -247,18 +369,26 @@ impl Browser {
     /// as a healthy session; the check is the backend's own liveness signal,
     /// not a periodic poll.
     pub async fn status(&self) -> BrowserStatus {
-        let (backend, product, recorded) = {
+        let (backend, identity, capabilities, recorded) = {
             let guard = self.live.lock().await;
             match guard.as_ref() {
                 None => return BrowserStatus::NotStarted,
-                Some(l) => (l.backend.clone(), l.product, l.disconnected.clone()),
+                Some(l) => (
+                    l.backend.clone(),
+                    l.identity.clone(),
+                    l.capabilities.clone(),
+                    l.disconnected.clone(),
+                ),
             }
         };
         if let Some(reason) = recorded {
-            return BrowserStatus::Disconnected { product, reason };
+            return BrowserStatus::Disconnected {
+                browser: identity,
+                reason,
+            };
         }
         if !backend.is_live().await {
-            let reason = format!("{product} is no longer answering");
+            let reason = format!("{} is no longer answering", identity.display_name);
             let mut guard = self.live.lock().await;
             if let Some(l) = guard.as_mut()
                 && std::sync::Arc::ptr_eq(&l.backend, &backend)
@@ -266,14 +396,34 @@ impl Browser {
             {
                 l.disconnected = Some(reason.clone());
             }
-            return BrowserStatus::Disconnected { product, reason };
+            return BrowserStatus::Disconnected {
+                browser: identity,
+                reason,
+            };
         }
-        BrowserStatus::Live { product }
+        BrowserStatus::Live {
+            browser: identity,
+            capabilities,
+        }
     }
 
-    /// The product currently driving, if one is live.
+    /// The built-in product currently driving, if one is live (compat API).
     pub async fn live_product(&self) -> Option<BrowserProduct> {
-        self.live.lock().await.as_ref().map(|l| l.product)
+        self.live
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|l| l.identity.product)
+    }
+
+    /// Whether any real browser session is live (including open candidates).
+    pub async fn has_live_session(&self) -> bool {
+        self.live.lock().await.is_some()
+    }
+
+    /// Identity of the live browser, if any.
+    pub async fn live_identity(&self) -> Option<BrowserIdentity> {
+        self.live.lock().await.as_ref().map(|l| l.identity.clone())
     }
 
     /// Close the browser and reap its process tree. For daemon shutdown.
@@ -284,21 +434,59 @@ impl Browser {
         }
     }
 
+    /// Refuse an operation the negotiated capabilities explicitly mark
+    /// unsupported, with the browser's real name and reason instead of
+    /// waiting for a protocol timeout.
+    async fn ensure_capability(&self, name: &str) -> BrowserResult<()> {
+        let guard = self.live.lock().await;
+        let Some(live) = guard.as_ref() else {
+            return Ok(());
+        };
+        if let Some(fact) = live
+            .capabilities
+            .facts
+            .iter()
+            .find(|fact| fact.name == name && fact.state == CapabilityState::Unsupported)
+        {
+            let detail = fact
+                .detail
+                .clone()
+                .unwrap_or_else(|| "unsupported by this protocol".into());
+            return Err(BrowserError::Unsupported(format!(
+                "{} does not support {name}: {detail}",
+                live.identity.display_name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Record an operation the live backend explicitly reported Unsupported,
+    /// so the same session does not retry it blindly.
+    async fn mark_capability_unsupported(&self, name: &str, detail: &str) {
+        let mut guard = self.live.lock().await;
+        if let Some(live) = guard.as_mut() {
+            live.capabilities
+                .set(name, CapabilityState::Unsupported, Some(detail.to_string()));
+        }
+    }
+
     /// Start the selected browser, or reuse the live one.
     ///
-    /// A disconnected browser is REPLACED here and only here: every other
-    /// operation reports the disconnect instead of quietly restarting, so the
-    /// model is never handed a fresh, empty page that looks like its old one.
+    /// First real use runs the on-demand protocol verification against the
+    /// live backend (no second browser launch). A disconnected browser is
+    /// REPLACED here and only here: every other operation reports the
+    /// disconnect instead of quietly restarting.
     async fn ensure_live(
         &self,
         session: &BrowserSessionId,
-        explicit: Option<BrowserProduct>,
+        explicit: Option<BrowserSelection>,
     ) -> BrowserResult<()> {
         let mut guard = self.live.lock().await;
         if let Some(live) = guard.as_ref() {
-            // Two reasons to replace what is running: the caller named a
-            // different browser, or this one is no longer answering.
-            let another_browser = explicit.is_some_and(|p| p != live.product);
+            let another_browser = explicit.as_ref().is_some_and(|selection| match selection {
+                BrowserSelection::Product(product) => live.identity.product != Some(*product),
+                BrowserSelection::Candidate(id) => &live.identity.candidate != id,
+            });
             let gone = live.disconnected.is_some() || !live.backend.is_live().await;
             if !another_browser && !gone {
                 return Ok(());
@@ -315,43 +503,235 @@ impl Browser {
                     return Err(BrowserError::Conflict(format!(
                         "cannot switch from {} to {} while another session ({owners}) owns live tabs \
                          in the shared browser",
-                        live.product,
-                        explicit.map(|p| p.to_string()).unwrap_or_default()
+                        live.identity.display_name,
+                        explicit
+                            .as_ref()
+                            .map(BrowserSelection::as_string)
+                            .unwrap_or_default()
                     )));
                 }
             }
         }
 
-        // Validate the requested target BEFORE tearing down an existing live
-        // browser: an unavailable target must leave the current session intact.
-        let (selected, candidate) = self.resolve_launcher(explicit)?;
-        let product = selected.product;
-        let launcher = candidate.launcher;
+        // Validate the requested target and its current identity BEFORE
+        // tearing down an existing live browser.
+        let target = self.resolve_current_target(explicit)?;
+        let candidate = target.candidate;
+        let fingerprint = candidate.identity_fingerprint.clone();
         if let Some(old) = guard.take() {
             old.backend.shutdown().await;
         }
-        let backend: Arc<dyn BrowserBackend> = match launcher {
-            Launcher::Cdp { executable } => Arc::new(
-                CdpBackend::launch_with_metadata_block(
-                    &executable,
-                    &self.profile_dir,
-                    &self.env,
-                    !self.unrestricted,
-                )
-                .await?,
-            ),
-            Launcher::WebDriver { driver } => {
-                Arc::new(WebDriverBackend::launch(&driver, &self.env).await?)
+        let attempt = self
+            .verification
+            .mark_verifying(&candidate.id, &fingerprint);
+        let launched = self
+            .launch_and_verify_live(&candidate, &fingerprint, attempt)
+            .await;
+        let (backend, probe) = match launched {
+            Ok(value) => value,
+            Err(error) => {
+                let failure = verification_failure(&error, &candidate.id, &fingerprint);
+                let result = if matches!(error, BrowserError::Unsupported(_)) {
+                    VerificationResult::Unsupported(failure)
+                } else {
+                    VerificationResult::Failed(failure)
+                };
+                self.verification
+                    .record_if_current(&candidate.id, &fingerprint, attempt, result);
+                return Err(error);
             }
+        };
+        let identity = BrowserIdentity {
+            candidate: candidate.id.clone(),
+            product: target.product,
+            display_name: candidate.display_name.clone(),
+            protocol: probe.protocol.clone(),
+            version: probe.version.clone(),
         };
         *guard = Some(Live {
             backend,
-            product,
+            identity,
+            capabilities: probe.capabilities,
             tabs: HashMap::new(),
             active: HashMap::new(),
             disconnected: None,
         });
         Ok(())
+    }
+
+    async fn launch_and_verify_live(
+        &self,
+        candidate: &BrowserCandidate,
+        fingerprint: &str,
+        attempt: u64,
+    ) -> BrowserResult<(Arc<dyn BrowserBackend>, ProbeOutcome)> {
+        let backend = launch_backend(
+            &candidate.launcher,
+            &self.profile_dir,
+            &self.env,
+            !self.unrestricted,
+        )
+        .await?;
+        if let Some(fact) = self.verification.cached_fact(fingerprint) {
+            let protocol = fact.protocol;
+            let version = fact
+                .version
+                .or_else(|| candidate.version.clone())
+                .or(backend.version().await);
+            return Ok((
+                backend,
+                ProbeOutcome {
+                    protocol,
+                    version,
+                    capabilities: fact.capabilities,
+                },
+            ));
+        }
+        let probe = match probe_backend(&backend, candidate.version.as_deref()).await {
+            Ok(probe) => probe,
+            Err(error) => {
+                backend.shutdown().await;
+                return Err(error);
+            }
+        };
+        let fact = crate::verify::fact(
+            &candidate.id,
+            fingerprint,
+            &candidate.identity,
+            probe.clone(),
+            true,
+        );
+        let result = if probe.capabilities.is_partial() {
+            VerificationResult::Partial(fact)
+        } else {
+            VerificationResult::Verified(fact)
+        };
+        self.verification
+            .record_if_current(&candidate.id, fingerprint, attempt, result);
+        Ok((backend, probe))
+    }
+
+    /// Explicit test connection: launch the selected candidate in an isolated
+    /// temporary profile, verify its protocol/capabilities, clean up, and
+    /// record the outcome in the in-process cache. Does not touch a live
+    /// session or another session's tabs.
+    pub async fn test_candidate(
+        &self,
+        selection: BrowserSelection,
+        cancel: Option<CancellationToken>,
+    ) -> VerificationResult {
+        let cancel = cancel.unwrap_or_default();
+        let candidate_id = selection.as_string();
+        if cancel.is_cancelled() {
+            return cancelled_verification(&candidate_id, "");
+        }
+        self.refresh_discovery();
+        let target = match self.resolve_current_target(Some(selection.clone())) {
+            Ok(target) => target,
+            Err(error) => return verification_failure_result(&error, &candidate_id, ""),
+        };
+        let candidate = target.candidate;
+        let fingerprint = candidate.identity_fingerprint.clone();
+        let lock = self.verification.lock_for(&fingerprint);
+        let entered = self.verification.sequence();
+        let _guard = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let outcome = cancelled_verification(&candidate.id, &fingerprint);
+                let attempt = self
+                    .verification
+                    .mark_verifying(&candidate.id, &fingerprint);
+                self.verification
+                    .record_if_current(&candidate.id, &fingerprint, attempt, outcome.clone());
+                return outcome;
+            }
+            guard = lock.lock() => guard,
+        };
+        if let Some(result) =
+            self.verification
+                .coalesced_concurrent(&candidate.id, &fingerprint, entered)
+        {
+            return result;
+        }
+        let attempt = self
+            .verification
+            .mark_verifying(&candidate.id, &fingerprint);
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => cancelled_verification(&candidate.id, &fingerprint),
+            result = self.probe_candidate_standalone(&candidate, &fingerprint, &cancel) => result,
+        };
+        self.verification
+            .record_if_current(&candidate.id, &fingerprint, attempt, outcome.clone());
+        outcome
+    }
+
+    async fn probe_candidate_standalone(
+        &self,
+        candidate: &BrowserCandidate,
+        fingerprint: &str,
+        cancel: &CancellationToken,
+    ) -> VerificationResult {
+        let base = self.profile_dir.join("verification");
+        if let Err(error) = std::fs::create_dir_all(&base) {
+            return verification_failure_result(
+                &BrowserError::ProfileUnavailable(format!("create verification profile: {error}")),
+                &candidate.id,
+                fingerprint,
+            );
+        }
+        let dir = base.join(format!(
+            "{}-{}-{}",
+            std::process::id(),
+            PROBE_PROFILE_COUNTER.fetch_add(1, Ordering::SeqCst),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _profile_guard = TempProfile::create(&dir);
+        let launch = launch_backend(&candidate.launcher, &dir, &self.env, !self.unrestricted);
+        let backend = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return cancelled_verification(&candidate.id, fingerprint),
+            result = launch => match result {
+                Ok(backend) => backend,
+                Err(error) => return verification_failure_result(&error, &candidate.id, fingerprint),
+            },
+        };
+        let probe = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                backend.shutdown().await;
+                return cancelled_verification(&candidate.id, fingerprint);
+            }
+            result = probe_backend(&backend, candidate.version.as_deref()) => result,
+        };
+        backend.shutdown().await;
+        match probe {
+            Ok(probe) => {
+                let fact = crate::verify::fact(
+                    &candidate.id,
+                    fingerprint,
+                    &candidate.identity,
+                    probe,
+                    false,
+                );
+                if fact.capabilities.is_partial() {
+                    VerificationResult::Partial(fact)
+                } else {
+                    VerificationResult::Verified(fact)
+                }
+            }
+            Err(error) => {
+                let failure = verification_failure(&error, &candidate.id, fingerprint);
+                if matches!(error, BrowserError::Unsupported(_)) {
+                    VerificationResult::Unsupported(failure)
+                } else {
+                    VerificationResult::Failed(failure)
+                }
+            }
+        }
     }
 
     /// The live backend, or the mechanical reason there is none.
@@ -361,7 +741,7 @@ impl Browser {
             Some(l) if l.disconnected.is_none() => Ok(l.backend.clone()),
             Some(l) => Err(BrowserError::Disconnected(format!(
                 "{}: {}",
-                l.product,
+                l.identity.display_name,
                 l.disconnected.clone().unwrap_or_default()
             ))),
             None => Err(BrowserError::Unavailable(
@@ -440,10 +820,22 @@ impl Browser {
         explicit: Option<BrowserProduct>,
         url: &str,
     ) -> BrowserResult<ActionOutcome> {
+        self.navigate_selection(session, explicit.map(BrowserSelection::Product), url)
+            .await
+    }
+
+    /// Navigate with a built-in product or a host-provided candidate id.
+    pub async fn navigate_selection(
+        &self,
+        session: &BrowserSessionId,
+        explicit: Option<BrowserSelection>,
+        url: &str,
+    ) -> BrowserResult<ActionOutcome> {
         if !self.unrestricted {
             refuse_metadata_target(url)?;
         }
         self.ensure_live(session, explicit).await?;
+        self.ensure_capability("navigate").await?;
         let backend = self.backend().await?;
         let tab = match self.active_tab(session).await {
             Ok(t) => t,
@@ -452,15 +844,11 @@ impl Browser {
         self.guarded(backend.navigate(&tab, url).await).await?;
         let (final_url, _) = backend.locate(&tab).await.unwrap_or_default();
         if !self.unrestricted && is_metadata_url(&final_url) {
-            // Defense in depth for a redirect that landed on metadata; the
-            // initial target was already refused above.
             let _ = backend.navigate(&tab, "about:blank").await;
             return Err(BrowserError::Denied(format!(
                 "navigation redirected to cloud instance-metadata address: {final_url}"
             )));
         }
-        // Navigation replaces the document, so every prior ref is dead before
-        // the model can even ask.
         self.bump(&tab).await?;
         self.outcome(&backend, &tab, true, None).await
     }
@@ -606,12 +994,19 @@ impl Browser {
         if let Some(r) = act_ref(&act) {
             check_ref(r, generation)?;
         }
+        let capability = act_capability(&act);
+        self.ensure_capability(capability).await?;
         let before = backend
             .locate(&tab)
             .await
             .map(|(u, _)| u)
             .unwrap_or_default();
-        self.guarded(backend.act(&tab, &act).await).await?;
+        if let Err(error) = self.guarded(backend.act(&tab, &act).await).await {
+            if let BrowserError::Unsupported(detail) = &error {
+                self.mark_capability_unsupported(capability, detail).await;
+            }
+            return Err(error);
+        }
         // A click can open a tab. Adopt it into THIS session so the model can
         // reach it, and no other session can (§19).
         let new_tab = if matches!(act, Act::Click { .. }) {
@@ -648,7 +1043,12 @@ impl Browser {
             None => self.active_tab(session).await?,
         };
         self.own(session, &tab).await?;
-        self.guarded(backend.screenshot(&tab).await).await
+        self.ensure_capability("screenshot").await?;
+        let outcome = self.guarded(backend.screenshot(&tab).await).await;
+        if let Err(BrowserError::Unsupported(detail)) = &outcome {
+            self.mark_capability_unsupported("screenshot", detail).await;
+        }
+        outcome
     }
 
     /// Read one observation channel. A backend that has no such channel says
@@ -665,7 +1065,17 @@ impl Browser {
             None => self.active_tab(session).await?,
         };
         self.own(session, &tab).await?;
-        self.guarded(backend.inspect(&tab, kind).await).await
+        let capability = match kind {
+            InspectKind::Console => "console",
+            InspectKind::PageErrors => "page_errors",
+            InspectKind::Network => "network",
+        };
+        self.ensure_capability(capability).await?;
+        let outcome = self.guarded(backend.inspect(&tab, kind).await).await;
+        if let Err(BrowserError::Unsupported(detail)) = &outcome {
+            self.mark_capability_unsupported(capability, detail).await;
+        }
+        outcome
     }
 
     /// Adopt page targets the browser has that this session does not know of.
@@ -708,24 +1118,387 @@ impl Browser {
             title,
             navigated,
             new_tab,
+            browser: self.live_identity().await,
         })
     }
 }
 
+/// Isolated temporary profile for an explicit test connection. Removed when
+/// the verification future ends (normally, by cancellation or by error).
+struct TempProfile {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempProfile {
+    fn create(path: &PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        }
+        Self {
+            path: path.clone(),
+            armed: true,
+        }
+    }
+}
+
+impl Drop for TempProfile {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+async fn launch_backend(
+    launcher: &Launcher,
+    profile_dir: &std::path::Path,
+    env: &EnvSnapshot,
+    block_metadata: bool,
+) -> BrowserResult<Arc<dyn BrowserBackend>> {
+    match launcher {
+        Launcher::Cdp { executable } => Ok(Arc::new(
+            CdpBackend::launch_with_metadata_block(executable, profile_dir, env, block_metadata)
+                .await?,
+        )),
+        Launcher::WebDriver { driver } => {
+            Ok(Arc::new(WebDriverBackend::launch(driver, env).await?))
+        }
+    }
+}
+
+fn probe_data_url() -> String {
+    let html = "<html><body><input aria-label=\"probe-field\"><select aria-label=\"probe-select\"><option value=\"a\">a</option><option value=\"b\">b</option></select><button onclick=\"document.title='probe-ok'\">probe</button></body></html>";
+    let mut out = String::from("data:text/html;charset=utf-8,");
+    for byte in html.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn ref_for_role(snapshot: &str, role: &str) -> Option<String> {
+    for line in snapshot.lines() {
+        let trimmed = line.trim_start();
+        let rest = trimmed.strip_prefix('[')?;
+        let (token, after) = rest.split_once("] ")?;
+        if after.starts_with(role) {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+fn bounded_capability_detail(error: &BrowserError) -> String {
+    let text = error.to_string();
+    text.chars().take(200).collect()
+}
+
+const PROBE_OPTIONAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn probe_capability<F>(capabilities: &mut BrowserCapabilities, name: &str, future: F)
+where
+    F: std::future::Future<Output = BrowserResult<()>>,
+{
+    match tokio::time::timeout(PROBE_OPTIONAL_TIMEOUT, future).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let state = match &error {
+                // A single timeout is not proof the capability never works;
+                // keep it unverified so later explicit use/retry can succeed.
+                BrowserError::Timeout { .. } => CapabilityState::Unverified,
+                BrowserError::Disconnected(_) => CapabilityState::Unverified,
+                _ => CapabilityState::Unsupported,
+            };
+            capabilities.set(name, state, Some(bounded_capability_detail(&error)));
+        }
+        Err(_) => capabilities.set(
+            name,
+            CapabilityState::Unverified,
+            Some(format!(
+                "probe did not complete within {}s",
+                PROBE_OPTIONAL_TIMEOUT.as_secs()
+            )),
+        ),
+    }
+}
+
+/// Probe the essential automation contract on one live backend. Core
+/// operations (tab creation, navigation, snapshot) failing invalidates the
+/// verification; optional operations failing are negotiated honestly as
+/// `Unsupported` or `Unverified` capability facts instead of collapsing the
+/// whole browser.
+async fn probe_backend(
+    backend: &Arc<dyn BrowserBackend>,
+    fallback_version: Option<&str>,
+) -> BrowserResult<ProbeOutcome> {
+    let protocol = backend.protocol().to_string();
+    let version = backend
+        .version()
+        .await
+        .or_else(|| fallback_version.map(str::to_string));
+    let mut capabilities = BrowserCapabilities::for_protocol(&protocol);
+    if protocol == "cdp" {
+        let tab = backend.new_tab().await?;
+        let core = async {
+            backend.navigate(&tab, &probe_data_url()).await?;
+            let snap = backend.snapshot(&tab, 1).await?;
+            let field = ref_for_role(&snap.text, "textbox");
+            let select = ref_for_role(&snap.text, "combobox");
+            let button = ref_for_role(&snap.text, "button");
+
+            if let Some(r) = field.as_deref() {
+                probe_capability(&mut capabilities, "fill", async {
+                    backend
+                        .act(
+                            &tab,
+                            &Act::Fill {
+                                r#ref: r,
+                                text: "probe",
+                            },
+                        )
+                        .await
+                })
+                .await;
+                probe_capability(&mut capabilities, "type", async {
+                    backend
+                        .act(
+                            &tab,
+                            &Act::Type {
+                                r#ref: r,
+                                text: "!",
+                            },
+                        )
+                        .await
+                })
+                .await;
+                probe_capability(&mut capabilities, "press", async {
+                    backend
+                        .act(
+                            &tab,
+                            &Act::Press {
+                                r#ref: Some(r),
+                                key: "Tab",
+                            },
+                        )
+                        .await
+                })
+                .await;
+            } else {
+                for cap in ["fill", "type", "press"] {
+                    capabilities.set(
+                        cap,
+                        CapabilityState::Unsupported,
+                        Some("probe snapshot did not expose a textbox".into()),
+                    );
+                }
+            }
+            if let Some(r) = select.as_deref() {
+                let values = vec!["b".to_string()];
+                probe_capability(&mut capabilities, "select", async {
+                    backend
+                        .act(
+                            &tab,
+                            &Act::Select {
+                                r#ref: r,
+                                values: &values,
+                            },
+                        )
+                        .await
+                })
+                .await;
+            } else {
+                capabilities.set(
+                    "select",
+                    CapabilityState::Unsupported,
+                    Some("probe snapshot did not expose a combobox".into()),
+                );
+            }
+            if let Some(r) = button.as_deref() {
+                let click_outcome = tokio::time::timeout(
+                    PROBE_OPTIONAL_TIMEOUT,
+                    backend.act(&tab, &Act::Click { r#ref: r }),
+                )
+                .await;
+                match click_outcome {
+                    Ok(Ok(())) => {
+                        let title = backend
+                            .locate(&tab)
+                            .await
+                            .map(|(_, title)| title)
+                            .unwrap_or_default();
+                        if title != "probe-ok" {
+                            capabilities.set(
+                                "click",
+                                CapabilityState::Unsupported,
+                                Some("click did not trigger the page handler".into()),
+                            );
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        let state = match &error {
+                            BrowserError::Timeout { .. } | BrowserError::Disconnected(_) => {
+                                CapabilityState::Unverified
+                            }
+                            _ => CapabilityState::Unsupported,
+                        };
+                        capabilities.set("click", state, Some(bounded_capability_detail(&error)));
+                    }
+                    Err(_) => capabilities.set(
+                        "click",
+                        CapabilityState::Unverified,
+                        Some(format!(
+                            "probe did not complete within {}s",
+                            PROBE_OPTIONAL_TIMEOUT.as_secs()
+                        )),
+                    ),
+                }
+            } else {
+                capabilities.set(
+                    "click",
+                    CapabilityState::Unsupported,
+                    Some("probe snapshot did not expose a button".into()),
+                );
+            }
+            probe_capability(&mut capabilities, "screenshot", async {
+                backend.screenshot(&tab).await.map(|_| ())
+            })
+            .await;
+            for (kind, name) in [
+                (InspectKind::Console, "console"),
+                (InspectKind::PageErrors, "page_errors"),
+                (InspectKind::Network, "network"),
+            ] {
+                probe_capability(&mut capabilities, name, async {
+                    backend.inspect(&tab, kind).await.map(|_| ())
+                })
+                .await;
+            }
+            probe_capability(&mut capabilities, "scroll", async {
+                backend
+                    .act(
+                        &tab,
+                        &Act::Scroll {
+                            r#ref: None,
+                            dx: 0.0,
+                            dy: 10.0,
+                        },
+                    )
+                    .await
+            })
+            .await;
+            if !backend.is_live().await {
+                return Err(BrowserError::Disconnected(
+                    "browser connection dropped during verification".into(),
+                ));
+            }
+            Ok::<(), BrowserError>(())
+        }
+        .await;
+        let _ = backend.close_tab(&tab).await;
+        core?;
+    }
+    Ok(ProbeOutcome {
+        protocol,
+        version,
+        capabilities,
+    })
+}
+
+fn verification_failure(
+    error: &BrowserError,
+    candidate_id: &str,
+    fingerprint: &str,
+) -> VerificationFailure {
+    let (kind, retryable) = match error {
+        BrowserError::Unavailable(_) => (VerificationFailureKind::NotFound, false),
+        BrowserError::LaunchFailed(_) => (VerificationFailureKind::NotExecutable, false),
+        BrowserError::LaunchExited { .. } => (VerificationFailureKind::ProcessExited, true),
+        BrowserError::ProtocolFailed(_) => (VerificationFailureKind::ProtocolNotEstablished, true),
+        BrowserError::IdentityChanged(_) => (VerificationFailureKind::IdentityChanged, true),
+        BrowserError::Prerequisite(_) => (VerificationFailureKind::AuthorizationRequired, false),
+        BrowserError::Denied(_) => (VerificationFailureKind::AuthorizationRequired, false),
+        BrowserError::ProfileUnavailable(_) => (VerificationFailureKind::EnvironmentError, true),
+        BrowserError::Disconnected(_) => (VerificationFailureKind::SessionDisconnected, true),
+        BrowserError::Timeout { stage, .. } if stage == "launch" => {
+            (VerificationFailureKind::LaunchTimeout, true)
+        }
+        BrowserError::Timeout { .. } => (VerificationFailureKind::ProtocolNotEstablished, true),
+        BrowserError::Unsupported(_) => (VerificationFailureKind::ProtocolIncompatible, false),
+        BrowserError::ActionFailed(_) | BrowserError::RefStale(_) | BrowserError::TabClosed(_) => {
+            (VerificationFailureKind::ProtocolNotEstablished, true)
+        }
+        BrowserError::Cancelled => (VerificationFailureKind::Cancelled, true),
+        BrowserError::Conflict(_) => (VerificationFailureKind::AuthorizationRequired, true),
+    };
+    VerificationFailure {
+        candidate_id: candidate_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        kind,
+        message: error.to_string(),
+        retryable,
+    }
+}
+
+fn verification_failure_result(
+    error: &BrowserError,
+    candidate_id: &str,
+    fingerprint: &str,
+) -> VerificationResult {
+    let failure = verification_failure(error, candidate_id, fingerprint);
+    if matches!(error, BrowserError::Unsupported(_)) {
+        VerificationResult::Unsupported(failure)
+    } else {
+        VerificationResult::Failed(failure)
+    }
+}
+
+fn cancelled_verification(candidate_id: &str, fingerprint: &str) -> VerificationResult {
+    VerificationResult::Failed(VerificationFailure {
+        candidate_id: candidate_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        kind: VerificationFailureKind::Cancelled,
+        message: "browser verification cancelled".into(),
+        retryable: true,
+    })
+}
+
 fn enrich_unavailable(
     error: BrowserError,
-    selected: SelectedProduct,
+    selection: &BrowserSelection,
+    source: ProductSource,
     report: &DiscoveryReport,
 ) -> BrowserError {
     match error {
-        BrowserError::Unavailable(reason) => BrowserError::Unavailable(format!(
-            "{} is {}, and {}; candidates: {}",
-            selected.product,
-            selected.source.as_str(),
-            reason,
-            report.candidates_summary()
-        )),
+        BrowserError::Unavailable(reason) => {
+            let subject = match selection {
+                BrowserSelection::Product(product) => product.to_string(),
+                BrowserSelection::Candidate(id) => format!("browser candidate `{id}`"),
+            };
+            BrowserError::Unavailable(format!(
+                "{subject} is {}, and {reason}; candidates: {}",
+                source.as_str(),
+                report.candidates_summary()
+            ))
+        }
         other => other,
+    }
+}
+
+fn act_capability(act: &Act<'_>) -> &'static str {
+    match act {
+        Act::Click { .. } => "click",
+        Act::Fill { .. } => "fill",
+        Act::Type { .. } => "type",
+        Act::Press { .. } => "press",
+        Act::Select { .. } => "select",
+        Act::Scroll { .. } => "scroll",
     }
 }
 
@@ -1205,7 +1978,14 @@ mod tests {
         }
         Live {
             backend,
-            product,
+            identity: BrowserIdentity {
+                candidate: format!("{product}:test"),
+                product: Some(product),
+                display_name: product.as_str().to_string(),
+                protocol: "cdp".into(),
+                version: None,
+            },
+            capabilities: BrowserCapabilities::for_protocol("cdp"),
             tabs: map,
             active: HashMap::new(),
             disconnected: None,
@@ -1301,9 +2081,8 @@ mod tests {
         browser.refresh_discovery();
         assert!(matches!(
             browser.status().await,
-            BrowserStatus::Live {
-                product: BrowserProduct::Chrome
-            }
+            BrowserStatus::Live { browser, .. }
+                if browser.product == Some(BrowserProduct::Chrome)
         ));
         assert_eq!(browser.live_product().await, Some(BrowserProduct::Chrome));
         assert!(
@@ -1372,5 +2151,197 @@ mod tests {
             .await
             .expect_err("non-Full navigation must still refuse metadata");
         assert!(matches!(err, BrowserError::Denied(_)), "{err:?}");
+    }
+
+    struct PartialProbeBackend {
+        title: std::sync::Mutex<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl BrowserBackend for PartialProbeBackend {
+        fn protocol(&self) -> &'static str {
+            "cdp"
+        }
+        async fn version(&self) -> Option<String> {
+            Some("Custom/1.2.3".into())
+        }
+        async fn new_tab(&self) -> BrowserResult<TabId> {
+            Ok(TabId::new("probe-tab"))
+        }
+        async fn close_tab(&self, _tab: &TabId) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn list_tabs(&self) -> BrowserResult<Vec<RawTab>> {
+            Ok(vec![])
+        }
+        async fn navigate(&self, _tab: &TabId, _url: &str) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn reload(&self, _tab: &TabId) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn locate(&self, _tab: &TabId) -> BrowserResult<(String, String)> {
+            let title = self
+                .title
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            Ok(("data:text/html,probe".into(), title))
+        }
+        async fn snapshot(
+            &self,
+            _tab: &TabId,
+            generation: u64,
+        ) -> BrowserResult<crate::backend::RawSnapshot> {
+            Ok(crate::backend::RawSnapshot {
+                url: "data:text/html,probe".into(),
+                title: self
+                    .title
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+                text: format!(
+                    "[{generation}e1] textbox \"probe-field\"\n[{generation}e2] combobox \"probe-select\"\n[{generation}e3] button \"probe\""
+                ),
+                nodes: 3,
+                total: 3,
+            })
+        }
+        async fn act(&self, _tab: &TabId, act: &Act<'_>) -> BrowserResult<()> {
+            if matches!(act, Act::Click { .. }) {
+                *self
+                    .title
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = "probe-ok".into();
+            }
+            Ok(())
+        }
+        async fn screenshot(&self, _tab: &TabId) -> BrowserResult<String> {
+            Err(BrowserError::Unsupported(
+                "screenshot unsupported by this protocol".into(),
+            ))
+        }
+        async fn inspect(&self, _tab: &TabId, kind: InspectKind) -> BrowserResult<InspectReport> {
+            match kind {
+                InspectKind::Network => Err(BrowserError::Unsupported(
+                    "network observation unsupported".into(),
+                )),
+                _ => Ok(InspectReport::Console(Vec::new())),
+            }
+        }
+        async fn is_live(&self) -> bool {
+            true
+        }
+        async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn probe_negotiates_partial_capabilities_without_failing_the_whole_browser() {
+        let backend: Arc<dyn BrowserBackend> = Arc::new(PartialProbeBackend {
+            title: std::sync::Mutex::new(String::new()),
+        });
+        let probe = probe_backend(&backend, None)
+            .await
+            .expect("core navigate/snapshot succeed");
+        assert_eq!(probe.protocol, "cdp");
+        assert_eq!(probe.version.as_deref(), Some("Custom/1.2.3"));
+        assert!(probe.capabilities.supports("navigate"));
+        assert!(probe.capabilities.supports("snapshot"));
+        assert!(probe.capabilities.supports("click"));
+        assert!(probe.capabilities.supports("fill"));
+        assert!(probe.capabilities.supports("select"));
+        assert!(probe.capabilities.supports("console"));
+        assert!(!probe.capabilities.supports("screenshot"));
+        assert!(!probe.capabilities.supports("network"));
+        assert!(probe.capabilities.is_partial());
+        let unsupported = probe.capabilities.unsupported();
+        assert!(unsupported.iter().any(|f| f.name == "screenshot"));
+        assert!(unsupported.iter().any(|f| f.name == "network"));
+    }
+
+    #[tokio::test]
+    async fn probe_core_failure_returns_a_typed_error_not_a_verified_outcome() {
+        struct NoPageBackend;
+        #[async_trait::async_trait]
+        impl BrowserBackend for NoPageBackend {
+            async fn new_tab(&self) -> BrowserResult<TabId> {
+                Ok(TabId::new("t"))
+            }
+            async fn close_tab(&self, _tab: &TabId) -> BrowserResult<()> {
+                Ok(())
+            }
+            async fn list_tabs(&self) -> BrowserResult<Vec<RawTab>> {
+                Ok(vec![])
+            }
+            async fn navigate(&self, _tab: &TabId, _url: &str) -> BrowserResult<()> {
+                Err(BrowserError::Unsupported(
+                    "CDP Page domain is unavailable".into(),
+                ))
+            }
+            async fn reload(&self, _tab: &TabId) -> BrowserResult<()> {
+                Ok(())
+            }
+            async fn locate(&self, _tab: &TabId) -> BrowserResult<(String, String)> {
+                Ok((String::new(), String::new()))
+            }
+            async fn snapshot(
+                &self,
+                _tab: &TabId,
+                _generation: u64,
+            ) -> BrowserResult<crate::backend::RawSnapshot> {
+                unreachable!()
+            }
+            async fn act(&self, _tab: &TabId, _act: &Act<'_>) -> BrowserResult<()> {
+                Ok(())
+            }
+            async fn screenshot(&self, _tab: &TabId) -> BrowserResult<String> {
+                Ok(String::new())
+            }
+            async fn inspect(
+                &self,
+                _tab: &TabId,
+                _kind: InspectKind,
+            ) -> BrowserResult<InspectReport> {
+                Ok(InspectReport::Console(Vec::new()))
+            }
+            async fn is_live(&self) -> bool {
+                true
+            }
+            async fn shutdown(&self) {}
+        }
+        let backend: Arc<dyn BrowserBackend> = Arc::new(NoPageBackend);
+        let error = probe_backend(&backend, None)
+            .await
+            .expect_err("missing Page domain cannot verify automation");
+        assert!(matches!(error, BrowserError::Unsupported(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn unsupported_negotiated_capability_is_refused_before_protocol_call() {
+        let browser = test_browser();
+        let (fake, _) = FakeBackend::new(true);
+        let mut live = fake_live(fake, BrowserProduct::Chrome, &[("t1", "A")]);
+        live.capabilities.set(
+            "scroll",
+            CapabilityState::Unsupported,
+            Some("probe timed out".into()),
+        );
+        *browser.live.lock().await = Some(live);
+        let session = BrowserSessionId::new("A");
+        let err = browser
+            .act(
+                &session,
+                Some(TabId::new("t1")),
+                Act::Scroll {
+                    r#ref: None,
+                    dx: 0.0,
+                    dy: 10.0,
+                },
+            )
+            .await
+            .expect_err("unsupported capability must be refused");
+        assert!(matches!(err, BrowserError::Unsupported(_)), "{err:?}");
+        assert!(err.to_string().contains("scroll"), "{err}");
+        assert!(err.to_string().contains("probe timed out"), "{err}");
     }
 }

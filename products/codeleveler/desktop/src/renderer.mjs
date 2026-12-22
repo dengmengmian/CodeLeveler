@@ -201,6 +201,9 @@ let browserSettingsState = { status: 'idle', data: null, error: null, request: 0
 let browserDraft = null;
 let browserSaving = false;
 let browserNote = null;
+let browserTestStates = new Map();
+let browserTestSeq = 0;
+let browserCustomBusy = false;
 let agentsRead = null;
 // Skills projection: the runtime registry is the only row source. The same
 // answer feeds the settings page and the composer's slash catalog, so a Skill
@@ -13463,6 +13466,11 @@ async function refreshBrowserSettings() {
     if (request !== browserSettingsState.request) return;
     browserSettingsState = { status: 'ready', data, error: null, request };
     if (browserDraft === undefined) browserDraft = data.configured ?? null;
+    // The authoritative verification state now lives in the refreshed view;
+    // drop completed local overlays but keep in-flight tests.
+    for (const [id, state] of browserTestStates) {
+      if (state.status === 'done' || state.status === 'cancelled') browserTestStates.delete(id);
+    }
   } catch (error) {
     if (request !== browserSettingsState.request) return;
     browserSettingsState = { status: 'error', data: null, error: error?.message ?? '无法读取浏览器配置', request };
@@ -13470,89 +13478,269 @@ async function refreshBrowserSettings() {
   if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
 }
 
-async function saveBrowserSettings() {
+async function saveBrowserSettings(override) {
   if (browserSaving) return;
+  const value = override !== undefined ? override : (browserDraft ?? null);
+  const isEn = browserSettingsState.data?.language === 'en';
   browserSaving = true;
   browserNote = null;
   try {
-    const result = await api.saveBrowserSettings({ product: browserDraft ?? null });
+    const result = await api.saveBrowserSettings({ default: value });
     browserSettingsState = { status: 'ready', data: result, error: null, request: browserSettingsState.request };
     browserDraft = result.configured ?? null;
-    browserNote = { text: '已保存。Runtime 在启动时组装浏览器句柄，需重启 Runtime 后生效。', tone: 'ok' };
-    toast('浏览器默认已保存', { tone: 'success', holdMs: 1800 });
+    browserNote = {
+      text: isEn
+        ? 'Saved. Applied from the next turn without restarting the Runtime.'
+        : '已保存，从下一回合起生效，无需重启 Runtime。',
+      tone: 'ok',
+    };
+    toast(isEn ? 'Browser default saved' : '浏览器默认已保存', { tone: 'success', holdMs: 1800 });
   } catch (error) {
-    browserNote = { text: `保存失败：${error?.message ?? '未知错误'}`, tone: 'error' };
+    browserNote = {
+      text: `${isEn ? 'Save failed' : '保存失败'}：${error?.message ?? (isEn ? 'unknown error' : '未知错误')}`,
+      tone: 'error',
+    };
   } finally {
     browserSaving = false;
     if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
   }
 }
 
-function browserSourceLabel(source) {
-  switch (source) {
-    case 'launch_services': return '系统注册（Launch Services）';
-    case 'system_application': return '系统应用目录';
-    case 'user_application': return '用户应用目录';
-    case 'standard_install': return '标准安装位置';
-    case 'path': return 'PATH';
-    case 'desktop_entry': return '桌面条目';
-    case 'registry': return '系统注册表';
-    case 'app_path': return 'App Paths';
-    case 'flatpak': return 'Flatpak';
-    case 'snap': return 'Snap';
-    default: return source;
+function browserText(isEn, en, zh) {
+  return isEn ? en : zh;
+}
+
+function browserVerificationState(item) {
+  return item?.verification?.state ?? 'unverified';
+}
+
+function browserVerificationBadge(item, isEn) {
+  const state = browserVerificationState(item);
+  if (state === 'unverified') return browserText(isEn, 'Discovered · not verified', '已发现 · 待首次启动验证');
+  if (state === 'verifying') return browserText(isEn, 'Testing connection…', '正在测试连接…');
+  if (state === 'verified') return browserText(isEn, 'Verified · usable', '已验证 · 可使用');
+  if (state === 'partial') return browserText(isEn, 'Verified · partial', '已验证 · 部分可用');
+  if (state === 'unsupported') return browserText(isEn, 'Unsupported', '当前原生不支持');
+  return browserText(isEn, 'Verification failed', '验证失败');
+}
+
+function consumeBrowserTestEvent(frame) {
+  if (frame.event !== 'browser_test') return false;
+  const data = frame.data ?? {};
+  const testId = data.test_id;
+  const candidate = data.candidate;
+  const result = data.result ?? {};
+  const state = browserTestStates.get(candidate);
+  if (!state || state.testId !== testId) return true;
+  if (state.status === 'cancelled') {
+    // Late result for an explicitly cancelled test must not replace it.
+    void refreshBrowserSettings();
+    return true;
+  }
+  let next = state;
+  if (state.status === 'cancelling') {
+    const cancelledNow = result.state === 'failed' && result.kind === 'cancelled';
+    next = { ...state, status: cancelledNow ? 'cancelled' : 'done', result };
+  } else if (state.status === 'testing') {
+    next = { ...state, status: 'done', result };
+  }
+  browserTestStates.set(candidate, next);
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  void refreshBrowserSettings();
+  return true;
+}
+
+async function startBrowserTest(item) {
+  if (browserTestStates.get(item.id)?.status === 'testing') return;
+  const testId = `bt-${Date.now().toString(36)}-${++browserTestSeq}`;
+  browserTestStates.set(item.id, { testId, status: 'testing', detail: { ...item } });
+  browserNote = null;
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  try {
+    await api.startBrowserTest({ test_id: testId, candidate: item.id });
+  } catch (error) {
+    const current = browserTestStates.get(item.id);
+    if (current?.testId === testId) {
+      browserTestStates.delete(item.id);
+      browserNote = { text: `${browserText(browserSettingsState.data?.language === 'en', 'Test failed to start', '无法开始测试')}：${error?.message ?? 'unknown error'}`, tone: 'error' };
+    }
+    if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
   }
 }
 
+async function cancelBrowserTest(item) {
+  const state = browserTestStates.get(item.id);
+  if (!state || state.status !== 'testing') return;
+  const testId = state.testId;
+  browserTestStates.set(item.id, { ...state, status: 'cancelling' });
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  try {
+    await api.cancelBrowserTest({ test_id: testId });
+  } catch (error) {
+    browserNote = { text: `取消测试失败：${error?.message ?? '未知错误'}`, tone: 'error' };
+  }
+  const current = browserTestStates.get(item.id);
+  if (current?.testId === testId && current.status === 'cancelling') {
+    browserTestStates.set(item.id, { ...current, status: 'cancelled', result: { state: 'failed', kind: 'cancelled' } });
+    void refreshBrowserSettings();
+  }
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+}
+
+async function addCustomBrowser() {
+  if (browserCustomBusy) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  browserCustomBusy = true;
+  browserNote = null;
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  try {
+    const result = await api.addCustomBrowser({});
+    if (result === null) {
+      browserNote = { text: browserText(isEn, 'Add cancelled.', '已取消添加。'), tone: null };
+    } else if (result && typeof result === 'object') {
+      browserSettingsState = { status: 'ready', data: result, error: null, request: browserSettingsState.request };
+      browserDraft = result.configured ?? browserDraft;
+      const added = result.added;
+      browserNote = {
+        text: browserText(isEn, `Added ${added?.name ?? 'browser'}. Run Test connection to verify it.`, `已添加 ${added?.name ?? '浏览器'}，请点击“测试连接”验证。`),
+        tone: 'ok',
+      };
+      toast(browserText(isEn, 'Browser added', '已添加浏览器'), { tone: 'success' });
+    }
+  } catch (error) {
+    browserNote = { text: `${browserText(isEn, 'Add failed', '添加失败')}：${error?.message ?? '未知错误'}`, tone: 'error' };
+  } finally {
+    browserCustomBusy = false;
+    if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  }
+}
+
+async function removeCustomBrowser(item) {
+  if (browserCustomBusy) return;
+  const isEn = browserSettingsState.data?.language === 'en';
+  browserCustomBusy = true;
+  browserNote = null;
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  try {
+    const result = await api.removeCustomBrowser({ id: item.id });
+    browserSettingsState = { status: 'ready', data: result, error: null, request: browserSettingsState.request };
+    browserDraft = result.configured ?? null;
+    const cleared = result.removed?.default_cleared === true;
+    browserNote = {
+      text: cleared
+        ? browserText(isEn, 'Manual browser removed and its default setting cleared. The browser application itself was not deleted.', '已移除手动浏览器，并清除了它的默认浏览器设置。浏览器应用本身未被删除。')
+        : browserText(isEn, 'Manual browser configuration removed. The browser application itself was not deleted.', '已移除手动浏览器配置。浏览器应用本身未被删除。'),
+      tone: 'ok',
+    };
+    toast(browserText(isEn, 'Browser configuration removed', '已移除浏览器配置'), { tone: 'success' });
+  } catch (error) {
+    browserNote = { text: `${browserText(isEn, 'Remove failed', '移除失败')}：${error?.message ?? '未知错误'}`, tone: 'error' };
+  } finally {
+    browserCustomBusy = false;
+    if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
+  }
+}
+
+function browserSourceLabel(source, isEn) {
+  const labels = {
+    launch_services: ['Launch Services', '系统注册（Launch Services）'],
+    system_application: ['System Applications', '系统应用目录'],
+    user_application: ['User Applications', '用户应用目录'],
+    standard_install: ['Standard install path', '标准安装位置'],
+    path: ['PATH', 'PATH'],
+    desktop_entry: ['Desktop entry', '桌面条目'],
+    registry: ['System registry', '系统注册表'],
+    app_path: ['App Paths', 'App Paths'],
+    flatpak: ['Flatpak', 'Flatpak'],
+    snap: ['Snap', 'Snap'],
+    manual: ['Manual', '手动添加'],
+  };
+  const entry = labels[source];
+  if (!entry) return source;
+  return isEn ? entry[0] : entry[1];
+}
+
 function renderBrowserSettings(content) {
-  content.append(el('h3', 'settings-block-title', 'Agent 浏览器'));
+  const isEn = browserSettingsState.data?.language === 'en';
+  content.append(el('h3', 'settings-block-title', browserText(isEn, 'Agent browser', 'Agent 浏览器')));
   content.append(el(
     'p',
     'settings-lead',
-    'browser 工具用的浏览器，不是右侧手动面板。自动选择会优先使用合格的系统默认浏览器，否则按 Chrome、Edge、Chromium 选择；Safari 需要显式开启。保存默认需重启 Runtime，重新扫描列表无需重启。',
+    browserText(
+      isEn,
+      'The browser used by the browser tools, separate from the manual browser panel. Automatic selection prefers a qualified system default, then Chrome, Edge and Chromium; Safari stays opt-in. Configuration applies from the next turn without restarting the Runtime.',
+      'browser 工具用的浏览器，不是右侧手动面板。自动选择会优先使用合格的系统默认浏览器，否则按 Chrome、Edge、Chromium 选择；Safari 需要显式开启。配置从下一回合起生效，无需重启 Runtime。重新扫描列表无需重启。',
+    ),
   ));
   if (browserSettingsState.status !== 'ready') {
     if (browserSettingsState.status === 'error') {
-      content.append(el('div', 'settings-note', `读取浏览器配置失败：${browserSettingsState.error}`));
-      const retry = el('button', 'button ghost small', '重试');
+      content.append(el('div', 'settings-note', `${browserText(isEn, 'Failed to read browser configuration', '读取浏览器配置失败')}：${browserSettingsState.error}`));
+      const retry = el('button', 'button ghost small', browserText(isEn, 'Retry', '重试'));
       retry.type = 'button';
       retry.addEventListener('click', () => void refreshBrowserSettings());
       content.append(retry);
     } else {
-      content.append(el('div', 'settings-note', '正在读取可驱动的浏览器…'));
+      content.append(el('div', 'settings-note', browserText(isEn, 'Reading available browsers…', '正在读取可驱动的浏览器…')));
       if (browserSettingsState.status === 'idle') void refreshBrowserSettings();
     }
     return;
   }
   if (browserDraft === undefined) browserDraft = browserSettingsState.data.configured ?? null;
   const data = browserSettingsState.data;
-  const effectiveLabel = data.effective_label ?? data.options.find(option => option.id === data.effective)?.label ?? data.effective;
+  const effectiveLabel = data.effective_label ?? data.options?.find(option => option.id === data.effective)?.label ?? data.configured_label ?? data.effective;
   const options = [
-    { value: null, label: effectiveLabel ? `自动（当前：${effectiveLabel}）` : '自动' },
+    {
+      value: null,
+      label: browserText(
+        isEn,
+        effectiveLabel ? `Auto (current: ${effectiveLabel})` : 'Auto',
+        effectiveLabel ? `自动（当前：${effectiveLabel}）` : '自动',
+      ),
+    },
     ...(data.options ?? []).map(option => ({
       value: option.id,
       label: option.label,
-      badge: option.available ? (option.state === 'candidate' ? '待启动验证' : null) : '不可用',
+      badge: option.available ? (option.state === 'candidate' ? browserText(isEn, 'verify on launch', '待启动验证') : null) : browserText(isEn, 'unavailable', '不可用'),
       disabled: false,
     })),
   ];
-  const actions = el('div', 'search-save-row');
-  const rescan = el('button', 'button ghost small', '重新扫描');
+  const optionIds = new Set(options.map(option => option.value));
+  for (const item of data.discovered ?? []) {
+    if (!item?.id || optionIds.has(item.id)) continue;
+    optionIds.add(item.id);
+    options.push({
+      value: item.id,
+      label: item.product ? `${item.label} · ${item.id}` : item.label,
+      badge: item.available ? browserVerificationBadge(item, isEn) : browserText(isEn, 'unavailable', '不可用'),
+      disabled: false,
+    });
+  }
+  const rescan = el('button', 'button ghost small', browserText(isEn, 'Rescan', '重新扫描'));
   rescan.type = 'button';
   rescan.setAttribute('aria-label', '重新扫描浏览器');
   rescan.disabled = browserSaving;
   rescan.addEventListener('click', () => void refreshBrowserSettings());
+  const add = el('button', 'button ghost small', browserCustomBusy ? browserText(isEn, 'Adding…', '正在添加…') : browserText(isEn, 'Add browser', '添加浏览器'));
+  add.type = 'button';
+  add.setAttribute('aria-label', browserText(isEn, 'Add browser', '添加浏览器'));
+  add.disabled = browserCustomBusy;
+  add.addEventListener('click', () => void addCustomBrowser());
   const group = el('div', 'settings-group');
-  group.append(settingRow('默认浏览器', 'Agent 浏览器调用未显式指定产品时使用', menuControl(browserDraft, options, value => {
-    browserDraft = value;
-    renderSettings();
-  }, { label: 'Agent 默认浏览器' }), rescan));
+  group.append(settingRow(
+    browserText(isEn, 'Default browser', '默认浏览器'),
+    browserText(isEn, 'Used when a browser tool call does not name a browser', 'Agent 浏览器调用未显式指定产品时使用'),
+    menuControl(browserDraft, options, value => {
+      browserDraft = value;
+      renderSettings();
+    }, { label: browserText(isEn, 'Agent default browser', 'Agent 默认浏览器') }),
+  ));
   for (const option of data.options ?? []) {
     if (option.note) group.append(el('div', 'settings-note', `${option.label}：${option.note}`));
   }
   const row = el('div', 'search-save-row');
+  row.append(rescan, add);
   if (browserNote) row.append(el('span', `search-save-note ${browserNote.tone ?? ''}`, browserNote.text));
-  const save = el('button', 'button primary', browserSaving ? '正在保存…' : '保存浏览器默认');
+  const save = el('button', 'button primary', browserSaving ? browserText(isEn, 'Saving…', '正在保存…') : browserText(isEn, 'Save browser default', '保存浏览器默认'));
   save.type = 'button';
   save.disabled = browserSaving;
   save.addEventListener('click', () => void saveBrowserSettings());
@@ -13560,39 +13748,124 @@ function renderBrowserSettings(content) {
   group.append(row);
   content.append(group);
 
-  content.append(el('h3', 'settings-block-title', '发现的浏览器'));
-  content.append(el('p', 'settings-lead', '只读扫描系统注册、标准应用目录与 PATH；不执行候选程序，也不会启动浏览器。状态以真实元数据为准，协议与操作能力仍需首次启动后验证。'));
+  content.append(el('h3', 'settings-block-title', browserText(isEn, 'Discovered browsers', '发现的浏览器')));
+  content.append(el(
+    'p',
+    'settings-lead',
+    browserText(
+      isEn,
+      'Read-only scan of system registrations, standard application directories and PATH; it never executes candidates. Protocol and capability facts appear only after a real isolated test connection or first use.',
+      '只读扫描系统注册、标准应用目录与 PATH；不执行候选程序，也不会启动浏览器。协议与操作能力只在真实隔离测试连接或首次使用后标记。',
+    ),
+  ));
   const discovered = data.discovered ?? [];
   if (!discovered.length) {
-    content.append(el('div', 'settings-note', '没有发现浏览器候选。安装受支持的浏览器后点击“重新扫描”。'));
+    content.append(el('div', 'settings-note', browserText(isEn, 'No browser candidates discovered. Install a supported browser and click Rescan.', '没有发现浏览器候选。安装受支持的浏览器后点击“重新扫描”。')));
     return;
   }
   const list = el('div', 'browser-discovery-list');
   for (const item of discovered) {
-    const badgeClass = item.available ? 'candidate' : (item.state === 'invalid' ? 'invalid' : 'unsupported');
-    const badgeText = item.available
-      ? '已发现 · 待首次启动验证'
-      : (item.state === 'invalid' ? '不可用' : '当前原生不支持');
+    const available = item.available !== false && item.state === 'candidate';
+    const verificationState = browserVerificationState(item);
+    const testState = browserTestStates.get(item.id);
+    const testing = testState && (testState.status === 'testing' || testState.status === 'cancelling');
+    const cancelled = testState?.status === 'cancelled';
+    const badgeClass = available
+      ? (verificationState === 'verified' || verificationState === 'partial' ? 'verified' : 'candidate')
+      : (item.state === 'invalid' ? 'invalid' : 'unsupported');
+    const badgeText = available
+      ? (testing
+          ? browserText(isEn, 'Testing connection…', '正在测试连接…')
+          : cancelled
+            ? browserText(isEn, 'Test cancelled', '测试已取消')
+            : browserVerificationBadge(item, isEn))
+      : (item.state === 'invalid' ? browserText(isEn, 'Unavailable', '不可用') : browserText(isEn, 'Not natively supported', '当前原生不支持'));
     const row = el('div', 'browser-discovery-item');
+    row.dataset.candidateId = item.id;
     const head = el('div', 'browser-discovery-head');
     head.append(el('span', 'browser-discovery-name', item.label));
     const badges = el('span', 'browser-discovery-badges');
-    if (item.is_os_default) badges.append(el('span', 'browser-status-badge default', '系统默认'));
+    if (item.is_os_default) badges.append(el('span', 'browser-status-badge default', browserText(isEn, 'System default', '系统默认')));
     badges.append(el('span', `browser-status-badge ${badgeClass}`, badgeText));
     head.append(badges);
     row.append(head);
     const meta = [];
-    if (item.channel && item.channel !== 'stable') meta.push(`渠道 ${item.channel}`);
-    if (item.version) meta.push(`版本 ${item.version}`);
-    if (item.source) meta.push(`来源 ${browserSourceLabel(item.source)}`);
-    if (item.trust === 'unverified') meta.push('未验证来源');
-    if (item.auto_eligible) meta.push('可自动选择');
+    if (item.channel && item.channel !== 'stable') meta.push(`${browserText(isEn, 'channel', '渠道')} ${item.channel}`);
+    if (item.version) meta.push(`${browserText(isEn, 'version', '版本')} ${item.version}`);
+    if (item.source) meta.push(`${browserText(isEn, 'source', '来源')} ${browserSourceLabel(item.source, isEn)}`);
+    if (item.trust === 'unverified') meta.push(browserText(isEn, 'unverified source', '未验证来源'));
+    if (item.auto_eligible) meta.push(browserText(isEn, 'auto-selectable', '可自动选择'));
     if (meta.length) row.append(el('div', 'browser-discovery-meta', meta.join(' · ')));
     if (item.reason) row.append(el('div', 'browser-discovery-reason', item.reason));
-    if (item.path) {
+    if (cancelled) row.append(el('div', 'browser-discovery-reason', browserText(isEn, 'Test connection cancelled; late results are ignored.', '测试连接已取消；迟到的结果不会覆盖。')));
+    if (item.identity_reason && item.source !== 'manual' && !item.auto_eligible) {
+      row.append(el('div', 'browser-discovery-reason', `${browserText(isEn, 'Not auto-selected', '不会自动选择')}：${item.identity_reason}`));
+    }
+    const verification = item.verification;
+    if (verification && verification.state !== 'unverified' && verification.state !== 'verifying') {
+      if (verification.state === 'verified' || verification.state === 'partial') {
+        const protocol = verification.protocol ? ` · ${verification.protocol}` : '';
+        const version = verification.version ? ` ${verification.version}` : '';
+        const unsupported = (verification.capabilities ?? []).filter(cap => cap.state === 'unsupported').map(cap => cap.name);
+        const line = `${browserText(isEn, 'Verified', '验证结果')}：${verification.state === 'partial' ? browserText(isEn, 'partial capabilities', '部分能力可用') : browserText(isEn, 'usable', '可使用')}${protocol}${version}${unsupported.length ? browserText(isEn, `; unsupported: ${unsupported.join(', ')}`, `；不支持：${unsupported.join('、')}`) : ''}`;
+        row.append(el('div', 'browser-discovery-reason', line));
+      } else {
+        const kind = verification.kind ? ` [${verification.kind}]` : '';
+        const message = verification.message ? `：${verification.message}` : '';
+        row.append(el('div', 'browser-discovery-reason', `${browserText(isEn, 'Verification', '验证')}${kind}${message}`));
+      }
+    }
+    const actions = el('div', 'browser-discovery-actions');
+    if (available) {
+      const testButton = el('button', 'button ghost small', testing ? browserText(isEn, 'Cancel test', '取消测试') : browserText(isEn, 'Test connection', '测试连接'));
+      testButton.type = 'button';
+      testButton.disabled = browserCustomBusy || testState?.status === 'cancelling';
+      testButton.setAttribute('aria-label', `${testing ? browserText(isEn, 'Cancel test connection for ', '取消测试连接：') : browserText(isEn, 'Test connection for ', '测试连接：')}${item.label}`);
+      testButton.addEventListener('click', () => {
+        if (testing) void cancelBrowserTest(item);
+        else void startBrowserTest(item);
+      });
+      actions.append(testButton);
+      if (!testing) {
+        const setDefault = el('button', 'button ghost small', browserText(isEn, 'Set as default', '设为默认'));
+        setDefault.type = 'button';
+        setDefault.disabled = browserSaving || browserCustomBusy;
+        setDefault.setAttribute('aria-label', `${browserText(isEn, 'Set as default browser: ', '设为默认浏览器：')}${item.label}`);
+        setDefault.addEventListener('click', () => {
+          browserDraft = item.id;
+          void saveBrowserSettings(item.id);
+        });
+        actions.append(setDefault);
+      }
+    }
+    if (item.source === 'manual') {
+      const removeButton = el('button', 'button ghost small', browserText(isEn, 'Remove', '移除'));
+      removeButton.type = 'button';
+      removeButton.disabled = browserCustomBusy;
+      removeButton.setAttribute('aria-label', `${browserText(isEn, 'Remove manual browser configuration: ', '移除手动浏览器配置：')}${item.label}`);
+      removeButton.addEventListener('click', () => void removeCustomBrowser(item));
+      actions.append(removeButton);
+    }
+    if (actions.childNodes.length) row.append(actions);
+    if (item.path || item.signature || item.publisher || verification?.capabilities?.length) {
       const details = el('details', 'browser-discovery-details');
-      details.append(el('summary', undefined, '路径与技术信息'));
-      details.append(el('div', 'browser-discovery-path', item.path));
+      details.append(el('summary', undefined, browserText(isEn, 'Path and technical facts', '路径与技术信息')));
+      if (item.path) details.append(el('div', 'browser-discovery-path', item.path));
+      const technical = [];
+      if (item.signature && item.signature !== 'unknown') technical.push(`${browserText(isEn, 'signature', '签名')} ${item.signature}`);
+      if (item.publisher) technical.push(`${browserText(isEn, 'publisher', '发布者')} ${item.publisher}`);
+      if (item.trust) technical.push(`${browserText(isEn, 'trust', '信任')} ${item.trust}`);
+      if (item.protocol_hint) technical.push(`${browserText(isEn, 'protocol hint', '协议提示')} ${item.protocol_hint}`);
+      if (verification?.protocol) technical.push(`${browserText(isEn, 'protocol', '协议')} ${verification.protocol}${verification.version ? ` ${verification.version}` : ''}`);
+      if (verification?.capabilities?.length) {
+        const supported = verification.capabilities.filter(cap => cap.state === 'supported').map(cap => cap.name);
+        const unsupported = verification.capabilities.filter(cap => cap.state === 'unsupported').map(cap => cap.name);
+        if (supported.length) technical.push(`${browserText(isEn, 'capabilities', '能力')} ${supported.join(', ')}`);
+        if (unsupported.length) technical.push(`${browserText(isEn, 'unsupported', '不支持')} ${unsupported.join(', ')}`);
+        const unverified = verification.capabilities.filter(cap => cap.state === 'unverified').map(cap => cap.name);
+        if (unverified.length) technical.push(`${browserText(isEn, 'unverified', '暂未验证')} ${unverified.join(', ')}`);
+      }
+      if (technical.length) details.append(el('div', 'browser-discovery-path', technical.join(' · ')));
       row.append(details);
     }
     list.append(row);
@@ -16104,6 +16377,7 @@ api.onEvent(frame => {
     }
     return;
   }
+  if (consumeBrowserTestEvent(frame)) return;
   if (consumeMcpEvent(frame)) return;
   if (consumeScheduleEvent(frame)) return;
   if (consumeSkillEvent(frame)) return;

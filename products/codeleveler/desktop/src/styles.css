@@ -1742,6 +1742,8 @@ body.rightbar-open #floating-right-toggle, body.rightbar-open .header-actions #h
 .browser-status-badge.invalid { color: var(--error); }
 .browser-status-badge.unsupported { color: var(--text-tertiary); }
 .browser-status-badge.default { color: var(--accent-text); background: var(--accent-bg); }
+.browser-status-badge.verified { color: var(--success, var(--accent-text)); background: var(--bg-module); }
+.browser-discovery-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .browser-discovery-meta { margin-top: 2px; color: var(--text-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .browser-discovery-reason { margin-top: 2px; color: var(--text-tertiary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .browser-discovery-path { margin-top: 2px; color: var(--text-tertiary); font-family: var(--font-code); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; word-break: break-word; }

@@ -8,6 +8,7 @@
 mod agents_cmds;
 mod approver;
 mod background_cmd;
+mod browser_cmd;
 mod catalog_cmd;
 mod clean_cmd;
 mod cli;
@@ -435,6 +436,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             };
             leveler_server::run(layout, options).await
         }
+        Command::Browser(command) => browser_cmd::run(layout, command).await,
         Command::Doctor { json } => cmd_doctor(layout, json),
         Command::Runtime { command } => runtime_cmd::run(&layout, command).await,
         Command::Native(command) => Ok(native_cmd::cmd_native(command).await),

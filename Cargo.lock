@@ -3184,6 +3184,7 @@ dependencies = [
  "iana-time-zone",
  "leveler-agent",
  "leveler-app",
+ "leveler-browser",
  "leveler-client-protocol",
  "leveler-coding-core",
  "leveler-coding-engine",

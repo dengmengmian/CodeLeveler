@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use leveler_core::EnvSnapshot;
 
 use crate::platform::{DiscoveryInput, OsApplication, system_discovery_input};
+use crate::verify::{IdentityTrust, SignatureInfo, SignatureState};
 use crate::{BrowserError, BrowserProduct, ProductSource, SelectedProduct};
 
 /// Where a candidate was discovered. The same executable can be reached from
@@ -38,6 +39,7 @@ pub enum CandidateOrigin {
     Flatpak,
     Snap,
     Path,
+    Manual,
 }
 
 impl CandidateOrigin {
@@ -53,6 +55,7 @@ impl CandidateOrigin {
             Self::Flatpak => "flatpak",
             Self::Snap => "snap",
             Self::Path => "path",
+            Self::Manual => "manual",
         }
     }
 }
@@ -106,6 +109,75 @@ impl ProtocolHint {
     }
 }
 
+/// A target the caller can name: a built-in product id or a host-provided
+/// stable candidate id. This is a host-validated reference, never a path or
+/// command string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserSelection {
+    Product(BrowserProduct),
+    Candidate(String),
+}
+
+impl From<BrowserProduct> for BrowserSelection {
+    fn from(product: BrowserProduct) -> Self {
+        Self::Product(product)
+    }
+}
+
+impl BrowserSelection {
+    /// Parse a tool/config selector: built-in product names stay compatible;
+    /// anything else is a candidate id resolved against host discovery.
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        match BrowserProduct::parse(trimmed) {
+            Some(product) => Self::Product(product),
+            None => Self::Candidate(trimmed.to_string()),
+        }
+    }
+
+    pub fn as_string(&self) -> String {
+        match self {
+            Self::Product(p) => p.as_str().to_string(),
+            Self::Candidate(id) => id.clone(),
+        }
+    }
+}
+
+/// One user-configured browser executable (portable, unregistered, custom
+/// build). The executable is an absolute path; it is never a shell command or
+/// argument list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomBrowser {
+    pub id: String,
+    pub name: String,
+    pub executable: PathBuf,
+    pub application_path: Option<PathBuf>,
+}
+
+/// Product-level browser configuration handed to the capability handle.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BrowserConfiguration {
+    /// Raw `[browser].default`: a product id, a custom id, or a candidate id.
+    pub default: Option<String>,
+    pub custom: Vec<CustomBrowser>,
+}
+
+impl BrowserConfiguration {
+    pub fn from_product(product: Option<BrowserProduct>) -> Self {
+        Self {
+            default: product.map(|p| p.as_str().to_string()),
+            custom: Vec::new(),
+        }
+    }
+    pub fn selection(&self) -> Option<BrowserSelection> {
+        self.default
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(BrowserSelection::parse)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateStatus {
     /// Statically valid executable candidate for a supported automation product.
@@ -146,27 +218,35 @@ pub struct DiscoveredBrowser {
     pub reason: Option<String>,
     pub is_os_default: bool,
     pub auto_eligible: bool,
-    /// Changes when path identity, metadata, or version changes; used to
-    /// invalidate in-process facts after an upgrade/replacement.
+    /// Changes when path identity, metadata, signature, or version changes;
+    /// used to invalidate in-process facts after an upgrade/replacement.
     pub identity_fingerprint: String,
+    /// Code identity facts and automatic-trust decision (not authorization).
+    pub identity: IdentityTrust,
 }
 
 /// A statically valid candidate that can be selected for a supported product.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserCandidate {
     pub id: String,
-    pub product: BrowserProduct,
+    pub product: Option<BrowserProduct>,
     pub launcher: Launcher,
     pub origin: CandidateOrigin,
     pub trust: CandidateTrust,
     pub auto_eligible: bool,
     pub display_name: String,
+    pub channel: String,
+    pub version: Option<String>,
+    pub protocol_hint: ProtocolHint,
+    pub identity: IdentityTrust,
+    pub identity_fingerprint: String,
+    pub application_path: Option<PathBuf>,
 }
 
 /// Static discovery outcome for one supported product (compat surface).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserDiscovery {
-    Candidate(BrowserCandidate),
+    Candidate(Box<BrowserCandidate>),
     Invalid {
         product: BrowserProduct,
         path: PathBuf,
@@ -182,6 +262,8 @@ pub enum BrowserDiscovery {
 pub struct DiscoveryReport {
     pub browsers: Vec<DiscoveredBrowser>,
     pub default_browser: Option<String>,
+    /// Manual/custom ids that resolve to an already-discovered executable.
+    pub manual_aliases: Vec<(String, String)>,
 }
 
 /// What a statically valid candidate is launched from.
@@ -202,6 +284,9 @@ struct Preset {
     desktop_ids: &'static [&'static str],
     exec_names: &'static [&'static str],
     app_names: &'static [&'static str],
+    /// Known publisher identities for this preset. Empty means the preset has
+    /// no publisher constraint beyond a valid signature.
+    team_ids: &'static [&'static str],
 }
 
 const PRESETS: &[Preset] = &[
@@ -225,6 +310,7 @@ const PRESETS: &[Preset] = &[
             "chrome.exe",
         ],
         app_names: &["Google Chrome.app"],
+        team_ids: &["EQHXZ8M8AV"],
     },
     Preset {
         id: "chrome-beta",
@@ -237,6 +323,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["google-chrome-beta"],
         exec_names: &["google-chrome-beta", "chrome-beta", "chrome-beta.exe"],
         app_names: &["Google Chrome Beta.app"],
+        team_ids: &["EQHXZ8M8AV"],
     },
     Preset {
         id: "chrome-canary",
@@ -249,6 +336,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["google-chrome-canary"],
         exec_names: &["google-chrome-canary", "chrome-canary", "chrome-canary.exe"],
         app_names: &["Google Chrome Canary.app"],
+        team_ids: &["EQHXZ8M8AV"],
     },
     Preset {
         id: "chrome-for-testing",
@@ -261,6 +349,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["chrome-for-testing"],
         exec_names: &["google chrome for testing", "chrome-for-testing"],
         app_names: &["Google Chrome for Testing.app"],
+        team_ids: &["EQHXZ8M8AV"],
     },
     Preset {
         id: "edge",
@@ -282,6 +371,7 @@ const PRESETS: &[Preset] = &[
             "msedge.exe",
         ],
         app_names: &["Microsoft Edge.app"],
+        team_ids: &["UBF8T346G9"],
     },
     Preset {
         id: "edge-beta",
@@ -294,6 +384,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["microsoft-edge-beta"],
         exec_names: &["microsoft-edge-beta"],
         app_names: &["Microsoft Edge Beta.app"],
+        team_ids: &["UBF8T346G9"],
     },
     Preset {
         id: "edge-dev",
@@ -306,6 +397,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["microsoft-edge-dev"],
         exec_names: &["microsoft-edge-dev"],
         app_names: &["Microsoft Edge Dev.app"],
+        team_ids: &["UBF8T346G9"],
     },
     Preset {
         id: "edge-canary",
@@ -318,6 +410,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["microsoft-edge-canary"],
         exec_names: &["microsoft-edge-canary"],
         app_names: &["Microsoft Edge Canary.app"],
+        team_ids: &["UBF8T346G9"],
     },
     Preset {
         id: "chromium",
@@ -330,6 +423,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["chromium", "chromium-browser", "org.chromium.chromium"],
         exec_names: &["chromium", "chromium-browser", "chromium.exe"],
         app_names: &["Chromium.app"],
+        team_ids: &[],
     },
     Preset {
         id: "safari",
@@ -342,6 +436,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &[],
         exec_names: &["safari"],
         app_names: &["Safari.app"],
+        team_ids: &[],
     },
     Preset {
         id: "brave",
@@ -349,11 +444,12 @@ const PRESETS: &[Preset] = &[
         channel: "stable",
         product: None,
         protocol: ProtocolHint::Cdp,
-        supported_reason: Some("native automation for Brave is not enabled in this version"),
+        supported_reason: None,
         bundle_ids: &["com.brave.Browser"],
         desktop_ids: &["brave-browser"],
         exec_names: &["brave", "brave-browser", "brave browser", "brave.exe"],
         app_names: &["Brave Browser.app"],
+        team_ids: &[],
     },
     Preset {
         id: "firefox",
@@ -380,6 +476,7 @@ const PRESETS: &[Preset] = &[
             "Firefox Developer Edition.app",
             "Firefox Nightly.app",
         ],
+        team_ids: &[],
     },
     Preset {
         id: "ego-lite",
@@ -394,6 +491,7 @@ const PRESETS: &[Preset] = &[
         desktop_ids: &["ego-browser", "ego-lite"],
         exec_names: &["ego lite", "ego-browser"],
         app_names: &["ego lite.app"],
+        team_ids: &[],
     },
 ];
 
@@ -476,6 +574,23 @@ fn preset_by_app_path(path: &Path) -> Option<&'static Preset> {
     None
 }
 
+/// Generic Chromium engine layout check used when no macOS framework
+/// directory hint is available (Linux/Windows installs). Read-only metadata
+/// files shipped beside the executable; never inspects display names and
+/// never runs the program.
+fn chromium_engine_files(executable: &Path) -> bool {
+    let Some(dir) = executable.parent() else {
+        return false;
+    };
+    let icu =
+        dir.join("icudtl.dat").is_file() || dir.join("resources").join("icudtl.dat").is_file();
+    let snapshot = dir.join("resources.pak").is_file()
+        || dir.join("v8_context_snapshot.bin").is_file()
+        || dir.join("snapshot_blob.bin").is_file()
+        || dir.join("chrome_100_percent.pak").is_file();
+    icu && snapshot
+}
+
 fn is_non_browser(app: &OsApplication) -> bool {
     if let Some(id) = &app.bundle_id
         && NON_BROWSER_BUNDLE_IDS
@@ -539,6 +654,7 @@ fn fingerprint(
     executable: Option<&Path>,
     application: Option<&Path>,
     version: Option<&str>,
+    signature: &SignatureInfo,
 ) -> String {
     let key_path = executable
         .or(application)
@@ -556,13 +672,31 @@ fn fingerprint(
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         meta = format!("{}:{}", m.len(), modified);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            meta.push_str(&format!(
+                ":{:o}:{}:{}.{}",
+                m.mode(),
+                m.ino(),
+                m.ctime(),
+                m.ctime_nsec()
+            ));
+        }
     }
+    let signature_key = format!(
+        "{}:{}:{}",
+        signature.state.as_str(),
+        signature.identifier.as_deref().unwrap_or(""),
+        signature.publisher.as_deref().unwrap_or("")
+    );
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in key_path
         .as_bytes()
         .iter()
         .chain(version.unwrap_or("").as_bytes())
         .chain(meta.as_bytes())
+        .chain(signature_key.as_bytes())
         .chain(b"|")
     {
         hash ^= u64::from(*byte);
@@ -701,7 +835,8 @@ fn origin_rank(origin: CandidateOrigin) -> u8 {
         CandidateOrigin::DesktopEntry => 3,
         CandidateOrigin::UserApplication => 4,
         CandidateOrigin::Flatpak | CandidateOrigin::Snap => 5,
-        CandidateOrigin::Path => 6,
+        CandidateOrigin::Manual => 6,
+        CandidateOrigin::Path => 7,
     }
 }
 
@@ -741,23 +876,34 @@ impl DiscoveryReport {
         list.into_iter().next()
     }
 
+    fn candidate_from(b: &DiscoveredBrowser) -> Option<BrowserCandidate> {
+        Some(BrowserCandidate {
+            id: b.id.clone(),
+            product: b.product,
+            launcher: b.launcher.clone()?,
+            origin: b.origin,
+            trust: b.trust,
+            auto_eligible: b.auto_eligible,
+            display_name: b.display_name.clone(),
+            channel: b.channel.clone(),
+            version: b.version.clone(),
+            protocol_hint: b.protocol_hint,
+            identity: b.identity.clone(),
+            identity_fingerprint: b.identity_fingerprint.clone(),
+            application_path: b.application_path.clone(),
+        })
+    }
+
     /// A supported, statically valid candidate for an explicit/configured
-    /// target. PATH candidates remain usable when a user or model names the
-    /// product, but are never used as an automatic default.
+    /// product target. PATH candidates remain usable when a user or model
+    /// names the product, but are never used as an automatic default.
     pub fn select_candidate(
         &self,
         product: BrowserProduct,
     ) -> Result<BrowserCandidate, BrowserError> {
         if let Some(b) = self.best_for_product(product) {
-            return Ok(BrowserCandidate {
-                id: b.id.clone(),
-                product,
-                launcher: b.launcher.clone().expect("candidate launcher"),
-                origin: b.origin,
-                trust: b.trust,
-                auto_eligible: b.auto_eligible,
-                display_name: b.display_name.clone(),
-            });
+            return Self::candidate_from(b)
+                .ok_or_else(|| BrowserError::Unavailable("candidate has no launcher".into()));
         }
         let invalid: Vec<&DiscoveredBrowser> = self
             .browsers
@@ -780,27 +926,70 @@ impl DiscoveryReport {
         Err(BrowserError::Unavailable(reason))
     }
 
-    /// Qualified OS default first (only when it is a supported CDP product and
-    /// auto-eligible), then the legacy Chrome -> Edge -> Chromium order.
+    /// Resolve a host-provided stable candidate id (or an alias registered by
+    /// the resolver). Never accepts a filesystem path or command.
+    pub fn select_candidate_id(&self, id: &str) -> Result<BrowserCandidate, BrowserError> {
+        let direct = self.browsers.iter().find(|b| b.id == id);
+        let alias_target = self
+            .manual_aliases
+            .iter()
+            .find(|(alias, _)| alias == id)
+            .and_then(|(_, target)| self.browsers.iter().find(|b| &b.id == target));
+        let (b, requested_id) = match (direct, alias_target) {
+            (Some(b), _) => (b, id),
+            (None, Some(b)) => (b, id),
+            (None, None) => {
+                return Err(BrowserError::Unavailable(format!(
+                    "no browser candidate with id `{id}` is available; candidates: {}",
+                    self.candidates_summary()
+                )));
+            }
+        };
+        if b.status == CandidateStatus::Candidate {
+            let mut candidate = Self::candidate_from(b).ok_or_else(|| {
+                BrowserError::Unavailable(format!(
+                    "candidate `{requested_id}` ({}) has no executable launcher",
+                    b.display_name
+                ))
+            })?;
+            candidate.id = requested_id.to_string();
+            return Ok(candidate);
+        }
+        Err(BrowserError::Unavailable(format!(
+            "candidate `{requested_id}` ({}) is not usable: {}",
+            b.display_name,
+            b.reason
+                .clone()
+                .unwrap_or_else(|| b.status.as_str().to_string())
+        )))
+    }
+
+    /// Find a discovered browser by its stable id (including manual aliases
+    /// for lookups only; selection still goes through `select_candidate_id`).
+    pub fn find(&self, id: &str) -> Option<&DiscoveredBrowser> {
+        if let Some(b) = self.browsers.iter().find(|b| b.id == id) {
+            return Some(b);
+        }
+        self.manual_aliases
+            .iter()
+            .find(|(alias, _)| alias == id)
+            .and_then(|(_, target)| self.browsers.iter().find(|b| &b.id == target))
+    }
+
+    /// Qualified OS default first (any auto-eligible non-Safari supported
+    /// candidate), then the legacy Chrome -> Edge -> Chromium order, then any
+    /// other auto-eligible generic Chromium candidate in deterministic order.
     pub fn automation_default(&self) -> Option<BrowserCandidate> {
         if self.default_browser.is_some()
             && let Some(b) = self.browsers.iter().find(|b| {
-                b.is_os_default && b.status == CandidateStatus::Candidate && b.auto_eligible
+                b.is_os_default
+                    && b.status == CandidateStatus::Candidate
+                    && b.auto_eligible
+                    && b.product != Some(BrowserProduct::Safari)
+                    && b.launcher.is_some()
             })
-            && b.product.is_some()
-            && b.product != Some(BrowserProduct::Safari)
-            && let Some(product) = b.product
-            && let Some(launcher) = b.launcher.clone()
         {
-            return Some(BrowserCandidate {
-                id: b.id.clone(),
-                product,
-                launcher,
-                origin: b.origin,
-                trust: b.trust,
-                auto_eligible: b.auto_eligible,
-                display_name: b.display_name.clone(),
-            });
+            return Self::candidate_from(b);
         }
         for product in [
             BrowserProduct::Chrome,
@@ -819,29 +1008,34 @@ impl DiscoveryReport {
                 .collect();
             list.sort_by_key(|b| b.candidate_rank());
             if let Some(b) = list.into_iter().next() {
-                return Some(BrowserCandidate {
-                    id: b.id.clone(),
-                    product,
-                    launcher: b.launcher.clone().expect("candidate launcher"),
-                    origin: b.origin,
-                    trust: b.trust,
-                    auto_eligible: b.auto_eligible,
-                    display_name: b.display_name.clone(),
-                });
+                return Self::candidate_from(b);
             }
         }
-        None
+        let mut generic: Vec<&DiscoveredBrowser> = self
+            .browsers
+            .iter()
+            .filter(|b| {
+                b.status == CandidateStatus::Candidate
+                    && b.product.is_none()
+                    && b.protocol_hint == ProtocolHint::Cdp
+                    && b.auto_eligible
+                    && b.launcher.is_some()
+            })
+            .collect();
+        generic.sort_by_key(|b| b.candidate_rank());
+        generic.into_iter().next().and_then(Self::candidate_from)
     }
 
     /// Whether any explicit/configured native browser call has a valid target.
     pub fn has_supported_candidate(&self) -> bool {
-        self.browsers.iter().any(|b| {
-            b.status == CandidateStatus::Candidate && b.product.is_some() && b.launcher.is_some()
-        })
+        self.browsers
+            .iter()
+            .any(|b| b.status == CandidateStatus::Candidate && b.launcher.is_some())
     }
 
     /// Candidate choices for structured errors/details, without leaking
-    /// private paths.
+    /// private paths. Product candidates come first, then open candidates with
+    /// their stable ids so the model can select one without guessing paths.
     pub fn candidates_summary(&self) -> String {
         let mut supported: Vec<String> = Vec::new();
         for product in BrowserProduct::ALL {
@@ -853,11 +1047,30 @@ impl DiscoveryReport {
             } else {
                 ""
             };
-            supported.push(format!("{} ({}{caveat})", product.as_str(), b.display_name));
+            supported.push(format!(
+                "{} ({}{caveat}, id {})",
+                product.as_str(),
+                b.display_name,
+                b.id
+            ));
+        }
+        for b in &self.browsers {
+            if b.status != CandidateStatus::Candidate || b.product.is_some() {
+                continue;
+            }
+            let item = format!(
+                "{} (id {}, protocol {})",
+                b.display_name,
+                b.id,
+                b.protocol_hint.as_str()
+            );
+            if !supported.contains(&item) {
+                supported.push(item);
+            }
         }
         let mut other: Vec<String> = Vec::new();
         for b in &self.browsers {
-            if b.status == CandidateStatus::Candidate && b.product.is_some() {
+            if b.status == CandidateStatus::Candidate {
                 continue;
             }
             let state = match b.status {
@@ -905,6 +1118,155 @@ pub fn discover_all(env: &EnvSnapshot) -> DiscoveryReport {
     discover_from_input(env, &input)
 }
 
+/// Build the current discovery report including explicit manual browsers.
+pub fn discover_all_with_custom(env: &EnvSnapshot, custom: &[CustomBrowser]) -> DiscoveryReport {
+    let input = system_discovery_input(env);
+    discover_from_input_with_custom(env, &input, custom)
+}
+
+/// Deterministic discovery with manual browsers merged through the same
+/// candidate model (no second registry).
+pub fn discover_from_input_with_custom(
+    env: &EnvSnapshot,
+    input: &DiscoveryInput,
+    custom: &[CustomBrowser],
+) -> DiscoveryReport {
+    merge_custom_browsers(discover_from_input(env, input), custom)
+}
+
+/// Merge manual browser definitions into an existing discovery report using
+/// the same candidate model and deduplication rules.
+pub fn merge_custom_browsers(
+    mut report: DiscoveryReport,
+    custom: &[CustomBrowser],
+) -> DiscoveryReport {
+    for entry in custom {
+        add_manual_candidate(&mut report, entry);
+    }
+    if !custom.is_empty() {
+        report
+            .browsers
+            .sort_by_key(|b| (b.product.map(product_rank).unwrap_or(9), b.candidate_rank()));
+    }
+    report
+}
+
+fn add_manual_candidate(report: &mut DiscoveryReport, entry: &CustomBrowser) {
+    let canonical_exe =
+        std::fs::canonicalize(&entry.executable).unwrap_or_else(|_| entry.executable.clone());
+    if let Some(existing) = report.browsers.iter().find(|b| {
+        b.status == CandidateStatus::Candidate
+            && b.launcher.is_some()
+            && b.executable
+                .as_ref()
+                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+                .is_some_and(|p| p == canonical_exe)
+    }) {
+        if existing.id != entry.id
+            && !report
+                .manual_aliases
+                .iter()
+                .any(|(alias, _)| alias == &entry.id)
+        {
+            report
+                .manual_aliases
+                .push((entry.id.clone(), existing.id.clone()));
+        }
+        return;
+    }
+    if let Some(_existing) = report.browsers.iter().find(|b| b.id == entry.id) {
+        // Duplicate id with a different executable is a configuration error,
+        // not a second candidate silently replacing the first.
+        return;
+    }
+    let preset = entry
+        .application_path
+        .as_deref()
+        .and_then(preset_by_app_path)
+        .or_else(|| {
+            entry
+                .executable
+                .file_name()
+                .and_then(|n| preset_by_exec(&n.to_string_lossy()))
+        });
+    let protocol_hint = preset.map(|p| p.protocol).unwrap_or_else(|| {
+        if chromium_engine_files(&entry.executable) {
+            ProtocolHint::Cdp
+        } else {
+            ProtocolHint::Unknown
+        }
+    });
+    let product = preset.and_then(|p| p.product);
+    let path_error = validate_executable(&entry.executable).err();
+    let status = if path_error.is_some() {
+        CandidateStatus::Invalid
+    } else {
+        CandidateStatus::Candidate
+    };
+    let launcher = if status != CandidateStatus::Candidate {
+        None
+    } else if product == Some(BrowserProduct::Safari) {
+        #[cfg(target_os = "macos")]
+        {
+            let driver = Path::new("/usr/bin/safaridriver");
+            validate_executable(driver)
+                .ok()
+                .map(|()| Launcher::WebDriver {
+                    driver: driver.to_path_buf(),
+                })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    } else {
+        Some(Launcher::Cdp {
+            executable: entry.executable.clone(),
+        })
+    };
+    let signature_path = entry
+        .application_path
+        .as_ref()
+        .filter(|p| p.exists())
+        .unwrap_or(&entry.executable);
+    let signature = crate::platform::evaluate_signature(signature_path);
+    let identity = IdentityTrust {
+        signature: signature.state,
+        publisher: signature.publisher.clone(),
+        identifier: signature.identifier.clone(),
+        bundle_id: None,
+        source: CandidateOrigin::Manual.as_str().to_string(),
+        auto_trusted: false,
+        reason: Some("manual browser is user-configured, not auto-selected".into()),
+    };
+    let version: Option<String> = None;
+    let fingerprint = fingerprint(
+        Some(&entry.executable),
+        entry.application_path.as_deref(),
+        version.as_deref(),
+        &signature,
+    );
+    report.browsers.push(DiscoveredBrowser {
+        id: entry.id.clone(),
+        product,
+        display_name: entry.name.clone(),
+        channel: "manual".into(),
+        version,
+        executable: Some(entry.executable.clone()),
+        application_path: entry.application_path.clone(),
+        launcher,
+        origin: CandidateOrigin::Manual,
+        protocol_hint,
+        trust: CandidateTrust::Unverified,
+        status,
+        reason: path_error,
+        is_os_default: false,
+        auto_eligible: false,
+        identity_fingerprint: fingerprint,
+        identity,
+    });
+}
+
 /// Deterministic discovery from an explicit OS metadata input plus the frozen
 /// `PATH`. Used by deterministic tests, hosts and the native platform readers.
 pub fn discover_from_input(env: &EnvSnapshot, input: &DiscoveryInput) -> DiscoveryReport {
@@ -924,6 +1286,7 @@ pub fn discover_from_input(env: &EnvSnapshot, input: &DiscoveryInput) -> Discove
     DiscoveryReport {
         browsers,
         default_browser,
+        manual_aliases: Vec::new(),
     }
 }
 
@@ -951,17 +1314,26 @@ fn classify_application(app: &OsApplication, input: &DiscoveryInput) -> Option<D
     if is_non_browser(app) {
         return None;
     }
+    // A bundle identifier is a strong identity claim on macOS: when it is
+    // present and unknown, never fall back to a matching display name or path.
     let preset = app
         .bundle_id
         .as_deref()
         .and_then(preset_by_bundle)
         .or_else(|| app.desktop_id.as_deref().and_then(preset_by_desktop))
-        .or_else(|| app.application_path.as_deref().and_then(preset_by_app_path))
         .or_else(|| {
-            app.executable
+            if app.bundle_id.is_some() {
+                return None;
+            }
+            app.application_path
                 .as_deref()
-                .and_then(|p| p.file_name())
-                .and_then(|n| preset_by_exec(&n.to_string_lossy()))
+                .and_then(preset_by_app_path)
+                .or_else(|| {
+                    app.executable
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| preset_by_exec(&n.to_string_lossy()))
+                })
         });
     let preset: Option<&Preset> = match preset {
         Some(p) => Some(p),
@@ -982,12 +1354,20 @@ fn classify_application(app: &OsApplication, input: &DiscoveryInput) -> Option<D
     let channel = preset
         .map(|p| p.channel.to_string())
         .unwrap_or_else(|| "unknown".into());
+    let framework_chromium = app
+        .framework_hint
+        .as_deref()
+        .is_some_and(|hint| hint.to_ascii_lowercase().contains("chrom"))
+        || app.executable.as_deref().is_some_and(chromium_engine_files);
     let protocol_hint = match preset {
         Some(p) => p.protocol,
-        None => match app.framework_hint.as_deref() {
-            Some(hint) if hint.to_ascii_lowercase().contains("chrom") => ProtocolHint::Cdp,
-            _ => ProtocolHint::Unknown,
-        },
+        None => {
+            if framework_chromium {
+                ProtocolHint::Cdp
+            } else {
+                ProtocolHint::Unknown
+            }
+        }
     };
     let product = preset.and_then(|p| p.product);
     let mut executable = app.executable.clone();
@@ -1059,39 +1439,48 @@ fn classify_application(app: &OsApplication, input: &DiscoveryInput) -> Option<D
     } else if let Some(unsupported) = supported_reason {
         status = CandidateStatus::Unsupported;
         reason = Some(unsupported.to_string());
-    } else if let (Some(supported_product), Some(_preset)) = (product, preset) {
-        if supported_product == BrowserProduct::Safari {
-            launcher = executable_path.as_ref().map(|driver| Launcher::WebDriver {
-                driver: driver.clone(),
-            });
-        } else {
-            launcher = executable_path.as_ref().map(|exe| Launcher::Cdp {
-                executable: exe.clone(),
-            });
-        }
-    } else {
-        // Known browser without a supported product (Firefox/ego/Brave), or a
-        // browser-like unknown app: visible, never auto-executed in R1-B.
-        status = CandidateStatus::Unsupported;
-        reason = Some(if preset.is_none() {
-            "unknown browser candidate; native compatibility not confirmed".into()
-        } else {
-            "native protocol is not supported in this version".into()
+    } else if product == Some(BrowserProduct::Safari) {
+        launcher = executable_path.as_ref().map(|driver| Launcher::WebDriver {
+            driver: driver.clone(),
         });
+    } else if product.is_some() {
+        launcher = executable_path.as_ref().map(|exe| Launcher::Cdp {
+            executable: exe.clone(),
+        });
+    } else if protocol_hint == ProtocolHint::Cdp {
+        // Open candidate: a Chromium-family program not tied to an enumerated
+        // BrowserProduct. Its protocol is still only a hint; a real on-demand
+        // verification confirms the CDP contract before use.
+        launcher = executable_path.as_ref().map(|exe| Launcher::Cdp {
+            executable: exe.clone(),
+        });
+    } else {
+        status = CandidateStatus::Unsupported;
+        reason = Some("unknown browser candidate; native protocol is not confirmed".into());
     }
     let trust = app.trust;
+    let identity = evaluate_identity(
+        app,
+        preset,
+        product,
+        &trust,
+        status == CandidateStatus::Candidate && launcher.is_some(),
+        in_trusted_source,
+    );
     let auto_eligible = status == CandidateStatus::Candidate
-        && product.is_some()
+        && launcher.is_some()
         && product != Some(BrowserProduct::Safari)
         && matches!(
             trust,
             CandidateTrust::Registered | CandidateTrust::StandardInstall
         )
-        && in_trusted_source;
+        && in_trusted_source
+        && identity.auto_trusted;
     let fingerprint = fingerprint(
         executable_path.as_deref(),
         app_path.as_deref(),
         app.version.as_deref(),
+        &app.signature,
     );
     Some(DiscoveredBrowser {
         id,
@@ -1110,7 +1499,93 @@ fn classify_application(app: &OsApplication, input: &DiscoveryInput) -> Option<D
         is_os_default,
         auto_eligible,
         identity_fingerprint: fingerprint,
+        identity,
     })
+}
+
+/// Identity trust for automatic eligibility. This is never authorization:
+/// explicit/config selection and the Permission Mode still decide execution.
+fn evaluate_identity(
+    app: &OsApplication,
+    preset: Option<&Preset>,
+    product: Option<BrowserProduct>,
+    trust: &CandidateTrust,
+    statically_usable: bool,
+    in_trusted_source: bool,
+) -> IdentityTrust {
+    let signature = &app.signature;
+    let mut auto_trusted = statically_usable
+        && matches!(
+            trust,
+            CandidateTrust::Registered | CandidateTrust::StandardInstall
+        )
+        && in_trusted_source
+        && product != Some(BrowserProduct::Safari);
+    let mut reason: Option<String> = None;
+    let mut deny = |why: String| {
+        auto_trusted = false;
+        if reason.is_none() {
+            reason = Some(why);
+        }
+    };
+    if !statically_usable {
+        deny("candidate is not statically usable".into());
+    } else if !matches!(
+        trust,
+        CandidateTrust::Registered | CandidateTrust::StandardInstall
+    ) || !in_trusted_source
+    {
+        deny("source is not trusted for automatic selection".into());
+    } else if let Some(product) = product.filter(|p| *p != BrowserProduct::Safari) {
+        match signature.state {
+            SignatureState::Invalid => deny("code signature is invalid".into()),
+            SignatureState::Unsigned => deny("application is unsigned".into()),
+            SignatureState::AdHoc => {
+                let allows_adhoc = preset
+                    .is_some_and(|p| p.channel == "for-testing" || matches!(p.id, "chromium"));
+                if !allows_adhoc {
+                    deny("ad-hoc signature is not accepted for this product".into());
+                }
+            }
+            SignatureState::Valid => {
+                let expected_teams = preset.map(|p| p.team_ids).unwrap_or(&[]);
+                if !expected_teams.is_empty() {
+                    let matches_team = signature
+                        .publisher
+                        .as_deref()
+                        .is_some_and(|team| expected_teams.contains(&team));
+                    if !matches_team {
+                        deny("signer does not match the known publisher".into());
+                    }
+                }
+            }
+            // Deterministic metadata inputs may carry no signature fact.
+            SignatureState::Unknown => {}
+        }
+        let _ = product;
+    } else {
+        // Unenumerated Chromium candidates are auto-selectable only with a
+        // real, valid publisher signature; a hint from a framework name or
+        // display text is not trust.
+        if !matches!(signature.state, SignatureState::Valid) {
+            deny(match signature.state {
+                SignatureState::AdHoc => "unverified browser has an ad-hoc signature".into(),
+                SignatureState::Unsigned => "unverified browser is unsigned".into(),
+                SignatureState::Invalid => "unverified browser has an invalid signature".into(),
+                SignatureState::Unknown => "browser identity was not verified".into(),
+                SignatureState::Valid => unreachable!(),
+            });
+        }
+    }
+    IdentityTrust {
+        signature: signature.state,
+        publisher: signature.publisher.clone(),
+        identifier: signature.identifier.clone(),
+        bundle_id: app.bundle_id.clone(),
+        source: app.origin.as_str().to_string(),
+        auto_trusted,
+        reason,
+    }
 }
 
 fn add_path_candidates(env: &EnvSnapshot, browsers: &mut Vec<DiscoveredBrowser>) {
@@ -1159,7 +1634,21 @@ fn add_path_candidates(env: &EnvSnapshot, browsers: &mut Vec<DiscoveredBrowser>)
                         reason: None,
                         is_os_default: false,
                         auto_eligible: false,
-                        identity_fingerprint: fingerprint(Some(&executable), None, None),
+                        identity_fingerprint: fingerprint(
+                            Some(&executable),
+                            None,
+                            None,
+                            &SignatureInfo::default(),
+                        ),
+                        identity: IdentityTrust {
+                            signature: SignatureState::Unknown,
+                            publisher: None,
+                            identifier: None,
+                            bundle_id: None,
+                            source: "path".to_string(),
+                            auto_trusted: false,
+                            reason: Some("source is not trusted for automatic selection".into()),
+                        },
                     });
                 }
                 Err(Some((path, reason))) => {
@@ -1190,7 +1679,21 @@ fn add_path_candidates(env: &EnvSnapshot, browsers: &mut Vec<DiscoveredBrowser>)
                         reason: Some(reason),
                         is_os_default: false,
                         auto_eligible: false,
-                        identity_fingerprint: fingerprint(None, None, None),
+                        identity_fingerprint: fingerprint(
+                            None,
+                            None,
+                            None,
+                            &SignatureInfo::default(),
+                        ),
+                        identity: IdentityTrust {
+                            signature: SignatureState::Unknown,
+                            publisher: None,
+                            identifier: None,
+                            bundle_id: None,
+                            source: "path".to_string(),
+                            auto_trusted: false,
+                            reason: Some("source is not trusted for automatic selection".into()),
+                        },
                     });
                 }
                 Err(None) => {}
@@ -1262,7 +1765,7 @@ pub fn discovery_in(
     product: BrowserProduct,
 ) -> BrowserDiscovery {
     match report.select_candidate(product) {
-        Ok(candidate) => BrowserDiscovery::Candidate(candidate),
+        Ok(candidate) => BrowserDiscovery::Candidate(Box::new(candidate)),
         Err(BrowserError::Unavailable(reason)) => {
             let invalid = report
                 .browsers
@@ -1292,7 +1795,7 @@ pub fn discovery_in(
 /// Static candidate lookup for `product` (compat surface).
 pub fn availability(env: &EnvSnapshot, product: BrowserProduct) -> Result<Launcher, BrowserError> {
     match discovery(env, product) {
-        BrowserDiscovery::Candidate(candidate) => Ok(candidate.launcher),
+        BrowserDiscovery::Candidate(candidate) => Ok(candidate.launcher.clone()),
         BrowserDiscovery::Invalid { reason, .. } => Err(BrowserError::Unavailable(format!(
             "{product} has no usable executable: {reason}"
         ))),
@@ -1304,7 +1807,9 @@ pub fn availability(env: &EnvSnapshot, product: BrowserProduct) -> Result<Launch
 
 /// Host's unconfigured automation product using real OS discovery + PATH.
 pub fn automation_default_product(env: &EnvSnapshot) -> Option<BrowserProduct> {
-    discover_all(env).automation_default().map(|c| c.product)
+    discover_all(env)
+        .automation_default()
+        .and_then(|c| c.product)
 }
 
 /// Host's unconfigured automation product against an explicit input.
@@ -1314,7 +1819,7 @@ pub fn automation_default_from_input(
 ) -> Option<BrowserProduct> {
     discover_from_input(env, input)
         .automation_default()
-        .map(|c| c.product)
+        .and_then(|c| c.product)
 }
 
 /// PATH names, per product. Linux installs are usually only on PATH.
@@ -1325,6 +1830,39 @@ fn chromium_path_names(product: BrowserProduct) -> &'static [&'static str] {
         BrowserProduct::Chromium => &["chromium", "chromium-browser"],
         BrowserProduct::Safari => &[],
     }
+}
+
+/// Recompute the identity fingerprint of a resolved candidate from current
+/// filesystem metadata (and the platform signature when requested). Used to
+/// detect a replaced/upgraded executable before launch and cache reuse.
+pub(crate) fn fingerprint_now(
+    candidate: &BrowserCandidate,
+    evaluate_platform_signature: bool,
+) -> String {
+    let executable_path = match &candidate.launcher {
+        Launcher::Cdp { executable } => executable,
+        Launcher::WebDriver { driver } => driver,
+    };
+    let signature = if evaluate_platform_signature {
+        let target = candidate
+            .application_path
+            .as_deref()
+            .filter(|p| p.exists())
+            .unwrap_or(executable_path);
+        crate::platform::evaluate_signature(target)
+    } else {
+        SignatureInfo {
+            state: candidate.identity.signature,
+            identifier: candidate.identity.identifier.clone(),
+            publisher: candidate.identity.publisher.clone(),
+        }
+    };
+    fingerprint(
+        Some(executable_path),
+        candidate.application_path.as_deref(),
+        candidate.version.as_deref(),
+        &signature,
+    )
 }
 
 #[cfg(test)]
@@ -1378,6 +1916,7 @@ mod tests {
             origin,
             trust,
             launch_block: None,
+            signature: SignatureInfo::default(),
         }
     }
 
@@ -1415,7 +1954,7 @@ mod tests {
         assert_eq!(b.channel, "for-testing");
         assert!(b.auto_eligible);
         let selected = report.automation_default().unwrap();
-        assert_eq!(selected.product, BrowserProduct::Chrome);
+        assert_eq!(selected.product, Some(BrowserProduct::Chrome));
         assert!(selected.display_name.contains("for Testing"));
     }
 
@@ -1557,9 +2096,16 @@ mod tests {
         let report = discover_from_input(&env, &input);
         assert_eq!(report.browsers.len(), 1);
         let b = &report.browsers[0];
-        assert_eq!(b.status, CandidateStatus::Unsupported);
+        // R2: an unenumerated Chromium-family handler is an open candidate
+        // (protocol hint Cdp), but without a verified publisher signature it
+        // is not auto-selected. It stays explicitly selectable by its stable id.
+        assert_eq!(b.status, CandidateStatus::Candidate);
+        assert_eq!(b.product, None);
         assert_eq!(b.protocol_hint, ProtocolHint::Cdp);
+        assert!(!b.auto_eligible);
         assert!(report.automation_default().is_none());
+        assert!(report.has_supported_candidate());
+        assert!(report.select_candidate_id(&b.id).is_ok());
     }
 
     #[test]
@@ -1629,7 +2175,7 @@ mod tests {
         assert!(!b.auto_eligible);
         assert!(report.automation_default().is_none());
         let selected = report.select_candidate(BrowserProduct::Chromium).unwrap();
-        assert_eq!(selected.product, BrowserProduct::Chromium);
+        assert_eq!(selected.product, Some(BrowserProduct::Chromium));
         let _ = env;
     }
 
@@ -1787,7 +2333,7 @@ mod tests {
         let report = discover_from_input(&env, &input);
         assert_eq!(
             report.automation_default().unwrap().product,
-            BrowserProduct::Edge
+            Some(BrowserProduct::Edge)
         );
     }
 
@@ -1818,7 +2364,7 @@ mod tests {
         };
         let report = discover_from_input(&env, &input);
         let auto = report.automation_default().unwrap();
-        assert_eq!(auto.product, BrowserProduct::Chrome);
+        assert_eq!(auto.product, Some(BrowserProduct::Chrome));
         let safari = report
             .browsers
             .iter()
@@ -1864,6 +2410,7 @@ mod tests {
                     origin: CandidateOrigin::DesktopEntry,
                     trust: CandidateTrust::StandardInstall,
                     launch_block: None,
+                    signature: SignatureInfo::default(),
                 },
                 OsApplication {
                     bundle_id: None,
@@ -1880,6 +2427,7 @@ mod tests {
                         "sandboxed Flatpak/Snap launch form is not supported in this version"
                             .into(),
                     ),
+                    signature: SignatureInfo::default(),
                 },
             ],
             default_browser_bundle: None,
@@ -1922,6 +2470,7 @@ mod tests {
                 origin: CandidateOrigin::DesktopEntry,
                 trust: CandidateTrust::Unverified,
                 launch_block: None,
+                signature: SignatureInfo::default(),
             }],
             default_browser_bundle: None,
             default_desktop_id: Some("chromium.desktop".into()),

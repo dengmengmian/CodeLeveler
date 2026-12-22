@@ -24,7 +24,8 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use leveler_browser::{
-    Act, Browser, BrowserError, BrowserProduct, BrowserSessionId, InspectKind, InspectReport, TabId,
+    Act, Browser, BrowserError, BrowserSelection, BrowserSessionId, InspectKind, InspectReport,
+    TabId,
 };
 use leveler_execution::RiskLevel;
 
@@ -103,6 +104,9 @@ fn describe(outcome: &leveler_browser::ActionOutcome) -> String {
     if let Some(new) = &outcome.new_tab {
         s.push_str(&format!("\nnew_tab: {new}"));
     }
+    if let Some(browser) = &outcome.browser {
+        s.push_str(&format!("\nbrowser: {browser}"));
+    }
     s
 }
 
@@ -132,12 +136,13 @@ struct TabInput {
     /// Tab id from a previous result (defaults to the current tab).
     #[serde(default)]
     tab: Option<String>,
-    /// Which browser to drive: `safari`, `chrome`, `edge` or `chromium`.
-    /// Omit to use the configured browser or host CDP automation default. The
-    /// browser session uses one project-scoped persistent profile shared by
-    /// all products, so profile data (cookies, storage) remains on disk across
-    /// switches. Naming a different browser than the one already running closes
-    /// that one; its live tabs do not carry over to the newly started browser.
+    /// Which browser to drive: `safari`, `chrome`, `edge`, `chromium`, or a
+    /// stable candidate id reported by the host. Omit to use the configured
+    /// browser or host automation default. The browser session uses one
+    /// project-scoped persistent profile shared by all products, so profile
+    /// data (cookies, storage) remains on disk across switches. Naming a
+    /// different browser than the one already running closes that one; its
+    /// live tabs do not carry over to the newly started browser.
     #[serde(default)]
     browser: Option<String>,
 }
@@ -155,11 +160,11 @@ impl Tool for BrowserTabTool {
         "Drive pages and tabs in a runtime-owned browser automation session: \
          navigate to a URL, read a semantic snapshot of the current page, \
          capture a screenshot, reload, and list/open/select/close tabs. The \
-         snapshot's [ref] tokens are what browser_act operates on. Unless \
-         `browser` or [browser].default names one, uses an installed CDP \
-         browser in Chrome, Edge, Chromium priority order. Safari is opt-in and \
-         uses an isolated Automation Window with no console, page-error, or \
-         network inspection."
+         snapshot's [ref] tokens are what browser_act operates on. `browser` \
+         accepts safari, chrome, edge, chromium, or a candidate id reported by \
+         the host; omit it for the configured browser or host automation \
+         default. Safari is opt-in and uses an isolated Automation Window with \
+         no console, page-error, or network inspection."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -195,29 +200,31 @@ impl Tool for BrowserTabTool {
             .with_call_authority(context.policy.full_execution());
         let tab = target(input.tab);
 
-        let product = match input
+        let selection = input
             .browser
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            None => None,
-            Some(name) => match BrowserProduct::parse(name) {
-                Some(p) => Some(p),
-                None => {
-                    return Ok(ToolOutput::error(format!(
-                        "`{name}` is not a browser this capability drives (safari, chrome, edge, chromium)"
-                    )));
-                }
-            },
-        };
+            .map(BrowserSelection::parse);
+        if let Some(BrowserSelection::Candidate(name)) = &selection {
+            // A model-supplied selector is a host candidate id, never a path
+            // or command. Reject path-shaped values before any resolution.
+            if name.contains('/') || name.contains('\\') || name.contains("..") {
+                return Ok(ToolOutput::error(
+                    "browser must be safari, chrome, edge, chromium, or a host-provided candidate id, not a path",
+                ));
+            }
+        }
 
         Ok(match input.action {
             TabAction::Navigate => {
                 let Some(url) = input.url.as_deref().filter(|u| !u.trim().is_empty()) else {
                     return Ok(ToolOutput::error("browser_tab navigate needs a `url`"));
                 };
-                match cancellable!(cancellation, b.navigate(&session, product, url.trim())) {
+                match cancellable!(
+                    cancellation,
+                    b.navigate_selection(&session, selection, url.trim())
+                ) {
                     Ok(o) => ToolOutput::ok(describe(&o)),
                     Err(e) => failed(e),
                 }
@@ -751,6 +758,87 @@ mod network_scope_tests {
             "explicit --deny-network must survive Full: {}",
             out.content
         );
+    }
+
+    #[tokio::test]
+    async fn browser_selector_accepts_host_candidate_ids_and_rejects_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "leveler-browser-candidate-tool-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("Custom.app/Contents/MacOS/Custom");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "#!/bin/sh\nexit 7\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let browser = Arc::new(Browser::new_with_discovery_and_config(
+            leveler_core::environment().clone(),
+            root.join("profile"),
+            leveler_browser::BrowserConfiguration {
+                default: Some("custom-tool".into()),
+                custom: vec![leveler_browser::CustomBrowser {
+                    id: "custom-tool".into(),
+                    name: "Custom Tool Browser".into(),
+                    executable: exe.clone(),
+                    application_path: None,
+                }],
+            },
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let tool = BrowserTabTool::new(browser.clone());
+
+        // A host candidate id is resolved by the capability (launch is attempted
+        // and fails with its real typed cause, not a selector parse error).
+        let out = tool
+            .execute(
+                serde_json::json!({"action": "navigate", "url": "http://127.0.0.1:9/", "browser": "custom-tool"}),
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(!out.content.contains("not a browser"), "{}", out.content);
+        assert!(
+            out.content.contains("failed to launch") || out.content.contains("exited"),
+            "{}",
+            out.content
+        );
+
+        // A filesystem path is refused before resolution.
+        let out = tool
+            .execute(
+                serde_json::json!({"action": "navigate", "url": "http://127.0.0.1:9/", "browser": "/bin/sh"}),
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.is_error && out.content.contains("not a path"),
+            "{out:?}"
+        );
+
+        // An unknown id lists host candidates instead of silently picking one.
+        let out = tool
+            .execute(
+                serde_json::json!({"action": "navigate", "url": "http://127.0.0.1:9/", "browser": "made-up-id"}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.is_error && out.content.contains("custom-tool"),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use leveler_browser::{
-    BrowserProduct, CandidateOrigin, CandidateStatus, CandidateTrust, discover_all,
+    BrowserProduct, CandidateOrigin, CandidateStatus, CandidateTrust, SignatureState, discover_all,
 };
 
 fn chrome_process_count() -> usize {
@@ -88,6 +88,12 @@ fn macos_launch_services_real_discovery_is_read_only_and_layered() {
                 .is_some_and(|b| b.status == CandidateStatus::Unsupported && b.product.is_none()),
             "Firefox is discovered but not natively supported"
         );
+        assert!(
+            firefox
+                .is_some_and(|b| b.identity.signature == SignatureState::Valid
+                    && b.identity.publisher.is_some()),
+            "Firefox has a real Developer ID signature: {firefox:?}"
+        );
     }
     if Path::new("/Applications/ego lite.app/Contents/Info.plist").exists() {
         let ego = report
@@ -97,6 +103,11 @@ fn macos_launch_services_real_discovery_is_read_only_and_layered() {
         assert!(
             ego.is_some_and(|b| b.status == CandidateStatus::Unsupported && b.product.is_none()),
             "ego lite is discovered but never treated as native CDP"
+        );
+        assert!(
+            ego.is_some_and(|b| b.identity.signature == SignatureState::Valid
+                && b.identity.publisher.as_deref() == Some("JGQLC6YQYJ")),
+            "ego lite reports its real publisher identity: {ego:?}"
         );
     }
     if let Some(safari) = report
@@ -115,12 +126,12 @@ fn macos_launch_services_real_discovery_is_read_only_and_layered() {
         "a supported auto-selectable candidate should exist on this machine: {:?}",
         report.browsers
     );
-    assert_ne!(auto.unwrap().product, BrowserProduct::Safari);
+    assert_ne!(auto.unwrap().product, Some(BrowserProduct::Safari));
 
     println!("REAL_MACOS_DISCOVERY default={:?}", report.default_browser);
     for b in &report.browsers {
         println!(
-            "candidate id={} label={} product={:?} origin={:?} trust={:?} status={:?} auto={} os_default={} version={:?} path={:?} reason={:?}",
+            "candidate id={} label={} product={:?} origin={:?} trust={:?} status={:?} auto={} os_default={} version={:?} signature={} publisher={:?} path={:?} reason={:?}",
             b.id,
             b.display_name,
             b.product,
@@ -130,6 +141,8 @@ fn macos_launch_services_real_discovery_is_read_only_and_layered() {
             b.auto_eligible,
             b.is_os_default,
             b.version,
+            b.identity.signature.as_str(),
+            b.identity.publisher,
             b.application_path.as_ref().or(b.executable.as_ref()),
             b.reason
         );

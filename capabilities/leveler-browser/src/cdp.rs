@@ -23,7 +23,9 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, broadcast, oneshot};
 
 use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
-use crate::process::{bounded_excerpt, browser_child_env, exit_status_text};
+use crate::process::{
+    bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
+};
 use crate::{
     BrowserError, BrowserResult, ConsoleEntry, InspectKind, InspectReport, NetworkEntry, TabId,
 };
@@ -132,7 +134,7 @@ impl Connection {
     async fn open(url: &str) -> BrowserResult<Arc<Self>> {
         let (ws, _) = tokio_tungstenite::connect_async(url)
             .await
-            .map_err(|e| BrowserError::LaunchFailed(format!("CDP connect: {e}")))?;
+            .map_err(|e| BrowserError::ProtocolFailed(format!("CDP connect: {e}")))?;
         let (tx, mut rx) = ws.split();
         let pending: Pending = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let dead = Arc::new(AtomicBool::new(false));
@@ -487,7 +489,7 @@ impl BrowserProcess {
         {
             cmd.kill_on_drop(true).process_group(0);
             let mut child = cmd.spawn().map_err(|e| {
-                BrowserError::LaunchFailed(format!("spawn {}: {e}", executable.display()))
+                BrowserError::LaunchFailed(format!("spawn {}: {e}", executable_label(executable)))
             })?;
             let pgid = child
                 .id()
@@ -513,7 +515,7 @@ impl BrowserProcess {
             wrap.wrap(JobObject);
             wrap.wrap(KillOnDrop);
             let mut child = wrap.spawn().map_err(|e| {
-                BrowserError::LaunchFailed(format!("spawn {}: {e}", executable.display()))
+                BrowserError::LaunchFailed(format!("spawn {}: {e}", executable_label(executable)))
             })?;
             let stderr = child.stderr().take();
             let (buffer, task) = spawn_stderr_reader(stderr);
@@ -551,16 +553,17 @@ impl BrowserProcess {
 
     async fn exited(&self, executable: &Path, status: ExitStatus) -> BrowserError {
         let stderr = self.collect_stderr().await;
+        let stderr = redact_program_path(&stderr, executable);
         let mut message = format!(
             "{} exited before publishing an automation endpoint ({})",
-            executable.display(),
+            executable_label(executable),
             exit_status_text(status)
         );
         if !stderr.is_empty() {
             message.push_str("; stderr: ");
             message.push_str(&stderr);
         }
-        BrowserError::LaunchFailed(message)
+        BrowserError::LaunchExited { message }
     }
 
     async fn reap(&self) {
@@ -599,6 +602,27 @@ impl Drop for BrowserProcess {
 // ── the backend ──────────────────────────────────────────────────────────────
 
 /// One attached page target.
+#[derive(Debug, Clone, Copy)]
+struct EnabledDomains {
+    page: bool,
+    runtime: bool,
+    dom: bool,
+    log: bool,
+    network: bool,
+}
+
+impl Default for EnabledDomains {
+    fn default() -> Self {
+        Self {
+            page: true,
+            runtime: true,
+            dom: true,
+            log: true,
+            network: true,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Attached {
     target_id: String,
@@ -614,6 +638,8 @@ pub struct CdpBackend {
     process: BrowserProcess,
     tabs: Mutex<HashMap<TabId, Attached>>,
     next_tab: AtomicU64,
+    version: Option<String>,
+    domains: Mutex<HashMap<String, EnabledDomains>>,
     /// Navigation-target protection for non-Full sessions. Installed on every
     /// attached page as a best-effort CDP network policy; it is defense in
     /// depth, not an OS sandbox.
@@ -659,10 +685,37 @@ impl CdpBackend {
                 ACTION_TIMEOUT,
             )
             .await?;
-            Ok::<_, BrowserError>(conn)
+            let version = tokio::time::timeout(
+                Duration::from_secs(2),
+                conn.call(
+                    None,
+                    "Browser.getVersion",
+                    json!({}),
+                    Duration::from_secs(2),
+                ),
+            )
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .and_then(|value| {
+                value
+                    .get("product")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        value
+                            .get("userAgent")
+                            .and_then(Value::as_str)
+                            .and_then(|ua| ua.split_whitespace().next())
+                            .map(str::to_string)
+                    })
+            });
+            Ok::<_, BrowserError>((conn, version))
         }
         .await;
-        let conn = match connection {
+        let (conn, version) = match connection {
             Ok(conn) => conn,
             Err(error) => {
                 process.reap().await;
@@ -674,11 +727,16 @@ impl CdpBackend {
             process,
             tabs: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
+            version,
+            domains: Mutex::new(HashMap::new()),
             block_metadata,
         })
     }
 
-    /// Attach to one page target and enable the domains this backend reads.
+    /// Attach to one page target and enable the CDP domains this backend
+    /// reads. Individual optional domains are negotiated: a Chromium-compatible
+    /// browser that omits one keeps its supported operations and reports the
+    /// missing channel as Unsupported instead of failing the whole session.
     async fn attach(&self, target_id: &str) -> BrowserResult<String> {
         let res = self
             .conn
@@ -694,27 +752,73 @@ impl CdpBackend {
             .and_then(Value::as_str)
             .ok_or_else(|| BrowserError::ActionFailed("attach returned no sessionId".into()))?
             .to_string();
+        let mut domains = EnabledDomains {
+            page: false,
+            runtime: false,
+            dom: false,
+            log: false,
+            network: false,
+        };
+        let mut core_errors = Vec::new();
         for domain in ["Page", "Runtime", "DOM", "Log", "Network"] {
-            self.conn
+            let result = self
+                .conn
                 .call(
                     Some(&session_id),
                     &format!("{domain}.enable"),
                     json!({}),
                     ACTION_TIMEOUT,
                 )
-                .await?;
+                .await;
+            let ok = match result {
+                Ok(_) => true,
+                Err(error) => {
+                    if domain == "Page" || domain == "Runtime" {
+                        core_errors.push(format!("{domain}.enable: {error}"));
+                    }
+                    false
+                }
+            };
+            match domain {
+                "Page" => domains.page = ok,
+                "Runtime" => domains.runtime = ok,
+                "DOM" => domains.dom = ok,
+                "Log" => domains.log = ok,
+                "Network" => domains.network = ok,
+                _ => {}
+            }
         }
-        if self.block_metadata {
-            self.conn
+        if !domains.page && !domains.runtime {
+            return Err(BrowserError::Unsupported(format!(
+                "CDP protocol does not expose the required Page/Runtime domains ({})",
+                core_errors.join("; ")
+            )));
+        }
+        if self.block_metadata && domains.network {
+            let _ = self
+                .conn
                 .call(
                     Some(&session_id),
                     "Network.setBlockedURLs",
                     json!({"urls": METADATA_URL_PATTERNS}),
                     ACTION_TIMEOUT,
                 )
-                .await?;
+                .await;
         }
+        self.domains
+            .lock()
+            .await
+            .insert(session_id.clone(), domains);
         Ok(session_id)
+    }
+
+    async fn domains_of(&self, session: &str) -> EnabledDomains {
+        self.domains
+            .lock()
+            .await
+            .get(session)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The session for `tab`, attaching on first use.
@@ -789,6 +893,11 @@ impl CdpBackend {
     }
 
     async fn eval(&self, session: &str, expression: &str) -> BrowserResult<Value> {
+        if !self.domains_of(session).await.runtime {
+            return Err(BrowserError::Unsupported(
+                "CDP Runtime domain is unavailable on this browser".into(),
+            ));
+        }
         let res = self
             .conn
             .call(
@@ -982,6 +1091,14 @@ impl CdpBackend {
 
 #[async_trait]
 impl BrowserBackend for CdpBackend {
+    fn protocol(&self) -> &'static str {
+        "cdp"
+    }
+
+    async fn version(&self) -> Option<String> {
+        self.version.clone()
+    }
+
     async fn new_tab(&self) -> BrowserResult<TabId> {
         // Chrome starts with one page even for an isolated headless profile;
         // its URL varies by Chrome version (`about:blank`, `chrome://newtab/`,
@@ -1070,6 +1187,11 @@ impl BrowserBackend for CdpBackend {
 
     async fn navigate(&self, tab: &TabId, url: &str) -> BrowserResult<()> {
         let session = self.session_of(tab).await?;
+        if !self.domains_of(&session).await.page {
+            return Err(BrowserError::Unsupported(
+                "CDP Page domain is unavailable on this browser".into(),
+            ));
+        }
         let before_network = if self.block_metadata {
             self.conn.network_len(&session).await
         } else {
@@ -1295,6 +1417,11 @@ impl BrowserBackend for CdpBackend {
 
     async fn screenshot(&self, tab: &TabId) -> BrowserResult<String> {
         let session = self.session_of(tab).await?;
+        if !self.domains_of(&session).await.page {
+            return Err(BrowserError::Unsupported(
+                "CDP Page domain is unavailable on this browser".into(),
+            ));
+        }
         let res = self
             .conn
             .call(
@@ -1312,6 +1439,22 @@ impl BrowserBackend for CdpBackend {
 
     async fn inspect(&self, tab: &TabId, kind: InspectKind) -> BrowserResult<InspectReport> {
         let session = self.session_of(tab).await?;
+        let domains = self.domains_of(&session).await;
+        match kind {
+            InspectKind::Console | InspectKind::PageErrors if !domains.runtime => {
+                return Err(BrowserError::Unsupported(format!(
+                    "CDP Runtime domain is unavailable on this browser; cannot observe {}",
+                    kind.as_str()
+                )));
+            }
+            InspectKind::Network if !domains.network => {
+                return Err(BrowserError::Unsupported(
+                    "CDP Network domain is unavailable on this browser; cannot observe network"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
         let map = self.conn.observations.lock().await;
         let obs = map.get(&session);
         Ok(match kind {
@@ -1449,7 +1592,7 @@ async fn wait_for_devtools(
             Err(error) => {
                 return Err(BrowserError::LaunchFailed(format!(
                     "cannot observe {}: {error}",
-                    executable.display()
+                    executable_label(executable)
                 )));
             }
         }
@@ -1466,7 +1609,7 @@ async fn wait_for_devtools(
                 stage: "launch".into(),
                 message: format!(
                     "{} did not publish a DevTools endpoint within {}s",
-                    executable.display(),
+                    executable_label(executable),
                     timeout.as_secs()
                 ),
             });

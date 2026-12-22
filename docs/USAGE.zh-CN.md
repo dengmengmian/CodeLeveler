@@ -190,7 +190,23 @@ macOS 普通「替我审批」聊天中，内置桌面工具按系统授权执�
 
 ## 浏览器与搜索
 
-浏览器自动化支持 Chrome、Edge 和 Chromium。Safari 需要打开 Remote Automation，并在配置的 `[browser]` 下设置 `default = "safari"`；Safari 无法提供控制台或网络检查。
+浏览器自动化会只读发现系统已安装的浏览器候选，并自动选择合格候选：Chrome、Edge、Chromium，以及通过真实 CDP 验证的其他 Chromium 兼容浏览器（例如 Brave）。普通用户无需编写 `[browser]` 配置；首次使用或“测试连接”时会在隔离临时 Profile 中验证协议与能力，结果按可执行文件身份缓存，程序升级或替换后自动失效。
+
+`[browser].default` 仍支持 `chrome` / `edge` / `chromium` / `safari`，也可以填写手动配置 id 或发现候选的稳定 id。Safari 需要打开 Remote Automation 且保持显式启用，并且没有控制台、页面错误或网络检查能力。
+
+高级用户可以手动添加便携或未注册的浏览器；Desktop 的“添加浏览器”会选择应用或可执行文件，配置写入 `[[browser.custom]]`：
+
+```toml
+[browser]
+default = "my-browser"
+
+[[browser.custom]]
+id = "my-browser"
+name = "My Browser"
+executable = "/Applications/My Browser.app/Contents/MacOS/My Browser"
+```
+
+`executable` 必须是不带命令或参数的绝对路径；保存默认和添加/移除配置从下一回合生效，无需重启 Runtime，移除配置不会删除浏览器应用或 Profile。Settings 中可对候选执行“测试连接”（隔离 Profile、可取消、不读取真实用户资料），Desktop 与 CLI 使用同一发现/验证路径。CLI 可使用 `leveler browser list`、`leveler browser rescan`、`leveler browser test <candidate-id|product>` 查看候选、诊断和受控测试，均不会启动无用浏览器进程。
 
 网页搜索需单独配置，与对话模型无关。在 `~/.leveler/config.toml` 中添加：
 

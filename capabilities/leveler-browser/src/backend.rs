@@ -94,6 +94,16 @@ pub(crate) fn ref_label(token: &str) -> &str {
 /// One live browser, driven over one protocol.
 #[async_trait]
 pub trait BrowserBackend: Send + Sync {
+    /// Wire protocol tag: `cdp` or `webdriver`.
+    fn protocol(&self) -> &'static str {
+        "cdp"
+    }
+
+    /// Browser version reported by the protocol, when available.
+    async fn version(&self) -> Option<String> {
+        None
+    }
+
     async fn new_tab(&self) -> BrowserResult<TabId>;
     async fn close_tab(&self, tab: &TabId) -> BrowserResult<()>;
     async fn list_tabs(&self) -> BrowserResult<Vec<RawTab>>;

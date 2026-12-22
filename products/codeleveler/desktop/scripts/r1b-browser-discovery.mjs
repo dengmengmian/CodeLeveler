@@ -161,7 +161,8 @@ try {
   await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
   await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('浏览器默认已保存'), null, { timeout: 30000 });
   assert.match(await readFile(configPath, 'utf8'), /\[browser\]\s*\ndefault = "chrome"/);
-  assert.match(await content.innerText(), /需重启 Runtime 后生效/);
+  // R2: browser configuration is hot-applied without restarting Runtime.
+  assert.match(await content.innerText(), /无需重启 Runtime/);
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'));
   await openPresets();

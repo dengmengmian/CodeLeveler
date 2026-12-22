@@ -79,6 +79,15 @@ pub struct SelectedProduct {
     pub source: ProductSource,
 }
 
+/// A resolved browser candidate plus how it was chosen. `product` is `None`
+/// for open candidates that are not one of the enumerated products.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTarget {
+    pub product: Option<BrowserProduct>,
+    pub source: ProductSource,
+    pub candidate: crate::BrowserCandidate,
+}
+
 /// Identifies the isolation scope a tab/ref belongs to. Refs and tabs are only
 /// valid within their owning session (§19).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -144,6 +153,9 @@ pub struct ActionOutcome {
     /// session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_tab: Option<TabId>,
+    /// Which real browser/candidate served this operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<crate::BrowserIdentity>,
 }
 
 /// One entry of the tab list.
@@ -213,11 +225,14 @@ pub enum BrowserStatus {
     /// Nothing started; no process (the lazy default).
     NotStarted,
     /// A browser is live and usable.
-    Live { product: BrowserProduct },
+    Live {
+        browser: crate::BrowserIdentity,
+        capabilities: crate::BrowserCapabilities,
+    },
     /// The protocol connection dropped. The next navigate starts a fresh
     /// session; every other operation reports this state (§24).
     Disconnected {
-        product: BrowserProduct,
+        browser: crate::BrowserIdentity,
         reason: String,
     },
 }

@@ -171,6 +171,10 @@ pub enum Command {
         command: RuntimeCommand,
     },
 
+    /// Inspect discovered browsers and verify one candidate on demand.
+    #[command(subcommand)]
+    Browser(BrowserCommand),
+
     /// Diagnose the environment, tooling, and configuration.
     Doctor {
         /// Print the structured findings as JSON.
@@ -692,6 +696,32 @@ pub enum RunMode {
     Assisted,
     /// 完全访问 — unrestricted FS + network (use with care).
     FullAccess,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserCommand {
+    /// List discovered browser candidates, the effective default and cached
+    /// verification facts (read-only; never starts a browser).
+    List {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refresh OS discovery now and print the current candidate list.
+    Rescan {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a real isolated protocol/capability test against one product or
+    /// candidate id (starts a browser only for this test, then cleans up).
+    Test {
+        /// Built-in product id or host candidate id.
+        candidate: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

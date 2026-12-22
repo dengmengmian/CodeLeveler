@@ -2559,9 +2559,8 @@ impl InProcessRuntimeClient {
         if applied.change.ui {
             components.push("ui_language".to_string());
         }
-        if applied.change.browser {
-            components.push("browser".to_string());
-        }
+        // Browser configuration is applied to the shared capability handle on
+        // reload/turn boundary without restarting the runtime.
         components
     }
 

@@ -491,13 +491,61 @@ app.whenReady().then(async()=>{
     if(draft.soft_limit_percent!==null&&draft.soft_limit_percent<1)throw new Error('Invalid budget settings');
     return bridge.request('budget_save',draft);
   });
-  // The Agent browser product is an open vocabulary owned by the runtime's
-  // BrowserProduct parser; Main bounds it to the four real ids.
+  // The Agent browser selector is a built-in product id, a configured custom
+  // id, or a host candidate id (`prefix:hash`). It is never a filesystem path.
+  const browserSelector=value=>{
+    if(typeof value!=='string')throw new Error('Invalid browser setting');
+    const text=value.trim();
+    if(!text||text.length>160||/[\x00-\x1f]/.test(text)||text.includes('/')||text.includes('\\')||text.includes('..'))throw new Error('Invalid browser setting');
+    return text;
+  };
   handle('desktop:browser-settings',()=>bridge.request('browser_settings',{}));
   handle('desktop:browser-settings-save',request=>{
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).length!==1||!Object.hasOwn(request,'product'))throw new Error('Invalid browser setting');
-    if(request.product!==null&&!['safari','chrome','edge','chromium'].includes(request.product))throw new Error('Invalid browser setting');
-    return bridge.request('browser_settings_save',{product:request.product});
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser setting');
+    const keys=Object.keys(request);
+    if(keys.length!==1||!['default','product'].includes(keys[0]))throw new Error('Invalid browser setting');
+    const value=request[keys[0]];
+    const normalized=value===null?null:browserSelector(value);
+    return bridge.request('browser_settings_save',{default:normalized});
+  });
+  handle('desktop:browser-choose-app',async()=>{
+    const result=await dialog.showOpenDialog(window,{title:'选择浏览器应用或可执行文件',properties:['openFile'],buttonLabel:'选择'});
+    if(result.canceled||!result.filePaths[0])return null;
+    return result.filePaths[0];
+  });
+  handle('desktop:browser-custom-add',async request=>{
+    let chosen=null;
+    if(request&&typeof request==='object'&&!Array.isArray(request)&&Object.hasOwn(request,'path')){
+      if(typeof request.path!=='string')throw new Error('Invalid browser application');
+      chosen=request.path;
+    }else if(request===undefined||request===null||(request&&typeof request==='object'&&!Array.isArray(request)&&Object.keys(request).length===0)){
+      const result=await dialog.showOpenDialog(window,{title:'选择浏览器应用或可执行文件',properties:['openFile'],buttonLabel:'添加'});
+      if(result.canceled||!result.filePaths[0])return null;
+      chosen=result.filePaths[0];
+    }else{
+      throw new Error('Invalid browser application');
+    }
+    if(typeof chosen!=='string'||!chosen||chosen.length>4096||chosen.includes('\0')||/[\x00-\x1f]/.test(chosen)||!path.isAbsolute(chosen))throw new Error('Invalid browser application path');
+    return bridge.request('browser_custom_add',{path:chosen});
+  });
+  handle('desktop:browser-custom-remove',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).length!==1||!Object.hasOwn(request,'id'))throw new Error('Invalid custom browser');
+    const id=String(request.id??'').trim();
+    if(!/^[A-Za-z0-9._-]{1,64}$/.test(id))throw new Error('Invalid custom browser');
+    return bridge.request('browser_custom_remove',{id});
+  });
+  handle('desktop:browser-test-start',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser test');
+    const id=String(request.test_id??'').trim();
+    if(!/^[A-Za-z0-9_-]{1,80}$/.test(id))throw new Error('Invalid browser test');
+    const candidate=browserSelector(request.candidate);
+    return bridge.request('browser_test_start',{test_id:id,candidate});
+  });
+  handle('desktop:browser-test-cancel',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid browser test');
+    const id=String(request.test_id??'').trim();
+    if(!/^[A-Za-z0-9_-]{1,80}$/.test(id))throw new Error('Invalid browser test');
+    return bridge.request('browser_test_cancel',{test_id:id});
   });
   handle('desktop:storage-usage',()=>bridge.request('storage_usage'));
   handle('desktop:storage-sessions',params=>bridge.request('storage_sessions',params));
