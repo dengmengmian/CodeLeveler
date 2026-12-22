@@ -1,0 +1,67 @@
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-model)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-execution)
+   Compiling crossterm v0.28.1 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/crossterm)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-os-helper)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-lsp)
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-browser)
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-memory)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-update)
+   Compiling ratatui v0.29.0
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-context)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-client-protocol)
+   Compiling ratatui-image v8.0.2
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-native)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-tools)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-tui)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 58.15s
+     Running unittests src/lib.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/leveler_tui-01ad8942e6c3a20e)
+
+running 38 tests
+test memory::tests::a_forget_result_clears_the_preview_and_requests_a_refresh ... ok
+test memory::tests::a_background_refresh_keeps_the_selected_entry ... ok
+test memory::tests::a_background_rewrite_of_the_open_file_invalidates_the_preview ... ok
+test memory::tests::a_failed_action_is_shown_as_an_error_not_a_success_notice ... ok
+test memory::tests::a_preview_read_from_before_a_background_rewrite_is_discarded ... ok
+test memory::tests::a_hidden_modal_never_routes_a_destructive_key ... ok
+test memory::tests::a_preview_requested_before_a_refresh_bump_is_dropped_even_at_equal_size ... ok
+test memory::tests::a_protected_manifest_cannot_be_forgotten ... ok
+test memory::tests::a_cjk_title_is_truncated_by_display_width_before_the_time_column ... ok
+test memory::tests::a_stale_preview_answer_is_dropped_after_the_selection_moves ... ok
+test memory::tests::a_file_row_without_a_modified_time_shows_a_placeholder ... ok
+test memory::tests::a_file_row_right_aligns_the_update_time_and_fits_the_width ... ok
+test memory::tests::a_successful_management_action_rereads_the_preview ... ok
+test memory::tests::a_truncated_preview_is_not_a_forget_hash ... ok
+test memory::tests::capture_and_dream_are_refused_while_memory_is_not_enabled ... ok
+test memory::tests::both_scopes_share_one_list_without_a_tab_switch ... ok
+test memory::tests::enter_reads_in_place_instead_of_opening_a_screen ... ok
+test memory::tests::ctrl_f_fills_the_terminal_without_running_flush ... ok
+test memory::tests::esc_unwinds_search_then_reader_then_fullscreen_then_the_overlay ... ok
+test memory::tests::t_is_refused_when_the_configuration_disables_memory ... ok
+test memory::tests::t_pauses_memory_for_the_session ... ok
+test memory::tests::t_resumes_a_paused_session ... ok
+test find::tests::artifact_backed_output_is_scanned_from_disk_not_duplicated_in_memory ... ok
+test memory::tests::the_default_selection_is_the_workspace_index ... ok
+test memory::tests::the_first_x_arms_and_a_second_x_inside_the_window_sends_forget ... ok
+test memory::tests::the_modal_is_centered_and_ctrl_f_uses_the_whole_terminal ... ok
+test memory::tests::a_narrow_overlay_wraps_the_footer_instead_of_clipping_it ... ok
+test memory::tests::a_narrow_overlay_shows_the_list_until_the_reader_opens_the_preview ... ok
+test memory::tests::an_enabled_empty_store_reads_as_enabled_not_disabled ... ok
+test memory::tests::the_search_covers_both_scopes_and_keeps_the_selection_valid ... ok
+test screen::surface_tests::retired_memory_commands_stay_absent ... ok
+test memory::tests::the_off_footer_does_not_advertise_capture_or_dream ... ok
+test workspace::tests::memory_stays_its_own_overlay ... ok
+test memory::tests::a_scope_read_error_is_shown_even_while_searching ... ok
+test memory::tests::the_active_overlay_shows_both_groups_a_preview_and_no_maintenance_stats ... ok
+test memory::tests::the_off_state_names_the_loaded_config_path_and_shows_no_fake_list ... ok
+test memory::tests::the_paused_overlay_keeps_the_files_and_offers_resume ... ok
+test memory::tests::action_feedback_is_visible_above_the_footer ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 1957 filtered out; finished in 0.02s
+

@@ -39,32 +39,9 @@ const MAX_INBOX_SCAN_ENTRIES: usize = 100_000;
 
 pub type Result<T> = std::result::Result<T, ConsolidationError>;
 
-/// Whether a lease owner names a process this machine can still observe.
-///
-/// Production owners are `<pid>-<nonce>`; an owner that does not parse as a
-/// PID (older records, tests) is treated as alive so liveness never weakens
-/// the lease, it only releases one whose owner is provably gone.
-pub(crate) fn owner_is_alive(owner: &str) -> bool {
-    match owner
-        .split('-')
-        .next()
-        .and_then(|pid| pid.parse::<u32>().ok())
-    {
-        Some(pid) => crate::dream_lock::is_process_alive(pid),
-        None => true,
-    }
-}
-
-/// Whether the persisted lock row holds an active lease.
-///
-/// A lease whose holder process is gone is not active even before its wall
-/// deadline: a crash must not block consolidation for the full lease.
-pub(crate) fn lease_is_active(owner: Option<&str>, expires_at: Option<i64>, now: i64) -> bool {
-    match (owner, expires_at) {
-        (Some(owner), Some(expires_at)) => expires_at > now && owner_is_alive(owner),
-        _ => false,
-    }
-}
+// Lease liveness is shared through `coordination`; the wrappers keep existing
+// internal call sites unchanged while one implementation owns the rule.
+pub(crate) use crate::coordination::lease_is_active;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConsolidationError {

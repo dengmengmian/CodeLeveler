@@ -1,0 +1,32 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.60s
+     Running unittests src/lib.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/leveler_app-10d1649886f65f63)
+
+running 24 tests
+test memory::capture::tests::only_a_turn_that_finished_in_this_process_can_be_admitted ... ok
+test memory::dream::tests::only_a_missing_or_invalid_plan_is_retried ... ok
+test interactive::review::tests::the_memory_block_labels_history_as_history ... ok
+test memory::dream::tests::an_empty_plan_is_rejected_instead_of_reaching_the_durable_boundary ... ok
+test memory::transcript::tests::a_corrupt_payload_fails_instead_of_shrinking_the_evidence ... ok
+test memory::dream::tests::a_committed_topic_body_cannot_carry_a_credential_shape ... ok
+test memory::capture::tests::capture_outcomes_do_not_persist_a_bare_key_handoff ... ok
+test memory::transcript::tests::harness_notices_are_not_user_intent ... ok
+test memory::ui::tests::a_truncated_multibyte_tail_is_dropped_not_replaced ... ok
+test memory::ui::tests::path_classification_matches_the_store_layout ... ok
+test memory::transcript::tests::assistant_reasoning_never_reaches_memory_capture ... ok
+test memory::ui::tests::traversal_and_absolute_paths_are_refused ... ok
+test memory::dream::tests::a_plan_parses_every_operation_shape ... ok
+test memory::transcript::tests::tool_results_recover_the_calling_tool_name ... ok
+test memory::workspace::tests::remote_urls_normalize_to_org_repo ... ok
+test memory::workspace::tests::slugify_collapses_and_truncates ... ok
+test config_manager::tests::a_memory_only_edit_is_a_real_change ... ok
+test global_config::tests::memory_is_active_by_default_and_parses_its_rollout ... ok
+test memory::workspace::tests::workspace_name_is_stable_for_the_same_path ... ok
+test memory::workspace::tests::an_ephemeral_workspace_still_roots_the_access_policy ... ok
+test memory::prompt_index_tests::the_memory_briefing_names_the_writable_topic_directory ... ok
+test memory::workspace::tests::scope_paths_live_under_the_configured_root ... ok
+test memory::workspace::tests::two_remotes_with_the_same_repo_name_get_distinct_workspace_names ... ok
+test memory::workspace::tests::two_workspaces_share_global_but_not_workspace_memory ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 758 filtered out; finished in 0.27s
+

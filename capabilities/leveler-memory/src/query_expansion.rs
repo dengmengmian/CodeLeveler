@@ -266,3 +266,176 @@ mod tests {
         );
     }
 }
+
+/// Whether a character belongs to a CJK script whose words are not separated
+/// by spaces and therefore need n-gram indexing for substring recall.
+pub fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2A6DF
+    )
+}
+
+fn push_unique(tokens: &mut Vec<String>, token: String) {
+    if !token.is_empty() && !tokens.contains(&token) {
+        tokens.push(token);
+    }
+}
+
+fn collect_runs(text: &str) -> Vec<(bool, Vec<char>)> {
+    let mut runs: Vec<(bool, Vec<char>)> = Vec::new();
+    let mut current: Option<(bool, Vec<char>)> = None;
+    for ch in text.chars() {
+        let cjk = is_cjk(ch);
+        let word = !cjk && ch.is_alphanumeric();
+        if !cjk && !word {
+            if let Some(run) = current.take() {
+                runs.push(run);
+            }
+            continue;
+        }
+        match current.as_mut() {
+            Some((kind, chars)) if *kind == cjk => chars.push(ch),
+            _ => {
+                if let Some(run) = current.take() {
+                    runs.push(run);
+                }
+                current = Some((cjk, vec![ch]));
+            }
+        }
+    }
+    if let Some(run) = current {
+        runs.push(run);
+    }
+    runs
+}
+
+fn lowercase(chars: &[char]) -> String {
+    chars
+        .iter()
+        .flat_map(|ch| ch.to_lowercase())
+        .collect::<String>()
+}
+
+/// Tokens written into the FTS document at index time.
+///
+/// ASCII/Unicode words are lowercased. CJK runs contribute both unigrams and
+/// adjacent bigrams so single-character and multi-character queries can both
+/// match using the same default FTS5 `unicode61` tokenizer.
+pub fn tokenize_search_text(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for (cjk, chars) in collect_runs(text) {
+        if cjk {
+            for ch in &chars {
+                push_unique(&mut tokens, ch.to_string());
+            }
+            for pair in chars.windows(2) {
+                push_unique(&mut tokens, pair.iter().collect());
+            }
+        } else {
+            push_unique(&mut tokens, lowercase(&chars));
+        }
+    }
+    tokens
+}
+
+/// Tokens built from a user query.
+///
+/// Words collapse to the same lowercase form as the index. A single CJK
+/// character queries its unigram; a longer CJK run queries every adjacent
+/// bigram with `AND`, which matches contiguous phrases while using the same
+/// bigram vocabulary the index wrote.
+pub fn tokenize_query(query: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for (cjk, chars) in collect_runs(query) {
+        if cjk {
+            if chars.len() == 1 {
+                push_unique(&mut tokens, chars[0].to_string());
+            } else {
+                for pair in chars.windows(2) {
+                    push_unique(&mut tokens, pair.iter().collect());
+                }
+            }
+        } else {
+            push_unique(&mut tokens, lowercase(&chars));
+        }
+    }
+    tokens
+}
+
+/// Build a safe FTS5 MATCH expression from a query.
+///
+/// Every token is quoted and joined with `AND`; punctuation from the raw
+/// query never reaches the FTS query parser.
+pub fn build_fts_match_query(query: &str) -> Option<String> {
+    let tokens = tokenize_query(query);
+    if tokens.is_empty() {
+        return None;
+    }
+    let terms: Vec<String> = tokens
+        .into_iter()
+        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+        .collect();
+    Some(terms.join(" AND "))
+}
+
+#[cfg(test)]
+mod cjk_tests {
+    use super::*;
+
+    #[test]
+    fn cjk_run_emits_unigrams_and_bigrams_for_index() {
+        let tokens = tokenize_search_text("订单结算规则");
+        assert!(tokens.contains(&"订".to_string()));
+        assert!(tokens.contains(&"订单".to_string()));
+        assert!(tokens.contains(&"单结".to_string()));
+        assert!(tokens.contains(&"结算".to_string()));
+        assert!(tokens.contains(&"规则".to_string()));
+        assert!(tokens.contains(&"则".to_string()));
+    }
+
+    #[test]
+    fn query_uses_matching_bigrams_and_unigram_only_for_single_char() {
+        assert_eq!(
+            tokenize_query("订单结算规则"),
+            vec!["订单", "单结", "结算", "算规", "规则"]
+        );
+        assert_eq!(tokenize_query("账"), vec!["账"]);
+        // Every query token must exist in the indexed vocabulary.
+        let index = tokenize_search_text("账本记录了订单结算规则");
+        for term in tokenize_query("订单结算规则") {
+            assert!(index.contains(&term), "missing indexed token {term}");
+        }
+        assert!(index.contains(&"账".to_string()));
+    }
+
+    #[test]
+    fn mixed_cjk_and_ascii() {
+        assert_eq!(
+            tokenize_query("Rust 异步运行时 async_trait"),
+            vec!["rust", "异步", "步运", "运行", "行时", "async", "trait"]
+        );
+        let index = tokenize_search_text("Rust 异步运行时 via tokio");
+        assert!(index.contains(&"rust".to_string()));
+        assert!(index.contains(&"运行".to_string()));
+    }
+
+    #[test]
+    fn query_escapes_punctuation_and_quotes() {
+        let query = build_fts_match_query("订单 \"结算\" OR NEAR/2").unwrap();
+        assert_eq!(query, "\"订单\" AND \"结算\" AND \"or\" AND \"near\" AND \"2\"");
+        assert!(build_fts_match_query("  ,.;!?  ").is_none());
+    }
+
+    #[test]
+    fn legacy_extract_keywords_is_unchanged_for_chinese() {
+        // Legacy callers keep their old behavior; CJK recall is opt-in via the
+        // new tokenizer.
+        assert_eq!(extract_keywords("订单结算规则"), vec!["订单结算规则"]);
+    }
+}

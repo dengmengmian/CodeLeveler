@@ -1,0 +1,58 @@
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-core)
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-os-helper)
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-memory)
+   Compiling crossterm v0.28.1 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/crossterm)
+   Compiling leveler-eval v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-eval)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-coding-core)
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-model)
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-runtime-storage)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-project)
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-browser)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-skills)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-lsp)
+   Compiling leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-foreign-session)
+   Compiling leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-triggers)
+   Compiling ratatui v0.29.0
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-update)
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-context)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-coding-context)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-agent-core)
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-protocol)
+   Compiling ratatui-image v8.0.2
+   Compiling leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/tools/leveler-test-support)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-engine-core)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-storage)
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/runtime/leveler-provider)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-model-catalog)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-native)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-vcs)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-engine)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-local-transport)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-tui)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 26s
+     Running tests/memory_commands.rs (/Users/mengmian/Develop/app/CodeLeveler/target/debug/deps/memory_commands-a61ca101df3a93a5)
+
+running 4 tests
+test help_lists_the_memory_subcommands ... ok
+test status_projects_the_configured_rollout ... ok
+test remember_writes_a_note_that_status_lists_and_show_reads ... ok
+test forget_is_bound_to_the_previewed_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.20s
+

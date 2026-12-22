@@ -15,6 +15,54 @@ use crate::schema;
 use crate::sqlite_journal::JournalMode;
 use crate::storage::MemoryStorage;
 
+pub use crate::query_expansion::{
+    build_fts_match_query, tokenize_query, tokenize_search_text,
+};
+
+/// Insert one FTS document into the shared contentless `chunks_fts` table.
+pub fn fts_insert_text(
+    conn: &rusqlite::Connection,
+    rowid: i64,
+    text: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO chunks_fts(rowid, text) VALUES (?1, ?2)",
+        params![rowid, text],
+    )?;
+    Ok(())
+}
+
+/// Delete one FTS document from the shared contentless `chunks_fts` table.
+pub fn fts_delete_text(
+    conn: &rusqlite::Connection,
+    rowid: i64,
+    text: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES('delete', ?1, ?2)",
+        params![rowid, text],
+    )?;
+    Ok(())
+}
+
+/// Query the shared `chunks_fts` table, returning `(rowid, rank)` by rank.
+pub fn fts_match(
+    conn: &rusqlite::Connection,
+    match_query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT rowid, rank FROM chunks_fts WHERE chunks_fts MATCH ?1 \
+         ORDER BY rank LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![match_query, limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 /// The stored identity of a file path.
 ///
 /// One file can reach the index through several spellings: native separators
@@ -22,7 +70,7 @@ use crate::storage::MemoryStorage;
 /// prefix, or a join that mixes the two. They name the same file, so the key
 /// is normalized before it is stored or looked up; otherwise an update or
 /// deletion silently misses the row written under the other spelling.
-pub(crate) fn path_key(path: &Path) -> String {
+pub fn path_key(path: &Path) -> String {
     let path = dunce::simplified(path);
     // Memory layouts only generate ordinary names; `/` is the portable
     // spelling every store already uses, so `\` is a separator here too.
@@ -114,6 +162,7 @@ impl MemoryIndex {
     ) -> Result<Self, rusqlite::Error> {
         let db = journal_mode.open(db_path)?;
         db.execute_batch(&schema::schema_sql())?;
+        schema::check_or_initialize_schema_version(&db)?;
         Ok(Self {
             db,
             storage,
@@ -254,16 +303,7 @@ impl MemoryIndex {
         }
 
         let _guard = tracing::info_span!("memory.fts_search").entered();
-        let mut stmt = self.db.prepare(
-            "SELECT rowid, rank FROM chunks_fts WHERE chunks_fts MATCH ?1 \
-             ORDER BY rank LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![fts_query, limit], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
+        let rows = fts_match(&self.db, &fts_query, limit)?;
         self.resolve_fts_rowids(rows)
     }
 
@@ -575,5 +615,46 @@ mod tests {
         assert_eq!(result.updated, 1);
         assert!(index.search_fts("old", 10).unwrap().is_empty());
         assert_eq!(index.search_fts("new", 10).unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tokenized_fts_tests {
+    use super::*;
+
+    #[test]
+    fn tokenized_cjk_round_trip_matches_through_shared_helpers() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(&crate::schema::schema_sql()).unwrap();
+        let doc = "订单结算规则：按周期生成账单";
+        let indexed = tokenize_search_text(doc).join(" ");
+        conn.execute(
+            "INSERT INTO chunks(id, path, start_line, end_line, text, hash, source, \
+             created_at, updated_at) VALUES ('c1', '03-知识/订单.md', 0, 1, ?1, 'h1', 'space', 0, 0)",
+            rusqlite::params![doc],
+        )
+        .unwrap();
+        let rowid = conn.last_insert_rowid();
+        fts_insert_text(&conn, rowid, &indexed).unwrap();
+
+        for query in ["订单", "订单结算", "订单结算规则", "结算规则", "账单"] {
+            let fts_query = build_fts_match_query(query).expect("query tokens");
+            let hits = fts_match(&conn, &fts_query, 10).unwrap();
+            assert_eq!(hits.len(), 1, "query {query:?} -> {fts_query:?}");
+            assert_eq!(hits[0].0, rowid);
+        }
+        let missing = build_fts_match_query("并发控制").unwrap();
+        assert!(fts_match(&conn, &missing, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_raw_cjk_document_confirms_why_tokenization_is_required() {
+        // The legacy schema inserts raw text; default unicode61 keeps a whole
+        // Chinese phrase as one token, so a substring MATCH finds nothing.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(&crate::schema::schema_sql()).unwrap();
+        fts_insert_text(&conn, 7, "订单结算规则").unwrap();
+        let raw_query = build_fts_match_query("订单").unwrap();
+        assert!(fts_match(&conn, &raw_query, 10).unwrap().is_empty());
     }
 }
