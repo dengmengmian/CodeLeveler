@@ -564,10 +564,11 @@ mod network_scope_tests {
 
     #[tokio::test]
     async fn direct_browser_calls_refuse_scoped_network_before_launch() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-scope-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let tools: Vec<Box<dyn Tool>> = vec![
             Box::new(BrowserTabTool::new(browser.clone())),
@@ -596,10 +597,11 @@ mod network_scope_tests {
 
     #[test]
     fn browser_inspect_is_network_risk_not_safe() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-risk-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let tool = BrowserInspectTool::new(browser);
         assert_eq!(tool.risk(), RiskLevel::Network);
@@ -607,10 +609,11 @@ mod network_scope_tests {
 
     #[test]
     fn browser_tab_description_does_not_claim_login_state_is_cleared() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-desc-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let tool = BrowserTabTool::new(browser);
         let schema = tool.input_schema().to_string();
@@ -626,10 +629,11 @@ mod network_scope_tests {
 
     #[tokio::test]
     async fn approval_evidence_never_unlocks_full_browser_authority() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-authz-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
         let metadata = "http://169.254.169.254/latest/meta-data/";
@@ -680,10 +684,11 @@ mod network_scope_tests {
     }
     #[tokio::test]
     async fn full_mode_bypasses_metadata_guard_while_auto_still_refuses_it() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-mode-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
         let metadata = "http://169.254.169.254/latest/meta-data/";
@@ -723,10 +728,11 @@ mod network_scope_tests {
 
     #[tokio::test]
     async fn full_mode_with_explicit_network_denial_still_refuses_browser_calls() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-deny-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess)
@@ -749,10 +755,11 @@ mod network_scope_tests {
 
     #[tokio::test]
     async fn approved_restricted_inspect_passes_network_gate_but_never_gets_full_authority() {
-        let browser = Arc::new(Browser::new(
+        let browser = Arc::new(Browser::new_with_discovery(
             leveler_core::environment().clone(),
             std::env::temp_dir().join("leveler-browser-inspect-auth-test"),
             None,
+            leveler_browser::DiscoveryInput::default(),
         ));
         let ws = leveler_execution::Workspace::new(std::env::temp_dir()).unwrap();
         let resolved = leveler_execution::ResolvedExecutionPolicy::new(

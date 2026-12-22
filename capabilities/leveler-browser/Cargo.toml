@@ -30,6 +30,7 @@ process-wrap = { version = "8.2", default-features = false, features = [
     "job-object",
     "kill-on-drop",
 ] }
+winreg = "0.55"
 
 [dev-dependencies]
 tokio-util = { workspace = true }

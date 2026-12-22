@@ -19,11 +19,13 @@ use tokio::sync::Mutex;
 
 use crate::backend::{Act, BrowserBackend};
 use crate::cdp::CdpBackend;
-use crate::discover::{Launcher, automation_default_product, availability, select_product};
+use crate::discover::discover_from_input;
+use crate::discover::{BrowserCandidate, DiscoveryReport, Launcher, select_product};
+use crate::platform::DiscoveryInput;
 use crate::webdriver::WebDriverBackend;
 use crate::{
     ActionOutcome, BrowserError, BrowserProduct, BrowserResult, BrowserSessionId, BrowserSnapshot,
-    BrowserStatus, InspectKind, InspectReport, TabId, TabInfo,
+    BrowserStatus, InspectKind, InspectReport, ProductSource, SelectedProduct, TabId, TabInfo,
 };
 
 /// Snapshot output budget. Never truncates silently.
@@ -47,6 +49,13 @@ struct Live {
     disconnected: Option<String>,
 }
 
+enum DiscoveryMode {
+    /// Query current OS metadata on refresh/rescan.
+    System,
+    /// Deterministic metadata input for tests/embedded hosts.
+    Input(DiscoveryInput),
+}
+
 /// The browser capability handle. Cheap to hold: nothing starts until the
 /// first navigate.
 pub struct Browser {
@@ -56,16 +65,52 @@ pub struct Browser {
     configured: Option<BrowserProduct>,
     live: Arc<Mutex<Option<Live>>>,
     unrestricted: bool,
+    discovery_mode: Arc<DiscoveryMode>,
+    /// One in-process discovery snapshot; refreshed at turn/rescan/failure
+    /// boundaries, never per protocol call and never by polling.
+    discovery: Arc<std::sync::Mutex<Option<DiscoveryReport>>>,
 }
 
 impl Browser {
     pub fn new(env: EnvSnapshot, profile_dir: PathBuf, configured: Option<BrowserProduct>) -> Self {
+        Self::new_inner(
+            env,
+            profile_dir,
+            configured,
+            Arc::new(DiscoveryMode::System),
+        )
+    }
+
+    /// Deterministic discovery input for tests/embedded hosts. `refresh_discovery`
+    /// still revalidates the input's paths and the frozen PATH each time.
+    pub fn new_with_discovery(
+        env: EnvSnapshot,
+        profile_dir: PathBuf,
+        configured: Option<BrowserProduct>,
+        input: DiscoveryInput,
+    ) -> Self {
+        Self::new_inner(
+            env,
+            profile_dir,
+            configured,
+            Arc::new(DiscoveryMode::Input(input)),
+        )
+    }
+
+    fn new_inner(
+        env: EnvSnapshot,
+        profile_dir: PathBuf,
+        configured: Option<BrowserProduct>,
+        discovery_mode: Arc<DiscoveryMode>,
+    ) -> Self {
         Self {
             env,
             profile_dir,
             configured,
             live: Arc::new(Mutex::new(None)),
             unrestricted: false,
+            discovery_mode,
+            discovery: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -78,7 +123,52 @@ impl Browser {
             configured: self.configured,
             live: self.live.clone(),
             unrestricted,
+            discovery_mode: self.discovery_mode.clone(),
+            discovery: self.discovery.clone(),
         }
+    }
+
+    /// Refresh the in-process discovery snapshot without touching a live
+    /// session. Safe to call at a turn/settings/rescan boundary.
+    pub fn refresh_discovery(&self) {
+        let input = match self.discovery_mode.as_ref() {
+            DiscoveryMode::System => DiscoveryInput::system(&self.env),
+            DiscoveryMode::Input(input) => input.clone(),
+        };
+        let report = discover_from_input(&self.env, &input);
+        *self
+            .discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(report);
+    }
+
+    /// Current discovery snapshot (refreshing once if this handle has none).
+    pub fn discovery_snapshot(&self) -> DiscoveryReport {
+        if let Some(report) = self
+            .discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return report;
+        }
+        self.refresh_discovery();
+        self.discovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Whether any explicit/configured native browser launch has a statically
+    /// valid target. Default failure alone must not hide the whole pack.
+    pub fn has_supported_candidate(&self) -> bool {
+        self.discovery_snapshot().has_supported_candidate()
+    }
+
+    /// Why the native browser capability has no usable candidate.
+    pub fn unavailable_detail(&self) -> String {
+        self.discovery_snapshot().unavailable_detail()
     }
 
     /// Which product this host would drive, and whether it can. The answer the
@@ -88,21 +178,68 @@ impl Browser {
     /// the host chooses its first available CDP automation product before any
     /// browser session starts.
     pub fn resolve(&self, explicit: Option<BrowserProduct>) -> BrowserResult<BrowserProduct> {
-        let automation_default = if explicit.is_none() && self.configured.is_none() {
-            automation_default_product(&self.env)
-        } else {
-            None
-        };
-        let selected = select_product(explicit, self.configured, automation_default)?;
-        availability(&self.env, selected.product).map_err(|e| match e {
-            BrowserError::Unavailable(why) => BrowserError::Unavailable(format!(
-                "{} is {}, and {why}",
-                selected.product,
-                selected.source.as_str()
-            )),
-            other => other,
-        })?;
-        Ok(selected.product)
+        let report = self.discovery_snapshot();
+        self.resolve_selection(explicit, &report)
+            .map(|(selected, _)| selected.product)
+    }
+
+    pub(crate) fn resolve_selection(
+        &self,
+        explicit: Option<BrowserProduct>,
+        report: &DiscoveryReport,
+    ) -> BrowserResult<(SelectedProduct, BrowserCandidate)> {
+        if let Some(product) = explicit {
+            let selected = SelectedProduct {
+                product,
+                source: ProductSource::Explicit,
+            };
+            let candidate = report
+                .select_candidate(product)
+                .map_err(|error| enrich_unavailable(error, selected, report))?;
+            return Ok((selected, candidate));
+        }
+        if let Some(product) = self.configured {
+            let selected = SelectedProduct {
+                product,
+                source: ProductSource::Configured,
+            };
+            let candidate = report
+                .select_candidate(product)
+                .map_err(|error| enrich_unavailable(error, selected, report))?;
+            return Ok((selected, candidate));
+        }
+        if let Some(candidate) = report.automation_default() {
+            return Ok((
+                SelectedProduct {
+                    product: candidate.product,
+                    source: ProductSource::AutomationDefault,
+                },
+                candidate,
+            ));
+        }
+        let _ = select_product(explicit, self.configured, None);
+        Err(BrowserError::Unavailable(format!(
+            "no browser selected: no supported auto-selectable candidate is available; candidates: {}",
+            report.candidates_summary()
+        )))
+    }
+
+    /// Resolve a launcher, refreshing the discovery snapshot once when the
+    /// cached facts cannot satisfy the request (for example a browser installed
+    /// during a long turn).
+    fn resolve_launcher(
+        &self,
+        explicit: Option<BrowserProduct>,
+    ) -> BrowserResult<(SelectedProduct, BrowserCandidate)> {
+        let report = self.discovery_snapshot();
+        match self.resolve_selection(explicit, &report) {
+            Ok(selected) => Ok(selected),
+            Err(_) => {
+                self.refresh_discovery();
+                let refreshed = self.discovery_snapshot();
+                self.resolve_selection(explicit, &refreshed)
+            }
+        }
     }
 
     /// Current lifecycle state, without starting anything. A live handle
@@ -187,8 +324,9 @@ impl Browser {
 
         // Validate the requested target BEFORE tearing down an existing live
         // browser: an unavailable target must leave the current session intact.
-        let product = self.resolve(explicit)?;
-        let launcher = availability(&self.env, product)?;
+        let (selected, candidate) = self.resolve_launcher(explicit)?;
+        let product = selected.product;
+        let launcher = candidate.launcher;
         if let Some(old) = guard.take() {
             old.backend.shutdown().await;
         }
@@ -571,6 +709,23 @@ impl Browser {
             navigated,
             new_tab,
         })
+    }
+}
+
+fn enrich_unavailable(
+    error: BrowserError,
+    selected: SelectedProduct,
+    report: &DiscoveryReport,
+) -> BrowserError {
+    match error {
+        BrowserError::Unavailable(reason) => BrowserError::Unavailable(format!(
+            "{} is {}, and {}; candidates: {}",
+            selected.product,
+            selected.source.as_str(),
+            reason,
+            report.candidates_summary()
+        )),
+        other => other,
     }
 }
 
@@ -1058,10 +1213,11 @@ mod tests {
     }
 
     fn test_browser() -> Browser {
-        Browser::new(
+        Browser::new_with_discovery(
             EnvSnapshot::new([], std::path::PathBuf::new(), std::env::temp_dir()),
             std::env::temp_dir().join("leveler-browser-session-test"),
             None,
+            DiscoveryInput::default(),
         )
     }
 
@@ -1135,6 +1291,43 @@ mod tests {
             "failed switch must not destroy the live browser"
         );
         assert!(browser.live.lock().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn discovery_refresh_preserves_live_session_and_its_product() {
+        let browser = test_browser();
+        let (fake, _) = FakeBackend::new(true);
+        *browser.live.lock().await = Some(fake_live(fake, BrowserProduct::Chrome, &[("t1", "A")]));
+        browser.refresh_discovery();
+        assert!(matches!(
+            browser.status().await,
+            BrowserStatus::Live {
+                product: BrowserProduct::Chrome
+            }
+        ));
+        assert_eq!(browser.live_product().await, Some(BrowserProduct::Chrome));
+        assert!(
+            browser
+                .live
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|l| l.tabs.contains_key(&TabId::new("t1")))
+        );
+    }
+
+    #[tokio::test]
+    async fn live_session_keeps_browser_capability_relevant_when_no_candidate_remains() {
+        let browser = test_browser();
+        assert!(!browser.has_supported_candidate());
+        let (fake, _) = FakeBackend::new(true);
+        *browser.live.lock().await = Some(fake_live(fake, BrowserProduct::Chrome, &[]));
+        assert!(browser.live_product().await.is_some());
+        assert!(
+            browser
+                .unavailable_detail()
+                .contains("no native browser candidates")
+        );
     }
 
     #[tokio::test]

@@ -13457,6 +13457,7 @@ function renderThinkingSettings(content) {
 async function refreshBrowserSettings() {
   const request = ++browserSettingsState.request;
   browserSettingsState = { ...browserSettingsState, status: 'loading', error: null, request };
+  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
   try {
     const data = await api.browserSettings();
     if (request !== browserSettingsState.request) return;
@@ -13487,12 +13488,28 @@ async function saveBrowserSettings() {
   }
 }
 
+function browserSourceLabel(source) {
+  switch (source) {
+    case 'launch_services': return '系统注册（Launch Services）';
+    case 'system_application': return '系统应用目录';
+    case 'user_application': return '用户应用目录';
+    case 'standard_install': return '标准安装位置';
+    case 'path': return 'PATH';
+    case 'desktop_entry': return '桌面条目';
+    case 'registry': return '系统注册表';
+    case 'app_path': return 'App Paths';
+    case 'flatpak': return 'Flatpak';
+    case 'snap': return 'Snap';
+    default: return source;
+  }
+}
+
 function renderBrowserSettings(content) {
   content.append(el('h3', 'settings-block-title', 'Agent 浏览器'));
   content.append(el(
     'p',
     'settings-lead',
-    'browser 工具用的浏览器，不是右侧手动面板。自动按 Chrome、Edge、Chromium 选择。重启 Runtime 后生效。',
+    'browser 工具用的浏览器，不是右侧手动面板。自动选择会优先使用合格的系统默认浏览器，否则按 Chrome、Edge、Chromium 选择；Safari 需要显式开启。保存默认需重启 Runtime，重新扫描列表无需重启。',
   ));
   if (browserSettingsState.status !== 'ready') {
     if (browserSettingsState.status === 'error') {
@@ -13509,8 +13526,9 @@ function renderBrowserSettings(content) {
   }
   if (browserDraft === undefined) browserDraft = browserSettingsState.data.configured ?? null;
   const data = browserSettingsState.data;
+  const effectiveLabel = data.effective_label ?? data.options.find(option => option.id === data.effective)?.label ?? data.effective;
   const options = [
-    { value: null, label: data.effective ? `自动（当前：${data.options.find(option => option.id === data.effective)?.label ?? data.effective}）` : '自动' },
+    { value: null, label: effectiveLabel ? `自动（当前：${effectiveLabel}）` : '自动' },
     ...(data.options ?? []).map(option => ({
       value: option.id,
       label: option.label,
@@ -13518,11 +13536,17 @@ function renderBrowserSettings(content) {
       disabled: false,
     })),
   ];
+  const actions = el('div', 'search-save-row');
+  const rescan = el('button', 'button ghost small', '重新扫描');
+  rescan.type = 'button';
+  rescan.setAttribute('aria-label', '重新扫描浏览器');
+  rescan.disabled = browserSaving;
+  rescan.addEventListener('click', () => void refreshBrowserSettings());
   const group = el('div', 'settings-group');
   group.append(settingRow('默认浏览器', 'Agent 浏览器调用未显式指定产品时使用', menuControl(browserDraft, options, value => {
     browserDraft = value;
     renderSettings();
-  }, { label: 'Agent 默认浏览器' })));
+  }, { label: 'Agent 默认浏览器' }), rescan));
   for (const option of data.options ?? []) {
     if (option.note) group.append(el('div', 'settings-note', `${option.label}：${option.note}`));
   }
@@ -13535,6 +13559,45 @@ function renderBrowserSettings(content) {
   row.append(save);
   group.append(row);
   content.append(group);
+
+  content.append(el('h3', 'settings-block-title', '发现的浏览器'));
+  content.append(el('p', 'settings-lead', '只读扫描系统注册、标准应用目录与 PATH；不执行候选程序，也不会启动浏览器。状态以真实元数据为准，协议与操作能力仍需首次启动后验证。'));
+  const discovered = data.discovered ?? [];
+  if (!discovered.length) {
+    content.append(el('div', 'settings-note', '没有发现浏览器候选。安装受支持的浏览器后点击“重新扫描”。'));
+    return;
+  }
+  const list = el('div', 'browser-discovery-list');
+  for (const item of discovered) {
+    const badgeClass = item.available ? 'candidate' : (item.state === 'invalid' ? 'invalid' : 'unsupported');
+    const badgeText = item.available
+      ? '已发现 · 待首次启动验证'
+      : (item.state === 'invalid' ? '不可用' : '当前原生不支持');
+    const row = el('div', 'browser-discovery-item');
+    const head = el('div', 'browser-discovery-head');
+    head.append(el('span', 'browser-discovery-name', item.label));
+    const badges = el('span', 'browser-discovery-badges');
+    if (item.is_os_default) badges.append(el('span', 'browser-status-badge default', '系统默认'));
+    badges.append(el('span', `browser-status-badge ${badgeClass}`, badgeText));
+    head.append(badges);
+    row.append(head);
+    const meta = [];
+    if (item.channel && item.channel !== 'stable') meta.push(`渠道 ${item.channel}`);
+    if (item.version) meta.push(`版本 ${item.version}`);
+    if (item.source) meta.push(`来源 ${browserSourceLabel(item.source)}`);
+    if (item.trust === 'unverified') meta.push('未验证来源');
+    if (item.auto_eligible) meta.push('可自动选择');
+    if (meta.length) row.append(el('div', 'browser-discovery-meta', meta.join(' · ')));
+    if (item.reason) row.append(el('div', 'browser-discovery-reason', item.reason));
+    if (item.path) {
+      const details = el('details', 'browser-discovery-details');
+      details.append(el('summary', undefined, '路径与技术信息'));
+      details.append(el('div', 'browser-discovery-path', item.path));
+      row.append(details);
+    }
+    list.append(row);
+  }
+  content.append(list);
 }
 
 function renderAgentOptions(content) {
