@@ -1,5 +1,4 @@
-   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2/capabilities/leveler-browser)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.00s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
      Running tests/acceptance.rs (target/debug/deps/acceptance-24af4ff8f1c02ceb)
 
 running 12 tests
@@ -16,5 +15,5 @@ test shutdown_leaves_no_process_behind ... ok
 test tabs_open_list_and_close ... ok
 test the_public_internet_is_reachable ... ok
 
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 16.25s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 13.49s
 

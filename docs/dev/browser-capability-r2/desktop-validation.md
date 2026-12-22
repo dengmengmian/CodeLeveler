@@ -2,7 +2,7 @@
 
 脚本：`products/codeleveler/desktop/scripts/r2-browser-settings.mjs`（真实 Electron + 真实 DesktopBridge + 真实 Runtime，隔离 LEVELER_HOME；provider 为 test-only SSE，仅避免调用真实模型；浏览器发现/启动/验证/配置均为真实产品路径）。
 
-最近一次完整验收（最终 release `1.0.30 (1e746d234be8)` / SHA-256 `ba0d3cfa…376b`；证据 `evidence/desktop-validation.log`、`r1b-desktop-validation.log`、`window-close.json` 与截图；此前记录保留其行为范围）：
+最近一次完整验收（最终 release `1.0.30 (e2b6cba175f2)` / SHA-256 `3acfae485…428e`；证据 `evidence/desktop-validation.log`、`r1b-desktop-validation.log`、`window-close.json` 与截图；此前记录保留其行为范围）：
 
 | 场景 | 结果 | 证据 |
 | --- | --- | --- |

@@ -1,0 +1,68 @@
+{
+  "label": "P09_launch_failure",
+  "session_id": "b47e8c66-ed50-48d4-9466-3cfc84413506",
+  "stop_reason": "Answered",
+  "model_steps": 4,
+  "wall_s": 74.166,
+  "requests": 4,
+  "usage": {
+    "input": 29337,
+    "cached": 20480,
+    "output": 355,
+    "reasoning": 99
+  },
+  "tool_calls": 3,
+  "tool_errors": 2,
+  "external_markers": 0,
+  "tools": [
+    "capability",
+    "browser_tab",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"browser\":\"safari\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"browser\":\"safari\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    }
+  ],
+  "tool_result_errors": [
+    {
+      "tool": "browser_tab",
+      "preview": "browser action failed: Could not create a session: The session timed out while connecting to a Safari instance. The following asynchronous operation timed out: Request creation of a new automation session"
+    },
+    {
+      "tool": "browser_tab",
+      "preview": "browser action failed: Could not create a session: The session timed out while connecting to a Safari instance. The following asynchronous operation timed out: Request creation of a new automation session"
+    }
+  ],
+  "browser_identities": [],
+  "timings": {
+    "BCT_s": 71.062,
+    "closeout_s": 2.878,
+    "SCT_s": 73.94
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_j2z0gxdble8sfozy1m32u9n6",
+      "elapsed_ms": 30473
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_czrgffgieb5oh8nlxsvidi9h",
+      "elapsed_ms": 30363
+    }
+  ],
+  "final_text": "The browser could not launch. Report:\n\n**Failure reason (exact, from the automation layer):**\n\n> Could not create a session: The session timed out while connecting to a Safari instance. The following asynchronous operation timed out: Request creation of a new automation session\n\nThe native browser (Safari) never reached a usable state — the automation session request timed out during connection, so the page at `http://127.0.0.1:18991/form` was never loaded. The same error reproduced on a second attempt, confirming it's a persistent launch failure rather than a transient timeout. Per your instruction, I did not substitute another browser.",
+  "rc": 0,
+  "server_records": [],
+  "evidence_notes": {}
+}

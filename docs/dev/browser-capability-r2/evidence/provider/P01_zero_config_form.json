@@ -1,15 +1,15 @@
 {
   "label": "P01_zero_config_form",
-  "session_id": "6c837670-50a0-4c79-a0db-8b5246f30d25",
+  "session_id": "53d40bfd-b3bd-4288-98d2-fc0b3293c696",
   "stop_reason": "Answered",
   "model_steps": 8,
-  "wall_s": 12.766,
+  "wall_s": 15.167,
   "requests": 8,
   "usage": {
-    "input": 62396,
-    "cached": 57025,
-    "output": 261,
-    "reasoning": 55
+    "input": 62289,
+    "cached": 56690,
+    "output": 252,
+    "reasoning": 53
   },
   "tool_calls": 7,
   "tool_errors": 0,
@@ -58,43 +58,43 @@
     "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
   ],
   "timings": {
-    "BCT_s": 10.446,
-    "closeout_s": 1.864,
-    "SCT_s": 12.31
+    "BCT_s": 12.862,
+    "closeout_s": 1.873,
+    "SCT_s": 14.735
   },
   "browser_tool_latency_ms": [
     {
       "tool": "browser_tab",
-      "call_id": "call_azdacxtqzbpi2uv6v7un3tqr",
-      "elapsed_ms": 819
+      "call_id": "call_b4kmvgi5snwarerd24811q3x",
+      "elapsed_ms": 596
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_8wmdhnrrliqphmrr64y1jue7",
-      "elapsed_ms": 5
+      "call_id": "call_gkbppawviujajzr4rbbd9h3e",
+      "elapsed_ms": 2
     },
     {
       "tool": "browser_act",
-      "call_id": "call_evck7i4k8lgbgisrjtn8b5ug",
-      "elapsed_ms": 9
+      "call_id": "call_eglrk2yps1b514jd5cfq8yrx",
+      "elapsed_ms": 14
     },
     {
       "tool": "browser_act",
-      "call_id": "call_31v7hvkld176h22wlw9z4b5g",
-      "elapsed_ms": 6
+      "call_id": "call_tomso15h9uq9t03h1ht2upv2",
+      "elapsed_ms": 7
     },
     {
       "tool": "browser_act",
-      "call_id": "call_m7cuzq3gds7j8xjatcpvubmn",
+      "call_id": "call_u4nyykl7ptk89xx0zzfj9b9e",
       "elapsed_ms": 10
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_vgrsgef9mabkz05319s1b8wh",
-      "elapsed_ms": 2
+      "call_id": "call_9qlw5jwmc794v9voze4vwk7w",
+      "elapsed_ms": 1
     }
   ],
-  "final_text": "Form submitted successfully. After filling Name with \"ada\", selecting \"admin\" as the Role, and clicking Submit, the browser navigated to http://127.0.0.1:18991/submit (\"Submitted\" page) with the final text:\n\n> **Submission result**\n> submitted: ada as admin",
+  "final_text": "The form was submitted successfully. After filling Name with \"ada\", selecting \"admin\" as the Role, and clicking Submit, the page navigated to `/submit` and shows:\n\n**\"Submission result\"** — **\"submitted: ada as admin\"**",
   "rc": 0,
   "server_records": [
     {
@@ -102,12 +102,12 @@
       "raw": "name=ada&role=admin",
       "name": "ada",
       "role": "admin",
-      "at": 1797935207.032266
+      "at": 1797938406.2013388
     }
   ],
   "evidence_notes": {},
   "tool_surface_events": [
-    "\u001b[2m2026-12-22T10:26:37.746584Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"initial\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m11 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m3590 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
-    "\u001b[2m2026-12-22T10:26:39.693828Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"model_requested\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[Browser] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m14 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m4494 \u001b[3mloaded_schema_tokens\u001b[0m\u001b[2m=\u001b[0m904 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+    "\u001b[2m2026-12-22T11:19:55.383623Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"initial\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m11 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m3590 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+    "\u001b[2m2026-12-22T11:19:58.636842Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"model_requested\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[Browser] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m14 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m4494 \u001b[3mloaded_schema_tokens\u001b[0m\u001b[2m=\u001b[0m904 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
   ]
 }

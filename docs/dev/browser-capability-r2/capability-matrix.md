@@ -23,7 +23,7 @@
 | Brave Browser（隔离 DMG 提取） | 159.1.101.67（Chromium 报告 159.0.8154.113） | 隔离 HOME `Applications`（标准目录扫描）→ 候选 `brave:631b35fd` | **valid**，publisher `KL8N8XSYF4`（Brave Software） | CDP | 全部 15 项 Supported（探测+真实表单/诊断/标签页） | ELIGIBLE（本机有 CFT 产品优先，真实 auto 选 CFT；确定性测试证明仅剩时自动选它） | VERIFIED（Desktop 添加/测试/移除 + Provider 任务） | real-browser.md / real-provider.md / evidence |
 | Safari | 27.2 | Launch Services 系统默认 | valid（publisher 未设置/platform） | WebDriver 契约 | 观测通道 Unsupported（静态契约）；未启动 | 永不自动（opt-in） | NOT_TESTED（不修改用户 Remote Automation 设置） | discovery-macos.log |
 | Firefox Developer Edition | 139.0 | Launch Services | valid，publisher `43AQ936H96` | Unknown（预置 Unsupported） | 不适用 | 不自动 | UNSUPPORTED/拒绝 | discovery-macos.log |
-| ego lite | 0.6.5.39 | Launch Services 预置 Unsupported；手动添加覆盖 | valid，publisher `JGQLC6YQYJ` | CDP（通用探测） | 最终 Release 冷运行 11.09s：click/scroll 探测超 5s → Unverified，整体 Partial；同二进制热运行 2.04s：15 项全部 Supported（受环境影响，不宣称稳定全支持） | 不自动（预置保持 Unsupported，Skill 独立） | PARTIAL（冷运行；手动显式添加；未用于业务完成样本） | real-browser.md / evidence/cli/test-ego-partial.json |
+| ego lite | 0.6.5.39 | Launch Services 预置 Unsupported；手动添加覆盖 | valid，publisher `JGQLC6YQYJ` | CDP（通用探测） | 最终 Release 冷运行 10.86s：click/scroll 探测超 5s → Unverified，整体 Partial；同二进制热运行 2.04s：15 项全部 Supported（受环境影响，不宣称稳定全支持） | 不自动（预置保持 Unsupported，Skill 独立） | PARTIAL（冷运行；手动显式添加；未用于业务完成样本） | real-browser.md / evidence/cli/test-ego-partial.json |
 | 损坏自定义 executable（fixture） | n/a | 手动 `[[browser.custom]]` | Unsigned | 启动前退出 | 无 | 不自动 | FAILED `[process_exited]` exit 7 | real-provider.md P09 |
 
 ## 说明

@@ -1,6 +1,6 @@
 # R2 总报告
 
-状态记录时间：2026-12-22（CST）。最终产品提交 `1e746d234be89c9c84f87ac54f06822ad7977094`（tree `3919e5913cfc3639bdcb801fc880405850e8ecd0`），release 二进制 `1.0.30 (1e746d234be8)`，SHA-256 `ba0d3cfa751aa3a1b887afef6eb0861110e24c8596378ac6a6502520fdef376b`；最终 main 集成/清理见 `integration.md`。
+状态记录时间：2026-12-22（CST）。最终产品提交 `e2b6cba175f2f0e02976cf8e2d47870b1962e43e`（tree `2b1720dfb40dfc26d2ef4ce68aaa126cb494ca93`，含对本地最新 main `f1753ad0` 的非破坏性合并 `b2b5e367` 与集成收口），release 二进制 `1.0.30 (e2b6cba175f2)`，SHA-256 `3acfae485ebca6f9665073966201277f8c89a5dbdb866db4786838d521ff428e`；最终 main 集成/清理见 `integration.md`。
 
 ## 结论
 
@@ -13,7 +13,8 @@ R2 在 macOS 真实开发机上完成工程实施与真实验收，并在最终�
 - 高级手动添加（Desktop 文件/应用选择入口/配置）、设置默认、热生效、移除配置、CLI 同源诊断与中英文设置文案完成；真实 Brave 手动添加→测试连接→移除应用保留。
 - 真实 Provider `taotoken/glm-5.3-taotoken` 完成零配置 CFT 表单、真实 Brave 第三方、默认缺失+显式候选、页面错误/网络诊断、多 Tab、启动失败、取消恢复、Skill 共存样本；False Completion 真实计数 0。
 - R1 关键回归保持（12/12 真实 CFT acceptance、三个工具、refs/generation、权限/隔离/清理/Discover 列表）。
-- 性能：发现扫描修复前约 468ms（非浏览器 URL Handler 签名校验），修复后 cold 103.84ms / hot median 78.75ms；CLI 启动 9.65ms；Browser schema loaded 904 tokens（+18）；无每请求/每工具扫描。
+- 性能：发现扫描修复前约 468ms（非浏览器 URL Handler 签名校验），修复后最终统一候选 cold 86.75ms / hot median 76.46ms；CLI 启动 8.95ms；Browser schema loaded 904 tokens（+18）；无每请求/每工具扫描。
+- 本地最新 main 已并行推进（Mindspace R0–R2+ 与 prompt-cache 提交 `f1753ad0`）；R2 通过非破坏性 merge `b2b5e367` 集成，保留全部并行成果；为通过统一 workspace gate，仅对两个合并文件做 rustfmt 并以当前存活进程修复 Mindspace scope-lease 测试夹具（`e2b6cba1`），不改其产品行为。
 
 ## 实现摘要
 

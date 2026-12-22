@@ -22,7 +22,7 @@
 ## 3. ego lite 0.6.5.39（独立第三方预置 Unsupported -> 手动覆盖）
 
 - 自动预置保持 Unsupported（ego-browser Skill/CUA 独立；不改 CUA Driver）；用户显式手动配置可覆盖为通用候选。
-- CLI 手动配置 `custom-ego`：最终 Release 冷运行通用 CDP 探测 `Partial cdp Chrome/158.0.8127.89`（11.09s，`click`/`scroll` 超 5s 记为 Unverified，CLI 明确列出 unverified；`evidence/cli/test-ego-partial.json`）；同二进制之前一次热运行 2.04s 全部 15 项 Supported。探测耗时受环境影响，不宣称稳定全支持；未用于任何业务完成样本。
+- CLI 手动配置 `custom-ego`：最终 Release 冷运行通用 CDP 探测 `Partial cdp Chrome/158.0.8127.89`（10.86s，`click`/`scroll` 超 5s 记为 Unverified，CLI 明确列出 unverified；`evidence/cli/test-ego-partial.json`）；同二进制之前一次热运行 2.04s 全部 15 项 Supported。探测耗时受环境影响，不宣称稳定全支持；未用于任何业务完成样本。
 - 验证后用户原有 ego lite 进程保持（10 个）；测试新建进程 0 残留。
 
 ## 4. 其他真实发现

@@ -1,18 +1,18 @@
 {
-  "candidate_version": "1.0.30 (1e746d234be8)",
+  "candidate_version": "1.0.30 (e2b6cba175f2)",
   "cli_startup": {
     "n": 20,
-    "median_ms": 9.65,
-    "min_ms": 8.04,
-    "max_ms": 10.57
+    "median_ms": 8.95,
+    "min_ms": 7.62,
+    "max_ms": 9.74
   },
   "settings_discovery_scan": {
-    "cold_ms": 103.84,
+    "cold_ms": 86.75,
     "hot": {
       "n": 20,
-      "median_ms": 78.75,
-      "min_ms": 76.45,
-      "max_ms": 91.44
+      "median_ms": 76.46,
+      "min_ms": 73.26,
+      "max_ms": 90.08
     },
     "discovered_count": 5,
     "extra_processes": {
@@ -25,15 +25,15 @@
   "browser_test_verification": {
     "chrome_for_testing": [
       {
-        "ms": 942.12,
+        "ms": 810.8,
         "rc": 0
       },
       {
-        "ms": 936.45,
+        "ms": 760.78,
         "rc": 0
       },
       {
-        "ms": 922.01,
+        "ms": 754.95,
         "rc": 0
       }
     ],
@@ -41,15 +41,15 @@
       "candidate_id": "brave:631b35fd",
       "runs": [
         {
-          "ms": 977.27,
+          "ms": 825.49,
           "rc": 0
         },
         {
-          "ms": 1094.83,
+          "ms": 852.19,
           "rc": 0
         },
         {
-          "ms": 1104.29,
+          "ms": 865.94,
           "rc": 0
         }
       ]

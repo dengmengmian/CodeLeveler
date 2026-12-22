@@ -1,6 +1,6 @@
 {
   "scope": "Desktop window close cancels in-flight isolated browser verification",
-  "child_pid": 23397,
+  "child_pid": 88100,
   "child_alive_after_close": false,
   "profile_leftovers": [],
   "passed": true

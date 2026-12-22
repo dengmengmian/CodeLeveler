@@ -5,19 +5,23 @@
 ## 分支与提交
 
 - canonical 主仓库：`/Users/mengmian/Develop/app/dengmengmian/CodeLeveler`
-- 基线：本地 main `9e44d3288656fc6f2dfc8f4922ca23e913451c9c`（tree `386cc8915458af7108935fc6671cbcec217a42b2`），含 R1-A/R1-B 全部成果。
+- 起始基线：`9e44d3288656fc6f2dfc8f4922ca23e913451c9c`（tree `386cc8915458af7108935fc6671cbcec217a42b2`），含 R1-A/R1-B 全部成果。
+- 集成时最新本地 main：`f1753ad0826e49b8977de5f0e07a8617963c842d`（tree `2dd85b705aa2aafcc00a34f355aa56a053fe9219`），含并行 prompt-cache 提交 `f1753ad0` 与 Mindspace R0–R2+ 全部成果；合并前主仓库 clean。
 - 专项分支：`browser/r2-universal-compatibility`
 - 专项 Worktree：`/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2`
-- 产品提交序列（均基于最终产品源码）：
+- 产品提交序列：
   - `94b5846c70c0a4679aaa3cdd126063afbd054753`（R2 主体实现，tree `eeef5f062b4a632d935b060a92c198b1826d060f`）
-  - `72e4dc211995ec9e3da892a8c91074e9f9c0bf0b`（非破坏性合并 main 并行提交 `7771536f`，tree `b6b771e34268d1760ca143306c2f5e6e85ea2ab4`）
+  - `72e4dc211995ec9e3da892a8c91074e9f9c0bf0b`（早期合并 main 旧提交 `7771536f`；内容为同一 prompt-cache 补丁；保留不重写）
   - `4a49305a7b493a0656eae1587aa0f4ca7811cba5`（Desktop 重复添加拒绝验收脚本）
   - `d5d28b46231bc4b7d34588dd520d2b57cd8fc20b`（Unverified 能力标记 Partial + CLI 显式列出）
-  - `1e746d234be89c9c84f87ac54f06822ad7977094`（发现阶段跳已知非浏览器签名校验；最终产品提交，tree `3919e5913cfc3639bdcb801fc880405850e8ecd0`）
-- 候选二进制：`target/release/leveler`，`1.0.30 (1e746d234be8)`，SHA-256 `ba0d3cfa751aa3a1b887afef6eb0861110e24c8596378ac6a6502520fdef376b`，干净产品提交树构建；所有最终 Release 验收在该二进制/最终源码上执行。
+  - `1e746d234be89c9c84f87ac54f06822ad7977094`（发现阶段跳已知非浏览器签名校验）
+  - `25bd78968bfa6414e8c84a88f5128d0781ed3ce1`（首批 R2 文档/脱敏证据）
+  - `b2b5e3678500f612dff34a1e8f349a058cefef2e`（合并最新 main `f1753ad0`；唯一冲突 `leveler-cli/Cargo.toml` 同时保留 `leveler-browser` 与 `leveler-mindspace`；tree `5ee0813407d966382e7de8e6a273c8663d914ea9`）
+  - `e2b6cba175f2f0e02976cf8e2d47870b1962e43e`（集成收口：对合并带来的 2 个 Mindspace 文件做 rustfmt，并将 Mindspace scope-lease 测试的 owner 从不存在 PID 改为当前存活进程；不改 Browser/Mindspace 产品逻辑；最终产品提交，tree `2b1720dfb40dfc26d2ef4ce68aaa126cb494ca93`）
+- 候选二进制：`target/release/leveler`，`1.0.30 (e2b6cba175f2)`，SHA-256 `3acfae485ebca6f9665073966201277f8c89a5dbdb866db4786838d521ff428e`，干净产品提交树构建；所有最终 Release 验收（CLI/Provider/Desktop/性能）与源码级真实浏览器验收在该最终统一候选上重跑。
 - 文档/证据提交：见下方最终记录（`docs/dev/browser-capability-r2/` 文本、脱敏 JSON/日志/截图）。
-- 本地 main 集成：fast-forward（不含 push/tag/release；不改写历史/不覆盖并行提交）。
-- 并行专项：`CodeLeveler-mindspace-r0` worktree 保留未触碰；main 上 `7771536f` 保留。
+- 本地 main 集成：fast-forward 到最终分支（不含 push/tag/release；不改写历史/不覆盖并行提交）。
+- 并行专项：`CodeLeveler-mindspace-r0` worktree 保留未触碰；main 上 `f1753ad0` 及 Mindspace 提交、`7771536f` 均保留。
 
 ## 清理
 

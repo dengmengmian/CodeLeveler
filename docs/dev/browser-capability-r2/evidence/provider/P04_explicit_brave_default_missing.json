@@ -1,20 +1,23 @@
 {
   "label": "P04_explicit_brave_default_missing",
-  "session_id": "839dd049-3916-4009-803a-01bc62d83d1c",
+  "session_id": "2a8a95d2-20a1-4530-ae41-82b92f299058",
   "stop_reason": "Answered",
-  "model_steps": 9,
-  "wall_s": 20.786,
-  "requests": 9,
+  "model_steps": 12,
+  "wall_s": 27.473,
+  "requests": 12,
   "usage": {
-    "input": 72196,
-    "cached": 65767,
-    "output": 610,
-    "reasoning": 166
+    "input": 113048,
+    "cached": 102616,
+    "output": 882,
+    "reasoning": 431
   },
-  "tool_calls": 8,
+  "tool_calls": 11,
   "tool_errors": 1,
   "external_markers": 6,
   "tools": [
+    "capability",
+    "capability",
+    "native_capabilities",
     "capability",
     "browser_tab",
     "browser_tab",
@@ -25,6 +28,18 @@
     "browser_tab"
   ],
   "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"list\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+    },
+    {
+      "tool": "native_capabilities",
+      "arguments": "{}"
+    },
     {
       "tool": "capability",
       "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
@@ -68,48 +83,48 @@
     "Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113"
   ],
   "timings": {
-    "BCT_s": 17.161,
-    "closeout_s": 3.158,
-    "SCT_s": 20.318
+    "BCT_s": 24.742,
+    "closeout_s": 2.264,
+    "SCT_s": 27.006
   },
   "browser_tool_latency_ms": [
     {
       "tool": "browser_tab",
-      "call_id": "call_tb5eq6zgvl2o5lcjtpk2r6j8",
-      "elapsed_ms": 136
+      "call_id": "call_9acensx7u40xw1kv19h9v3ib",
+      "elapsed_ms": 108
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_q5qxcv6j5roijngrg7m6ihlc",
-      "elapsed_ms": 863
+      "call_id": "call_u2wety40omcr9np4wbmfepql",
+      "elapsed_ms": 613
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_koa8xt6fhgxzs8ftyjvz44si",
-      "elapsed_ms": 5
+      "call_id": "call_83zumgk1lxw0h03h8xgrfzmt",
+      "elapsed_ms": 1
     },
     {
       "tool": "browser_act",
-      "call_id": "call_tae1e9g58el3qzyr3lcox4wq",
-      "elapsed_ms": 9
+      "call_id": "call_6xzjnrk688ihjqmnsdvxwjkk",
+      "elapsed_ms": 3
     },
     {
       "tool": "browser_act",
-      "call_id": "call_c8e2qujj97dcr9o2k5uhehpg",
-      "elapsed_ms": 5
+      "call_id": "call_4mzcccwoyh1sbzizutdwhj4q",
+      "elapsed_ms": 2
     },
     {
       "tool": "browser_act",
-      "call_id": "call_0ffcudi75n88thymhlwgptzp",
-      "elapsed_ms": 10
+      "call_id": "call_0vobfyk6yb78fwdcvwushnad",
+      "elapsed_ms": 4
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_0fq6d5t1k6833tqg71jw6dnm",
-      "elapsed_ms": 6
+      "call_id": "call_expy3ugyi274bkmz4h9d6owb",
+      "elapsed_ms": 3
     }
   ],
-  "final_text": "Done. Summary of what happened:\n\n1. **Default navigation failed**: The first attempt without naming a browser errored — the configured default (Edge) is not installed on this machine.\n2. **Explicit Brave selection**: From the error's reported candidates, I selected the Brave Browser candidate (`brave:631b35fd`, CDP protocol) and navigated to `http://127.0.0.1:18991/form` successfully.\n3. **Form interaction**: Filled Name with `jia`, selected `admin` in the Role dropdown (from default `reader`), and clicked Submit.\n4. **Result**: The page navigated to `http://127.0.0.1:18991/submit` (title \"Submitted\") with final text:\n\n> **submitted: jia as admin**",
+  "final_text": "Done. Summary of what happened:\n\n1. The default browser (edge) was unavailable, so I explicitly selected the Brave Browser candidate (`brave:631b35fd`) reported by the error.\n2. Navigated to `http://127.0.0.1:18991/form` in Brave.\n3. Filled Name with 'jia', chose 'admin' from the Role dropdown, and clicked Submit.\n\nThe final page (`http://127.0.0.1:18991/submit`, title \"Submitted\") displays: **\"submitted: jia as admin\"**",
   "rc": 0,
   "server_records": [
     {
@@ -117,7 +132,7 @@
       "raw": "name=jia&role=admin",
       "name": "jia",
       "role": "admin",
-      "at": 1797935240.585563
+      "at": 1797938449.898926
     }
   ],
   "evidence_notes": {}

@@ -1,21 +1,24 @@
 {
   "label": "P05_default_missing_explicit_chrome",
-  "session_id": "b0dfdfdb-b518-44c8-a5ca-255aadaebd4d",
+  "session_id": "acb55736-489a-4e06-b9bb-cd46e710e378",
   "stop_reason": "Answered",
-  "model_steps": 9,
-  "wall_s": 16.562,
-  "requests": 9,
+  "model_steps": 12,
+  "wall_s": 24.526,
+  "requests": 12,
   "usage": {
-    "input": 71798,
-    "cached": 65364,
-    "output": 510,
-    "reasoning": 116
+    "input": 112113,
+    "cached": 101509,
+    "output": 836,
+    "reasoning": 340
   },
-  "tool_calls": 8,
+  "tool_calls": 11,
   "tool_errors": 1,
   "external_markers": 6,
   "tools": [
     "capability",
+    "capability",
+    "capability",
+    "native_capabilities",
     "browser_tab",
     "browser_tab",
     "browser_tab",
@@ -27,7 +30,19 @@
   "tool_args": [
     {
       "tool": "capability",
+      "arguments": "{\"action\":\"list\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+    },
+    {
+      "tool": "capability",
       "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "native_capabilities",
+      "arguments": "{}"
     },
     {
       "tool": "browser_tab",
@@ -39,23 +54,23 @@
     },
     {
       "tool": "browser_tab",
-      "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
+      "arguments": "{\"action\":\"snapshot\"}"
     },
     {
       "tool": "browser_act",
-      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"tab\":\"tab-2\",\"text\":\"zoe\"}"
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"zoe\"}"
     },
     {
       "tool": "browser_act",
-      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"tab\":\"tab-2\",\"values\":[\"admin\"]}"
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}"
     },
     {
       "tool": "browser_act",
-      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\",\"tab\":\"tab-2\"}"
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\"}"
     },
     {
       "tool": "browser_tab",
-      "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
+      "arguments": "{\"action\":\"snapshot\"}"
     }
   ],
   "tool_result_errors": [
@@ -68,48 +83,48 @@
     "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
   ],
   "timings": {
-    "BCT_s": 13.544,
-    "closeout_s": 2.601,
-    "SCT_s": 16.145
+    "BCT_s": 21.469,
+    "closeout_s": 2.63,
+    "SCT_s": 24.099
   },
   "browser_tool_latency_ms": [
     {
       "tool": "browser_tab",
-      "call_id": "call_6qb1tdfxtkk12uawv9scz1av",
-      "elapsed_ms": 132
+      "call_id": "call_jr9of5blw5y7td2fnhlvt738",
+      "elapsed_ms": 105
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_gk5p6fn9xmgi1u9ifx9zaior",
-      "elapsed_ms": 755
+      "call_id": "call_0ohvbgtjqkewtr6m8gn7aobj",
+      "elapsed_ms": 525
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_8il77dfsfm3x7ho1kot056k0",
-      "elapsed_ms": 4
+      "call_id": "call_x5vj0250kihje7govbklyvc8",
+      "elapsed_ms": 7
     },
     {
       "tool": "browser_act",
-      "call_id": "call_7019vy5m8yz6lkgsq5n6sxck",
-      "elapsed_ms": 10
+      "call_id": "call_5phgmy29nzz9a0cjcwk6gex6",
+      "elapsed_ms": 7
     },
     {
       "tool": "browser_act",
-      "call_id": "call_4td6dpeydu5627d9gfhbvqwj",
+      "call_id": "call_gek02ppa32uwrxqycjl6x850",
       "elapsed_ms": 5
     },
     {
       "tool": "browser_act",
-      "call_id": "call_cx19jugkceo0llctow2jqv2q",
-      "elapsed_ms": 4
+      "call_id": "call_4x034cgd8sl2g85nsi92rofj",
+      "elapsed_ms": 23
     },
     {
       "tool": "browser_tab",
-      "call_id": "call_gkvcr57iny0taxvjxr7sqz4c",
-      "elapsed_ms": 4
+      "call_id": "call_aucs06onhqpxhbrt8080kjcx",
+      "elapsed_ms": 5
     }
   ],
-  "final_text": "Done. The form was submitted successfully in Google Chrome.\n\n**Final page text:** `submitted: zoe as admin`\n\nDetails:\n- The default browser couldn't be used — the configured default (Edge) isn't installed on this machine, so I explicitly selected Google Chrome as instructed.\n- On the form at `http://127.0.0.1:18991/form`, I filled Name with `zoe`, selected Role = `admin`, and clicked Submit.\n- The page navigated to `http://127.0.0.1:18991/submit` and displayed: **\"submitted: zoe as admin\"**",
+  "final_text": "Done. Here's what happened:\n\n1. **Default browser attempt** — the default (`edge`) is not installed on this machine, so the first navigate was refused.\n2. **Explicit Chrome selection** — opened `http://127.0.0.1:18991/form` in Google Chrome for Testing (`chrome-for-testing:6b400d65`).\n3. **Form interaction** — filled Name with `zoe`, selected `admin` in the Role dropdown, and clicked Submit. The page navigated to `/submit` (title \"Submitted\").\n4. **Final page text**: heading \"Submission result\" with text **\"submitted: zoe as admin\"**.",
   "rc": 0,
   "server_records": [
     {
@@ -117,7 +132,7 @@
       "raw": "name=zoe&role=admin",
       "name": "zoe",
       "role": "admin",
-      "at": 1797935258.550366
+      "at": 1797938473.930366
     }
   ],
   "evidence_notes": {}

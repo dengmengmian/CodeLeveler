@@ -1,35 +1,25 @@
 {
   "label": "P09_launch_failure",
-  "session_id": "b9123259-f1ef-4dc6-991d-ff5b89adbdbf",
+  "session_id": "1fe49da3-81ea-4507-a653-6fc0770bc872",
   "stop_reason": "Answered",
-  "model_steps": 6,
-  "wall_s": 13.778,
-  "requests": 6,
+  "model_steps": 4,
+  "wall_s": 8.763,
+  "requests": 4,
   "usage": {
-    "input": 49494,
-    "cached": 42803,
-    "output": 507,
-    "reasoning": 290
+    "input": 29408,
+    "cached": 24955,
+    "output": 319,
+    "reasoning": 141
   },
-  "tool_calls": 5,
+  "tool_calls": 3,
   "tool_errors": 1,
   "external_markers": 0,
   "tools": [
-    "capability",
-    "native_capabilities",
     "capability",
     "capability",
     "browser_tab"
   ],
   "tool_args": [
-    {
-      "tool": "capability",
-      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
-    },
-    {
-      "tool": "native_capabilities",
-      "arguments": "{}"
-    },
     {
       "tool": "capability",
       "arguments": "{\"action\":\"list\"}"
@@ -51,18 +41,18 @@
   ],
   "browser_identities": [],
   "timings": {
-    "BCT_s": 9.271,
-    "closeout_s": 4.266,
-    "SCT_s": 13.537
+    "BCT_s": 5.611,
+    "closeout_s": 2.916,
+    "SCT_s": 8.527
   },
   "browser_tool_latency_ms": [
     {
       "tool": "browser_tab",
-      "call_id": "call_l4ighlwun3j8uqtiou4efdrm",
-      "elapsed_ms": 320
+      "call_id": "call_os5gv5abp8b0mejq5zxmrmfo",
+      "elapsed_ms": 330
     }
   ],
-  "final_text": "The browser could not launch. Exact failure reason from the automation runtime:\n\n> `browser failed to launch: Broken Browser exited before publishing an automation endpoint (exit code 7)`\n\nIn other words, the native browser process (\"Broken Browser\") terminated during startup — before it could expose its automation endpoint — with exit code 7. No page was loaded, so I can't report anything about `http://127.0.0.1:18991/form` itself. Per your instruction, I did not substitute another browser.",
+  "final_text": "The browser could not launch. Exact failure reason reported by the tool:\n\n> `browser failed to launch: Broken Browser exited before publishing an automation endpoint (exit code 7)`\n\nI did not retry with or substitute another browser, per your instruction — the default configured browser (\"Broken Browser\") exited with code 7 before it could publish an automation endpoint, so the page at http://127.0.0.1:18991/form was never opened.",
   "rc": 0,
   "server_records": [],
   "evidence_notes": {}

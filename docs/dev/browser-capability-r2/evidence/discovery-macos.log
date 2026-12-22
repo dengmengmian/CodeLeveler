@@ -1,5 +1,4 @@
-   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2/capabilities/leveler-browser)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.45s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
      Running tests/discovery_macos.rs (target/debug/deps/discovery_macos-941232be448876ec)
 
 running 1 test
@@ -13,5 +12,5 @@ candidate id=firefox:3965885a label=Firefox product=None origin=LaunchServices t
 summary: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]
 test macos_launch_services_real_discovery_is_read_only_and_layered ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
 
