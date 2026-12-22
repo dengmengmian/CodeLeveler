@@ -1,0 +1,210 @@
+[PASS] boot paints real frame
+[PASS] fixture turn settles
+[PASS] capture and dream ran
+[PASS] /memory opens Knowledge Space
+[PASS] space status loads
+[PASS] notes list loads
+--- after notes load ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r3tui-7nfm5o8l/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+  ❯ Plea│空间 TUI Space (sp_01maew0pm5w8p28710jtmwbgp1) · 后端 mindspace · 布局 english · 语言 zh            │
+         │笔记 1 · 待确认 1 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0                                           │
+  PTY_OK │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+  ◇ 回答 │[1] 笔记  [2] 提案 (1)  [3] 待处理 (0)                                                              │
+         │/ 搜索笔记…                               │Home · Home.md                                           │
+  * ✓ 回答› Home  Home.md                           │─────────────────────────────────────────────────────────│
+         │                                          │正在读取笔记…                                            │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │  
+[PASS] note preview loads
+[PASS] proposal list shows pending item
+[PASS] proposal row is pending
+--- proposal list ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r3tui-7nfm5o8l/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+  ❯ Plea│空间 TUI Space (sp_01maew0pm5w8p28710jtmwbgp1) · 后端 mindspace · 布局 english · 语言 zh            │
+         │笔记 1 · 待确认 1 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0                                           │
+  PTY_OK │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+  ◇ 回答 │[1] 笔记  [2] 提案 (1)  [3] 待处理 (0)                                                              │
+         │正在读取知识空间…                         │[pending] create_node · prop_01maew2k0vm932hbarbxg01fge  │
+  * ✓ 回答                                          │状态: pending                                            │
+         │                                          │风险: requires_approval                                  │
+         │                                          │类型: create_node                                        │
+         │                                          │目标: 03-Knowledge/部署窗口说明.md                       │
+         │                                          │哈希:                                                    │
+         │                                          │0820309c816764915442e3f750de2b977cbec207bb30fd01d6b79a98b│
+         │                                          │24befe8                                                  │
+         │                                          │证据: 1 observation(s)                                   │
+         │                                          │来源: src_4x28g7ea7xgxnn2daspca6tyhk                     │
+         │                                          │↑/↓ 选择 · Enter 详情 · 1/2/3 切换 · Tab 切换 · r 刷新 · │
+         │                                          │Esc 关闭                                                 │
+         │                                          │                                                         │
+         │                                          │                                
+[PASS] proposal detail opens with evidence
+[PASS] proposal approves in TUI
+[PASS] proposal commits through authority
+[PASS] TUI shows applied state
+--- after commit ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r3tui-7nfm5o8l/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+  ❯ Plea│空间 TUI Space (sp_01maew0pm5w8p28710jtmwbgp1) · 后端 mindspace · 布局 english · 语言 zh            │
+         │笔记 2 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0                                           │
+  PTY_OK │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+  ◇ 回答 │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)                                                              │
+         │prop_01maew2k0vm932hbarbxg01fge · create_node                                                       │
+  * ✓ 回答状态: applied                                                                                       │
+         │风险: requires_approval                                                                             │
+         │目标: 03-Knowledge/部署窗口说明.md                                                                  │
+         │哈希: 0820309c816764915442e3f750de2b977cbec207bb30fd01d6b79a98b24befe8                              │
+         │来源: organizer · fixture/m                                                                         │
+         │证据:                                                                                               │
+         │- [project / claimed] The deploy window is Friday.                                                  │
+         │来源:                                                                                               │
+         │- src_4x28g7ea7xgxnn2daspca6tyhk · agent_session_turn · claimed · active                            │
+         │差异:                                                                                               │
+         │  mkp_node: nd_43hw5dw2s6mvxgecxq4wkph67r                                                           │
+         │  mkp_type: note                                                                                    │
+         │  mkp_title: 部署窗口说明                                      
+[PASS] committed note appears in notes list
+selected committed note: True
+[PASS] committed note preview shows body
+[PASS] Esc closes Knowledge Space
+[PASS] conversation restored
+--- final screen ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r3tui-7nfm5o8l/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ❯ Pleae remember the deploy window is Friday.
+
+  PTY_OK
+  ◇ 回答  [复制 Markdown]  [复制文本]
+
+  * ✓ 回答结束 · 20:37 · 1 轮
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ℹ proposal commit · Proposal prop_01maew2k0vm932hbarbxg01fge applied as revision rev_01maew2nm1sxqjan6xnxd20jkv.
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ›                                                                                                                │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────── m · full · chat ─╯
+  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                          █░░░░░░░ 5%/131k 模型窗口  20:37
+
+{
+  "passed": true,
+  "counts": {
+    "turns": 1,
+    "captures": 1,
+    "organizers": 1
+  },
+  "checks": [
+    {
+      "name": "boot paints real frame",
+      "ok": true
+    },
+    {
+      "name": "fixture turn settles",
+      "ok": true
+    },
+    {
+      "name": "capture and dream ran",
+      "ok": true
+    },
+    {
+      "name": "/memory opens Knowledge Space",
+      "ok": true
+    },
+    {
+      "name": "space status loads",
+      "ok": true
+    },
+    {
+      "name": "notes list loads",
+      "ok": true
+    },
+    {
+      "name": "note preview loads",
+      "ok": true
+    },
+    {
+      "name": "proposal list shows pending item",
+      "ok": true
+    },
+    {
+      "name": "proposal row is pending",
+      "ok": true
+    },
+    {
+      "name": "proposal detail opens with evidence",
+      "ok": true
+    },
+    {
+      "name": "proposal approves in TUI",
+      "ok": true
+    },
+    {
+      "name": "proposal commits through authority",
+      "ok": true
+    },
+    {
+      "name": "TUI shows applied state",
+      "ok": true
+    },
+    {
+      "name": "committed note appears in notes list",
+      "ok": true
+    },
+    {
+      "name": "committed note preview shows body",
+      "ok": true
+    },
+    {
+      "name": "Esc closes Knowledge Space",
+      "ok": true
+    },
+    {
+      "name": "conversation restored",
+      "ok": true
+    }
+  ]
+}
