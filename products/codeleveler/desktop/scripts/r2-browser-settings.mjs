@@ -145,6 +145,10 @@ try {
   const added = await page.evaluate(pathValue => window.desktop.addCustomBrowser({ path: pathValue }), slowExe);
   assert.ok(added && added.added, 'manual add must succeed');
   evidence.manual_added = added.added;
+  // Adding the same application/executable again is rejected with an explicit error.
+  const duplicateError = await page.evaluate(pathValue => window.desktop.addCustomBrowser({ path: pathValue }).then(() => null, error => error.message), slowExe);
+  assert.ok(duplicateError && /已手动添加|已被自动发现/.test(duplicateError), `duplicate add must be rejected: ${duplicateError}`);
+  evidence.duplicate_add_rejected = true;
   assert.match(await readFile(configPath, 'utf8'), /\[\[browser\.custom\]\]/);
   await page.locator('button[aria-label="重新扫描浏览器"]').click();
   await waitReady();
