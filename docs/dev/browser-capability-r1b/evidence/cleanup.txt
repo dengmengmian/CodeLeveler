@@ -1,0 +1,29 @@
+R1-B 最终清理与集成核验（执行日期 2026-12-22，本机 macOS arm64）
+
+1. 本地 main 集成（快进，无重写/无 push/tag/release）
+- 起始 main：ce744431c01e670d2d52455b692f6d4d364c8c89
+- git merge --ff-only browser/r1b-zero-config-discovery
+- 集成 main HEAD：bbe4f6938d086a21a5199a8df9bdcffe3f66ca4e，tree 69d0488dca7124aff86e0a89b19abaf3efb6a9cc
+- 祖先核验：R1-A 产品 27fca3fb YES；R1-A 文档/清理 ce744431 YES；R1-B 产品最终 0af443ad YES；R1-B 文档 bbe4f693 YES
+- 产品源码一致性：git diff --stat 0af443ad HEAD -- . ':!docs/dev' 为空（main 产品源码与候选构建提交一致）
+- 候选 release 二进制身份（构建于干净产品提交 0af443ad）：target/release/leveler 1.0.30 (0af443adb498)，SHA-256 c796895a06b921ccd8e5f792b5123e58cdd02e4d817818cd7a8f21ce90701e30；随专项 worktree 删除，不安装到系统
+
+2. 进程与临时资源清理
+- 自有 fixture server PID 55434（/tmp/r1b_fixture_server.py）已确认命令后停止，ps 确认消失
+- 已删除 /private/tmp 下本轮创建的 /tmp/r1b* 文件与目录（临时 provider 配置/HOME、Desktop 输出、临时 PATH fixture 与 wrapper、脚本、日志、pid/port/post 文件）以及 /tmp/r1-prompt.txt
+- find /private/tmp -maxdepth 1 \( -name 'r1b*' -o -name 'r1a*' -o -name 'r1-*' \) 无结果
+- ps 检索 r1b_/r1b-/Chrome for Testing/safaridriver 无匹配进程
+
+3. Worktree / 分支
+- 移除前确认专项 worktree git status --short 为空且成果已提交/已合入
+- git worktree remove --force /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r1b 成功，目录已不存在
+- git branch -d browser/r1b-zero-config-discovery 成功（已合并）
+- git worktree list 仅剩 main 仓库与并行专项 CodeLeveler-mindspace-r0（c78171b7 detached，未触碰）
+- git branch --list 'browser/*' 为空（R1-A 分支此前已删除）
+
+4. 安装版与外部状态
+- /opt/homebrew/bin/leveler 未替换、symlink 未改：1.0.30 (712a3e40b852)，SHA-256 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+- 未 push、未 tag、未 release、未修改用户浏览器配置/默认浏览器/真实 Profile/Cookies
+- 未触碰 vendored CUA 与 MuxLayer 仓库
+
+注：清理后仅在 main 上追加本脱敏文本记录（docs/dev/browser-capability-r1b），不改产品源码。

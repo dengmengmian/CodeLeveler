@@ -28,6 +28,13 @@
 
 ## 最终记录
 
-- LOCAL_COMMIT：PASS（实现 `d1db043a` + 文案 `0af443ad`）
-- LOCAL_MAIN_INTEGRATION：见集成后更新
-- CLEANUP：见清理后更新
+- LOCAL_COMMIT：PASS（实现 `d1db043a` + 文案 `0af443ad`；文档/证据 `bbe4f693`）
+- LOCAL_MAIN_INTEGRATION：PASS。`git merge --ff-only browser/r1b-zero-config-discovery` 将本地 main 从 `ce744431` 快进到 `bbe4f6938d086a21a5199a8df9bdcffe3f66ca4e`（tree `69d0488dca7124aff86e0a89b19abaf3efb6a9cc`）；`git merge-base --is-ancestor` 核验 R1-A 产品 `27fca3fb`、R1-A 文档/清理 `ce744431`、R1-B 产品 `0af443ad`、R1-B 文档 `bbe4f693` 均为 HEAD 祖先。`git diff --stat 0af443ad HEAD -- . ':!docs/dev'` 为空，main 产品源码与候选构建提交一致，无需重验产品代码。此后仅追加本目录脱敏文本/清理记录，不改产品源码。
+- 集成后核验：main 工作树干净，未覆盖用户/并行专项改动；并行 worktree `CodeLeveler-mindspace-r0`（`c78171b7` detached）保留未动；未 push/tag/release；未修改安装版或 Homebrew symlink。
+- CLEANUP：PASS。fixture server PID 55434 已停止；已删除本轮 `/tmp/r1b*` 与临时 provider/HOME/Desktop 输出/PATH fixture/脚本/日志及临时 prompt 文件；`/private/tmp` 无 r1b/r1a/r1-* 残留；无 Chrome for Testing/safaridriver/fixture 进程；专项 worktree `CodeLeveler-browser-r1b` 已移除（移除前干净且已合入）；分支 `browser/r1b-zero-config-discovery` 已删除；安装版 `1.0.30 (712a3e40b852)` SHA-256 `746674...70c12` 未变。详见 `evidence/cleanup.txt`。
+
+## 阶段最终身份
+
+- R1-B 验收时 main HEAD：`bbe4f6938d086a21a5199a8df9bdcffe3f66ca4e`，tree `69d0488dca7124aff86e0a89b19abaf3efb6a9cc`（含产品 `0af443ad` tree `a78c4f9a47fe5e2043a37becdbf08a36494d8419` 与 R1-A 全部成果）
+- 候选二进制：`1.0.30 (0af443adb498)`，SHA-256 `c796895a06b921ccd8e5f792b5123e58cdd02e4d817818cd7a8f21ce90701e30`（工作树构建产物已随 worktree 清理，未替换系统安装）
+- 正式安装版本：`/opt/homebrew/bin/leveler` 仍为 `1.0.30 (712a3e40b852)`（未变）
