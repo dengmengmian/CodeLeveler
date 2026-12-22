@@ -3198,6 +3198,7 @@ name = "leveler-browser"
 version = "1.0.30"
 dependencies = [
  "async-trait",
+ "fs2",
  "futures-util",
  "leveler-core",
  "libc",

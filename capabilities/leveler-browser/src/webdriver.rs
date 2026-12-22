@@ -464,6 +464,9 @@ impl BrowserBackend for WebDriverBackend {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                // WebDriver has no opener relationship; ownership cannot be
+                // inferred from window order without evidence.
+                opener: None,
             });
         }
         if let Some(back) = restore {

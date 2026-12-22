@@ -11,9 +11,6 @@
   var ATTR = 'data-leveler-ref';
   var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1, TEMPLATE: 1 };
 
-  var old = document.querySelectorAll('[' + ATTR + ']');
-  for (var i = 0; i < old.length; i++) old[i].removeAttribute(ATTR);
-
   function visible(el) {
     var s = window.getComputedStyle(el);
     if (!s || s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
@@ -121,6 +118,11 @@
   var lines = [];
   var total = 0;
   var n = 0;
+  // Refs are computed and validated before ANY attribute is written, so a
+  // failure midway through the walk (for example a page script making
+  // getBoundingClientRect throw) leaves the previous snapshot's DOM markers
+  // and generation fully intact.
+  var pending = [];
 
   function walk(el, depth) {
     if (SKIP[el.tagName]) return;
@@ -132,7 +134,7 @@
       total++;
       n++;
       var ref = generation + 'e' + n;
-      el.setAttribute(ATTR, ref);
+      pending.push([el, ref]);
       var line = new Array(depth + 1).join('  ') + '[' + ref + '] ' + role;
       if (name) line += ' "' + name + '"';
       line += stateOf(el);
@@ -154,6 +156,14 @@
   }
 
   if (document.body) walk(document.body, 0);
+
+  // The walk completed: commit the new markers atomically from the script's
+  // point of view, removing markers from the previous generation first.
+  var old = document.querySelectorAll('[' + ATTR + ']');
+  for (var i = 0; i < old.length; i++) old[i].removeAttribute(ATTR);
+  for (var j = 0; j < pending.length; j++) {
+    pending[j][0].setAttribute(ATTR, pending[j][1]);
+  }
 
   return {
     url: location.href,

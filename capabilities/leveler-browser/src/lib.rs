@@ -52,9 +52,9 @@ pub use error::{BrowserError, BrowserResult};
 pub use platform::{ApplicationInfo, DiscoveryInput, OsApplication, inspect_application_path};
 pub use session::Browser;
 pub use types::{
-    ActionOutcome, BrowserProduct, BrowserSessionId, BrowserSnapshot, BrowserStatus, ConsoleEntry,
-    InspectKind, InspectReport, NetworkEntry, ProductSource, SelectedProduct, SelectedTarget,
-    TabId, TabInfo,
+    ActionOutcome, BrowserCapabilityCandidate, BrowserCapabilityFact, BrowserProduct,
+    BrowserSessionId, BrowserSnapshot, BrowserStatus, ConsoleEntry, InspectKind, InspectReport,
+    NetworkEntry, ProductSource, SelectedProduct, SelectedTarget, TabId, TabInfo,
 };
 pub use verify::{
     BrowserCapabilities, BrowserIdentity, CapabilityFact, CapabilityState, IdentityTrust,

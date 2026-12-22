@@ -18,6 +18,7 @@ tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tokio-util = { workspace = true }
 leveler-core = { workspace = true }
+fs2 = { workspace = true }
 
 # Signal the browser's whole process group, so no renderer outlives the daemon.
 [target.'cfg(unix)'.dependencies]

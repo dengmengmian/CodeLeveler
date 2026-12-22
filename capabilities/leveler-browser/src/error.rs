@@ -30,6 +30,8 @@ pub enum BrowserError {
     Prerequisite(String),
     /// The isolated project profile directory is unusable.
     ProfileUnavailable(String),
+    /// Another browser instance already owns this profile directory.
+    ProfileBusy(String),
     /// The protocol connection to the browser dropped: the process exited, was
     /// killed, or stopped answering. All prior refs are invalid.
     Disconnected(String),
@@ -66,6 +68,7 @@ impl BrowserError {
             Self::IdentityChanged(_) => "identity_changed",
             Self::Prerequisite(_) => "prerequisite",
             Self::ProfileUnavailable(_) => "profile_unavailable",
+            Self::ProfileBusy(_) => "profile_busy",
             Self::Disconnected(_) => "disconnected",
             Self::Timeout { .. } => "timeout",
             Self::RefStale(_) => "ref_stale",
@@ -96,6 +99,7 @@ impl fmt::Display for BrowserError {
             Self::IdentityChanged(m) => write!(f, "browser identity changed: {m}"),
             Self::Prerequisite(m) => write!(f, "browser prerequisite missing: {m}"),
             Self::ProfileUnavailable(m) => write!(f, "browser profile unavailable: {m}"),
+            Self::ProfileBusy(m) => write!(f, "browser profile busy: {m}"),
             Self::Disconnected(m) => write!(f, "browser session disconnected: {m}"),
             Self::Timeout { stage, message } => write!(f, "browser {stage} timed out: {message}"),
             Self::RefStale(m) => write!(f, "stale browser ref: {m}"),

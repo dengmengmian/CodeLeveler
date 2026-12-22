@@ -32,6 +32,10 @@ pub struct RawTab {
     pub tab: TabId,
     pub url: String,
     pub title: String,
+    /// The tab whose page opened this one, when the browser reports a
+    /// structured opener relationship. `None` when the browser gave no
+    /// evidence; callers must not infer an owner from URLs or timing.
+    pub opener: Option<TabId>,
 }
 
 /// A user interaction. `r#ref` is the DOM-carried `data-leveler-ref` label,
