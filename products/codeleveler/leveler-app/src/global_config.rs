@@ -772,6 +772,14 @@ struct GlobalModel {
     /// the route's model family.
     #[serde(default)]
     reasoning_content_key_required: Option<bool>,
+    /// Whether the route accepts explicit prompt-cache breakpoints
+    /// (`cache_control` on content blocks). Absent inherits the preset.
+    #[serde(default)]
+    prompt_cache_control: Option<bool>,
+    /// Whether the route accepts a mid-conversation `role: "system"` message
+    /// inside `messages`. Absent inherits the preset.
+    #[serde(default)]
+    mid_conversation_system: Option<bool>,
 }
 
 impl GlobalModel {
@@ -806,6 +814,8 @@ impl GlobalModel {
             supports_forced_tool_choice: self.supports_forced_tool_choice,
             reasoning_replay_scope: self.reasoning_replay_scope,
             reasoning_content_key_required: self.reasoning_content_key_required,
+            prompt_cache_control: self.prompt_cache_control,
+            mid_conversation_system: self.mid_conversation_system,
         }
     }
 }
@@ -1511,6 +1521,12 @@ pub(crate) fn write_model_facts(model: &mut toml_edit::Table, profile: &ModelPro
     }
     if let Some(required_key) = profile.compatibility.reasoning_content_key_required {
         model["reasoning_content_key_required"] = value(required_key);
+    }
+    if let Some(prompt_cache_control) = profile.compatibility.prompt_cache_control {
+        model["prompt_cache_control"] = value(prompt_cache_control);
+    }
+    if let Some(mid_conversation_system) = profile.compatibility.mid_conversation_system {
+        model["mid_conversation_system"] = value(mid_conversation_system);
     }
 }
 

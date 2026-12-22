@@ -52,10 +52,11 @@ pub struct AnthropicStreamAssembler {
     max_tool_argument_bytes: usize,
     max_content_blocks: usize,
     tool_arguments_overflowed: bool,
-    input_tokens: u64,
+    base_input_tokens: u64,
     output_tokens: u64,
     cache_read: u64,
     cache_creation: u64,
+    reasoning_tokens: Option<u64>,
     completed: bool,
 }
 
@@ -67,10 +68,11 @@ impl Default for AnthropicStreamAssembler {
             max_tool_argument_bytes: MAX_TOOL_ARGUMENT_BYTES,
             max_content_blocks: MAX_CONTENT_BLOCKS,
             tool_arguments_overflowed: false,
-            input_tokens: 0,
+            base_input_tokens: 0,
             output_tokens: 0,
             cache_read: 0,
             cache_creation: 0,
+            reasoning_tokens: None,
             completed: false,
         }
     }
@@ -102,13 +104,16 @@ impl AnthropicStreamAssembler {
             "message_start" => match serde_json::from_str::<StreamMessageStart>(data) {
                 Ok(m) => {
                     if let Some(u) = m.message.usage {
-                        self.input_tokens = u
-                            .input_tokens
-                            .saturating_add(u.cache_read_input_tokens)
-                            .saturating_add(u.cache_creation_input_tokens);
+                        self.base_input_tokens = u.input_tokens;
                         self.output_tokens = u.output_tokens;
                         self.cache_creation = u.cache_creation_input_tokens;
                         self.cache_read = u.cache_read_input_tokens;
+                        if let Some(thinking) = u
+                            .output_tokens_details
+                            .and_then(|details| details.thinking_tokens)
+                        {
+                            self.reasoning_tokens = Some(thinking);
+                        }
                     }
                     vec![self.usage_event()]
                 }
@@ -275,7 +280,24 @@ impl AnthropicStreamAssembler {
             "message_delta" => match serde_json::from_str::<StreamMessageDelta>(data) {
                 Ok(m) => {
                     if let Some(u) = m.usage {
-                        self.output_tokens = u.output_tokens;
+                        if let Some(value) = u.input_tokens {
+                            self.base_input_tokens = value;
+                        }
+                        if let Some(value) = u.output_tokens {
+                            self.output_tokens = value;
+                        }
+                        if let Some(value) = u.cache_read_input_tokens {
+                            self.cache_read = value;
+                        }
+                        if let Some(value) = u.cache_creation_input_tokens {
+                            self.cache_creation = value;
+                        }
+                        if let Some(thinking) = u
+                            .output_tokens_details
+                            .and_then(|details| details.thinking_tokens)
+                        {
+                            self.reasoning_tokens = Some(thinking);
+                        }
                     }
                     match m.delta.stop_reason {
                         Some(reason) => self.finalize(&reason),
@@ -380,13 +402,14 @@ impl AnthropicStreamAssembler {
     fn usage_event(&self) -> ModelEvent {
         ModelEvent::UsageUpdated {
             usage: TokenUsage {
-                input_tokens: self.input_tokens,
+                input_tokens: self
+                    .base_input_tokens
+                    .saturating_add(self.cache_read)
+                    .saturating_add(self.cache_creation),
                 output_tokens: self.output_tokens,
                 cached_input_tokens: self.cache_read,
                 cache_creation_input_tokens: self.cache_creation,
-                // See the non-streaming path: no provider-reported reasoning
-                // breakdown exists in this protocol.
-                reasoning_tokens: None,
+                reasoning_tokens: self.reasoning_tokens,
             },
         }
     }
@@ -691,6 +714,61 @@ mod tests {
             !second
                 .iter()
                 .any(|e| matches!(e, ModelEvent::MessageCompleted { .. }))
+        );
+    }
+
+    #[test]
+    fn streaming_delta_usage_updates_cumulative_input_cache_and_reasoning() {
+        let mut a = AnthropicStreamAssembler::new();
+        a.on_event(
+            "message_start",
+            r#"{"message":{"usage":{"input_tokens":100,"cache_read_input_tokens":50,"cache_creation_input_tokens":20,"output_tokens":1}}}"#,
+        );
+        let evs = a.on_event(
+            "message_delta",
+            r#"{"delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":110,"cache_read_input_tokens":60,"cache_creation_input_tokens":25,"output_tokens":9,"output_tokens_details":{"thinking_tokens":3}}}"#,
+        );
+        let usage = evs
+            .iter()
+            .find_map(|event| match event {
+                ModelEvent::UsageUpdated { usage } => Some(*usage),
+                _ => None,
+            })
+            .expect("usage event");
+        assert_eq!(usage.input_tokens, 195, "110 + 60 + 25");
+        assert_eq!(usage.cached_input_tokens, 60);
+        assert_eq!(usage.cache_creation_input_tokens, 25);
+        assert_eq!(usage.output_tokens, 9);
+        assert_eq!(usage.reasoning_tokens, Some(3));
+        assert_eq!(usage.total(), 204);
+    }
+
+    #[test]
+    fn streaming_output_only_delta_preserves_message_start_input_counts() {
+        let mut a = AnthropicStreamAssembler::new();
+        a.on_event(
+            "message_start",
+            r#"{"message":{"usage":{"input_tokens":100,"cache_read_input_tokens":50,"cache_creation_input_tokens":20,"output_tokens":1,"output_tokens_details":{"thinking_tokens":2}}}}"#,
+        );
+        let evs = a.on_event(
+            "message_delta",
+            r#"{"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#,
+        );
+        let usage = evs
+            .iter()
+            .find_map(|event| match event {
+                ModelEvent::UsageUpdated { usage } => Some(*usage),
+                _ => None,
+            })
+            .expect("usage event");
+        assert_eq!(usage.input_tokens, 170, "100 + 50 + 20 preserved");
+        assert_eq!(usage.cached_input_tokens, 50);
+        assert_eq!(usage.cache_creation_input_tokens, 20);
+        assert_eq!(usage.output_tokens, 9);
+        assert_eq!(
+            usage.reasoning_tokens,
+            Some(2),
+            "earlier breakdown preserved"
         );
     }
 }

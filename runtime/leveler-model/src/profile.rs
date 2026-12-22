@@ -676,6 +676,18 @@ pub struct CompatibilityConfig {
     /// allows tools with `reasoning_effort: "none"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_constraints: Vec<crate::route_capabilities::RouteCapabilityConstraint>,
+    /// Whether the route accepts explicit prompt-cache breakpoints
+    /// (`cache_control` on content blocks). Absent means the route does not
+    /// opt in: protocols with automatic prefix caching need no marker, and an
+    /// undeclared Anthropic-compatible endpoint keeps the legacy wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_control: Option<bool>,
+    /// Whether the route accepts a `role: "system"` message inside `messages`
+    /// after a user/tool-result turn (mid-conversation system message). A
+    /// route that declares it can keep per-request control after the
+    /// transcript without giving the text user authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_conversation_system: Option<bool>,
 }
 
 /// Accept either the explicit replay-scope spelling or the legacy boolean
@@ -716,6 +728,8 @@ impl Default for CompatibilityConfig {
             reasoning_replay_scope: None,
             reasoning_content_key_required: None,
             route_constraints: Vec::new(),
+            prompt_cache_control: None,
+            mid_conversation_system: None,
         }
     }
 }
@@ -1038,6 +1052,8 @@ mod tests {
                     tool_calling: Some(false),
                     tool_calling_requires_reasoning_off: false,
                 }],
+                prompt_cache_control: Some(true),
+                mid_conversation_system: Some(false),
             },
             pricing: None,
             thinking: None,
