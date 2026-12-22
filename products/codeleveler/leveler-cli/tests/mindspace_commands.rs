@@ -77,6 +77,8 @@ fn help_lists_mindspace_subcommands_without_starting_runtime() {
         "search",
         "health",
         "forget",
+        "observations",
+        "proposals",
     ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
@@ -384,4 +386,213 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
         ],
     ));
     assert_eq!(again["already_forgotten"], true, "{again}");
+}
+
+#[test]
+fn proposals_and_observations_cli_are_hash_bound_and_commit_through_authority() {
+    use leveler_mindspace::exchange::hash_bytes;
+    use leveler_mindspace::ids::new_id;
+    use leveler_mindspace::model::{
+        BaseTarget, Change, EvidenceLevel, Observation, ObservationKind, ObservationStatus,
+        ProposalKind, ProposalRisk, Source, SourceKind, SourceStatus, now_utc_rfc3339,
+    };
+    use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
+    use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
+
+    let root = scratch("proposal-cli");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let config = MindSpaceConfig::for_paths(vault.clone(), state.clone());
+    let space = init_space(&config, "Proposal CLI", SpaceKind::Project).unwrap();
+    let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+    let now = now_utc_rfc3339();
+    let source_id = new_id("src").unwrap();
+    service
+        .state()
+        .insert_source(&Source {
+            schema_version: 1,
+            source_id: source_id.clone(),
+            space_id: space.space_id.clone(),
+            kind: SourceKind::AgentSessionTurn,
+            locator: serde_json::json!({"session_id": "s-cli", "job_id": "job-cli"}),
+            content_hash: Some(hash_bytes(b"source bytes")),
+            artifact_ref: None,
+            captured_at: now.clone(),
+            evidence_level: EvidenceLevel::Claimed,
+            verification_note: Some("cli test".into()),
+            status: SourceStatus::Active,
+        })
+        .unwrap();
+    let observation_id = new_id("obs").unwrap();
+    let statement = "The CLI creates proposals and commits through authority.";
+    service
+        .state()
+        .insert_observation(&Observation {
+            schema_version: 1,
+            observation_id: observation_id.clone(),
+            space_id: space.space_id.clone(),
+            source_id: Some(source_id.clone()),
+            kind: ObservationKind::Project,
+            statement: statement.into(),
+            body: None,
+            topic_hint: Some("CLI".into()),
+            keywords: vec!["cli".into()],
+            aliases: vec![],
+            status: ObservationStatus::Pending,
+            content_hash: hash_bytes(statement.as_bytes()),
+            created_at: now.clone(),
+            consumed_by_operation: None,
+            origin: serde_json::json!({"job_id": "job-cli", "ordinal": 0}),
+        })
+        .unwrap();
+    let node_id = new_id("nd").unwrap();
+    let proposal = create_proposal(
+        service.state(),
+        &space.space_id,
+        ProposalDraft {
+            kind: ProposalKind::CreateNode,
+            origin: leveler_mindspace::model::ProposalOrigin {
+                actor: "dream".into(),
+                operation_id: Some(new_id("op").unwrap()),
+                session_id: Some("s-cli".into()),
+                model: Some("mock/m".into()),
+            },
+            risk: ProposalRisk::RequiresApproval,
+            base_targets: vec![BaseTarget {
+                node_id: Some(node_id.clone()),
+                path: Some("topics/cli-proposal.md".into()),
+                base_revision_id: None,
+                base_content_hash: None,
+            }],
+            changes: vec![Change::WriteNode {
+                node_id: Some(node_id),
+                path: "topics/cli-proposal.md".into(),
+                content: format!("# CLI proposal\n\n{statement}\n"),
+                base_hash: None,
+            }],
+            evidence_observation_ids: vec![observation_id.clone()],
+            source_ids: vec![source_id.clone()],
+            supersedes: None,
+        },
+        &now,
+        false,
+    )
+    .unwrap();
+
+    let common = ["--vault", &vault_s, "--state", &state_s];
+    let observations = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "observations",
+            "--status",
+            "pending",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(observations.as_array().unwrap().len(), 1);
+    assert_eq!(observations[0]["observation_id"], observation_id);
+
+    let listed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "list",
+            "--status",
+            "pending",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["proposal_id"], proposal.proposal_id);
+    let listed_hash = listed[0]["content_hash"].as_str().unwrap().to_owned();
+
+    let wrong = leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "approve",
+            &proposal.proposal_id,
+            "--hash",
+            &"0".repeat(64),
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    );
+    assert!(!wrong.status.success(), "stale hash must be refused");
+
+    let approved = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "approve",
+            &proposal.proposal_id,
+            "--hash",
+            &listed_hash,
+            "--reason",
+            "reviewed",
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(approved["state"], "approved");
+
+    let committed = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "commit",
+            &proposal.proposal_id,
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    assert_eq!(committed["outcome"], "applied", "{committed}");
+    assert!(vault.join("topics/cli-proposal.md").is_file());
+
+    let history = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "proposals",
+            "history",
+            &proposal.proposal_id,
+            "--json",
+            common[0],
+            common[1],
+            common[2],
+            common[3],
+        ],
+    ));
+    let actions: Vec<_> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"created"), "{history}");
+    assert!(actions.contains(&"approve"), "{history}");
+    assert!(actions.contains(&"applied"), "{history}");
 }

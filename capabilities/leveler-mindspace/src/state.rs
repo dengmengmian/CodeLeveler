@@ -287,6 +287,14 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE INDEX IF NOT EXISTS idx_proposals_space_state ON proposals(space_id, state);
 CREATE INDEX IF NOT EXISTS idx_proposals_suppression ON proposals(space_id, suppression_key);
 
+CREATE TABLE IF NOT EXISTS proposal_operations (
+    space_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    proposal_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    PRIMARY KEY(space_id, operation_id)
+);
+
 CREATE TABLE IF NOT EXISTS proposal_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     proposal_id TEXT NOT NULL,
@@ -1102,6 +1110,96 @@ impl StateStore {
             .optional()?)
     }
 
+    /// List Observations for inspection and bounded recall diagnostics.
+    pub fn list_observations(
+        &self,
+        space_id: &str,
+        status: Option<ObservationStatus>,
+    ) -> MindSpaceResult<Vec<Observation>> {
+        let mut observations = Vec::new();
+        let mut statement = self.conn.prepare(
+            "SELECT observation_id, space_id, source_id, kind, statement, body, topic_hint, \
+             keywords_json, aliases_json, status, content_hash, created_at, \
+             consumed_by_operation, origin_json \
+             FROM observations WHERE space_id = ?1 ORDER BY created_at, observation_id",
+        )?;
+        let rows = statement.query_map(params![space_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, String>(13)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                observation_id,
+                space_id,
+                source_id,
+                kind_raw,
+                text,
+                body,
+                topic_hint,
+                keywords_json,
+                aliases_json,
+                status_raw,
+                content_hash,
+                created_at,
+                consumed_by_operation,
+                origin_json,
+            ) = row?;
+            let kind = match kind_raw.as_str() {
+                "user" => ObservationKind::User,
+                "feedback" => ObservationKind::Feedback,
+                "project" => ObservationKind::Project,
+                "reference" => ObservationKind::Reference,
+                other => {
+                    return Err(MindSpaceError::InvalidModel(format!(
+                        "unknown observation kind: {other}"
+                    )));
+                }
+            };
+            let observation_status = ObservationStatus::parse(&status_raw)?;
+            if status.is_some_and(|wanted| wanted != observation_status) {
+                continue;
+            }
+            observations.push(Observation {
+                schema_version: 1,
+                observation_id,
+                space_id,
+                source_id,
+                kind,
+                statement: text,
+                body,
+                topic_hint,
+                keywords: serde_json::from_str(&keywords_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("keywords JSON: {error}"))
+                })?,
+                aliases: serde_json::from_str(&aliases_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("aliases JSON: {error}"))
+                })?,
+                status: observation_status,
+                content_hash,
+                created_at,
+                consumed_by_operation,
+                origin: serde_json::from_str(&origin_json).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("origin JSON: {error}"))
+                })?,
+            });
+        }
+        Ok(observations)
+    }
+
     // ---- Proposals ----
 
     pub fn insert_proposal(&self, proposal: &Proposal) -> MindSpaceResult<()> {
@@ -1122,6 +1220,26 @@ impl StateStore {
                 proposal_from_row,
             )
             .optional()?)
+    }
+
+    pub fn find_proposal_by_operation(
+        &self,
+        space_id: &str,
+        operation_id: &str,
+    ) -> MindSpaceResult<Option<Proposal>> {
+        let proposal_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT proposal_id FROM proposal_operations
+                 WHERE space_id = ?1 AND operation_id = ?2",
+                params![space_id, operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match proposal_id {
+            Some(proposal_id) => self.get_proposal(space_id, &proposal_id),
+            None => Ok(None),
+        }
     }
 
     pub fn list_proposals(

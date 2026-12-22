@@ -91,6 +91,16 @@ leveler-chat-*.md
 !/docs/dev/mindspace-r1/evidence/*.txt
 !/docs/dev/mindspace-r1/evidence/*.log
 !/docs/dev/mindspace-r1/evidence/*.json
+
+# MindSpace R2 (automatic memory, Dream->Proposal, routing, recall and
+# verification) is the durable implementation record: keep reports and small
+# structured evidence logs, not raw binaries or user data.
+!/docs/dev/mindspace-r2/
+!/docs/dev/mindspace-r2/*.md
+!/docs/dev/mindspace-r2/evidence/
+!/docs/dev/mindspace-r2/evidence/*.txt
+!/docs/dev/mindspace-r2/evidence/*.log
+!/docs/dev/mindspace-r2/evidence/*.json
 # The R6 release-candidate audit is a durable pre-release record: keep the
 # report, HTML, manifests and small structured evidence, but not screenshots or
 # raw logs (those stay local under the same directory).

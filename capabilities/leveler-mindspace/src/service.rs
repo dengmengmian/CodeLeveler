@@ -69,6 +69,38 @@ pub struct StatusReport {
     pub spaces: Vec<SpaceStatusReport>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecallSource {
+    pub source_id: String,
+    pub kind: String,
+    pub evidence_level: String,
+    pub content_hash: Option<String>,
+    pub verification_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecallItem {
+    pub node_id: String,
+    pub title: String,
+    pub path: String,
+    pub status: String,
+    pub trust: String,
+    pub content_hash: String,
+    pub revision_id: String,
+    pub excerpt: String,
+    pub score: f64,
+    pub source_ids: Vec<String>,
+    pub sources: Vec<RecallSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecallResult {
+    pub query: String,
+    pub items: Vec<RecallItem>,
+    pub total_bytes: usize,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebuildReport {
     pub space_id: String,
@@ -546,6 +578,102 @@ impl MindSpaceService {
         Ok(response)
     }
 
+    /// Bounded, read-only knowledge recall for a session prompt.
+    ///
+    /// Searches the CJK-aware index, verifies each hit against current state
+    /// and Vault bytes, excludes archived/deleted/superseded nodes unless they
+    /// are active/draft, and bounds both per-item and total bytes. The app
+    /// sanitizes the returned text before it reaches a model request.
+    pub fn recall(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+    ) -> MindSpaceResult<RecallResult> {
+        let mut result = RecallResult {
+            query: query.to_owned(),
+            items: Vec::new(),
+            total_bytes: 0,
+            truncated: false,
+        };
+        if limit == 0 || max_item_bytes == 0 || max_total_bytes == 0 {
+            return Ok(result);
+        }
+        let index = SearchIndex::open_existing(&self.config.index_db_path())?;
+        let statuses = [NodeStatus::Active, NodeStatus::Draft];
+        let search = index.search(
+            &self.space.space_id,
+            query,
+            limit.saturating_mul(2).min(64),
+            0,
+            false,
+            Some(&statuses),
+        )?;
+        for hit in search.results {
+            if result.items.len() >= limit {
+                result.truncated = true;
+                break;
+            }
+            let Some(node) = self.state.get_node(&self.space.space_id, &hit.node_id)? else {
+                continue;
+            };
+            if node.content_hash != hit.content_hash
+                || !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
+            {
+                continue;
+            }
+            let Ok((bytes, hash)) = self.vault.read_node_file(&node.path) else {
+                continue;
+            };
+            if hash != node.content_hash {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let Ok(document) = parse_document(&text) else {
+                continue;
+            };
+            let body = document.body.trim();
+            let excerpt = bounded_excerpt(body, max_item_bytes);
+            if result.total_bytes + excerpt.len() > max_total_bytes {
+                result.truncated = true;
+                break;
+            }
+            result.total_bytes += excerpt.len();
+            let mut sources = Vec::new();
+            for source_id in node.source_ids.iter().take(8) {
+                if let Some(source) = self.state.get_source(&self.space.space_id, source_id)? {
+                    sources.push(RecallSource {
+                        source_id: source.source_id,
+                        kind: source.kind.as_str().to_owned(),
+                        evidence_level: source.evidence_level.as_str().to_owned(),
+                        content_hash: source.content_hash,
+                        verification_note: source.verification_note,
+                    });
+                }
+            }
+            result.items.push(RecallItem {
+                node_id: node.node_id.clone(),
+                title: node.title.clone(),
+                path: node.path.clone(),
+                status: node.status.as_str().to_owned(),
+                trust: node.trust.as_str().to_owned(),
+                content_hash: node.content_hash,
+                revision_id: node.current_revision_id,
+                excerpt,
+                score: hit.score,
+                source_ids: node.source_ids,
+                sources,
+            });
+        }
+        if search.truncated {
+            result.truncated = true;
+        }
+        Ok(result)
+    }
+
     pub fn graph(&self, root_node_id: &str, depth: u32) -> MindSpaceResult<GraphResponse> {
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
         let depth = depth.min(self.config.max_graph_depth);
@@ -620,12 +748,20 @@ impl MindSpaceService {
             &now,
         )?;
         if matches!(outcome, CommitOutcome::Applied { .. }) && index.is_none() {
-            let _ = self.state.set_index_health(
-                &self.space.space_id,
-                true,
-                Some("index unavailable after commit; rebuild required"),
-                &now,
-            );
+            // The derived index is the production recall path. If it did not
+            // exist yet, rebuild it from authoritative state + Vault now so a
+            // committed node is immediately recallable without a manual step.
+            match self.rebuild_index() {
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = self.state.set_index_health(
+                        &self.space.space_id,
+                        true,
+                        Some(&format!("index unavailable after commit: {error}")),
+                        &now,
+                    );
+                }
+            }
         }
         Ok(outcome)
     }
@@ -634,4 +770,15 @@ impl MindSpaceService {
     pub fn scope_key(&self) -> String {
         scope_key(&self.space.space_id)
     }
+}
+
+fn bounded_excerpt(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }

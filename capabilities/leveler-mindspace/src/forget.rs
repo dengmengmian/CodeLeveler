@@ -77,6 +77,40 @@ pub struct ForgetRecovery {
     pub failed: Vec<(String, String)>,
 }
 
+/// Normalize text for forget-suppression matching across automatic Capture
+/// and Dream rewrites. Case, whitespace and markdown/list punctuation do not
+/// create a new memory identity.
+pub fn normalized_text_fingerprint(text: &str) -> Option<String> {
+    let normalized: String = text
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if normalized.len() < 6 {
+        return None;
+    }
+    Some(blake3::hash(normalized.as_bytes()).to_hex().to_string())
+}
+
+/// Whether any line of `text` (or the whole text) was forgotten in this Space.
+pub fn is_text_suppressed(state: &StateStore, space_id: &str, text: &str) -> MindSpaceResult<bool> {
+    let mut candidates: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    candidates.push(text);
+    for candidate in candidates {
+        let Some(fingerprint) = normalized_text_fingerprint(candidate) else {
+            continue;
+        };
+        if state.is_fingerprint_suppressed(space_id, "normalized_text", &fingerprint)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 struct ResolvedTarget {
     kind: String,
     id: String,
@@ -393,6 +427,34 @@ fn forget_with_lease(
         &tombstone_id,
         now,
     )?;
+    // A forgotten Node's visible text must not return through automatic
+    // Capture or a later Dream paraphrase. Record normalized line and whole
+    // body fingerprints in the same tombstone transaction as the hash.
+    if resolved.kind == "node"
+        && let Some(path) = resolved.path.as_deref()
+        && let Ok((bytes, _)) = vault.read_node_file(path)
+        && let Ok(text) = String::from_utf8(bytes)
+        && let Ok(document) = crate::markdown::parse_document(&text)
+    {
+        let mut texts: Vec<&str> = document
+            .body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        texts.push(document.body.as_str());
+        for candidate in texts {
+            if let Some(fingerprint) = normalized_text_fingerprint(candidate) {
+                state.add_suppressed_fingerprint(
+                    space_id,
+                    "normalized_text",
+                    &fingerprint,
+                    &tombstone_id,
+                    now,
+                )?;
+            }
+        }
+    }
     let id_kind = match resolved.kind.as_str() {
         "node" => "node_id",
         "source" => "source_id",

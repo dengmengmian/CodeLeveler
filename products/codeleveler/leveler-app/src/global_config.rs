@@ -189,6 +189,9 @@ pub struct GlobalConfig {
     /// note the user asked for, so it survives a later re-enable.
     #[serde(default)]
     memory: GlobalMemory,
+    /// Optional MindSpace knowledge foundation. Disabled unless configured.
+    #[serde(default)]
+    mindspace: GlobalMindspace,
     /// Resource limits applied to every project that does not set its own
     /// `.leveler/config.yaml` value. Absent means no hard budget; a long task
     /// is bounded by progress guards, not by a default spend cap.
@@ -276,6 +279,57 @@ impl GlobalMemory {
                 .map(|model| model.trim().to_owned())
                 .filter(|model| !model.is_empty()),
         )
+    }
+}
+
+/// `[mindspace]`: optional MindSpace knowledge foundation.
+///
+/// Disabled by default. Enabling requires an explicitly initialized Space
+/// (state.sqlite must exist); ordinary startup never creates a Vault or state.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobalMindspace {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    vault_path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    state_path: Option<std::path::PathBuf>,
+    /// Explicit Project Space binding for this workspace's first use.
+    #[serde(default)]
+    space_id: Option<String>,
+    #[serde(default)]
+    auto_capture: Option<bool>,
+    #[serde(default)]
+    auto_dream: Option<bool>,
+    #[serde(default)]
+    dream_min_pending: Option<usize>,
+    #[serde(default)]
+    idle_secs: Option<u64>,
+    #[serde(default)]
+    recall_limit: Option<usize>,
+    #[serde(default)]
+    recall_max_bytes: Option<usize>,
+}
+
+impl GlobalMindspace {
+    fn resolve(self) -> crate::mindspace::MindSpaceSettings {
+        let defaults = crate::mindspace::MindSpaceSettings::default();
+        crate::mindspace::MindSpaceSettings {
+            enabled: self.enabled.unwrap_or(defaults.enabled),
+            vault_path: self.vault_path,
+            state_path: self.state_path,
+            space_id: self
+                .space_id
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
+            auto_capture: self.auto_capture.unwrap_or(defaults.auto_capture),
+            auto_dream: self.auto_dream.unwrap_or(defaults.auto_dream),
+            dream_min_pending: self.dream_min_pending.unwrap_or(defaults.dream_min_pending),
+            idle_secs: self.idle_secs.unwrap_or(defaults.idle_secs),
+            recall_limit: self.recall_limit.unwrap_or(defaults.recall_limit),
+            recall_max_bytes: self.recall_max_bytes.unwrap_or(defaults.recall_max_bytes),
+        }
     }
 }
 
@@ -803,6 +857,8 @@ pub struct GlobalBundle {
     pub memory: leveler_memory::config::MemoryConfig,
     /// `[memory].model`: the route for capture and Dream extraction.
     pub memory_model: Option<String>,
+    /// `[mindspace]`, resolved. Disabled unless explicitly enabled.
+    pub(crate) mindspace: crate::mindspace::MindSpaceSettings,
 }
 
 /// A typed error from loading the global config, so callers and tests can tell
@@ -1794,6 +1850,7 @@ impl GlobalConfig {
             .collect();
 
         let (memory_config, memory_model) = self.memory.resolve();
+        let mindspace = self.mindspace.resolve();
         Ok(GlobalBundle {
             providers: resolved.providers,
             models: resolved.models,
@@ -1818,6 +1875,7 @@ impl GlobalConfig {
             retry: self.retry,
             memory: memory_config,
             memory_model,
+            mindspace,
         })
     }
 }

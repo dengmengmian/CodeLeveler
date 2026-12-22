@@ -960,6 +960,25 @@ pub enum MindspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List imported MindSpace observations and their lifecycle status.
+    Observations {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Filter by status: pending | claimed | proposed | archived | rejected | forgotten.
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum rows.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, inspect, decide and commit Dream-generated knowledge proposals.
+    Proposals {
+        #[command(subcommand)]
+        command: MindspaceProposalsCommand,
+    },
     /// Explicitly forget (tombstone) a Node, Source or Revision bound to a hash.
     Forget {
         #[command(flatten)]
@@ -1000,6 +1019,106 @@ pub enum MindspaceNodesCommand {
         paths: MindspacePaths,
         /// Node id or Vault-relative path.
         node: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceProposalsCommand {
+    /// List proposals, optionally filtered by state.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Filter by proposal state: pending | approved | applied | rejected | deferred | superseded | conflicted.
+        #[arg(long = "status")]
+        proposal_state: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one proposal with its bound content hash.
+    Show {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a pending proposal bound to its inspected content hash.
+    Approve {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        /// Expected proposal content hash (checked when provided).
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reject a proposal and record suppression for the same evidence.
+    Reject {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Defer a pending proposal until a later explicit resume.
+    Defer {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Return a deferred proposal to pending.
+    Resume {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply an approved proposal through KnowledgeCommitAuthority.
+    Commit {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the append-only proposal event history.
+    History {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Proposal id (prop_...).
+        proposal: String,
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,

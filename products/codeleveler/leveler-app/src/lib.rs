@@ -41,6 +41,7 @@ pub mod mcp_config;
 mod mcp_service;
 mod media_gc;
 pub mod memory;
+pub(crate) mod mindspace;
 pub mod model_resolver;
 pub mod observability;
 mod parallel;
@@ -248,6 +249,8 @@ pub struct LoadedConfig {
     pub memory: leveler_memory::config::MemoryConfig,
     /// `[memory].model`: the route for capture and Dream extraction.
     pub memory_model: Option<String>,
+    /// `[mindspace]`, resolved. Disabled unless explicitly enabled.
+    pub(crate) mindspace: mindspace::MindSpaceSettings,
 }
 
 impl LoadedConfig {
@@ -491,6 +494,7 @@ pub(crate) fn load_config_with_global(
         retry: global.retry,
         memory: global.memory,
         memory_model: global.memory_model,
+        mindspace: global.mindspace,
     })
 }
 
@@ -518,6 +522,7 @@ impl Default for LoadedConfig {
             retry: leveler_model::RetryBudget::default(),
             memory: leveler_memory::config::MemoryConfig::default(),
             memory_model: None,
+            mindspace: mindspace::MindSpaceSettings::default(),
         }
     }
 }
@@ -1137,6 +1142,8 @@ pub struct Application {
     /// access policy and the turn-stable prompt index. Memory is inert unless
     /// the loaded `[memory].rollout` opts in.
     memory: memory::MemoryRuntime,
+    /// Optional MindSpace knowledge backend runtime (disabled by default).
+    mindspace: mindspace::MindSpaceRuntime,
     /// The live permission profile of each session, keyed by session scope.
     ///
     /// The persisted `sessions.mode` column is the durable record; this is the
@@ -1210,6 +1217,7 @@ impl Drop for Application {
         // run on that path). A process that returns normally still cancels
         // here. A kill skips both, and that lease waits out its own term.
         self.memory.cancel_workers();
+        self.mindspace.cancel_workers();
     }
 }
 
@@ -1626,6 +1634,7 @@ impl Application {
         let native = Arc::new(leveler_native::NativeActions::new());
         let has_workspace = layout.primary_workspace().is_some();
         let memory = memory::MemoryRuntime::new(&layout, config.clone());
+        let mindspace = mindspace::MindSpaceRuntime::new(&layout, config.clone(), memory.clone());
         Ok(Self {
             runtime: leveler_engine::RuntimeBuilder::new(&layout.state_dir),
             layout,
@@ -1649,6 +1658,7 @@ impl Application {
             in_flight_commands: Default::default(),
             review_live: Default::default(),
             memory,
+            mindspace,
             secret_vault: std::sync::Arc::new(leveler_execution::secret_vault::SecretVault::new()),
             plaintext_disclosures: std::sync::Arc::new(
                 plaintext_disclosure::PlaintextDisclosures::new(),
@@ -2569,6 +2579,7 @@ impl Application {
         read_only: bool,
         plan_mode: bool,
         session_scope: Option<&str>,
+        recall_query: Option<&str>,
     ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
@@ -2645,19 +2656,41 @@ impl Application {
                 .with_session_definition_trust(self.definition_trust_for_session(scope, live_mode)),
             None => tool_context,
         };
-        // Memory paths are ordinary files to the model. The access policy is
-        // what keeps the store's control files, leases and tombstones out of
-        // reach while allowing topics and observations; it is attached only
-        // when the current rollout enables a memory capability. The index is
-        // byte-stable across turns whose memory did not change, so prompt
-        // prefix caching is unaffected.
-        let tool_context = match self.memory.access_resource(session_scope).await {
-            Some(resource) => tool_context.with_memory(resource),
-            None => tool_context,
-        };
-        let tool_context = match self.memory.prompt_index(session_scope).await {
-            Some(index) => tool_context.with_memory_index(index),
-            None => tool_context,
+        // Knowledge backend routing is exclusive per workspace/session. When
+        // MindSpace is enabled (even if fail-closed disabled due to missing
+        // initialization), legacy memory files/index are never injected.
+        let mindspace_enabled = self.mindspace.enabled();
+        let tool_context = if mindspace_enabled {
+            let route = self.mindspace.route(session_scope);
+            if route.backend == mindspace::KnowledgeBackend::MindSpace {
+                let tool_context = match self.mindspace.access_resource() {
+                    Some(resource) => tool_context.with_memory(resource),
+                    None => tool_context,
+                };
+                match self
+                    .mindspace
+                    .prompt_brief(session_scope, recall_query)
+                    .await
+                {
+                    Some(brief) => tool_context.with_memory_index(brief),
+                    None => tool_context,
+                }
+            } else {
+                tool_context
+            }
+        } else {
+            // Memory paths are ordinary files to the model. The access policy
+            // keeps the store's control files, leases and tombstones out of
+            // reach while allowing topics and observations; the index is
+            // byte-stable across turns whose memory did not change.
+            let tool_context = match self.memory.access_resource(session_scope).await {
+                Some(resource) => tool_context.with_memory(resource),
+                None => tool_context,
+            };
+            match self.memory.prompt_index(session_scope).await {
+                Some(index) => tool_context.with_memory_index(index),
+                None => tool_context,
+            }
         };
         // Build all mechanically available tools. The executor discloses them
         // progressively, independently of this registry's construction.
@@ -2742,7 +2775,16 @@ impl Application {
     ) -> Result<(leveler_tools::ToolRegistry, ToolContext), AppError> {
         let snapshot = self.config.snapshot();
         let (_available, tool_context, registry) = self
-            .compose_tool_surface(&snapshot, model, mode, sandbox, true, false, session_scope)
+            .compose_tool_surface(
+                &snapshot,
+                model,
+                mode,
+                sandbox,
+                true,
+                false,
+                session_scope,
+                None,
+            )
             .await?;
         // A bounded side question has no goal or capability loading protocol.
         // It may inspect base primitives without implicitly exposing packs.
@@ -2893,6 +2935,31 @@ impl Application {
         read_only: bool,
         session_scope: Option<&str>,
     ) -> Result<leveler_agent::coding::CodingRuntime, AppError> {
+        self.engine_for_session_with_query(
+            model,
+            mode,
+            sandbox,
+            approver,
+            clarifier,
+            read_only,
+            session_scope,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn engine_for_session_with_query(
+        &self,
+        model: &ModelRef,
+        mode: PermissionProfile,
+        sandbox: bool,
+        approver: Arc<dyn leveler_execution::Approver>,
+        clarifier: Arc<dyn leveler_agent::Clarifier>,
+        read_only: bool,
+        session_scope: Option<&str>,
+        recall_query: Option<&str>,
+    ) -> Result<leveler_agent::coding::CodingRuntime, AppError> {
         self.reconcile_execution_services().await?;
         // One generation for the whole turn: provider clients, models, MCP
         // servers and tool policy all come from this snapshot, so a reload in
@@ -2907,6 +2974,7 @@ impl Application {
                 read_only,
                 read_only,
                 session_scope,
+                recall_query,
             )
             .await?;
         // Observations belong to the session window across its turns, not to

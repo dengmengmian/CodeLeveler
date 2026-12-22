@@ -1,0 +1,1720 @@
+//! Optional MindSpace automatic memory/knowledge runtime.
+//!
+//! Disabled unless `[mindspace].enabled = true` and an explicitly initialized
+//! Space exists. When enabled, this runtime is the single knowledge backend
+//! for the workspace: it routes settled turns through the shared
+//! `CaptureStore` (MKP observation format), imports observations into
+//! MindSpace state, asks Dream for structured ProposalDrafts, and injects a
+//! bounded recall brief into prompt composition. Legacy `~/.leveler/memory` is
+//! never touched while MindSpace is the selected backend.
+
+mod access;
+mod dream;
+mod observation;
+mod recall;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use leveler_core::SessionId;
+use leveler_memory::config::MemoryRollout;
+use leveler_memory::consolidation::{
+    ConsolidationLease, ConsolidationStore, DreamClaimRequest, DreamEligibilityConfig,
+};
+use leveler_memory::{
+    CaptureScopeLayout, CaptureStore, ClaimRequest, MemoryScope, ObservationFormat,
+};
+use leveler_mindspace::config::MindSpaceConfig;
+use leveler_mindspace::model::{ObservationStatus, now_utc_rfc3339};
+use leveler_mindspace::{MindSpaceService, StateStore};
+use leveler_model::ModelRef;
+use leveler_storage::Database;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::config_manager::ConfigManager;
+use crate::memory::MemoryRuntime;
+
+pub(crate) use observation::ImportOutcome;
+
+const CAPTURE_RECOVERY_SESSION_LIMIT: usize = 16;
+const DECISION_LEASE: Duration = Duration::from_secs(5 * 60);
+const DREAM_LEASE: Duration = Duration::from_secs(6 * 60 * 60);
+const DREAM_MAX_PENDING_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const DAILY_SECS: i64 = 24 * 60 * 60;
+const WEEKLY_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Resolved `[mindspace]` settings. Disabled by default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MindSpaceSettings {
+    pub enabled: bool,
+    pub vault_path: Option<PathBuf>,
+    pub state_path: Option<PathBuf>,
+    pub space_id: Option<String>,
+    pub auto_capture: bool,
+    pub auto_dream: bool,
+    pub dream_min_pending: usize,
+    pub idle_secs: u64,
+    pub recall_limit: usize,
+    pub recall_max_bytes: usize,
+}
+
+impl Default for MindSpaceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            vault_path: None,
+            state_path: None,
+            space_id: None,
+            auto_capture: true,
+            auto_dream: true,
+            dream_min_pending: 20,
+            idle_secs: 180,
+            recall_limit: 6,
+            recall_max_bytes: 6 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KnowledgeBackend {
+    LegacyMemory,
+    MindSpace,
+    Disabled,
+}
+
+impl KnowledgeBackend {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyMemory => "legacy_memory",
+            Self::MindSpace => "mindspace",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct KnowledgeRoute {
+    pub backend: KnowledgeBackend,
+    pub reason: Option<String>,
+    pub space_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedBinding {
+    config: MindSpaceConfig,
+    space_id: String,
+    capture_root: PathBuf,
+    capture_layout: CaptureScopeLayout,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub(crate) struct MindSpaceActivity {
+    pub kind: String,
+    pub active: bool,
+    pub last_error: Option<String>,
+    pub last_captured_range: Option<(u32, u32)>,
+    pub last_dream_at: Option<i64>,
+    pub last_proposal_ids: Vec<String>,
+    pub last_imported_observations: usize,
+}
+
+impl MindSpaceActivity {
+    fn merge(&mut self, update: Self) {
+        if !update.kind.is_empty() {
+            self.kind = update.kind;
+        }
+        self.active = update.active;
+        if update.last_error.is_some() {
+            self.last_error = update.last_error;
+        }
+        if update.last_captured_range.is_some() {
+            self.last_captured_range = update.last_captured_range;
+        }
+        if update.last_dream_at.is_some() {
+            self.last_dream_at = update.last_dream_at;
+        }
+        if !update.last_proposal_ids.is_empty() {
+            self.last_proposal_ids = update.last_proposal_ids;
+        }
+        if update.last_imported_observations > 0 {
+            self.last_imported_observations = update.last_imported_observations;
+        }
+    }
+}
+
+/// Per-process MindSpace owner. Cheap to clone; every clone shares worker
+/// slots, activity and the scheduler token.
+#[derive(Clone)]
+pub(crate) struct MindSpaceRuntime {
+    home_root: PathBuf,
+    workspace: PathBuf,
+    config: Arc<ConfigManager>,
+    memory: MemoryRuntime,
+    database_path: PathBuf,
+    capture_workers: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    dream_worker: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
+    scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
+    scheduler_started: Arc<AtomicBool>,
+    activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
+    last_activity_at: Arc<Mutex<i64>>,
+    process_started: leveler_core::Timestamp,
+}
+
+impl MindSpaceRuntime {
+    pub(crate) fn new(
+        layout: &leveler_project::Layout,
+        config: Arc<ConfigManager>,
+        memory: MemoryRuntime,
+    ) -> Self {
+        let home_root = layout.home().root().to_path_buf();
+        let workspace = memory.workspace().to_path_buf();
+        let database_path = layout.database_path();
+        Self {
+            home_root,
+            workspace,
+            config,
+            memory,
+            database_path,
+            capture_workers: Arc::new(Mutex::new(HashMap::new())),
+            dream_worker: Arc::new(tokio::sync::Mutex::new(None)),
+            scheduler_token: Arc::new(tokio::sync::Mutex::new(None)),
+            scheduler_started: Arc::new(AtomicBool::new(false)),
+            activity: Arc::new(Mutex::new(HashMap::new())),
+            last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
+            process_started: leveler_core::now(),
+        }
+    }
+
+    pub(crate) fn settings(&self) -> MindSpaceSettings {
+        self.config.snapshot().loaded.mindspace.clone()
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.settings().enabled
+    }
+
+    fn workspace_key(&self) -> String {
+        format!(
+            "codeleveler:{}",
+            crate::memory::workspace::workspace_dir_name(&self.workspace)
+        )
+    }
+
+    fn resolve_config_path(&self, raw: Option<&PathBuf>, field: &str) -> Result<PathBuf, String> {
+        let Some(raw) = raw else {
+            return Err(format!(
+                "[mindspace].{field} must be configured when MindSpace is enabled"
+            ));
+        };
+        if raw.as_os_str().is_empty() {
+            return Err(format!("[mindspace].{field} must not be empty"));
+        }
+        if raw.is_absolute() {
+            return Ok(raw.clone());
+        }
+        if raw.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
+            return Err(format!(
+                "[mindspace].{field} relative path must stay inside the Leveler home"
+            ));
+        }
+        Ok(self.home_root.join(raw))
+    }
+
+    fn resolved_config(&self, settings: &MindSpaceSettings) -> Result<MindSpaceConfig, String> {
+        let vault_path = self.resolve_config_path(settings.vault_path.as_ref(), "vault_path")?;
+        let state_path = self.resolve_config_path(settings.state_path.as_ref(), "state_path")?;
+        let config = MindSpaceConfig {
+            enabled: true,
+            vault_path,
+            state_path,
+            ..MindSpaceConfig::default()
+        };
+        config
+            .validate()
+            .map_err(|error| format!("invalid [mindspace] configuration: {error}"))?;
+        Ok(config)
+    }
+
+    fn resolve_binding(&self) -> Result<Option<ResolvedBinding>, String> {
+        let settings = self.settings();
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let config = self.resolved_config(&settings)?;
+        let state_db = config.state_db_path();
+        if !state_db.is_file() {
+            return Err(format!(
+                "MindSpace state is not initialized at {}; run `leveler mindspace init` first",
+                config.state_path.display()
+            ));
+        }
+        let workspace_key = self.workspace_key();
+        let state = StateStore::open_existing(&state_db)
+            .map_err(|error| format!("MindSpace state unavailable: {error}"))?;
+        let bound = state
+            .find_space_by_workspace(&workspace_key)
+            .map_err(|error| format!("MindSpace workspace binding unavailable: {error}"))?;
+        let explicit = settings.space_id.clone();
+        let target_space_id = match (&bound, explicit) {
+            (Some(space), Some(requested)) if space.space_id != requested => {
+                return Err(format!(
+                    "workspace is bound to Space {}, but [mindspace].space_id requests {requested}",
+                    space.space_id
+                ));
+            }
+            (Some(space), _) => space.space_id.clone(),
+            (None, Some(requested)) => requested,
+            (None, None) => {
+                return Err(
+                    "workspace has no MindSpace Space binding; set [mindspace].space_id to the \
+                     explicitly initialized Space id"
+                        .to_owned(),
+                );
+            }
+        };
+        drop(state);
+        let service = MindSpaceService::open_existing(&config, Some(&target_space_id))
+            .map_err(|error| format!("MindSpace Space could not be opened: {error}"))?;
+        if bound.is_none() {
+            service
+                .state()
+                .bind_workspace(&workspace_key, &service.space().space_id)
+                .map_err(|error| format!("MindSpace workspace binding failed: {error}"))?;
+        }
+        let space_id = service.space().space_id.clone();
+        let capture_root = config.state_path.join("capture").join(&space_id);
+        let capture_layout = CaptureScopeLayout::mindspace(
+            &capture_root,
+            capture_root.join("memory_state.sqlite"),
+            &space_id,
+        );
+        if capture_layout.observation_format
+            != (ObservationFormat::MkpV1 {
+                space_id: space_id.clone(),
+            })
+        {
+            return Err("MindSpace capture layout format mismatch".to_owned());
+        }
+        Ok(Some(ResolvedBinding {
+            config,
+            space_id,
+            capture_root,
+            capture_layout,
+        }))
+    }
+
+    pub(crate) fn route(&self, session_scope: Option<&str>) -> KnowledgeRoute {
+        let settings = self.settings();
+        if !settings.enabled {
+            let memory = self.memory.config_for(session_scope);
+            if memory.rollout == MemoryRollout::Off {
+                return KnowledgeRoute {
+                    backend: KnowledgeBackend::Disabled,
+                    reason: Some("legacy memory rollout is off and MindSpace is disabled".into()),
+                    space_id: None,
+                };
+            }
+            return KnowledgeRoute {
+                backend: KnowledgeBackend::LegacyMemory,
+                reason: None,
+                space_id: None,
+            };
+        }
+        match self.resolve_binding() {
+            Ok(Some(binding)) => KnowledgeRoute {
+                backend: KnowledgeBackend::MindSpace,
+                reason: None,
+                space_id: Some(binding.space_id),
+            },
+            Ok(None) => KnowledgeRoute {
+                backend: KnowledgeBackend::Disabled,
+                reason: Some("MindSpace is disabled".into()),
+                space_id: None,
+            },
+            Err(reason) => KnowledgeRoute {
+                backend: KnowledgeBackend::Disabled,
+                reason: Some(reason),
+                space_id: None,
+            },
+        }
+    }
+
+    /// File-tool policy for the active MindSpace Vault/state. Installed by
+    /// prompt composition so read/write/edit tools cannot bypass Commit
+    /// Authority on managed knowledge files.
+    pub(crate) fn access_resource(&self) -> Option<leveler_memory::MemoryAccessResource> {
+        let binding = self.resolve_binding().ok().flatten()?;
+        Some(access::MindSpaceVaultPolicy::resource(
+            binding.config.vault_path.clone(),
+            binding.config.state_path.clone(),
+            self.memory.root().to_path_buf(),
+        ))
+    }
+
+    pub(crate) fn activity(&self, session_scope: &str) -> MindSpaceActivity {
+        self.activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_scope)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn record_activity(&self, session_scope: &str, update: MindSpaceActivity) {
+        self.activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(session_scope.to_owned())
+            .or_default()
+            .merge(update);
+    }
+
+    fn try_begin_capture_worker(&self, session_scope: &str) -> Option<CancellationToken> {
+        let mut workers = self
+            .capture_workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if workers.contains_key(session_scope) {
+            return None;
+        }
+        let token = CancellationToken::new();
+        workers.insert(session_scope.to_owned(), token.clone());
+        Some(token)
+    }
+
+    fn finish_capture_worker(&self, session_scope: &str) {
+        self.capture_workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_scope);
+    }
+
+    async fn acquire_dream_worker(&self) -> Option<CancellationToken> {
+        let mut slot = self.dream_worker.lock().await;
+        if slot.is_some() {
+            return None;
+        }
+        let token = CancellationToken::new();
+        *slot = Some(token.clone());
+        Some(token)
+    }
+
+    async fn release_dream_worker(&self) {
+        *self.dream_worker.lock().await = None;
+    }
+
+    pub(crate) fn cancel_workers(&self) {
+        let workers = self
+            .capture_workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for token in workers.values() {
+            token.cancel();
+        }
+        drop(workers);
+        if let Ok(slot) = self.dream_worker.try_lock()
+            && let Some(token) = slot.as_ref()
+        {
+            token.cancel();
+        }
+        if let Ok(mut slot) = self.scheduler_token.try_lock()
+            && let Some(token) = slot.take()
+        {
+            token.cancel();
+        }
+    }
+
+    pub(crate) async fn shutdown_workers(&self) {
+        const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+        self.cancel_workers();
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT;
+        loop {
+            let captures_left = self
+                .capture_workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len();
+            let dream_left = match self.dream_worker.try_lock() {
+                Ok(slot) => slot.is_some(),
+                Err(_) => true,
+            };
+            if captures_left == 0 && !dream_left {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(
+                    captures_left,
+                    dream_left,
+                    "MindSpace workers did not release their slots before shutdown"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn open_capture_store(layout: &CaptureScopeLayout) -> Result<CaptureStore, String> {
+        CaptureStore::open_with_layout(layout.clone(), MemoryScope::Workspace)
+            .map_err(|error| error.to_string())
+    }
+
+    fn open_consolidation(root: &Path) -> Result<Arc<ConsolidationStore>, String> {
+        ConsolidationStore::open(root, MemoryScope::Workspace, root, root)
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Import every pending MKP observation file currently staged in the
+    /// capture scope. Idempotent; used after capture commits, on start, and
+    /// before Dream so a crash between commit/import/claim is repaired.
+    pub(crate) fn import_inbox_blocking(
+        binding: &ResolvedBinding,
+    ) -> Result<(usize, usize, Vec<String>), String> {
+        let inbox = binding
+            .capture_root
+            .join(&binding.capture_layout.inbox_relative);
+        let entries = match std::fs::read_dir(&inbox) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((0, 0, Vec::new()));
+            }
+            Err(error) => return Err(format!("MindSpace inbox unreadable: {error}")),
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect();
+        paths.sort();
+        let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+            .map_err(|error| error.to_string())?;
+        let mut imported = 0usize;
+        let mut existing = 0usize;
+        let mut errors = Vec::new();
+        for path in paths {
+            let relative = path
+                .strip_prefix(&binding.capture_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            match observation::import_capture_observation(&service, &path, &relative) {
+                Ok(ImportOutcome::Imported { .. }) => imported += 1,
+                Ok(ImportOutcome::Existing { .. }) => existing += 1,
+                Ok(ImportOutcome::SkippedSuppressed) => {
+                    tracing::info!(path = %relative, "MindSpace capture observation suppressed by forget record");
+                }
+                Ok(ImportOutcome::SkippedSecret) => {
+                    tracing::warn!(path = %relative, "MindSpace capture observation rejected by secret policy");
+                }
+                Err(error) => errors.push(format!("{relative}: {error}")),
+            }
+        }
+        Ok((imported, existing, errors))
+    }
+
+    fn enqueue_turn_blocking(
+        binding: &ResolvedBinding,
+        session_id: &str,
+        turns: &[leveler_storage::TurnRecord],
+        process_started: leveler_core::Timestamp,
+    ) -> Result<Option<(u32, u32)>, String> {
+        let store = Self::open_capture_store(&binding.capture_layout)?;
+        store
+            .ensure_session(session_id)
+            .map_err(|error| error.to_string())?;
+        let eligible: Vec<_> = turns
+            .iter()
+            .filter(|turn| crate::memory::capture::is_capture_eligible(turn))
+            .collect();
+        if eligible.is_empty() {
+            return Ok(None);
+        }
+        let latest = eligible.last().expect("non-empty eligible");
+        if !crate::memory::capture::turn_finished_during_process(
+            latest.finished_at.as_deref(),
+            process_started,
+        ) {
+            return Ok(None);
+        }
+        // Capture indexes eligible turns from 1. On first use of this session's
+        // MindSpace cursor, skip historical turns and capture only the latest.
+        let eligible_len = u32::try_from(eligible.len())
+            .map_err(|_| "session has too many eligible turns".to_owned())?;
+        let requested = store
+            .cursors(session_id)
+            .map_err(|error| error.to_string())?
+            .requested;
+        if requested == 0 && eligible_len > 1 {
+            store
+                .record_skipped_range(
+                    session_id,
+                    leveler_memory::CaptureRange::try_new(1, eligible_len - 1)
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        let from = requested.saturating_add(1);
+        if from > eligible_len {
+            return Ok(None);
+        }
+        let range = leveler_memory::CaptureRange::try_new(from, eligible_len)
+            .map_err(|error| error.to_string())?;
+        store
+            .enqueue_for_prompt(session_id, range, eligible_len.saturating_sub(1))
+            .map_err(|error| error.to_string())?;
+        Ok(Some((range.start_turn(), range.through_turn())))
+    }
+
+    /// Route one settled turn into MindSpace capture and schedule its worker.
+    pub(crate) async fn after_turn(&self, db: &Database, session_id: &SessionId, model: &ModelRef) {
+        *self
+            .last_activity_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = leveler_core::now().timestamp();
+        let binding = match self.resolve_binding() {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace capture skipped: backend unavailable");
+                return;
+            }
+        };
+        self.spawn_scheduler();
+        if !self.settings().auto_capture {
+            return;
+        }
+        let turns = match leveler_storage::TurnRepository::new(db)
+            .list(session_id)
+            .await
+        {
+            Ok(turns) => turns,
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace capture could not list durable turns");
+                return;
+            }
+        };
+        let binding_clone = binding.clone();
+        let session_text = session_id.as_str().to_owned();
+        let started = self.process_started;
+        let queued = tokio::task::spawn_blocking(move || {
+            Self::enqueue_turn_blocking(&binding_clone, &session_text, &turns, started)
+        })
+        .await;
+        match queued {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "MindSpace capture could not queue the settled turn");
+                self.record_activity(
+                    session_id.as_str(),
+                    MindSpaceActivity {
+                        kind: "failed".into(),
+                        last_error: Some(error),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace capture enqueue task failed");
+                return;
+            }
+        }
+        self.kick_capture_worker(binding, db.clone(), session_id.clone(), model.clone());
+    }
+
+    fn kick_capture_worker(
+        &self,
+        binding: ResolvedBinding,
+        db: Database,
+        session_id: SessionId,
+        model: ModelRef,
+    ) {
+        let key = session_id.as_str().to_owned();
+        let Some(cancel) = self.try_begin_capture_worker(&key) else {
+            return;
+        };
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let produced = runtime
+                .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
+                .await;
+            runtime.finish_capture_worker(&key);
+            if !cancel.is_cancelled() && runtime.settings().auto_dream && produced {
+                runtime
+                    .kick_automatic_dream(binding, db, session_id, model, false, "capture")
+                    .await;
+            }
+        });
+    }
+
+    async fn run_capture_worker(
+        &self,
+        binding: &ResolvedBinding,
+        db: &Database,
+        session_id: &SessionId,
+        model: &ModelRef,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let scope = session_id.as_str().to_owned();
+        let store = match Self::open_capture_store(&binding.capture_layout) {
+            Ok(store) => store,
+            Err(error) => {
+                self.record_activity(
+                    &scope,
+                    MindSpaceActivity {
+                        kind: "failed".into(),
+                        last_error: Some(error),
+                        ..Default::default()
+                    },
+                );
+                return false;
+            }
+        };
+        let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
+        let mut produced = false;
+        loop {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let claim_store = store.clone();
+            let session_key = scope.clone();
+            let owner_clone = owner.clone();
+            let claimed = tokio::task::spawn_blocking(move || {
+                claim_store.claim_for_session(
+                    &session_key,
+                    &ClaimRequest {
+                        owner: owner_clone,
+                        now: leveler_core::now().timestamp(),
+                        duration: DECISION_LEASE,
+                    },
+                )
+            })
+            .await;
+            let lease = match claimed {
+                Ok(Ok(Some(lease))) => lease,
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "MindSpace capture claim failed");
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "MindSpace capture claim task failed");
+                    break;
+                }
+            };
+            self.record_activity(
+                &scope,
+                MindSpaceActivity {
+                    kind: "capturing".into(),
+                    active: true,
+                    ..Default::default()
+                },
+            );
+            let range = lease.job.range;
+            let outcome = crate::memory::capture::extract_range(
+                &self.memory,
+                &self.config,
+                db,
+                session_id,
+                model,
+                &lease.job,
+                cancel,
+            )
+            .await;
+            match outcome {
+                Ok(outcome) => {
+                    let outcome = crate::memory::capture::sanitize_capture_outcome(
+                        session_id.as_str(),
+                        outcome,
+                    );
+                    let is_observations = matches!(
+                        outcome,
+                        leveler_memory::CaptureOutcomeDraft::Observations(_)
+                    );
+                    let commit_store = store.clone();
+                    let commit_lease = lease.clone();
+                    let now = leveler_core::now().timestamp();
+                    let committed = tokio::task::spawn_blocking(move || {
+                        commit_store.commit(&commit_lease, &outcome, now)
+                    })
+                    .await;
+                    match committed {
+                        Ok(Ok(result)) => {
+                            produced |= is_observations;
+                            let relative_files: Vec<String> = result
+                                .files
+                                .iter()
+                                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                                .collect();
+                            let binding_clone = binding.clone();
+                            let files_for_import = result.files.clone();
+                            let imported = tokio::task::spawn_blocking(move || {
+                                let service = MindSpaceService::open_existing(
+                                    &binding_clone.config,
+                                    Some(&binding_clone.space_id),
+                                )
+                                .map_err(|error| error.to_string())?;
+                                let mut imported = 0usize;
+                                let mut errors = Vec::new();
+                                for path in files_for_import {
+                                    let absolute = binding_clone.capture_root.join(&path);
+                                    let relative = path.to_string_lossy().replace('\\', "/");
+                                    match observation::import_capture_observation(
+                                        &service, &absolute, &relative,
+                                    ) {
+                                        Ok(ImportOutcome::Imported { .. }) => imported += 1,
+                                        Ok(ImportOutcome::Existing { .. })
+                                        | Ok(ImportOutcome::SkippedSuppressed)
+                                        | Ok(ImportOutcome::SkippedSecret) => {}
+                                        Err(error) => {
+                                            errors.push(format!("{relative}: {error}"));
+                                        }
+                                    }
+                                }
+                                Ok::<_, String>((imported, errors))
+                            })
+                            .await;
+                            let (imported_count, import_errors) = match imported {
+                                Ok(Ok(value)) => value,
+                                Ok(Err(error)) => (0, vec![error]),
+                                Err(error) => (0, vec![format!("import task failed: {error}")]),
+                            };
+                            for error in &import_errors {
+                                tracing::warn!(%error, "MindSpace capture observation import failed");
+                            }
+                            self.record_activity(
+                                &scope,
+                                MindSpaceActivity {
+                                    kind: "capturing".into(),
+                                    active: false,
+                                    last_captured_range: Some((
+                                        range.start_turn(),
+                                        range.through_turn(),
+                                    )),
+                                    last_imported_observations: imported_count,
+                                    last_error: import_errors.first().cloned(),
+                                    ..Default::default()
+                                },
+                            );
+                            tracing::info!(
+                                from_turn = range.start_turn(),
+                                through_turn = range.through_turn(),
+                                files = %relative_files.join(","),
+                                imported = imported_count,
+                                "MindSpace capture committed"
+                            );
+                        }
+                        Ok(Err(error)) => {
+                            let detail = error.to_string();
+                            crate::memory::capture::fail_lease(&store, &lease, &detail, false)
+                                .await;
+                            self.record_activity(
+                                &scope,
+                                MindSpaceActivity {
+                                    kind: "failed".into(),
+                                    active: false,
+                                    last_error: Some(detail),
+                                    ..Default::default()
+                                },
+                            );
+                            break;
+                        }
+                        Err(error) => {
+                            let detail = format!("MindSpace capture commit task failed: {error}");
+                            crate::memory::capture::fail_lease(&store, &lease, &detail, false)
+                                .await;
+                            self.record_activity(
+                                &scope,
+                                MindSpaceActivity {
+                                    kind: "failed".into(),
+                                    active: false,
+                                    last_error: Some(detail),
+                                    ..Default::default()
+                                },
+                            );
+                            break;
+                        }
+                    }
+                }
+                Err(crate::memory::capture::ExtractionError::Cancelled) => {
+                    crate::memory::capture::release_cancelled(&store, &lease).await;
+                    break;
+                }
+                Err(crate::memory::capture::ExtractionError::Failure(failure)) => {
+                    crate::memory::capture::fail_lease(
+                        &store,
+                        &lease,
+                        &failure.detail,
+                        failure.terminal,
+                    )
+                    .await;
+                    self.record_activity(
+                        &scope,
+                        MindSpaceActivity {
+                            kind: "failed".into(),
+                            active: false,
+                            last_error: Some(failure.detail),
+                            ..Default::default()
+                        },
+                    );
+                    if failure.terminal
+                        || lease.job.attempt >= crate::memory::capture::MAX_CAPTURE_ATTEMPTS
+                    {
+                        break;
+                    }
+                    break;
+                }
+            }
+        }
+        self.record_activity(
+            &scope,
+            MindSpaceActivity {
+                kind: "capturing".into(),
+                active: false,
+                ..Default::default()
+            },
+        );
+        // Complete any commit/import window left by a crash or failed import.
+        let binding_clone = binding.clone();
+        match tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_clone)).await
+        {
+            Ok(Ok((imported, _, errors))) => {
+                if imported > 0 {
+                    produced = true;
+                    self.record_activity(
+                        &scope,
+                        MindSpaceActivity {
+                            last_imported_observations: imported,
+                            ..Default::default()
+                        },
+                    );
+                }
+                for error in errors {
+                    tracing::warn!(%error, "MindSpace inbox import recovery failed");
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "MindSpace inbox import recovery failed");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace inbox import recovery task failed");
+            }
+        }
+        produced
+    }
+
+    /// Evaluate eligibility and start one automatic Dream worker.
+    pub(crate) async fn kick_automatic_dream(
+        &self,
+        binding: ResolvedBinding,
+        db: Database,
+        session_id: SessionId,
+        model: ModelRef,
+        bypass_eligibility: bool,
+        reason: &'static str,
+    ) {
+        let settings = self.settings();
+        if !settings.enabled || !settings.auto_dream {
+            return;
+        }
+        let binding_clone = binding.clone();
+        let eligible = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+            let store = Self::open_consolidation(&binding_clone.capture_root)?;
+            let has_pending = store
+                .has_pending_external_plan()
+                .map_err(|error| error.to_string())?;
+            if has_pending {
+                return Ok(true);
+            }
+            let eligibility = store
+                .on_capture_completed(
+                    leveler_core::now().timestamp(),
+                    DreamEligibilityConfig {
+                        min_pending_count: settings.dream_min_pending.max(1),
+                        max_pending_age: DREAM_MAX_PENDING_AGE,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            if bypass_eligibility {
+                return Ok(eligibility.pending_count > 0 || has_pending);
+            }
+            Ok(matches!(
+                eligibility.disposition,
+                leveler_memory::DreamTriggerDisposition::Ready
+            ))
+        })
+        .await;
+        let eligible = match eligible {
+            Ok(Ok(eligible)) => eligible,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "MindSpace Dream eligibility failed");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace Dream eligibility task failed");
+                return;
+            }
+        };
+        if !eligible {
+            return;
+        }
+        let Some(cancel) = self.acquire_dream_worker().await else {
+            return;
+        };
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let outcome = runtime
+                .execute_dream(&binding, &db, &session_id, &model, &cancel, reason)
+                .await;
+            match outcome {
+                Ok(Some((ids, observations))) => {
+                    runtime.record_activity(
+                        session_id.as_str(),
+                        MindSpaceActivity {
+                            kind: "dreaming".into(),
+                            active: false,
+                            last_dream_at: Some(leveler_core::now().timestamp()),
+                            last_proposal_ids: ids,
+                            last_imported_observations: observations,
+                            ..Default::default()
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "MindSpace Dream failed");
+                    runtime.record_activity(
+                        session_id.as_str(),
+                        MindSpaceActivity {
+                            kind: "failed".into(),
+                            active: false,
+                            last_error: Some(error),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            runtime.release_dream_worker().await;
+        });
+    }
+
+    async fn execute_dream(
+        &self,
+        binding: &ResolvedBinding,
+        db: &Database,
+        session_id: &SessionId,
+        model: &ModelRef,
+        cancel: &CancellationToken,
+        _reason: &'static str,
+    ) -> Result<Option<(Vec<String>, usize)>, String> {
+        let binding = binding.clone();
+        let scope = session_id.as_str().to_owned();
+        self.record_activity(
+            &scope,
+            MindSpaceActivity {
+                kind: "dreaming".into(),
+                active: true,
+                ..Default::default()
+            },
+        );
+        let open_root = binding.capture_root.clone();
+        let store = tokio::task::spawn_blocking(move || Self::open_consolidation(&open_root))
+            .await
+            .map_err(|error| format!("MindSpace Dream store task failed: {error}"))??;
+        let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
+        let claim_store = store.clone();
+        let lease = tokio::task::spawn_blocking(move || {
+            claim_store.claim(&DreamClaimRequest {
+                owner,
+                now: leveler_core::now().timestamp(),
+                duration: DREAM_LEASE,
+            })
+        })
+        .await
+        .map_err(|error| format!("MindSpace Dream claim task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+        let Some(lease) = lease else {
+            return Ok(None);
+        };
+
+        let result = self
+            .execute_dream_lease(&store, &lease, &binding, db, session_id, model, cancel)
+            .await;
+        if let Err(error) = &result {
+            let release_store = store.clone();
+            let release_lease = lease.clone();
+            let detail = error.clone();
+            let now = leveler_core::now().timestamp();
+            let _ = tokio::task::spawn_blocking(move || {
+                release_store.fail_retryable(&release_lease, now, &detail)
+            })
+            .await;
+        }
+        self.record_activity(
+            &scope,
+            MindSpaceActivity {
+                kind: "dreaming".into(),
+                active: false,
+                ..Default::default()
+            },
+        );
+        result.map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_dream_lease(
+        &self,
+        store: &Arc<ConsolidationStore>,
+        lease: &ConsolidationLease,
+        binding: &ResolvedBinding,
+        db: &Database,
+        session_id: &SessionId,
+        model: &ModelRef,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<String>, usize), String> {
+        if cancel.is_cancelled() {
+            return Err("MindSpace Dream cancelled".to_owned());
+        }
+        // Repair commit -> import crash window before reading claimed files.
+        let binding_import = binding.clone();
+        match tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import))
+            .await
+        {
+            Ok(Ok((imported, _, errors))) => {
+                if imported > 0 {
+                    tracing::info!(imported, "MindSpace recovery imported pending observations");
+                }
+                for error in errors {
+                    tracing::warn!(%error, "MindSpace Dream inbox import failed");
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(error) => return Err(format!("MindSpace Dream inbox task failed: {error}")),
+        }
+
+        // Crash recovery: a persisted external plan is resumed without asking
+        // the model again. The lease itself was reclaimed by ConsolidationStore.
+        let now = leveler_core::now().timestamp();
+        let resume_store = store.clone();
+        let resume_lease = lease.clone();
+        let existing_plan =
+            tokio::task::spawn_blocking(move || resume_store.external_plan(&resume_lease, now))
+                .await
+                .map_err(|error| format!("MindSpace Dream plan probe task failed: {error}"))?
+                .map_err(|error| error.to_string())?;
+
+        let (plan, already_persisted) = if let Some(plan_json) = existing_plan {
+            let plan: dream::StoredPlan = serde_json::from_str(&plan_json)
+                .map_err(|error| format!("persisted MindSpace plan is invalid: {error}"))?;
+            (plan, true)
+        } else {
+            // Build claimed observation snapshot from the lease and state.
+            let binding_snapshot = binding.clone();
+            let lease_snapshot = lease.clone();
+            let claimed = tokio::task::spawn_blocking(move || {
+                let service = MindSpaceService::open_existing(
+                    &binding_snapshot.config,
+                    Some(&binding_snapshot.space_id),
+                )
+                .map_err(|error| error.to_string())?;
+                let mut claimed = Vec::new();
+                for observation in &lease_snapshot.observations {
+                    let absolute = binding_snapshot
+                        .capture_root
+                        .join(&observation.relative_path);
+                    let relative = observation.relative_path.to_string_lossy().replace('\\', "/");
+                    let parsed = match observation::parse_capture_observation(
+                        &absolute,
+                        &binding_snapshot.space_id,
+                    ) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            tracing::warn!(%error, "MindSpace Dream skipped unreadable observation");
+                            continue;
+                        }
+                    };
+                    if let Some(stored) = service
+                        .state()
+                        .get_observation(&binding_snapshot.space_id, &parsed.observation_id)
+                        .map_err(|error| error.to_string())?
+                    {
+                        if matches!(
+                            stored.status,
+                            ObservationStatus::Forgotten | ObservationStatus::Rejected
+                        ) {
+                            continue;
+                        }
+                        claimed.push(dream::ClaimedObservationInfo {
+                            relative_path: relative,
+                            source_id: stored.source_id.clone(),
+                            observation: stored,
+                        });
+                    }
+                }
+                Ok::<_, String>(claimed)
+            })
+            .await
+            .map_err(|error| format!("MindSpace Dream snapshot task failed: {error}"))??;
+
+            let binding_mark = binding.clone();
+            let lease_mark = lease.clone();
+            let claimed_mark = claimed.clone();
+            tokio::task::spawn_blocking(move || {
+                let service = MindSpaceService::open_existing(
+                    &binding_mark.config,
+                    Some(&binding_mark.space_id),
+                )
+                .map_err(|error| error.to_string())?;
+                dream::mark_observations_claimed(&service, &claimed_mark, &lease_mark.operation_id)
+            })
+            .await
+            .map_err(|error| format!("MindSpace Dream claim mark task failed: {error}"))??;
+
+            if claimed.is_empty() {
+                (
+                    dream::StoredPlan {
+                        schema_version: 1,
+                        operation_id: lease.operation_id.clone(),
+                        proposals: Vec::new(),
+                    },
+                    false,
+                )
+            } else {
+                let binding_payload = binding.clone();
+                let claimed_payload = claimed.clone();
+                let session_for_payload = session_id.clone();
+                let payload = tokio::task::spawn_blocking(move || {
+                    let service = MindSpaceService::open_existing(
+                        &binding_payload.config,
+                        Some(&binding_payload.space_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    dream::build_plan_payload(&service, &session_for_payload, &claimed_payload)
+                })
+                .await
+                .map_err(|error| format!("MindSpace Dream payload task failed: {error}"))??;
+                let registry = self.config.snapshot().registry.clone();
+                let raw =
+                    dream::request_plan(&registry, model, db, session_id, &payload, cancel).await?;
+                let now_text = now_utc_rfc3339();
+                let normalize_binding = binding.clone();
+                let normalize_claimed = claimed.clone();
+                let normalize_model = model.clone();
+                let normalize_session = session_id.clone();
+                let operation_id = lease.operation_id.clone();
+                let plan = tokio::task::spawn_blocking(move || {
+                    let service = MindSpaceService::open_existing(
+                        &normalize_binding.config,
+                        Some(&normalize_binding.space_id),
+                    )
+                    .map_err(|error| error.to_string())?;
+                    dream::normalize_plan(
+                        &service,
+                        &operation_id,
+                        &normalize_session,
+                        &normalize_model,
+                        raw,
+                        &normalize_claimed,
+                        &now_text,
+                    )
+                })
+                .await
+                .map_err(|error| format!("MindSpace Dream normalize task failed: {error}"))??;
+                (plan, false)
+            }
+        };
+
+        if !already_persisted {
+            let plan_json = serde_json::to_string(&plan).map_err(|error| error.to_string())?;
+            let persist_store = store.clone();
+            let persist_lease = lease.clone();
+            let now = leveler_core::now().timestamp();
+            tokio::task::spawn_blocking(move || {
+                persist_store.persist_external_plan(
+                    &persist_lease,
+                    "mkp-proposals-v1",
+                    &plan_json,
+                    now,
+                )
+            })
+            .await
+            .map_err(|error| format!("MindSpace plan persist task failed: {error}"))?
+            .map_err(|error| error.to_string())?;
+        }
+
+        let apply_binding = binding.clone();
+        let apply_plan = plan.clone();
+        let apply_claimed = {
+            // Re-read claimed info for settling observations; files are still
+            // present until complete_external_plan archives them.
+            let binding_snapshot = binding.clone();
+            let lease_snapshot = lease.clone();
+            tokio::task::spawn_blocking(move || {
+                let service = MindSpaceService::open_existing(
+                    &binding_snapshot.config,
+                    Some(&binding_snapshot.space_id),
+                )
+                .map_err(|error| error.to_string())?;
+                let mut claimed = Vec::new();
+                for observation in &lease_snapshot.observations {
+                    let absolute = binding_snapshot
+                        .capture_root
+                        .join(&observation.relative_path);
+                    let relative = observation
+                        .relative_path
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let Ok(parsed) = observation::parse_capture_observation(
+                        &absolute,
+                        &binding_snapshot.space_id,
+                    ) else {
+                        continue;
+                    };
+                    if let Some(stored) = service
+                        .state()
+                        .get_observation(&binding_snapshot.space_id, &parsed.observation_id)
+                        .map_err(|error| error.to_string())?
+                    {
+                        claimed.push(dream::ClaimedObservationInfo {
+                            relative_path: relative,
+                            source_id: stored.source_id.clone(),
+                            observation: stored,
+                        });
+                    }
+                }
+                Ok::<_, String>(claimed)
+            })
+            .await
+            .map_err(|error| format!("MindSpace Dream settle snapshot task failed: {error}"))??
+        };
+        let now_text = now_utc_rfc3339();
+        let apply_store = store.clone();
+        let apply_lease_complete = lease.clone();
+        let apply_operation_id = lease.operation_id.clone();
+        let settled = tokio::task::spawn_blocking(move || {
+            let service = MindSpaceService::open_existing(
+                &apply_binding.config,
+                Some(&apply_binding.space_id),
+            )
+            .map_err(|error| error.to_string())?;
+            let outcome = dream::apply_stored_plan(&service, &apply_plan, &now_text)?;
+            let cited: BTreeSet<String> = dream::cited_ids(&apply_plan);
+            dream::settle_observations(
+                &service,
+                &apply_claimed,
+                &cited,
+                &apply_operation_id,
+                outcome.proposal_ids.is_empty(),
+            )?;
+            let now = leveler_core::now().timestamp();
+            let completed = apply_store
+                .complete_external_plan(&apply_lease_complete, now)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((outcome, completed.observation_count))
+        })
+        .await
+        .map_err(|error| format!("MindSpace Dream apply task failed: {error}"))??;
+        let _ = (session_id, now);
+        Ok((settled.0.proposal_ids, settled.1))
+    }
+
+    /// Startup/restart compensation. Scans claimable capture jobs and resumes
+    /// durable Dream plans; never creates an uninitialized Space.
+    pub(crate) async fn recover(&self, model: &ModelRef) {
+        let binding = match self.resolve_binding() {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace recovery skipped: backend unavailable");
+                return;
+            }
+        };
+        self.spawn_scheduler();
+        let binding_import = binding.clone();
+        let imported =
+            tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import)).await;
+        match imported {
+            Ok(Ok((imported_count, _, errors))) => {
+                if imported_count > 0 {
+                    tracing::info!(
+                        imported_count,
+                        "MindSpace recovery imported pending observations"
+                    );
+                }
+                for error in errors {
+                    tracing::warn!(%error, "MindSpace recovery inbox import failed");
+                }
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "MindSpace recovery inbox import failed"),
+            Err(error) => tracing::warn!(%error, "MindSpace recovery inbox import task failed"),
+        }
+        let db = match Database::connect(&self.database_path).await {
+            Ok(db) => db,
+            Err(error) => {
+                tracing::warn!(%error, "MindSpace recovery could not open the session database");
+                return;
+            }
+        };
+        if self.settings().auto_capture {
+            let binding_scan = binding.clone();
+            let now = leveler_core::now().timestamp();
+            let sessions = tokio::task::spawn_blocking(move || {
+                let store = Self::open_capture_store(&binding_scan.capture_layout)?;
+                store
+                    .sessions_with_claimable_jobs(now, CAPTURE_RECOVERY_SESSION_LIMIT)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            match sessions {
+                Ok(Ok(sessions)) => {
+                    for session in sessions {
+                        self.kick_capture_worker(
+                            binding.clone(),
+                            db.clone(),
+                            SessionId::new(session),
+                            model.clone(),
+                        );
+                    }
+                }
+                Ok(Err(error)) => tracing::warn!(%error, "MindSpace capture recovery scan failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "MindSpace capture recovery scan task failed")
+                }
+            }
+        }
+        // Resume any durable external plan or due automatic Dream.
+        let binding_dream = binding.clone();
+        let pending_hint = tokio::task::spawn_blocking(move || {
+            let store = Self::open_consolidation(&binding_dream.capture_root)?;
+            let pending = store
+                .has_pending_external_plan()
+                .map_err(|error| error.to_string())?;
+            let inbox_dir = binding_dream
+                .capture_root
+                .join(&binding_dream.capture_layout.inbox_relative);
+            let mut session_hint = None;
+            if let Ok(entries) = std::fs::read_dir(&inbox_dir) {
+                let mut paths: Vec<_> = entries
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .collect();
+                paths.sort();
+                for path in paths {
+                    if let Ok(parsed) =
+                        observation::parse_capture_observation(&path, &binding_dream.space_id)
+                    {
+                        session_hint = Some(parsed.session_id);
+                        break;
+                    }
+                }
+            }
+            Ok::<_, String>((pending, session_hint))
+        })
+        .await;
+        if let Ok(Ok((pending, session_hint))) = pending_hint
+            && (pending || session_hint.is_some())
+            && let Some(session_id) = session_hint
+        {
+            self.kick_automatic_dream(
+                binding,
+                db,
+                SessionId::new(session_id),
+                model.clone(),
+                pending,
+                "restart-recovery",
+            )
+            .await;
+        }
+    }
+
+    fn spawn_scheduler(&self) {
+        if self.scheduler_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let runtime = self.clone();
+        let token = CancellationToken::new();
+        let scheduler_token = self.scheduler_token.clone();
+        let interval_secs = self.settings().idle_secs.clamp(1, 60).div_ceil(3).max(1);
+        tokio::spawn(async move {
+            {
+                let mut slot = scheduler_token.lock().await;
+                *slot = Some(token.clone());
+            }
+            let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+            loop {
+                tokio::select! {
+                    biased;
+                    () = token.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let _ = runtime.run_scheduled_tick(leveler_core::now().timestamp()).await;
+                    }
+                }
+            }
+            runtime.scheduler_started.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// One scheduler tick: daily/weekly maintenance (persisted schedule
+    /// markers) and the ~idle_secs automatic Dream trigger. Exposed on
+    /// `Application` so tests and hosts can drive the same logic deterministically.
+    pub(crate) async fn run_scheduled_tick(
+        &self,
+        now_unix: i64,
+    ) -> Result<Vec<&'static str>, String> {
+        let binding = match self.resolve_binding() {
+            Ok(Some(binding)) => binding,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut actions = Vec::new();
+        let binding_maintenance = binding.clone();
+        let maintenance =
+            tokio::task::spawn_blocking(move || -> Result<Vec<&'static str>, String> {
+                let service = MindSpaceService::open_existing(
+                    &binding_maintenance.config,
+                    Some(&binding_maintenance.space_id),
+                )
+                .map_err(|error| error.to_string())?;
+                let state = service.state();
+                let space_id = &binding_maintenance.space_id;
+                let now_text = chrono::DateTime::<chrono::Utc>::from_timestamp(now_unix, 0)
+                    .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                    .unwrap_or_else(now_utc_rfc3339);
+                let mut actions = Vec::new();
+                for (kind, key_suffix, period) in [
+                    ("daily", "daily", DAILY_SECS),
+                    ("weekly", "weekly", WEEKLY_SECS),
+                ] {
+                    let key = format!("schedule_{key_suffix}_at.{space_id}");
+                    let previous = state
+                        .get_meta(&key)
+                        .map_err(|error| error.to_string())?
+                        .and_then(|value| value.parse::<i64>().ok());
+                    match previous {
+                        None => {
+                            state
+                                .set_meta(&key, &now_unix.to_string())
+                                .map_err(|error| error.to_string())?;
+                        }
+                        Some(previous) if now_unix.saturating_sub(previous) >= period => {
+                            service.reconcile().map_err(|error| error.to_string())?;
+                            state
+                                .set_meta(&key, &now_unix.to_string())
+                                .map_err(|error| error.to_string())?;
+                            state
+                                .record_audit(
+                                    Some(space_id),
+                                    Some("system"),
+                                    &format!("scheduled_{kind}"),
+                                    Some("space"),
+                                    Some(space_id),
+                                    Some(&json!({"ran_at": now_unix})),
+                                    &now_text,
+                                )
+                                .map_err(|error| error.to_string())?;
+                            actions.push(kind);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                Ok(actions)
+            })
+            .await
+            .map_err(|error| format!("MindSpace scheduled maintenance task failed: {error}"))??;
+        actions.extend(maintenance);
+
+        let settings = self.settings();
+        let idle_elapsed = leveler_core::now().timestamp().saturating_sub(
+            *self
+                .last_activity_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let idle_due = idle_elapsed >= i64::try_from(settings.idle_secs).unwrap_or(i64::MAX);
+        let daily_or_weekly_due = actions
+            .iter()
+            .any(|action| matches!(*action, "daily" | "weekly"));
+        if settings.auto_dream && (idle_due || daily_or_weekly_due) {
+            let session_hint_binding = binding.clone();
+            let hint = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+                let inbox = session_hint_binding
+                    .capture_root
+                    .join(&session_hint_binding.capture_layout.inbox_relative);
+                let entries = match std::fs::read_dir(&inbox) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(error.to_string()),
+                };
+                let mut paths: Vec<_> = entries
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .collect();
+                paths.sort();
+                for path in paths {
+                    if let Ok(parsed) = observation::parse_capture_observation(
+                        &path,
+                        &session_hint_binding.space_id,
+                    ) {
+                        return Ok(Some(parsed.session_id));
+                    }
+                }
+                Ok(None)
+            })
+            .await
+            .map_err(|error| format!("MindSpace scheduler inbox task failed: {error}"))??;
+            if let Some(session_id) = hint {
+                let db = Database::connect(&self.database_path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let model = self.default_model_for_scheduler(&db).await?;
+                self.kick_automatic_dream(
+                    binding,
+                    db,
+                    SessionId::new(session_id),
+                    model,
+                    true,
+                    if daily_or_weekly_due {
+                        "scheduled"
+                    } else {
+                        "idle"
+                    },
+                )
+                .await;
+                actions.push(if daily_or_weekly_due {
+                    "scheduled-dream"
+                } else {
+                    "idle-dream"
+                });
+            }
+        }
+        Ok(actions)
+    }
+
+    async fn default_model_for_scheduler(&self, db: &Database) -> Result<ModelRef, String> {
+        let snapshot = self.config.snapshot();
+        if let Some(default) = snapshot.loaded.default_model.as_deref()
+            && let Some(model) = ModelRef::parse(default)
+        {
+            return Ok(model);
+        }
+        let sessions = leveler_storage::SessionRepository::new(db)
+            .list()
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(session) = sessions.first()
+            && let Some(model) = session.model.as_deref()
+            && let Some(model) = ModelRef::parse(model)
+        {
+            return Ok(model);
+        }
+        snapshot
+            .loaded
+            .models
+            .first()
+            .map(|entry| ModelRef::new(entry.profile.provider.as_str(), entry.profile.id.as_str()))
+            .ok_or_else(|| "no configured model is available for MindSpace scheduling".to_owned())
+    }
+
+    /// Render the bounded recall brief for a session prompt, or `None` when
+    /// MindSpace is not the active backend or no verified hit exists.
+    pub(crate) async fn prompt_brief(
+        &self,
+        session_scope: Option<&str>,
+        recall_query: Option<&str>,
+    ) -> Option<Arc<str>> {
+        let session_scope = session_scope?;
+        let binding = self.resolve_binding().ok().flatten()?;
+        let settings = self.settings();
+        let mut query = recall_query
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+            .map(|query| {
+                let mut end = query.len().min(512);
+                while !query.is_char_boundary(end) {
+                    end -= 1;
+                }
+                query[..end].to_owned()
+            });
+        if query.is_none() {
+            let db = Database::connect(&self.database_path).await.ok()?;
+            let session_id = SessionId::new(session_scope.to_owned());
+            query = recall::latest_user_query(&db, &session_id).await;
+        }
+        let query = query?;
+        let session_for_blocking = session_scope.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                .map_err(|error| error.to_string())?;
+            match recall::render_recall_brief(
+                &service,
+                &session_for_blocking,
+                &query,
+                settings.recall_limit,
+                settings.recall_max_bytes,
+            ) {
+                Ok(brief) => Ok(brief),
+                Err(first_error) if first_error.contains("index") => {
+                    // The index is derived and rebuildable. Repair a missing
+                    // or stale index before giving up on turn recall.
+                    service
+                        .rebuild_index()
+                        .map_err(|error| format!("{first_error}; rebuild failed: {error}"))?;
+                    recall::render_recall_brief(
+                        &service,
+                        &session_for_blocking,
+                        &query,
+                        settings.recall_limit,
+                        settings.recall_max_bytes,
+                    )
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+        .ok()?
+        .ok()?
+    }
+}
+
+impl crate::Application {
+    /// The single knowledge backend selected for this workspace/session.
+    pub fn knowledge_backend(&self) -> &'static str {
+        self.mindspace.route(None).backend.as_str()
+    }
+
+    /// Backend, reason and Space id for diagnostics and acceptance.
+    pub fn knowledge_route_detail(&self) -> serde_json::Value {
+        let route = self.mindspace.route(None);
+        serde_json::json!({
+            "backend": route.backend.as_str(),
+            "reason": route.reason,
+            "space_id": route.space_id,
+            "mindspace_enabled": self.mindspace.enabled(),
+        })
+    }
+
+    /// Content-free activity for a session's MindSpace workers.
+    pub fn mindspace_activity_json(&self, session_scope: &str) -> serde_json::Value {
+        serde_json::to_value(self.mindspace.activity(session_scope))
+            .unwrap_or_else(|_| serde_json::json!({}))
+    }
+
+    pub(crate) fn mindspace(&self) -> &MindSpaceRuntime {
+        &self.mindspace
+    }
+
+    /// Run one deterministic scheduling tick (daily/weekly maintenance and
+    /// idle Dream trigger). The background scheduler and host entry points
+    /// call the same function.
+    pub async fn run_mindspace_schedule_tick(&self, now_unix: i64) -> Result<Vec<String>, String> {
+        self.mindspace
+            .run_scheduled_tick(now_unix)
+            .await
+            .map(|actions| actions.into_iter().map(str::to_owned).collect())
+    }
+}

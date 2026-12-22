@@ -1046,6 +1046,229 @@ impl ConsolidationStore {
             .map(Some)
     }
 
+    /// Validate that every claimed observation still exists with its expected
+    /// content hash. Shared by external-plan persistence and settlement.
+    fn validate_claimed_observations(&self, lease: &ConsolidationLease) -> Result<()> {
+        for observation in &lease.observations {
+            let path = self.scope_dir.join(&observation.relative_path);
+            let bytes = read_bounded(&path, MAX_OBSERVATION_BYTES)?;
+            if content_hash(&bytes) != observation.content_hash {
+                return Err(ConsolidationError::Conflict(format!(
+                    "claimed observation {} changed",
+                    observation.relative_path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Persist an external, deterministic plan bound to a claimed lease.
+    ///
+    /// MindSpace Dream uses the same claim/lease/generation/plan-hash state
+    /// machine as legacy topic consolidation, but stores structured Proposal
+    /// JSON instead of writing curated topics. Repeating the same plan is
+    /// idempotent; a different plan for the same operation is a conflict.
+    pub fn persist_external_plan(
+        &self,
+        lease: &ConsolidationLease,
+        plan_kind: &str,
+        plan_json: &str,
+        now: i64,
+    ) -> Result<()> {
+        validate_timestamp(now)?;
+        if plan_kind.is_empty() || plan_kind.len() > 64 {
+            return Err(ConsolidationError::Invalid(
+                "external plan kind must be a bounded non-empty string".to_owned(),
+            ));
+        }
+        self.validate_claimed_observations(lease)?;
+        let plan_hash = content_hash(plan_json.as_bytes());
+        let mut connection = self.open_state()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_lease_tx(&transaction, lease, now)?;
+        if let Some((existing_hash,)) = transaction
+            .query_row(
+                "SELECT plan_hash FROM consolidation_external_plans WHERE operation_id = ?1",
+                params![lease.operation_id],
+                |row| Ok((row.get::<_, String>(0)?,)),
+            )
+            .optional()?
+        {
+            if existing_hash != plan_hash {
+                return Err(ConsolidationError::Conflict(
+                    "external plan was already persisted with a different payload".to_owned(),
+                ));
+            }
+            transaction.commit()?;
+            return Ok(());
+        }
+        transaction.execute(
+            "INSERT INTO consolidation_external_plans(
+                operation_id, plan_kind, plan_json, plan_hash, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![lease.operation_id, plan_kind, plan_json, plan_hash, now],
+        )?;
+        transaction.execute(
+            "UPDATE consolidation_operations
+             SET status = 'planned', plan_hash = ?2, last_error = NULL
+             WHERE operation_id = ?1",
+            params![lease.operation_id, plan_hash],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Whether an external proposal plan is still waiting for application
+    /// or cleanup after a crash/restart. Used by MindSpace recovery to bypass
+    /// the fresh-observation eligibility threshold and resume the durable plan.
+    pub fn has_pending_external_plan(&self) -> Result<bool> {
+        let connection = self.open_state()?;
+        let pending: bool = connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM consolidation_external_plans e
+                JOIN consolidation_operations o USING(operation_id)
+                WHERE o.status != 'completed'
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(pending)
+    }
+
+    /// Return a persisted external plan for this claim (crash recovery never
+    /// asks the model to regenerate an already durable plan).
+    pub fn external_plan(&self, lease: &ConsolidationLease, now: i64) -> Result<Option<String>> {
+        validate_timestamp(now)?;
+        let connection = self.open_state()?;
+        validate_lease_tx(&connection, lease, now)?;
+        Ok(connection
+            .query_row(
+                "SELECT e.plan_json
+                 FROM consolidation_external_plans e
+                 JOIN consolidation_operations o USING(operation_id)
+                 WHERE e.operation_id = ?1 AND o.status = 'planned'
+                   AND o.plan_hash = e.plan_hash",
+                params![lease.operation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    /// Complete an external plan: archive the claimed observations and release
+    /// the claim without touching any topic Markdown or legacy index.
+    pub fn complete_external_plan(
+        &self,
+        lease: &ConsolidationLease,
+        now: i64,
+    ) -> Result<ConsolidationResult> {
+        validate_timestamp(now)?;
+        let already_completed = self
+            .open_state()?
+            .query_row(
+                "SELECT status = 'completed' FROM consolidation_operations
+                 WHERE operation_id = ?1",
+                params![lease.operation_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if already_completed {
+            return Ok(ConsolidationResult {
+                status: ConsolidationStatus::Reconciled,
+                operation_id: Some(lease.operation_id.clone()),
+                observation_count: lease.observations.len(),
+                affected_topics: Vec::new(),
+            });
+        }
+        self.validate_claimed_observations(lease)?;
+        let plan_row: Option<(String, String)> = self
+            .open_state()?
+            .query_row(
+                "SELECT e.plan_hash, o.plan_hash
+                 FROM consolidation_external_plans e
+                 JOIN consolidation_operations o USING(operation_id)
+                 WHERE e.operation_id = ?1",
+                params![lease.operation_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((plan_hash, op_plan_hash)) = plan_row else {
+            return Err(ConsolidationError::Conflict(
+                "external plan is missing for this operation".to_owned(),
+            ));
+        };
+        if plan_hash != op_plan_hash {
+            return Err(ConsolidationError::Conflict(
+                "external plan hash does not match the operation".to_owned(),
+            ));
+        }
+        let archive_dir = self.scope_dir.join("archive").join(&lease.operation_id);
+        std::fs::create_dir_all(&archive_dir).map_err(|source| io_error(&archive_dir, source))?;
+        for observation in &lease.observations {
+            let source = self.scope_dir.join(&observation.relative_path);
+            let file_name = observation.relative_path.file_name().ok_or_else(|| {
+                ConsolidationError::Invalid("observation path has no filename".to_owned())
+            })?;
+            let archived = archive_dir.join(file_name);
+            copy_idempotently(&source, &archived, &observation.content_hash)?;
+        }
+        let mut connection = self.open_state()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_lease_tx(&transaction, lease, now)?;
+        for observation in &lease.observations {
+            let file_name = observation.relative_path.file_name().ok_or_else(|| {
+                ConsolidationError::Invalid("observation path has no filename".to_owned())
+            })?;
+            let archived_relative = PathBuf::from("archive")
+                .join(&lease.operation_id)
+                .join(file_name);
+            transaction.execute(
+                "INSERT INTO consolidation_archives(
+                    source_path, operation_id, archive_path, content_hash
+                 ) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(source_path) DO UPDATE SET
+                    operation_id = excluded.operation_id,
+                    archive_path = excluded.archive_path,
+                    content_hash = excluded.content_hash",
+                params![
+                    path_text(&observation.relative_path)?,
+                    lease.operation_id,
+                    path_text(&archived_relative)?,
+                    observation.content_hash
+                ],
+            )?;
+            transaction.execute(
+                "INSERT INTO v2_archive_retention(source_path, archived_at)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(source_path) DO UPDATE SET archived_at = excluded.archived_at",
+                params![path_text(&observation.relative_path)?, now],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE consolidation_operations
+             SET status = 'completed', completed_at = ?2, last_error = NULL
+             WHERE operation_id = ?1",
+            params![lease.operation_id, now],
+        )?;
+        release_lock(&transaction, lease)?;
+        transaction.commit()?;
+        for observation in &lease.observations {
+            let source = self.scope_dir.join(&observation.relative_path);
+            remove_idempotently(&source, &observation.content_hash)?;
+        }
+        Ok(ConsolidationResult {
+            status: ConsolidationStatus::Committed,
+            operation_id: Some(lease.operation_id.clone()),
+            observation_count: lease.observations.len(),
+            affected_topics: Vec::new(),
+        })
+    }
+
     /// Mark a model/tool failure retryable and release the canonical editor.
     pub fn fail_retryable(&self, lease: &ConsolidationLease, now: i64, error: &str) -> Result<()> {
         validate_timestamp(now)?;
@@ -1082,6 +1305,26 @@ impl ConsolidationStore {
     pub fn reconcile(&self) -> Result<Vec<String>> {
         let mut connection = self.open_state()?;
         let now = self.clock.now_unix_seconds();
+        // Clean up archived source files left behind by a crash after an
+        // external-plan settlement committed.
+        let completed_external: Vec<(String, String)> = {
+            let mut statement = connection.prepare(
+                "SELECT archive.source_path, archive.content_hash
+                 FROM consolidation_archives archive
+                 JOIN consolidation_external_plans ext USING(operation_id)
+                 JOIN consolidation_operations op USING(operation_id)
+                 WHERE op.status = 'completed'",
+            )?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (source_path, expected_hash) in completed_external {
+            let path = self.scope_dir.join(source_path);
+            if path.exists() {
+                remove_idempotently(&path, &expected_hash)?;
+            }
+        }
         let operations = {
             let mut statement = connection.prepare(
                 "SELECT o.operation_id FROM consolidation_operations o
@@ -1616,6 +1859,13 @@ impl ConsolidationStore {
                 operation_id TEXT NOT NULL REFERENCES consolidation_operations(operation_id),
                 archive_path TEXT NOT NULL UNIQUE,
                 content_hash TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS consolidation_external_plans (
+                operation_id TEXT PRIMARY KEY REFERENCES consolidation_operations(operation_id),
+                plan_kind TEXT NOT NULL,
+                plan_json TEXT NOT NULL,
+                plan_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL
             );
             INSERT OR IGNORE INTO consolidation_lock(singleton, generation)
             VALUES (1, 0);",

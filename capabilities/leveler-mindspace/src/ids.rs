@@ -118,6 +118,29 @@ pub fn validate_id(prefix: &str, value: &str) -> Result<(), IdError> {
     Ok(())
 }
 
+/// Deterministic MKP-shaped identifier derived from a domain-separated input.
+///
+/// Used where a durable operation must produce the same identifier on retry
+/// after a crash (for example capture staging sources or recoverable
+/// Dream proposal operations). Random IDs remain the default for user/knowledge
+/// objects.
+pub fn deterministic_id(prefix: &str, namespace: &str, input: &[u8]) -> Result<String, IdError> {
+    if !ID_PREFIXES.contains(&prefix) {
+        return Err(IdError::UnknownPrefix(prefix.to_owned()));
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(namespace.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(input);
+    let digest = hasher.finalize();
+    let bytes = digest.as_bytes();
+    let mut value: u128 = 0;
+    for byte in bytes.iter().take(16) {
+        value = (value << 8) | u128::from(*byte);
+    }
+    Ok(format!("{prefix}_{}", encode(value)))
+}
+
 pub fn is_valid_id(prefix: &str, value: &str) -> bool {
     validate_id(prefix, value).is_ok()
 }

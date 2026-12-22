@@ -1739,3 +1739,107 @@ fn a_dead_lease_owner_does_not_block_the_next_dream() {
         "a dead owner must not hold a six-hour Dream lease"
     );
 }
+
+#[test]
+fn external_proposal_plan_reuses_claim_lease_and_archives_observations() {
+    use crate::capture_store::{
+        CaptureOutcomeDraft, CaptureRange, CaptureScopeLayout, CaptureStore, ClaimRequest,
+        ObservationDraft, ObservationFormat, ObservationType,
+    };
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("capture");
+    let layout = CaptureScopeLayout {
+        root: root.clone(),
+        state_db: root.join("memory_state.sqlite"),
+        inbox_relative: std::path::PathBuf::from("observations/_inbox"),
+        observation_format: ObservationFormat::MkpV1 {
+            space_id: format!("sp_{}", "0".repeat(26)),
+        },
+        legacy_projection: false,
+    };
+    let capture = CaptureStore::open_with_layout(layout, MemoryScope::Workspace).unwrap();
+    capture.ensure_session("session-dream").unwrap();
+    let range = CaptureRange::try_new(1, 1).unwrap();
+    capture
+        .enqueue_for_prompt("session-dream", range, 0)
+        .unwrap();
+    let capture_lease = capture
+        .claim(&ClaimRequest {
+            owner: "capture-owner".to_owned(),
+            now: 1_000,
+            duration: Duration::from_secs(30),
+        })
+        .unwrap()
+        .unwrap();
+    capture
+        .commit(
+            &capture_lease,
+            &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
+                observation_type: ObservationType::Project,
+                topic_hint: Some("结算".to_owned()),
+                statement: "项目按订单结算规则生成账单。".to_owned(),
+                keywords: vec!["结算".to_owned()],
+                aliases: Vec::new(),
+                extraction_model: "test".to_owned(),
+                prompt_version: "mkp-v1".to_owned(),
+                created_at: 1_001,
+                body: None,
+            }]),
+            1_001,
+        )
+        .unwrap();
+
+    let store = ConsolidationStore::open(&root, MemoryScope::Workspace, &root, &root).unwrap();
+    let lease = store
+        .claim(&DreamClaimRequest {
+            owner: "dream-owner".to_owned(),
+            now: 2_000,
+            duration: Duration::from_secs(60),
+        })
+        .unwrap()
+        .expect("claim");
+    let plan = r#"{"schema_version":1,"proposals":[{"kind":"create_node"}]}"#;
+    store
+        .persist_external_plan(&lease, "mkp-proposals-v1", plan, 2_001)
+        .unwrap();
+    // Repeating the same plan is idempotent; a different plan conflicts.
+    store
+        .persist_external_plan(&lease, "mkp-proposals-v1", plan, 2_002)
+        .unwrap();
+    assert!(matches!(
+        store.persist_external_plan(&lease, "mkp-proposals-v1", "{}", 2_003),
+        Err(ConsolidationError::Conflict(_))
+    ));
+    assert_eq!(
+        store.external_plan(&lease, 2_004).unwrap().as_deref(),
+        Some(plan)
+    );
+    let result = store.complete_external_plan(&lease, 2_005).unwrap();
+    assert_eq!(result.status, ConsolidationStatus::Committed);
+    assert_eq!(result.observation_count, 1);
+    // Source observation is archived, removed from the inbox, and never
+    // re-claimed as a fresh observation.
+    assert!(
+        store.external_plan(&lease, 2_006).is_err()
+            || store.external_plan(&lease, 2_006).unwrap().is_none()
+    );
+    let remaining: Vec<_> = std::fs::read_dir(root.join("observations/_inbox"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(remaining.is_empty(), "{remaining:?}");
+    let archived = root.join("archive").join(&lease.operation_id);
+    assert!(std::fs::read_dir(&archived).unwrap().next().is_some());
+    assert!(
+        store
+            .claim(&DreamClaimRequest {
+                owner: "dream-owner-2".to_owned(),
+                now: 2_007,
+                duration: Duration::from_secs(60),
+            })
+            .unwrap()
+            .is_none()
+    );
+}

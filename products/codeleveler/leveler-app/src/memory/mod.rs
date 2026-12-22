@@ -14,7 +14,7 @@
 //! note so it survives a later re-enable.
 
 mod batch;
-mod capture;
+pub(crate) mod capture;
 mod dream;
 mod status;
 mod transcript;

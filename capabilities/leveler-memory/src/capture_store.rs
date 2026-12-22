@@ -248,12 +248,77 @@ pub struct CommitResult {
     pub was_already_committed: bool,
 }
 
+/// Layout of immutable observation files written by a CaptureStore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObservationFormat {
+    /// Legacy v2 observation files (frontmatter `schema_version: 2`).
+    LegacyV2,
+    /// Versioned MindSpace capture staging files carrying MKP identity fields.
+    MkpV1 { space_id: String },
+}
+
+/// Explicit scope descriptor for capture queues.
+///
+/// `state_db` may live outside `root` (for example under a MindSpace state
+/// directory), while observation files stay under `root/<inbox_relative>`.
+/// `legacy_projection` controls the legacy lexical index and `MEMORY.md`
+/// convergence; MindSpace disables it because its own index is authoritative.
+#[derive(Debug, Clone)]
+pub struct CaptureScopeLayout {
+    pub root: PathBuf,
+    pub state_db: PathBuf,
+    pub inbox_relative: PathBuf,
+    pub observation_format: ObservationFormat,
+    pub legacy_projection: bool,
+}
+
+impl CaptureScopeLayout {
+    pub fn legacy(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        Self {
+            state_db: root.join("memory_state.sqlite"),
+            root,
+            inbox_relative: PathBuf::from("observations/_inbox"),
+            observation_format: ObservationFormat::LegacyV2,
+            legacy_projection: true,
+        }
+    }
+
+    pub fn mindspace(
+        root: impl Into<PathBuf>,
+        state_db: impl Into<PathBuf>,
+        space_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            state_db: state_db.into(),
+            inbox_relative: PathBuf::from("observations/_inbox"),
+            observation_format: ObservationFormat::MkpV1 {
+                space_id: space_id.into(),
+            },
+            legacy_projection: false,
+        }
+    }
+
+    fn inbox_dir(&self) -> PathBuf {
+        self.root.join(&self.inbox_relative)
+    }
+
+    fn observations_dir(&self) -> PathBuf {
+        self.inbox_dir()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.root.clone())
+    }
+}
+
 #[derive(Clone)]
 pub struct CaptureStore {
     scope_dir: PathBuf,
     scope: MemoryScope,
     state_path: PathBuf,
     clock: SharedMemoryClock,
+    layout: CaptureScopeLayout,
 }
 
 impl CaptureStore {
@@ -262,12 +327,21 @@ impl CaptureStore {
         Self::open_with_clock(scope_dir, scope, system_memory_clock())
     }
 
+    pub fn open_with_layout(layout: CaptureScopeLayout, scope: MemoryScope) -> Result<Self> {
+        Self::open_layout_with_clock_and_journal_mode(layout, scope, system_memory_clock(), None)
+    }
+
     pub fn open_with_clock(
         scope_dir: impl AsRef<Path>,
         scope: MemoryScope,
         clock: SharedMemoryClock,
     ) -> Result<Self> {
-        Self::open_with_clock_and_journal_mode(scope_dir, scope, clock, None)
+        Self::open_layout_with_clock_and_journal_mode(
+            CaptureScopeLayout::legacy(scope_dir.as_ref()),
+            scope,
+            clock,
+            None,
+        )
     }
 
     #[cfg(test)]
@@ -276,36 +350,51 @@ impl CaptureStore {
         scope: MemoryScope,
         journal_mode: Option<JournalMode>,
     ) -> Result<Self> {
-        Self::open_with_clock_and_journal_mode(
-            scope_dir,
+        Self::open_layout_with_clock_and_journal_mode(
+            CaptureScopeLayout::legacy(scope_dir.as_ref()),
             scope,
             system_memory_clock(),
             journal_mode,
         )
     }
 
-    fn open_with_clock_and_journal_mode(
-        scope_dir: impl AsRef<Path>,
+    fn open_layout_with_clock_and_journal_mode(
+        layout: CaptureScopeLayout,
         scope: MemoryScope,
         clock: SharedMemoryClock,
         journal_mode: Option<JournalMode>,
     ) -> Result<Self> {
-        let scope_dir = scope_dir.as_ref().to_path_buf();
+        let scope_dir = layout.root.clone();
         reject_symlink(&scope_dir)?;
-        let state_path = scope_dir.join("memory_state.sqlite");
+        let inbox_dir = layout.inbox_dir();
+        let observations_dir = layout.observations_dir();
+        crate::path_safety::validate_relative_path(
+            &layout.inbox_relative.to_string_lossy().replace('\\', "/"),
+        )
+        .map_err(|error| CaptureError::Invalid(error.to_string()))?;
+        if layout.state_db.as_os_str().is_empty() {
+            return Err(CaptureError::Invalid(
+                "capture state database path must not be empty".to_owned(),
+            ));
+        }
+        let state_path = layout.state_db.clone();
         let journal_mode = journal_mode.unwrap_or_else(|| JournalMode::for_db_path(&state_path));
         ensure_shared_coordination(&scope_dir, journal_mode)?;
-        reject_symlink(&scope_dir.join("observations"))?;
-        reject_symlink(&scope_dir.join("observations/_inbox"))?;
-        std::fs::create_dir_all(scope_dir.join("observations/_inbox"))
-            .map_err(|source| io_error(scope_dir.join("observations/_inbox"), source))?;
-        for path in [
-            scope_dir.join("observations"),
-            scope_dir.join("observations/_inbox"),
-            scope_dir.join("memory_state.sqlite"),
-            scope_dir.join("index.sqlite"),
-            scope_dir.join("MEMORY.md"),
-        ] {
+        if let Some(parent) = state_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+            reject_symlink(parent)?;
+        }
+        reject_symlink(&observations_dir)?;
+        reject_symlink(&inbox_dir)?;
+        std::fs::create_dir_all(&inbox_dir).map_err(|source| io_error(&inbox_dir, source))?;
+        let mut paths = vec![observations_dir, inbox_dir, state_path.clone()];
+        if layout.legacy_projection {
+            paths.push(scope_dir.join("index.sqlite"));
+            paths.push(scope_dir.join("MEMORY.md"));
+        }
+        for path in paths {
             reject_symlink(&path)?;
         }
         let store = Self {
@@ -313,9 +402,18 @@ impl CaptureStore {
             scope,
             state_path,
             clock,
+            layout,
         };
         store.migrate()?;
         Ok(store)
+    }
+
+    pub fn observation_format(&self) -> &ObservationFormat {
+        &self.layout.observation_format
+    }
+
+    fn inbox_dir(&self) -> PathBuf {
+        self.layout.inbox_dir()
     }
 
     pub fn ensure_session(&self, session_id: &str) -> Result<()> {
@@ -654,8 +752,8 @@ impl CaptureStore {
     ) -> Result<CommitResult> {
         validate_runtime_timestamp(now)?;
         reject_symlink(&self.scope_dir)?;
-        reject_symlink(&self.scope_dir.join("observations"))?;
-        reject_symlink(&self.scope_dir.join("observations/_inbox"))?;
+        reject_symlink(&self.layout.observations_dir())?;
+        reject_symlink(&self.inbox_dir())?;
         let mut connection = self.open_state()?;
         let safe_session = pinned_safe_session(&connection, &lease.job.session_id)?;
         let prepared = self.prepare_outcome(&lease.job, outcome, &safe_session)?;
@@ -844,10 +942,12 @@ impl CaptureStore {
     ) -> Result<()> {
         validate_runtime_timestamp(now)?;
         reject_symlink(&self.scope_dir)?;
-        reject_symlink(&self.scope_dir.join("observations"))?;
-        reject_symlink(&self.scope_dir.join("observations/_inbox"))?;
-        reject_symlink(&self.scope_dir.join("index.sqlite"))?;
-        reject_symlink(&self.scope_dir.join("MEMORY.md"))?;
+        reject_symlink(&self.layout.observations_dir())?;
+        reject_symlink(&self.inbox_dir())?;
+        if self.layout.legacy_projection {
+            reject_symlink(&self.scope_dir.join("index.sqlite"))?;
+            reject_symlink(&self.scope_dir.join("MEMORY.md"))?;
+        }
         let mut connection = self.open_state()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.adopt_complete_orphans(&transaction, now)?;
@@ -933,11 +1033,16 @@ impl CaptureStore {
         transaction.commit()?;
 
         before_index()?;
-        self.converge_committed_rows(&rows, now)?;
-        let manifest =
-            render_scope_manifest(&self.scope_dir, self.scope, ManifestBudget::configured())
-                .map_err(CaptureError::Manifest)?;
-        before_manifest_publish()?;
+        let manifest = if self.layout.legacy_projection {
+            self.converge_committed_rows(&rows, now)?;
+            let manifest =
+                render_scope_manifest(&self.scope_dir, self.scope, ManifestBudget::configured())
+                    .map_err(CaptureError::Manifest)?;
+            before_manifest_publish()?;
+            Some(manifest)
+        } else {
+            None
+        };
 
         let mut connection = self.open_state()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -948,7 +1053,9 @@ impl CaptureStore {
             transaction.commit()?;
             return Ok(());
         }
-        persist_scope_manifest(&self.scope_dir, &manifest).map_err(CaptureError::Manifest)?;
+        if let Some(manifest) = &manifest {
+            persist_scope_manifest(&self.scope_dir, manifest).map_err(CaptureError::Manifest)?;
+        }
         for (session_id, captured_cursor) in cursors {
             transaction.execute(
                 "UPDATE capture_sessions
@@ -1269,10 +1376,15 @@ impl CaptureStore {
                             "{safe_session}__t{:06}-{:06}__n{ordinal:03}.md",
                             job.range.from_turn, job.range.through_turn
                         );
-                        let path = PathBuf::from("observations/_inbox").join(filename);
-                        let bytes =
-                            render_observation(observation, job, ordinal, observations.len())?
-                                .into_bytes();
+                        let path = self.layout.inbox_relative.join(filename);
+                        let bytes = render_observation(
+                            observation,
+                            job,
+                            ordinal,
+                            observations.len(),
+                            &self.layout.observation_format,
+                        )?
+                        .into_bytes();
                         Ok(PreparedFile {
                             path,
                             hash: content_hash(&bytes),
@@ -1348,14 +1460,14 @@ impl CaptureStore {
             });
         }
 
-        let inbox = self.scope_dir.join("observations/_inbox");
+        let inbox = self.inbox_dir();
         let entries = read_dir_bounded(&inbox, MAX_INBOX_ENTRIES)?;
         for (job, safe_session) in jobs {
             let prefix = format!(
                 "{safe_session}__t{:06}-{:06}__n",
                 job.range.from_turn, job.range.through_turn
             );
-            let ledger_prefix = format!("observations/_inbox/{prefix}");
+            let ledger_prefix = format!("{}/{}", path_text(&self.layout.inbox_relative)?, prefix);
             let has_tombstoned_member = transaction.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM memory_v2_tombstones
@@ -1425,7 +1537,7 @@ impl CaptureStore {
                         break;
                     }
                 };
-                let relative_path = PathBuf::from("observations/_inbox").join(&entry.name);
+                let relative_path = self.layout.inbox_relative.join(&entry.name);
                 let is_tombstoned = transaction.query_row(
                     "SELECT EXISTS(
                         SELECT 1 FROM memory_v2_tombstones
@@ -1518,7 +1630,7 @@ impl CaptureStore {
             "{safe_session}__t{:06}-{:06}__n",
             job.range.from_turn, job.range.through_turn
         );
-        let inbox = self.scope_dir.join("observations/_inbox");
+        let inbox = self.inbox_dir();
         let mut owned_paths = Vec::new();
         for entry in read_dir_bounded(&inbox, MAX_INBOX_ENTRIES)? {
             if !entry.is_file || !entry.name.starts_with(&prefix) || !entry.name.ends_with(".md") {
@@ -1736,6 +1848,7 @@ fn render_observation(
     job: &CaptureJob,
     ordinal: usize,
     count: usize,
+    format: &ObservationFormat,
 ) -> Result<String> {
     let json = |value: &str| {
         serde_json::to_string(value)
@@ -1751,21 +1864,46 @@ fn render_observation(
         .map_err(|error| CaptureError::Invalid(error.to_string()))?;
     let aliases = serde_json::to_string(&observation.aliases)
         .map_err(|error| CaptureError::Invalid(error.to_string()))?;
-    let mut rendered = format!(
-        "---\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
-         aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
-         extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
-         observation_ordinal: {ordinal}\nobservation_count: {count}\n---\n\n# {}\n",
-        observation.observation_type.as_str(),
-        json(&job.session_id)?,
-        job.range.from_turn,
-        job.range.through_turn,
-        json(&observation.extraction_model)?,
-        json(&observation.prompt_version)?,
-        observation.created_at,
-        json(&job.job_id)?,
-        observation.statement
-    );
+    let statement = json(&observation.statement)?;
+    let body = observation
+        .body
+        .as_deref()
+        .map(&json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_owned());
+    let mut rendered = match format {
+        ObservationFormat::LegacyV2 => format!(
+            "---\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
+             aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
+             extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
+             observation_ordinal: {ordinal}\nobservation_count: {count}\n---\n\n# {}\n",
+            observation.observation_type.as_str(),
+            json(&job.session_id)?,
+            job.range.from_turn,
+            job.range.through_turn,
+            json(&observation.extraction_model)?,
+            json(&observation.prompt_version)?,
+            observation.created_at,
+            json(&job.job_id)?,
+            observation.statement
+        ),
+        ObservationFormat::MkpV1 { space_id } => format!(
+            "---\nmkp_version: 1\nmkp_space: {}\ncapture_format: \"mkp-observation-1\"\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
+             aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
+             extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
+             observation_ordinal: {ordinal}\nobservation_count: {count}\nstatement: {statement}\nbody: {body}\n---\n\n# {}\n",
+            json(space_id)?,
+            observation.observation_type.as_str(),
+            json(&job.session_id)?,
+            job.range.from_turn,
+            job.range.through_turn,
+            json(&observation.extraction_model)?,
+            json(&observation.prompt_version)?,
+            observation.created_at,
+            json(&job.job_id)?,
+            observation.statement
+        ),
+    };
     if let Some(body) = &observation.body {
         rendered.push('\n');
         rendered.push_str(body);
@@ -2052,7 +2190,12 @@ fn recovery_metadata(bytes: &[u8]) -> Result<RecoveryMetadata> {
             .find_map(|line| line.strip_prefix(&format!("{name}: ")))
             .ok_or_else(|| CaptureError::Conflict(format!("observation omits {name}")))
     };
-    if field("schema_version")? != "2" {
+    let is_mkp = content
+        .lines()
+        .any(|line| line == "capture_format: \"mkp-observation-1\"");
+    if field("schema_version")? != "2"
+        && !(is_mkp && content.lines().any(|line| line == "mkp_version: 1"))
+    {
         return Err(CaptureError::Conflict(
             "observation has an unsupported schema version".to_owned(),
         ));
@@ -2109,3 +2252,81 @@ fn io_error(path: impl AsRef<Path>, source: std::io::Error) -> CaptureError {
 #[cfg(test)]
 #[path = "capture_store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod r2_layout_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn custom_layout_and_mkp_observation_format_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capture-root");
+        let state_db = dir.path().join("separate-state/memory_state.sqlite");
+        let space_id = format!("sp_{}", "0".repeat(26));
+        let layout = CaptureScopeLayout {
+            root: root.clone(),
+            state_db: state_db.clone(),
+            inbox_relative: PathBuf::from("queue/inbox"),
+            observation_format: ObservationFormat::MkpV1 {
+                space_id: space_id.clone(),
+            },
+            legacy_projection: false,
+        };
+        let store = CaptureStore::open_with_layout(layout, MemoryScope::Workspace).unwrap();
+        store.ensure_session("session-r2").unwrap();
+        let range = CaptureRange::try_new(1, 1).unwrap();
+        store.enqueue_for_prompt("session-r2", range, 0).unwrap();
+        let lease = store
+            .claim(&ClaimRequest {
+                owner: "test-owner".to_owned(),
+                now: 1_000,
+                duration: Duration::from_secs(30),
+            })
+            .unwrap()
+            .expect("claim");
+        let outcome = CaptureOutcomeDraft::Observations(vec![ObservationDraft {
+            observation_type: ObservationType::User,
+            topic_hint: Some("architecture".to_owned()),
+            statement: "用户确认项目使用独立知识空间。".to_owned(),
+            keywords: vec!["知识空间".to_owned()],
+            aliases: Vec::new(),
+            extraction_model: "test-model".to_owned(),
+            prompt_version: "mkp-v1".to_owned(),
+            created_at: 1_000,
+            body: Some("保留原始来源与证据。".to_owned()),
+        }]);
+        let committed = store.commit(&lease, &outcome, 1_001).unwrap();
+        assert!(!committed.was_already_committed);
+        assert_eq!(committed.files.len(), 1);
+        let relative = committed
+            .files
+            .first()
+            .expect("committed observation file")
+            .clone();
+        assert!(relative.starts_with("queue/inbox"));
+        let absolute = root.join(&relative);
+        let text = std::fs::read_to_string(&absolute).unwrap();
+        assert!(text.contains("mkp_version: 1"), "{text}");
+        assert!(
+            text.contains(&format!("mkp_space: \"{space_id}\"")),
+            "{text}"
+        );
+        assert!(text.contains("capture_format: \"mkp-observation-1\""));
+        assert!(text.contains("statement: \"用户确认项目使用独立知识空间。\""));
+        assert!(text.contains("保留原始来源与证据。"));
+        assert!(state_db.is_file());
+        assert!(!root.join("MEMORY.md").exists());
+        assert!(!root.join("index.sqlite").exists());
+        // Recovery metadata understands the MKP staging format.
+        let metadata = recovery_metadata(text.as_bytes()).unwrap();
+        assert_eq!(metadata.job_id, lease.job.job_id);
+        assert_eq!(metadata.session_id, "session-r2");
+        assert_eq!(metadata.ordinal, 0);
+        assert_eq!(metadata.count, 1);
+        // Reconcile is idempotent and keeps the custom inbox untouched.
+        store.reconcile().unwrap();
+        assert!(absolute.is_file());
+        assert!(!root.join("MEMORY.md").exists());
+    }
+}

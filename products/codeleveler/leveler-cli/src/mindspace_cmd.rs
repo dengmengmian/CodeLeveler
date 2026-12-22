@@ -5,13 +5,17 @@
 //! runtime uses later; they never drive an agent turn or create a Vault before
 //! an explicit `init`.
 
+use leveler_mindspace::model::{DecisionAction, ObservationStatus, ProposalState, now_utc_rfc3339};
+use leveler_mindspace::proposal::{CommitOutcome, decide_proposal};
 use leveler_mindspace::{
     ForgetReason, ForgetTarget, MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind,
     init_space,
 };
 use serde::Serialize;
 
-use crate::cli::{MindspaceCommand, MindspaceNodesCommand, MindspacePaths};
+use crate::cli::{
+    MindspaceCommand, MindspaceNodesCommand, MindspacePaths, MindspaceProposalsCommand,
+};
 
 fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
     let mut config = MindSpaceConfig::default();
@@ -257,6 +261,226 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        MindspaceCommand::Observations {
+            paths,
+            status,
+            limit,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let status = status
+                .as_deref()
+                .map(ObservationStatus::parse)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let observations: Vec<_> = service
+                .state()
+                .list_observations(&service.space().space_id, status)?
+                .into_iter()
+                .take(limit)
+                .collect();
+            if json {
+                print_json(&observations)?;
+            } else if observations.is_empty() {
+                println!("no observations");
+            } else {
+                for observation in &observations {
+                    let statement: String = observation
+                        .statement
+                        .chars()
+                        .take(120)
+                        .collect::<String>()
+                        .replace(['\r', '\n'], " ");
+                    println!(
+                        "{}  {:<9}  {:<10}  {}",
+                        observation.observation_id,
+                        observation.status.as_str(),
+                        observation.kind.as_str(),
+                        statement
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Proposals { command } => match command {
+            MindspaceProposalsCommand::List {
+                paths,
+                proposal_state,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let state = proposal_state
+                    .as_deref()
+                    .map(ProposalState::parse)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?;
+                let proposals = service
+                    .state()
+                    .list_proposals(&service.space().space_id, state)?;
+                if json {
+                    print_json(&proposals)?;
+                } else if proposals.is_empty() {
+                    println!("no proposals");
+                } else {
+                    for proposal in &proposals {
+                        println!(
+                            "{}  {:<10}  {:<18}  {:<17}  {}",
+                            proposal.proposal_id,
+                            proposal.state.as_str(),
+                            proposal.kind.as_str(),
+                            proposal.risk.as_str(),
+                            proposal.content_hash
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceProposalsCommand::Show {
+                paths,
+                proposal,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let proposal = service
+                    .state()
+                    .get_proposal(&service.space().space_id, &proposal)?
+                    .ok_or_else(|| anyhow::anyhow!("proposal not found"))?;
+                if json {
+                    print_json(&proposal)?;
+                } else {
+                    println!("proposal: {}", proposal.proposal_id);
+                    println!("state: {}", proposal.state.as_str());
+                    println!("kind: {}", proposal.kind.as_str());
+                    println!("risk: {}", proposal.risk.as_str());
+                    println!("hash: {}", proposal.content_hash);
+                    println!("evidence: {}", proposal.evidence_observation_ids.join(", "));
+                    println!("changes: {}", serde_json::to_string(&proposal.changes)?);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceProposalsCommand::Approve {
+                paths,
+                proposal,
+                content_hash,
+                reason,
+                json,
+            } => decide_cli(
+                &paths,
+                &proposal,
+                content_hash.as_deref(),
+                DecisionAction::Approve,
+                reason.as_deref(),
+                json,
+            ),
+            MindspaceProposalsCommand::Reject {
+                paths,
+                proposal,
+                content_hash,
+                reason,
+                json,
+            } => decide_cli(
+                &paths,
+                &proposal,
+                content_hash.as_deref(),
+                DecisionAction::Reject,
+                reason.as_deref(),
+                json,
+            ),
+            MindspaceProposalsCommand::Defer {
+                paths,
+                proposal,
+                content_hash,
+                reason,
+                json,
+            } => decide_cli(
+                &paths,
+                &proposal,
+                content_hash.as_deref(),
+                DecisionAction::Defer,
+                reason.as_deref(),
+                json,
+            ),
+            MindspaceProposalsCommand::Resume {
+                paths,
+                proposal,
+                content_hash,
+                json,
+            } => decide_cli(
+                &paths,
+                &proposal,
+                content_hash.as_deref(),
+                DecisionAction::Resume,
+                None,
+                json,
+            ),
+            MindspaceProposalsCommand::Commit {
+                paths,
+                proposal,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let outcome = service.commit_proposal(&proposal)?;
+                let view = match &outcome {
+                    CommitOutcome::Applied {
+                        proposal,
+                        revision_id,
+                    } => serde_json::json!({
+                        "outcome": "applied",
+                        "proposal_id": proposal.proposal_id,
+                        "state": proposal.state.as_str(),
+                        "revision_id": revision_id,
+                        "content_hash": proposal.content_hash,
+                    }),
+                    CommitOutcome::Conflicted {
+                        proposal,
+                        actual_hash,
+                    } => serde_json::json!({
+                        "outcome": "conflicted",
+                        "proposal_id": proposal.proposal_id,
+                        "state": proposal.state.as_str(),
+                        "actual_hash": actual_hash,
+                        "error": proposal.last_error,
+                    }),
+                    CommitOutcome::AlreadyApplied { proposal } => serde_json::json!({
+                        "outcome": "already_applied",
+                        "proposal_id": proposal.proposal_id,
+                        "state": proposal.state.as_str(),
+                    }),
+                };
+                if json {
+                    print_json(&view)?;
+                } else {
+                    println!("{}", serde_json::to_string(&view)?);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceProposalsCommand::History {
+                paths,
+                proposal,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+                let events = service.state().list_proposal_events(&proposal)?;
+                if json {
+                    print_json(&events)?;
+                } else {
+                    for event in &events {
+                        println!(
+                            "{}  {}  {}",
+                            event.at,
+                            event.action,
+                            event.actor.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+        },
         MindspaceCommand::Forget {
             paths,
             target,
@@ -296,4 +520,46 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
+}
+
+fn decide_cli(
+    paths: &MindspacePaths,
+    proposal_id: &str,
+    expected_hash: Option<&str>,
+    action: DecisionAction,
+    reason: Option<&str>,
+    json: bool,
+) -> anyhow::Result<std::process::ExitCode> {
+    let config = build_config(paths);
+    let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+    let current = service
+        .state()
+        .get_proposal(&service.space().space_id, proposal_id)?
+        .ok_or_else(|| anyhow::anyhow!("proposal not found"))?;
+    if let Some(expected) = expected_hash
+        && expected != current.content_hash
+    {
+        anyhow::bail!("proposal content hash does not match the inspected hash");
+    }
+    let updated = decide_proposal(
+        service.state(),
+        &service.space().space_id,
+        proposal_id,
+        &current.content_hash,
+        action,
+        "usr_local",
+        reason,
+        &now_utc_rfc3339(),
+    )?;
+    if json {
+        print_json(&updated)?;
+    } else {
+        println!(
+            "proposal {} -> {} (hash {})",
+            updated.proposal_id,
+            updated.state.as_str(),
+            updated.content_hash
+        );
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }

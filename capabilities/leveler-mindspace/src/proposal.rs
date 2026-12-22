@@ -21,7 +21,7 @@ use crate::markdown::{
 use crate::model::{
     AuthorActor, BaseTarget, Change, CommitInfo, Decision, DecisionAction, NodeStatus, Proposal,
     ProposalKind, ProposalOrigin, ProposalRisk, ProposalState, Relation, RelationStatus, Revision,
-    RevisionAuthor, RevisionReason, Space,
+    RevisionAuthor, RevisionReason, Space, validate_markdown_path,
 };
 use crate::secret::ensure_no_secret;
 use crate::state::{
@@ -187,12 +187,16 @@ fn normalized_change_for_suppression(change: &Change) -> serde_json::Value {
 }
 
 fn compute_suppression_key(space_id: &str, draft: &ProposalDraft) -> MindSpaceResult<String> {
+    // A path is the stable target identity for suppression across retries:
+    // regenerated Dream batches may derive a fresh create-node id while the
+    // human-visible target (path + normalized changes) is the same rejected
+    // change. Only node-only relation targets keep their node_id key.
     let targets: Vec<serde_json::Value> = draft
         .base_targets
         .iter()
         .map(|target| {
             serde_json::json!({
-                "node_id": target.node_id,
+                "node_id": if target.path.is_none() { target.node_id.as_deref() } else { None },
                 "path": target.path,
             })
         })
@@ -305,6 +309,35 @@ pub fn create_proposal(
             "proposal requires at least one evidence observation or source".to_owned(),
         ));
     }
+    // A rejected/forgotten fact must not be re-proposed from new evidence.
+    for change in &draft.changes {
+        if let Change::WriteNode { path, .. } = change {
+            validate_markdown_path(path)?;
+            if state.is_fingerprint_suppressed(space_id, "path", path)? {
+                return Err(MindSpaceError::Forbidden(format!(
+                    "proposed path {path} is suppressed by a forget record"
+                )));
+            }
+        }
+    }
+    for change in &draft.changes {
+        let texts: Vec<&str> = match change {
+            Change::WriteNode { content, .. } => std::iter::once(content.as_str())
+                .chain(content.lines())
+                .collect(),
+            Change::PatchNode { new_text, .. } => std::iter::once(new_text.as_str())
+                .chain(new_text.lines())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for text in texts {
+            if crate::forget::is_text_suppressed(state, space_id, text)? {
+                return Err(MindSpaceError::Forbidden(
+                    "proposed content matches a forgotten knowledge fingerprint".to_owned(),
+                ));
+            }
+        }
+    }
     // Secret checks for content are enforced at commit; proposal creation also
     // rejects obvious secret shapes early.
     for change in &draft.changes {
@@ -332,6 +365,16 @@ pub fn create_proposal(
         &draft.source_ids,
     )?;
     let suppression_key = compute_suppression_key(space_id, &draft)?;
+    if let Some(operation_id) = draft.origin.operation_id.as_deref()
+        && let Some(existing) = state.find_proposal_by_operation(space_id, operation_id)?
+    {
+        if existing.suppression_key != suppression_key || existing.kind != draft.kind {
+            return Err(MindSpaceError::Conflict(format!(
+                "operation {operation_id} was already used for a different proposal"
+            )));
+        }
+        return Ok(existing);
+    }
     let overridden = user_override || state.has_suppression_override(space_id, &suppression_key)?;
     if state.is_suppressed(space_id, &suppression_key, &evidence_fingerprint)? && !overridden {
         return Err(MindSpaceError::Proposal(format!(
@@ -406,6 +449,18 @@ pub fn create_proposal(
         )?;
     }
     crate::state::proposal_insert_conn(&tx, &proposal)?;
+    if let Some(operation_id) = proposal.origin.operation_id.as_deref() {
+        tx.execute(
+            "INSERT INTO proposal_operations(space_id, operation_id, proposal_id, content_hash) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                space_id,
+                operation_id,
+                proposal.proposal_id,
+                proposal.content_hash
+            ],
+        )?;
+    }
     tx.execute(
         "INSERT INTO proposal_events(proposal_id, action, actor, at, detail_json) \
          VALUES (?1, 'created', ?2, ?3, NULL)",

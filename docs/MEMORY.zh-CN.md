@@ -84,6 +84,55 @@ job_retention_days = 14
 
 配置文件更新后，程序会自动重读，也可以输入 `/reload` 立即重读。记忆页和后续的提取、整理任务会使用新设置。即使设为 `off`，也可以用 `/remember` 手动写一条笔记，等再次开启时读取。
 
+## 可选 MindSpace 后端（R2）
+
+上面的旧 Markdown 记忆仍是默认后端。MindSpace 是独立的可选后端，使用显式
+Vault 与 SQLite 状态，不复用 `~/.leveler/memory`。它**默认关闭**，在显式初始化
+Space 之前不会创建任何 Vault 或状态：
+
+```sh
+leveler mindspace init --vault /绝对路径/vault --state /绝对路径/state --json
+```
+
+然后在 `~/.leveler/config.toml` 配置唯一知识后端：
+
+```toml
+[mindspace]
+enabled = true
+vault_path = "/绝对路径/vault"
+state_path = "/绝对路径/state"
+space_id = "sp_..."          # 当前工作区绑定后可省略
+auto_capture = true
+auto_dream = true
+dream_min_pending = 20
+idle_secs = 180
+recall_limit = 6
+recall_max_bytes = 6144
+```
+
+`vault_path`/`state_path` 的相对路径只在 Leveler home 内解析。启用后同一
+工作区/会话只路由一个后端：MindSpace 的 Capture、Dream 提案与有界召回取代
+旧记忆注入/捕获，不双写也不重复注入。已启用但尚未初始化或绑定 Space 时会
+fail closed，不会静默回退旧记忆；设回 `enabled = false` 即恢复旧后端，不迁移
+或修改旧记忆数据。
+
+MindSpace 的 Dream 只生成受治理提案，不直接写 Vault Markdown；宿主校验证据、
+base revision/hash 与风险策略，只有 commit authority 才能写 Vault。可在本地
+管理提案：
+
+```sh
+leveler mindspace proposals list --status pending
+leveler mindspace proposals show <提案 id>
+leveler mindspace proposals approve <提案 id> --hash <内容哈希>
+leveler mindspace proposals commit <提案 id>
+leveler mindspace proposals history <提案 id>
+leveler mindspace observations list
+```
+
+模型文件工具不能直接写受管 Vault 或状态，改动必须走提案与提交权威；人工修改
+Vault 会被识别为冲突并保留用户字节。Full 权限下的 shell 命令仍由正常 OS
+沙箱/权限边界约束。
+
 ## 数据位置
 
 记忆文件保存在 CodeLeveler 的数据目录里，独立于 Git 工作区。

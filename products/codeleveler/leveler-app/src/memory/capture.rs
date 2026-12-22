@@ -54,12 +54,12 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
 
 /// Matches the reference lease: long enough for a large transcript, short
 /// enough that a crashed worker's job is reclaimable in one sitting.
-const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
-const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-const EXTRACTION_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
+pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
+pub(crate) const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+pub(crate) const EXTRACTION_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
 /// Bounded retries. A terminal failure advances the captured cursor so one
 /// unlucky range cannot block every later turn forever.
-const MAX_CAPTURE_ATTEMPTS: u32 = 3;
+pub(crate) const MAX_CAPTURE_ATTEMPTS: u32 = 3;
 
 /// Sessions one restart pass resumes. A workspace normally has a handful of
 /// sessions with claimable work; a pathological queue resumes the rest on the
@@ -79,7 +79,7 @@ fn capture_tool() -> ToolDefinition {
 
 /// A settled top-level conversation turn. Internal node/repair turns are part
 /// of a larger turn's mechanics, not separate user prompts.
-fn is_capture_eligible(turn: &TurnRecord) -> bool {
+pub(crate) fn is_capture_eligible(turn: &TurnRecord) -> bool {
     matches!(turn.kind.as_str(), "user" | "chat") && turn.status != "running"
 }
 
@@ -90,6 +90,32 @@ impl crate::Application {
     /// changes the turn's outcome: a memory failure is logged and exposed as
     /// activity, because the user's work already succeeded.
     pub(crate) async fn memory_after_turn(&self, session_id: &SessionId, model: &ModelRef) {
+        if self.mindspace.enabled() {
+            let route = self.mindspace.route(Some(session_id.as_str()));
+            if route.backend == crate::mindspace::KnowledgeBackend::MindSpace {
+                let db = match self.open_database().await {
+                    Ok(db) => db,
+                    Err(error) => {
+                        tracing::warn!(%error, "MindSpace capture could not open the session database");
+                        return;
+                    }
+                };
+                self.mindspace.after_turn(&db, session_id, model).await;
+            } else {
+                if let Some(reason) = route.reason {
+                    tracing::warn!(%reason, "MindSpace backend unavailable; memory capture skipped");
+                }
+                // Fail closed: neither backend captures this turn, and a
+                // missing admission row never becomes eligible later.
+                if let Ok(db) = self.open_database().await {
+                    let runtime = self.memory.clone();
+                    let _ = runtime
+                        .freeze_latest_capture_admission(&db, session_id, false)
+                        .await;
+                }
+            }
+            return;
+        }
         let runtime = self.memory.clone();
         // A temporary workspace and a paused or globally disabled session do
         // not capture. The session row still records that decision so a later
@@ -151,6 +177,12 @@ impl crate::Application {
     /// one would be an opt-in the user did not make. Failures are logged; a
     /// memory problem must not block startup.
     pub async fn recover_memory_captures(&self, model: &ModelRef) {
+        if self.mindspace.enabled() {
+            if self.mindspace.route(None).backend == crate::mindspace::KnowledgeBackend::MindSpace {
+                self.mindspace.recover(model).await;
+            }
+            return;
+        }
         let runtime = &self.memory;
         if !runtime.config().can_capture() || runtime.is_workspace_ephemeral() {
             return;
@@ -841,14 +873,14 @@ async fn run_capture_worker(
     CaptureWorkerReport { produced, drain }
 }
 
-struct ExtractionFailure {
-    detail: String,
-    terminal: bool,
+pub(crate) struct ExtractionFailure {
+    pub(crate) detail: String,
+    pub(crate) terminal: bool,
 }
 
 /// A shutdown is not an extraction failure: the range is untouched and a
 /// later process must retry it without charging the failure budget.
-enum ExtractionError {
+pub(crate) enum ExtractionError {
     Cancelled,
     Failure(ExtractionFailure),
 }
@@ -862,7 +894,7 @@ impl From<ExtractionFailure> for ExtractionError {
 /// Extract one claimed range. A missing/oversized transcript and a malformed
 /// model answer are retryable until the attempt bound; a corrupt stored
 /// payload is terminal, because retrying cannot change the evidence.
-async fn extract_range(
+pub(crate) async fn extract_range(
     runtime: &MemoryRuntime,
     config: &Arc<ConfigManager>,
     db: &Database,
@@ -1056,7 +1088,7 @@ async fn extract_range(
 
 /// Release a claim. The attempt bound is enforced here so no job can retry
 /// forever without an operator.
-async fn fail_lease(
+pub(crate) async fn fail_lease(
     store: &CaptureStore,
     lease: &leveler_memory::CaptureLease,
     detail: &str,
@@ -1084,7 +1116,7 @@ async fn fail_lease(
 
 /// Release a claim interrupted by shutdown without charging the extraction
 /// failure budget. The range stays retryable for the next process.
-async fn release_cancelled(store: &CaptureStore, lease: &leveler_memory::CaptureLease) {
+pub(crate) async fn release_cancelled(store: &CaptureStore, lease: &leveler_memory::CaptureLease) {
     let store = store.clone();
     let lease = lease.clone();
     let released = tokio::task::spawn_blocking(move || {
@@ -1103,7 +1135,10 @@ async fn release_cancelled(store: &CaptureStore, lease: &leveler_memory::Capture
 /// transcript is already redacted; this covers paraphrases the extractor
 /// produced from an older/historical row or from a value it learned in the
 /// same window.
-fn sanitize_capture_outcome(session: &str, outcome: CaptureOutcomeDraft) -> CaptureOutcomeDraft {
+pub(crate) fn sanitize_capture_outcome(
+    session: &str,
+    outcome: CaptureOutcomeDraft,
+) -> CaptureOutcomeDraft {
     fn project(session: &str, text: &str) -> String {
         let (text, found) = leveler_core::sanitize_model_visible(text);
         if !found.is_empty() {

@@ -127,7 +127,39 @@ pub fn write_prepared(
     base_hash: Option<&str>,
     prepared: &PreparedCandidate,
 ) -> Result<WriteOutcome, ExchangeError> {
-    write_prepared_inner(target, base_hash, prepared, |_| Ok(()))
+    // Serialize compare-and-exchange attempts on one path inside this
+    // process. The exchange protocol is linearizable per exchange, but two
+    // callers that both exchanged before either verified the displaced bytes
+    // could otherwise each misclassify a still-revertible chain as a conflict
+    // and leave zero winners. Cross-process proposal writers are already
+    // serialized by the MindSpace scope lease.
+    with_path_write_lock(target, || {
+        write_prepared_inner(target, base_hash, prepared, |_| Ok(()))
+    })
+}
+
+fn with_path_write_lock<T>(target: &Path, write: impl FnOnce() -> T) -> T {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static LOCKS: OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = dunce::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let lock = {
+        let mut map = LOCKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() > 1024 {
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write()
 }
 
 fn write_prepared_inner(
