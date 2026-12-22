@@ -1,0 +1,241 @@
+{
+  "base": "http://127.0.0.1:49944",
+  "state": {
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/login",
+        "query": "u=prod-alice&remember=1",
+        "cookie": "",
+        "t": 17.9
+      },
+      {
+        "method": "GET",
+        "path": "/login_set",
+        "user": "prod-alice",
+        "remember": true,
+        "t": 17.9
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prod_restart",
+        "cookie": "r3a_sid=tok-prod-alice-persist",
+        "t": 18.824
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prod_restart",
+        "cookie": "r3a_sid=tok-prod-alice-persist",
+        "t": 18.824
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prod_isolated",
+        "cookie": "",
+        "t": 20.389
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prod_isolated",
+        "cookie": "",
+        "t": 20.389
+      },
+      {
+        "method": "GET",
+        "path": "/login",
+        "query": "u=prod-A&remember=1",
+        "cookie": "",
+        "t": 21.613
+      },
+      {
+        "method": "GET",
+        "path": "/login_set",
+        "user": "prod-A",
+        "remember": true,
+        "t": 21.613
+      },
+      {
+        "method": "GET",
+        "path": "/login",
+        "query": "u=prod-B&remember=1",
+        "cookie": "",
+        "t": 22.49
+      },
+      {
+        "method": "GET",
+        "path": "/login_set",
+        "user": "prod-B",
+        "remember": true,
+        "t": 22.49
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodA",
+        "cookie": "r3a_sid=tok-prod-A-persist; r3a_tmp=tok-tmp",
+        "t": 23.21
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodA",
+        "cookie": "r3a_sid=tok-prod-A-persist; r3a_tmp=tok-tmp",
+        "t": 23.21
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodB",
+        "cookie": "r3a_sid=tok-prod-B-persist; r3a_tmp=tok-tmp",
+        "t": 23.223
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodB",
+        "cookie": "r3a_sid=tok-prod-B-persist; r3a_tmp=tok-tmp",
+        "t": 23.223
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodA_after_B",
+        "cookie": "r3a_sid=tok-prod-A-persist; r3a_tmp=tok-tmp",
+        "t": 23.457
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=prodA_after_B",
+        "cookie": "r3a_sid=tok-prod-A-persist; r3a_tmp=tok-tmp",
+        "t": 23.457
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_b1_first",
+        "cookie": "",
+        "t": 24.388
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_b1_first",
+        "cookie": "",
+        "t": 24.388
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_b1_after_b2",
+        "cookie": "",
+        "t": 24.828
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_b1_after_b2",
+        "cookie": "",
+        "t": 24.828
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_after_close",
+        "cookie": "",
+        "t": 25.653
+      },
+      {
+        "method": "GET",
+        "path": "/who",
+        "query": "tag=e05_after_close",
+        "cookie": "",
+        "t": 25.653
+      },
+      {
+        "method": "GET",
+        "path": "/a",
+        "query": "",
+        "cookie": "",
+        "t": 26.54
+      },
+      {
+        "method": "GET",
+        "path": "/b",
+        "query": "",
+        "cookie": "",
+        "t": 27.152
+      },
+      {
+        "method": "GET",
+        "path": "/mutate-slow",
+        "query": "tag=e07_cancel",
+        "cookie": "",
+        "t": 27.168
+      },
+      {
+        "method": "GET",
+        "path": "/slow-form",
+        "query": "",
+        "cookie": "",
+        "t": 44.19
+      },
+      {
+        "method": "POST",
+        "path": "/submit-slow",
+        "body": "action=save&item=record-1",
+        "t": 44.216
+      },
+      {
+        "method": "GET",
+        "path": "/slow-form",
+        "query": "",
+        "cookie": "",
+        "t": 45.742
+      },
+      {
+        "method": "POST",
+        "path": "/submit-slow",
+        "body": "action=save&item=record-1",
+        "t": 45.765
+      },
+      {
+        "method": "GET",
+        "path": "/a",
+        "query": "",
+        "cookie": "",
+        "t": 46.92
+      },
+      {
+        "method": "GET",
+        "path": "/b",
+        "query": "",
+        "cookie": "",
+        "t": 46.949
+      }
+    ],
+    "posts": [
+      {
+        "t": 44.216,
+        "path": "/submit-slow",
+        "body": "action=save&item=record-1"
+      },
+      {
+        "t": 45.765,
+        "path": "/submit-slow",
+        "body": "action=save&item=record-1"
+      }
+    ],
+    "mutations": [
+      {
+        "t": 27.168,
+        "path": "/mutate-slow",
+        "query": "tag=e07_cancel"
+      }
+    ]
+  }
+}

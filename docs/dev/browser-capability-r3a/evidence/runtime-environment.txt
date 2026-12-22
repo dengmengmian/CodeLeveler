@@ -1,0 +1,13 @@
+os=27.2.1 arm64
+rustc=rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo=cargo 1.90.0 (840b83a10 2025-07-30)
+raw_test_browser=/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+raw_test_browser_version=Google Chrome for Testing 159.0.8154.112 
+production_discovered_browser_identity=Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112
+production_discovered_browser_path=/Users/mengmian/Develop/app/dengmengmian/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing (observed in P06 ps)
+dogfood_cft_version=Google Chrome for Testing 159.0.8154.112 
+safaridriver_present=yes
+safari_real_test=NOT_TESTED
+provider=taotoken/glm-5.3-taotoken
+provider_config_ref=api_key_env=TAOTOKEN_API_KEY (value not recorded)
+fixture_server=local 127.0.0.1 ephemeral port, synthetic users/data only

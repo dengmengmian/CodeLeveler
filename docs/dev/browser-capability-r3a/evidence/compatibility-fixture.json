@@ -1,0 +1,40 @@
+{
+  "invalid_ids_rejected": [
+    [
+      "../outside",
+      "invalid profile id"
+    ],
+    [
+      "Personal",
+      "invalid profile id"
+    ],
+    [
+      "a/b",
+      "invalid profile id"
+    ],
+    [
+      "..",
+      "invalid profile id"
+    ],
+    [
+      "",
+      "invalid profile id"
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "invalid profile id"
+    ],
+    [
+      "escape-link",
+      "path escape"
+    ]
+  ],
+  "display_name_path_independent": true,
+  "legacy_preserved": true,
+  "delete_guards": {
+    "new_managed_profile_deletable": true,
+    "legacy_path_not_deletable_by_profile_ui": false,
+    "outside_not_deletable": false
+  },
+  "legacy_unchanged_after_new_use": true
+}

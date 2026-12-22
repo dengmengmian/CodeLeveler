@@ -1,0 +1,1315 @@
+{
+  "fixture_base": "http://127.0.0.1:65262",
+  "browser": {
+    "version": {
+      "protocolVersion": "1.3",
+      "product": "Chrome/159.0.8154.112",
+      "revision": "@320e043c27115e490236803d38a3bac84239eff5",
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "jsVersion": "15.9.128.73"
+    },
+    "launch_args_production_parity": true
+  },
+  "experiments": {
+    "E01": {
+      "before_restart": {
+        "page": {
+          "url": "http://127.0.0.1:65262/login?u=alice&remember=1",
+          "cookie_visible": "",
+          "ls": {
+            "user": "alice",
+            "note": "synthetic-note-alice"
+          },
+          "idb": {
+            "user": "alice",
+            "token": "synthetic-idb-token-alice"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-alice-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          },
+          {
+            "name": "r3a_tmp",
+            "value": "tok-tmp",
+            "domain": "127.0.0.1",
+            "persistent": false,
+            "session": true
+          }
+        ]
+      },
+      "after_restart_same_profile": {
+        "page": {
+          "url": "http://127.0.0.1:65262/who?tag=restart",
+          "cookie_visible": "",
+          "ls": {
+            "user": "alice",
+            "note": "synthetic-note-alice"
+          },
+          "idb": {
+            "user": "alice",
+            "token": "synthetic-idb-token-alice"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-alice-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          }
+        ],
+        "requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=restart",
+            "cookie": "r3a_sid=tok-alice-persist",
+            "t": 1.959
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-alice-persist",
+            "t": 1.959
+          }
+        ]
+      },
+      "independent_profile": {
+        "page": {
+          "url": "http://127.0.0.1:65262/who?tag=isolated",
+          "cookie_visible": "",
+          "ls": {
+            "user": null,
+            "note": null
+          },
+          "idb": null
+        },
+        "cookies": [],
+        "requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=isolated",
+            "cookie": "",
+            "t": 2.969
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "",
+            "t": 2.969
+          }
+        ]
+      },
+      "descendants_after_close": [],
+      "p1_exists": true
+    },
+    "E02": {
+      "headed_1": {
+        "page": {
+          "url": "http://127.0.0.1:65262/login?u=carol&remember=1",
+          "cookie_visible": "",
+          "ls": {
+            "user": "carol",
+            "note": "synthetic-note-carol"
+          },
+          "idb": {
+            "user": "carol",
+            "token": "synthetic-idb-token-carol"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-carol-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          },
+          {
+            "name": "r3a_tmp",
+            "value": "tok-tmp",
+            "domain": "127.0.0.1",
+            "persistent": false,
+            "session": true
+          }
+        ],
+        "targets": [
+          {
+            "targetId": "6DE6C5A14EEB02108A679DE2D70A1787",
+            "type": "service_worker",
+            "title": "Service Worker chrome-extension://admccjkmockfdflocgggjfgdacdodkdf/background.js",
+            "url": "chrome-extension://admccjkmockfdflocgggjfgdacdodkdf/background.js",
+            "attached": false,
+            "canAccessOpener": false,
+            "browserContextId": "8614B177CA7A321B6BB9000083DA4ED1"
+          },
+          {
+            "targetId": "2BC97003F66FE46949703A4F35BEAAAF",
+            "type": "service_worker",
+            "title": "Service Worker chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js",
+            "url": "chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js",
+            "attached": false,
+            "canAccessOpener": false,
+            "browserContextId": "8614B177CA7A321B6BB9000083DA4ED1"
+          },
+          {
+            "targetId": "BBD7D48F1B8E082B7A348D2D1121E4B2",
+            "type": "page",
+            "title": "LOGIN_SET:carol",
+            "url": "http://127.0.0.1:65262/login?u=carol&remember=1",
+            "attached": true,
+            "canAccessOpener": false,
+            "browserContextId": "8614B177CA7A321B6BB9000083DA4ED1"
+          },
+          {
+            "targetId": "DEA290F58B2DA3D238C31D4D7C438912",
+            "type": "page",
+            "title": "新标签页",
+            "url": "chrome://newtab/",
+            "attached": false,
+            "canAccessOpener": false,
+            "browserContextId": "8614B177CA7A321B6BB9000083DA4ED1"
+          },
+          {
+            "targetId": "E002A0D307E5C6717695D0F52D00D36B",
+            "type": "iframe",
+            "title": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+            "url": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+            "attached": false,
+            "parentId": "DEA290F58B2DA3D238C31D4D7C438912",
+            "canAccessOpener": false,
+            "parentFrameId": "DEA290F58B2DA3D238C31D4D7C438912",
+            "browserContextId": "8614B177CA7A321B6BB9000083DA4ED1"
+          }
+        ]
+      },
+      "headless_after_headed": {
+        "page": {
+          "url": "http://127.0.0.1:65262/who?tag=after_headed",
+          "cookie_visible": "",
+          "ls": {
+            "user": "carol",
+            "note": "synthetic-note-carol"
+          },
+          "idb": {
+            "user": "carol",
+            "token": "synthetic-idb-token-carol"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-carol-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          }
+        ],
+        "requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=after_headed",
+            "cookie": "r3a_sid=tok-carol-persist",
+            "t": 5.19
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-carol-persist",
+            "t": 5.19
+          }
+        ],
+        "restored_page_targets": [
+          {
+            "targetId": "5D87F8F353CED4C3A830B6AF44C7D359",
+            "type": "page",
+            "title": "WHO_READY",
+            "url": "http://127.0.0.1:65262/who?tag=after_headed",
+            "attached": true,
+            "canAccessOpener": false,
+            "browserContextId": "9C8FE68CB499051B6C51B1293C48BD3C"
+          },
+          {
+            "targetId": "7CB73A7E55690C6EF34D09CD16DCBE08",
+            "type": "page",
+            "title": "新标签页",
+            "url": "chrome://newtab/",
+            "attached": false,
+            "canAccessOpener": false,
+            "browserContextId": "9C8FE68CB499051B6C51B1293C48BD3C"
+          }
+        ],
+        "initial_pages": 2
+      },
+      "headed_after_headless": {
+        "page": {
+          "url": "http://127.0.0.1:65262/who?tag=after_headless",
+          "cookie_visible": "",
+          "ls": {
+            "user": "carol",
+            "note": "synthetic-note-carol"
+          },
+          "idb": {
+            "user": "carol",
+            "token": "synthetic-idb-token-carol"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-carol-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          }
+        ],
+        "requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=after_headless",
+            "cookie": "r3a_sid=tok-carol-persist",
+            "t": 6.343
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-carol-persist",
+            "t": 6.343
+          }
+        ]
+      },
+      "headless_1": {
+        "page": {
+          "url": "http://127.0.0.1:65262/login?u=dave&remember=1",
+          "cookie_visible": "",
+          "ls": {
+            "user": "dave",
+            "note": "synthetic-note-dave"
+          },
+          "idb": {
+            "user": "dave",
+            "token": "synthetic-idb-token-dave"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-dave-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          },
+          {
+            "name": "r3a_tmp",
+            "value": "tok-tmp",
+            "domain": "127.0.0.1",
+            "persistent": false,
+            "session": true
+          }
+        ]
+      },
+      "headed_after_headless_1": {
+        "page": {
+          "url": "http://127.0.0.1:65262/who?tag=after_headless_first",
+          "cookie_visible": "",
+          "ls": {
+            "user": "dave",
+            "note": "synthetic-note-dave"
+          },
+          "idb": {
+            "user": "dave",
+            "token": "synthetic-idb-token-dave"
+          }
+        },
+        "cookies": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-dave-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          }
+        ],
+        "requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=after_headless_first",
+            "cookie": "r3a_sid=tok-dave-persist",
+            "t": 8.525
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-dave-persist",
+            "t": 8.525
+          }
+        ]
+      }
+    },
+    "E03": {
+      "both_live": {
+        "a": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=e03a",
+            "cookie_visible": "",
+            "ls": {
+              "user": "alice",
+              "note": "synthetic-note-alice"
+            },
+            "idb": {
+              "user": "alice",
+              "token": "synthetic-idb-token-alice"
+            }
+          },
+          "cookies": [
+            {
+              "name": "r3a_sid",
+              "value": "tok-alice-persist",
+              "domain": "127.0.0.1",
+              "persistent": true,
+              "session": false
+            },
+            {
+              "name": "r3a_tmp",
+              "value": "tok-tmp",
+              "domain": "127.0.0.1",
+              "persistent": false,
+              "session": true
+            }
+          ]
+        },
+        "b": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=e03b",
+            "cookie_visible": "",
+            "ls": {
+              "user": "bob",
+              "note": "synthetic-note-bob"
+            },
+            "idb": {
+              "user": "bob",
+              "token": "synthetic-idb-token-bob"
+            }
+          },
+          "cookies": [
+            {
+              "name": "r3a_sid",
+              "value": "tok-bob-persist",
+              "domain": "127.0.0.1",
+              "persistent": true,
+              "session": false
+            },
+            {
+              "name": "r3a_tmp",
+              "value": "tok-tmp",
+              "domain": "127.0.0.1",
+              "persistent": false,
+              "session": true
+            }
+          ]
+        },
+        "server_requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=e03a",
+            "cookie": "r3a_sid=tok-alice-persist; r3a_tmp=tok-tmp",
+            "t": 10.773
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-alice-persist; r3a_tmp=tok-tmp",
+            "t": 10.773
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=e03b",
+            "cookie": "r3a_sid=tok-bob-persist; r3a_tmp=tok-tmp",
+            "t": 11.185
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-bob-persist; r3a_tmp=tok-tmp",
+            "t": 11.185
+          }
+        ],
+        "a_proc": [
+          {
+            "pid": 37802,
+            "ppid": 37494,
+            "pgid": 37802,
+            "rss_kb": 217072,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 37812,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 132288,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37813,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 64608,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37816,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 40608,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37820,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 141696,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37823,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 113664,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37824,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 189008,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37826,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 76176,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37828,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 81264,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37831,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 102768,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37844,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 62944,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ],
+        "b_proc": [
+          {
+            "pid": 37825,
+            "ppid": 37494,
+            "pgid": 37825,
+            "rss_kb": 219856,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 37836,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 122080,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37837,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 64624,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37838,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 40576,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37840,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 141312,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37842,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 115216,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37843,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 188800,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37845,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 75968,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37847,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 102592,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37848,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 81232,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37854,
+            "ppid": 37825,
+            "pgid": 37825,
+            "rss_kb": 62960,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ]
+      },
+      "after_b_closed": {
+        "a": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=e03a_after_b_closed",
+            "cookie_visible": "",
+            "ls": {
+              "user": "alice",
+              "note": "synthetic-note-alice"
+            },
+            "idb": {
+              "user": "alice",
+              "token": "synthetic-idb-token-alice"
+            }
+          },
+          "cookies": [
+            {
+              "name": "r3a_sid",
+              "value": "tok-alice-persist",
+              "domain": "127.0.0.1",
+              "persistent": true,
+              "session": false
+            },
+            {
+              "name": "r3a_tmp",
+              "value": "tok-tmp",
+              "domain": "127.0.0.1",
+              "persistent": false,
+              "session": true
+            }
+          ]
+        },
+        "server_requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=e03a_after_b_closed",
+            "cookie": "r3a_sid=tok-alice-persist; r3a_tmp=tok-tmp",
+            "t": 11.774
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-alice-persist; r3a_tmp=tok-tmp",
+            "t": 11.774
+          }
+        ],
+        "a_proc": [
+          {
+            "pid": 37802,
+            "ppid": 37494,
+            "pgid": 37802,
+            "rss_kb": 217376,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 37812,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 132576,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37813,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 64800,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37816,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 40752,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37820,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 142048,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37823,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 115744,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37824,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 189056,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37826,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 76272,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37828,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 81360,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37831,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 103904,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37844,
+            "ppid": 37802,
+            "pgid": 37802,
+            "rss_kb": 63168,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ],
+        "b_proc": []
+      },
+      "after_both_closed": {
+        "a_proc": [],
+        "b_proc": []
+      }
+    },
+    "E04": {
+      "both_contexts": {
+        "ctx1": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=ctx1",
+            "cookie_visible": "",
+            "ls": {
+              "user": "ctx-alice",
+              "note": "synthetic-note-ctx-alice"
+            },
+            "idb": {
+              "user": "ctx-alice",
+              "token": "synthetic-idb-token-ctx-alice"
+            }
+          }
+        },
+        "ctx2": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=ctx2",
+            "cookie_visible": "",
+            "ls": {
+              "user": "ctx-bob",
+              "note": "synthetic-note-ctx-bob"
+            },
+            "idb": {
+              "user": "ctx-bob",
+              "token": "synthetic-idb-token-ctx-bob"
+            }
+          }
+        },
+        "cookies_ctx1": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-ctx-alice-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          },
+          {
+            "name": "r3a_tmp",
+            "value": "tok-tmp",
+            "domain": "127.0.0.1",
+            "persistent": false,
+            "session": true
+          }
+        ],
+        "cookies_ctx2": [
+          {
+            "name": "r3a_sid",
+            "value": "tok-ctx-bob-persist",
+            "domain": "127.0.0.1",
+            "persistent": true,
+            "session": false
+          },
+          {
+            "name": "r3a_tmp",
+            "value": "tok-tmp",
+            "domain": "127.0.0.1",
+            "persistent": false,
+            "session": true
+          }
+        ],
+        "server_requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=ctx1",
+            "cookie": "r3a_sid=tok-ctx-alice-persist; r3a_tmp=tok-tmp",
+            "t": 14.093
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-ctx-alice-persist; r3a_tmp=tok-tmp",
+            "t": 14.093
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=ctx2",
+            "cookie": "r3a_sid=tok-ctx-bob-persist; r3a_tmp=tok-tmp",
+            "t": 14.504
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-ctx-bob-persist; r3a_tmp=tok-tmp",
+            "t": 14.504
+          }
+        ],
+        "targets_with_context": [
+          {
+            "id": "933BCB0BDDEFDF30C258C48F7AD8AB54",
+            "url": "chrome-extension://admccjkmockfdflocgggjfgdacdodkdf/background.js",
+            "context": "C66DF7E62F33B7FE1F124C11A26E1D5A"
+          },
+          {
+            "id": "586BCF78F8299AEB711A5BBB25FBD92D",
+            "url": "chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js",
+            "context": "C66DF7E62F33B7FE1F124C11A26E1D5A"
+          },
+          {
+            "id": "FFDC75FD74368ED819A0DD5F7F7D8A5B",
+            "url": "chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js",
+            "context": "4E66CED6344C508F46AC4D4706E103F0"
+          },
+          {
+            "id": "CCE56C9FABF2A77161C9A51A39F7D244",
+            "url": "chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js",
+            "context": "61E51E35D1C550E62DA396AD6337C07D"
+          },
+          {
+            "id": "73A28B6ECDE4F7C3221E67D203EAFD6C",
+            "url": "http://127.0.0.1:65262/who?tag=ctx2",
+            "context": "61E51E35D1C550E62DA396AD6337C07D"
+          },
+          {
+            "id": "A8AC8EE06A92E513C93896CD55C5907F",
+            "url": "chrome://newtab/",
+            "context": "C66DF7E62F33B7FE1F124C11A26E1D5A"
+          },
+          {
+            "id": "60C6AA2A9D9AAB0917A43D0DD1A12236",
+            "url": "chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=",
+            "context": "C66DF7E62F33B7FE1F124C11A26E1D5A"
+          },
+          {
+            "id": "C20BCE6737C4D393F0E0DA9EE3C7080C",
+            "url": "http://127.0.0.1:65262/who?tag=ctx1",
+            "context": "4E66CED6344C508F46AC4D4706E103F0"
+          }
+        ],
+        "process": [
+          {
+            "pid": 37901,
+            "ppid": 37494,
+            "pgid": 37901,
+            "rss_kb": 233840,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 37908,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 124336,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37909,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 65424,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37910,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 40848,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37912,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 173040,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37916,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 189040,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37918,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 102432,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37919,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 125344,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37921,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 102256,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37923,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 76048,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37924,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 81104,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37925,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 80944,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37926,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 80944,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37947,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 62784,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ]
+      },
+      "after_ctx1_dispose": {
+        "ctx2": {
+          "state": {
+            "url": "http://127.0.0.1:65262/who?tag=ctx2_after_ctx1_dispose",
+            "cookie_visible": "",
+            "ls": {
+              "user": "ctx-bob",
+              "note": "synthetic-note-ctx-bob"
+            },
+            "idb": {
+              "user": "ctx-bob",
+              "token": "synthetic-idb-token-ctx-bob"
+            }
+          }
+        },
+        "server_requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=ctx2_after_ctx1_dispose",
+            "cookie": "r3a_sid=tok-ctx-bob-persist; r3a_tmp=tok-tmp",
+            "t": 15.278
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "r3a_sid=tok-ctx-bob-persist; r3a_tmp=tok-tmp",
+            "t": 15.278
+          }
+        ],
+        "procs": [
+          {
+            "pid": 37901,
+            "ppid": 37494,
+            "pgid": 37901,
+            "rss_kb": 237952,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 37908,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 124896,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37909,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 66960,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37910,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 42000,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 37912,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 174576,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37916,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 189040,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37919,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 125472,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37921,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 103440,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37923,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 76240,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37924,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 81296,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37926,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 81136,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 37947,
+            "ppid": 37901,
+            "pgid": 37901,
+            "rss_kb": 62896,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ]
+      },
+      "after_restart": {
+        "state": {
+          "url": "http://127.0.0.1:65262/who?tag=e04_restart",
+          "cookie_visible": "",
+          "ls": {
+            "user": null,
+            "note": null
+          },
+          "idb": null
+        },
+        "cookies": [],
+        "server_requests": [
+          {
+            "method": "GET",
+            "path": "/who",
+            "query": "tag=e04_restart",
+            "cookie": "",
+            "t": 16.308
+          },
+          {
+            "method": "GET",
+            "path": "/who",
+            "cookie": "",
+            "t": 16.308
+          }
+        ],
+        "contexts_after_restart": []
+      }
+    },
+    "E05": {
+      "second_launch_same_profile": {
+        "second_exit": 21,
+        "second_stderr": "[38036:50878068:1222/195303.305170:ERROR:chrome/browser/process_singleton_posix.cc:349] Failed to create /private/tmp/r3a-exp/profiles/e05/SingletonLock: File exists (17)\n[38036:50878068:1222/195303.305522:ERROR:chrome/app/chrome_main_delegate.cc:634] Failed to create a ProcessSingleton for your profile directory. This means that running multiple instances would start multiple browser processes rather than opening a new window in the existing process. Aborting now to avoid profile corruption.\n",
+        "port_before": "49311\n/devtools/browser/9e9b5209-372e-42ee-b75a-e53fa8a19cda",
+        "port_after": "49311\n/devtools/browser/9e9b5209-372e-42ee-b75a-e53fa8a19cda",
+        "first_alive": true,
+        "first_procs": [
+          {
+            "pid": 38009,
+            "ppid": 37494,
+            "pgid": 38009,
+            "rss_kb": 220192,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 38015,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 121760,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38016,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 64352,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38017,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 40448,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38019,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 140784,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38021,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 99760,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38022,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 187024,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38023,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 115984,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38024,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 76368,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38025,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 81536,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38029,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 63360,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38060,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 62848,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ],
+        "second_pid": 38036
+      },
+      "second_launch_after_port_file_removed": {
+        "second_exit": 21,
+        "second_stderr": "[38100:50878246:1222/195307.349379:ERROR:chrome/browser/process_singleton_posix.cc:349] Failed to create /private/tmp/r3a-exp/profiles/e05/SingletonLock: File exists (17)\n[38100:50878246:1222/195307.349829:ERROR:chrome/app/chrome_main_delegate.cc:634] Failed to create a ProcessSingleton for your profile directory. This means that running multiple instances would start multiple browser processes rather than opening a new window in the existing process. Aborting now to avoid profile corruption.\n",
+        "port_file_recreated": false,
+        "port_after": null,
+        "first_alive": true,
+        "first_procs": [
+          {
+            "pid": 38009,
+            "ppid": 37494,
+            "pgid": 38009,
+            "rss_kb": 220016,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          },
+          {
+            "pid": 38015,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 121696,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38016,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 64400,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38017,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 40432,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif)"
+          },
+          {
+            "pid": 38019,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 140784,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38021,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 99792,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38022,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 186272,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38023,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 116000,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38024,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 76416,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38025,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 81584,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38029,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 63440,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          },
+          {
+            "pid": 38060,
+            "ppid": 38009,
+            "pgid": 38009,
+            "rss_kb": 62832,
+            "comm": "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/159.0.8154.112/Helpers/Google Chrome for Testing Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome for Testing Helper (Aperitif Renderer)"
+          }
+        ]
+      },
+      "restart_after_close": {
+        "ok": true,
+        "url": "http://127.0.0.1:65262/who?tag=e05_after_close",
+        "cookies": []
+      },
+      "descendants_after_cleanup": []
+    }
+  }
+}

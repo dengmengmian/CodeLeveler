@@ -1,0 +1,29 @@
+recorded_at=2026-12-22T12:25:53Z
+recorded_at=2026-12-22T11:51:24Z
+canonical_repo=/Users/mengmian/Develop/app/dengmengmian/CodeLeveler
+worktree=/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r3a
+branch=browser/r3a-session-profile-design
+git_common_dir=/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/.git
+head=082829c7301c92ddba8ab35c9d917f91df89a027
+head_tree=b045e6df803b8365b41470db9bc4b6792466bb3d
+main=082829c7301c92ddba8ab35c9d917f91df89a027
+main_tree=b045e6df803b8365b41470db9bc4b6792466bb3d
+r2_product_commit=e2b6cba175f2f0e02976cf8e2d47870b1962e43e
+r2_final_main=082829c7
+r2_ancestry=YES
+r1a_ancestry=YES
+r1b_ancestry=YES
+installed_leveler=1.0.30 (712a3e40b852)
+installed_sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+parallel_worktrees:
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler              082829c7 [main]
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r3a  082829c7 [browser/r3a-session-profile-design]
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r0 c78171b7 (detached HEAD)
+status=0 dirty
+build_command=cargo build --release -p leveler-cli --bin leveler --locked
+test_binary=target/release/leveler
+test_binary_version=1.0.30 (082829c7301c)
+test_binary_sha256=fe7a9a0b431158a10116155b5871a99bf9aaad07d351279b230abbe489710b1f
+test_binary_size_bytes=93515440
+build_source_tree_clean=YES (built from 082829c7 clean tree; temporary probe added under tests/r3a_probe.rs after build does not affect binary)
+product_diff_since_r2=e2b6cba175f2f0e02976cf8e2d47870b1962e43e..HEAD empty for browser/tools/app/cli/desktop
