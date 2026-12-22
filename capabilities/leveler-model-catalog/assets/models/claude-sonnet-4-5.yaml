@@ -33,11 +33,15 @@ limits:
   max_tool_schema_bytes: 32768
   max_parallel_tool_calls: 0
 compatibility:
+  # Explicit cache breakpoints are documented Messages API behavior; the
+  # mid-conversation system position is model-gated by the vendor.
+  prompt_cache_control: true
   supports_temperature: true
   thinking_supports_forced_tool_choice: false
 
 evidence:
   sources:
+    - "https://platform.claude.com/docs/en/build-with-claude/prompt-caching"
     - "https://platform.claude.com/docs/en/about-claude/model-deprecations"
     - "https://www.anthropic.com/news/claude-sonnet-4-5"
   verified_at: "2026-12-18"

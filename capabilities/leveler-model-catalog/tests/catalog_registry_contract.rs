@@ -198,3 +198,36 @@ limits: { context_window: 32768, reliable_context: 16384, max_output_tokens: 204
         vec![ModelRef::new("local-gateway", "private-agent")]
     );
 }
+
+#[test]
+fn anthropic_presets_declare_documented_cache_capabilities() {
+    for (model, mid_conversation_system) in [
+        ("claude-fable-5-2", true),
+        ("claude-haiku-5-5", true),
+        ("claude-opus-5-5", true),
+        ("claude-sonnet-5-5", true),
+        ("claude-sonnet-4-5", false),
+        ("claude-sonnet-4-6", false),
+    ] {
+        let profile = builtin_model_profile("anthropic", model)
+            .unwrap()
+            .unwrap_or_else(|| panic!("anthropic/{model} must be embedded"));
+        assert_eq!(
+            profile.compatibility.prompt_cache_control,
+            Some(true),
+            "anthropic/{model} explicit cache breakpoints"
+        );
+        assert_eq!(
+            profile.compatibility.mid_conversation_system,
+            mid_conversation_system.then_some(true),
+            "anthropic/{model} mid-conversation system"
+        );
+    }
+    // A route with provider-native automatic caching must not inherit
+    // Anthropic-only explicit marker fields.
+    let deepseek = builtin_model_profile("deepseek", "deepseek-flash")
+        .unwrap()
+        .unwrap();
+    assert_eq!(deepseek.compatibility.prompt_cache_control, None);
+    assert_eq!(deepseek.compatibility.mid_conversation_system, None);
+}

@@ -181,7 +181,7 @@ impl ChatStreamAssembler {
                     input_tokens: usage.prompt_tokens,
                     output_tokens: usage.completion_tokens,
                     cached_input_tokens: usage.cached_input_tokens(),
-                    cache_creation_input_tokens: 0,
+                    cache_creation_input_tokens: usage.cache_write_tokens(),
                     reasoning_tokens: usage.reasoning_tokens(),
                 },
             });
@@ -821,5 +821,26 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ModelEvent::MessageCompleted { .. }))
         );
+    }
+
+    #[test]
+    fn cached_and_cache_write_tokens_are_reported_as_distinct_subsets() {
+        let mut a = ChatStreamAssembler::new();
+        let evs = a.on_chunk(chunk(serde_json::json!({
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 64, "cache_write_tokens": 20}
+            }
+        })));
+        let ModelEvent::UsageUpdated { usage } = &evs[0] else {
+            panic!("expected usage event, got {evs:?}");
+        };
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.cached_input_tokens, 64);
+        assert_eq!(usage.cache_creation_input_tokens, 20);
+        assert_eq!(usage.output_tokens, 3);
+        assert_eq!(usage.total(), 103);
     }
 }

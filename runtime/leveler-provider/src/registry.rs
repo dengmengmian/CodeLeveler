@@ -279,6 +279,11 @@ impl ProviderRegistry {
             // Resolved once when the registry was built; nothing downstream
             // re-decides it.
             reasoning_replay: entry.reasoning_replay,
+            prompt_cache_control: profile.compatibility.prompt_cache_control.unwrap_or(false),
+            mid_conversation_system: profile
+                .compatibility
+                .mid_conversation_system
+                .unwrap_or(false),
         }
     }
 

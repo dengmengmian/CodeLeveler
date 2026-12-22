@@ -54,6 +54,8 @@ fn protocol_context(contract: ReasoningReplayContract) -> ProtocolContext {
         thinking_supports_forced_tool_choice: true,
         supports_forced_tool_choice: true,
         reasoning_replay: contract,
+        prompt_cache_control: false,
+        mid_conversation_system: false,
     }
 }
 
