@@ -275,7 +275,8 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
             );
             let prompt = format!(
                 "请记住一条项目级长期事实：本项目 R2 真实验收口令是 {codename}，\
-                 验收入口命令是 `cargo test -p mindspace_real --product`。请简短确认。"
+                 验收入口命令是 `cargo test -p mindspace_real --product`。\
+                 记录时必须逐字符原样保留完整口令 {codename}。请简短确认。"
             );
             let (_, outcome) =
                 submit_and_collect(&client, &session, &prompt, Duration::from_secs(180)).await;
@@ -308,6 +309,7 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
             };
             let service = MindSpaceService::open_existing(&ms_config, Some(&space_id)).unwrap();
             let mut committed = false;
+            let mut seen = Vec::new();
             for proposal in proposals {
                 let current = proposal.clone();
                 if current.state == ProposalState::Pending {
@@ -344,13 +346,14 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                         &space_id,
                         "--json",
                     ]);
+                    let mut has_codename = false;
                     if commit["outcome"] == "applied" {
                         let refreshed = service
                             .state()
                             .get_proposal(&space_id, &current.proposal_id)
                             .unwrap()
                             .unwrap();
-                        let has_codename = refreshed.changes.iter().any(|change| match change {
+                        has_codename = refreshed.changes.iter().any(|change| match change {
                             leveler_mindspace::model::Change::WriteNode { content, .. } => {
                                 content.contains(&codename)
                             }
@@ -361,11 +364,20 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                             break;
                         }
                     }
+                    seen.push(format!(
+                        "{} kind={} state={} risk={} commit={} codename={}",
+                        current.proposal_id,
+                        current.kind.as_str(),
+                        current.state.as_str(),
+                        current.risk.as_str(),
+                        commit["outcome"],
+                        has_codename
+                    ));
                 }
             }
             assert!(
                 committed,
-                "real daemon proposal carrying the codename was not committed"
+                "real daemon proposal carrying the codename was not committed: {seen:?}"
             );
 
             let recall = service.recall(&codename, 6, 2000, 6144).unwrap();
