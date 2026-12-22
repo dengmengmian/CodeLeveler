@@ -4,6 +4,7 @@ import {
   envelopeHasReceiptScope,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
+import { createKnowledgeSpace } from './knowledge.mjs';
 
 let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
@@ -249,6 +250,13 @@ let headerSubagentButton = null;
 let headerJobsButton = null;
 let wideSidebarCollapsed = false;
 let activeView = 'chat';
+
+const knowledge = createKnowledgeSpace({
+  deliver: command => deliver(command),
+  sessionId: () => current?.session?.id ?? null,
+  busy: () => (current ? ['running', 'waiting_user'].includes(current.status) : false) || composerSubmitting || pendingSubmit,
+  openPage: kind => openPage(kind),
+});
 let liveTrajectory = [];
 let liveTurnStartAt = null;
 let liveTurnClosed = false;
@@ -13902,18 +13910,23 @@ function openPresetDialog(agent) {
 function openPage(kind) {
   if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
   if (entryPage === kind) { closePage(); return; }
+  if (entryPage === 'knowledge') knowledge.close();
+  if (entryPage === 'automation' && kind !== 'automation') stopSchedulePolling();
   entryPage = kind;
   $('entry-page').hidden = false;
   if (kind === 'automation') openSchedulesPage();
+  if (kind === 'knowledge') knowledge.open();
   renderEntryPage();
   renderHeader();
   renderConversationPlan();
   layout();
 }
 function closePage() {
+  const previous = entryPage;
   entryPage = null;
   $('entry-page').hidden = true;
   stopSchedulePolling();
+  if (previous === 'knowledge') knowledge.close();
   renderHeader();
   render();
 }
@@ -13923,6 +13936,12 @@ function renderEntryPage() {
   if (!entryPage) { host.hidden = true; return; }
   host.hidden = false;
   for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === entryPage ? 'page' : 'false');
+  if (entryPage === 'knowledge') {
+    const page = el('div', 'knowledge-host');
+    knowledge.render(page);
+    host.replaceChildren(page);
+    return;
+  }
   const page = el('div', 'entry-inner');
   renderAutomationPage(page);
   host.replaceChildren(page);
@@ -16098,6 +16117,12 @@ function consumeSettingsEvent(frame) {
 }
 
 api.onEvent(frame => {
+  if (knowledge.consumeEvent(frame)) return;
+  if (frame.event === 'runtime' && frame.session_id === current?.session?.id
+    && terminalEvents.has(frame.data?.type)) {
+    knowledge.onTurnSettled();
+  }
+  knowledge.onRuntimeEvent(frame);
   if (frame.event === 'session_syncing') {
     if (!current?.session?.id || frame.session_id === current.session.id) {
       setStateSyncing(true);
@@ -16110,7 +16135,7 @@ api.onEvent(frame => {
   if (consumeMemoryEvent(frame)) return;
   if (consumeReviewEvent(frame)) return;
   consumeSettingsEvent(frame);
-  if (frame.event === 'connection') { applyConnection(frame); return; }
+  if (frame.event === 'connection') { applyConnection(frame); knowledge.onConnection(frame); return; }
   if (frame.event === 'restored') {
     // The Main process reopened the confirmed session after a bridge loss.
     // Apply the fresh snapshot; history stays authoritative and is reloaded.
@@ -16148,6 +16173,7 @@ api.onEvent(frame => {
     // A reconnect is where a settlement this client missed becomes visible.
     requestReviews();
     refreshTasks();
+    knowledge.onSessionChanged();
     return;
   }
   if (attachmentEarly && frame.session_id === attachmentEarly.sessionId && frame.event === 'runtime'
@@ -16233,6 +16259,7 @@ api.onEvent(frame => {
     if (!frame.data.diff) current.diffError = diffError;
     reconcileUserShellTabs();
     render();
+    knowledge.onSessionChanged();
     if (modelChanged) setTimeout(refreshContextUsage, 0);
     return;
   }
@@ -16792,6 +16819,10 @@ function boot() {
   $('leading-new').append(iconNode('compose', { size: 16 }));
   $('new-session').querySelector('.new-session-content').append(iconNode('compose', { size: 16 }), el('span', undefined, '新会话'));
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
+  const knowledgeCount = el('span', 'panel-count');
+  knowledgeCount.id = 'nav-knowledge-count';
+  knowledgeCount.hidden = true;
+  $('nav-knowledge').append(iconNode('folderTree', { size: 16 }), el('span', undefined, '知识空间'), knowledgeCount);
   $('session-search').append(iconNode('search', { size: 14 }));
   $('view-options').append(iconNode('sliders', { size: 14 }));
   $('create-workspace').append(iconNode('plus', { size: 16 }));
@@ -16869,6 +16900,7 @@ function boot() {
   $('sidebar-toggle').addEventListener('click', toggleSidebar);
   $('leading-toggle').addEventListener('click', toggleSidebar);
   $('nav-automation').addEventListener('click', () => openPage('automation'));
+  $('nav-knowledge').addEventListener('click', () => openPage('knowledge'));
   $('session-search').addEventListener('click', openSidebarSearch);
   $('view-options').addEventListener('click', event => openViewOptions(event.currentTarget));
   $('add-workspace').addEventListener('click', () => openDirectoryPicker(folder => {

@@ -1156,8 +1156,26 @@ fn note_disconnected(state: &mut AppState) {
     state.memory.preview_query = None;
     state.memory.action_query = None;
     state.memory.preview_loading = false;
+    state.mindspace.status_query = None;
+    state.mindspace.nodes_query = None;
+    state.mindspace.proposals_query = None;
+    state.mindspace.issues_query = None;
+    state.mindspace.preview_query = None;
+    state.mindspace.proposal_detail_query = None;
+    state.mindspace.issue_detail_query = None;
+    if state.mindspace.action_query.take().is_some() {
+        state.mindspace.action_timed_out = true;
+        state.mindspace.notice = None;
+        state.mindspace.error = Some(message.clone());
+    }
+    state.mindspace.last_refresh = None;
+    state.mindspace.last_lists_refresh = None;
     if state.active_screen == Screen::Memory {
-        state.memory.error = Some(message.clone());
+        if state.mindspace.active {
+            state.mindspace.error = Some(message.clone());
+        } else {
+            state.memory.error = Some(message.clone());
+        }
     }
     state.foreign_sessions.loading = false;
     state.foreign_sessions.importing = false;

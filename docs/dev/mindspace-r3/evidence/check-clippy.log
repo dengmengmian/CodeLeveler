@@ -1,0 +1,102 @@
+    Checking leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-core)
+    Checking leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-definition-trust)
+    Checking leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-execution)
+    Checking leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-project)
+    Checking leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-client-protocol)
+    Checking leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-storage)
+    Checking leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-update)
+    Checking leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-lsp)
+    Checking leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-context)
+    Checking leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-skills)
+    Checking leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-native)
+    Checking leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-engine)
+    Checking leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-vcs)
+    Checking leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-tools)
+    Checking leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-agent)
+    Checking leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-local-transport)
+    Checking leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-tui)
+    Checking leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-schedule)
+    Checking leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.89s
+CHECK_EXIT:0
+    Checking leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-core)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-core)
+    Checking leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-grants)
+    Checking leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-memory)
+    Checking leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-lifecycle)
+    Checking leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-extensions)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-os-helper)
+    Checking leveler-win-confine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-win-confine)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-cua)
+    Checking leveler-media v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-media)
+    Checking leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-workflow)
+    Checking leveler-eval v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-eval)
+    Checking leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-model)
+    Checking leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-browser)
+    Checking leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-definition-trust)
+    Checking leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-execution)
+    Checking leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-skills)
+    Checking leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-project)
+    Checking leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-lsp)
+    Checking leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-foreign-session)
+    Checking leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-runtime-storage)
+    Checking leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-triggers)
+    Checking leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/tools/leveler-test-support)
+    Checking leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-mindspace)
+    Checking leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-update)
+    Checking leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-client-protocol)
+    Checking leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-context)
+    Checking leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-agent-core)
+    Checking leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-protocol)
+    Checking leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-coding-context)
+    Checking leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-provider)
+    Checking leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/capabilities/leveler-model-catalog)
+    Checking leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/runtime/leveler-engine-core)
+    Checking leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/domains/coding/leveler-storage)
+error: this `if` statement can be collapsed
+    --> capabilities/leveler-mindspace/src/proposal.rs:2376:5
+     |
+2376 | /     if path.is_empty() {
+2377 | |         if let Some(Change::WriteNode { path: change_path, .. }) = first_change {
+2378 | |             path = change_path.clone();
+2379 | |         }
+2380 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#collapsible_if
+     = note: `-D clippy::collapsible-if` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+     |
+2376 ~     if path.is_empty()
+2377 ~         && let Some(Change::WriteNode { path: change_path, .. }) = first_change {
+2378 |             path = change_path.clone();
+2379 ~         }
+     |
+
+error: deref on an immutable reference
+    --> capabilities/leveler-mindspace/src/state.rs:3445:25
+     |
+3445 |             values.push(&*action as &dyn rusqlite::ToSql);
+     |                         ^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#borrow_deref_ref
+     = note: `-D clippy::borrow-deref-ref` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::borrow_deref_ref)]`
+help: if you would like to reborrow, try removing `&*`
+     |
+3445 -             values.push(&*action as &dyn rusqlite::ToSql);
+3445 +             values.push(action as &dyn rusqlite::ToSql);
+     |
+help: if you would like to deref, try using `&**`
+     |
+3445 |             values.push(&**action as &dyn rusqlite::ToSql);
+     |                           +
+
+error: could not compile `leveler-mindspace` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `leveler-mindspace` (lib test) due to 2 previous errors
+CLIPPY_EXIT:101

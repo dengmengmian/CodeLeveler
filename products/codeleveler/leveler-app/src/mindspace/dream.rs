@@ -15,6 +15,7 @@ use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::model::{
     BaseTarget, Change, Observation, ObservationStatus, ProposalKind, ProposalOrigin, ProposalRisk,
 };
+use leveler_mindspace::state::{IssueKind as KnowledgeIssueKind};
 use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
 use leveler_model::{
     ContentPart, FinishReason, ModelRef, ModelRequest, ModelRuntime, Role, ToolChoice,
@@ -208,6 +209,17 @@ pub(crate) fn apply_stored_plan(
     plan: &StoredPlan,
     now: &str,
 ) -> Result<ApplyOutcome, String> {
+    apply_stored_plan_with_override(service, plan, now, false)
+}
+
+/// Explicit user-initiated reassessment may override an earlier rejected
+/// suppression for the same evidence; normal Dream never does.
+pub(crate) fn apply_stored_plan_with_override(
+    service: &MindSpaceService,
+    plan: &StoredPlan,
+    now: &str,
+    user_override: bool,
+) -> Result<ApplyOutcome, String> {
     let mut outcome = ApplyOutcome::default();
     for stored in &plan.proposals {
         let draft = ProposalDraft {
@@ -230,7 +242,7 @@ pub(crate) fn apply_stored_plan(
             &service.space().space_id,
             draft,
             now,
-            false,
+            user_override,
         ) {
             Ok(proposal) => {
                 if !outcome.proposal_ids.contains(&proposal.proposal_id) {
@@ -249,6 +261,79 @@ pub(crate) fn apply_stored_plan(
         }
     }
     Ok(outcome)
+}
+
+/// Turn defer/conflict assessments in an applied plan into durable attention
+/// items. `no_op` never becomes pending work. The archived Observation rows
+/// stay the durable evidence references, so issues survive process restarts
+/// without depending on the finished Dream worker.
+pub(crate) fn record_plan_issues(
+    service: &MindSpaceService,
+    plan: &StoredPlan,
+    now: &str,
+) -> Result<usize, String> {
+    let state = service.state();
+    let space_id = service.space().space_id.clone();
+    let mut recorded = 0usize;
+    for assessment in &plan.assessments {
+        let kind = match assessment.decision.as_str() {
+            "defer" => KnowledgeIssueKind::Defer,
+            "conflict" => KnowledgeIssueKind::Conflict,
+            // no_op is a settled assessment, never human work.
+            _ => continue,
+        };
+        if assessment.observation_ids.is_empty() {
+            continue;
+        }
+        let mut source_ids = Vec::new();
+        for observation_id in &assessment.observation_ids {
+            if let Some(observation) = state
+                .get_observation(&space_id, observation_id)
+                .map_err(|error| error.to_string())?
+                && let Some(source_id) = observation.source_id
+                && !source_ids.contains(&source_id)
+            {
+                source_ids.push(source_id);
+            }
+        }
+        let node_snapshot = match assessment.node_id.as_deref() {
+            Some(node_id) => state
+                .get_node(&space_id, node_id)
+                .map_err(|error| error.to_string())?
+                .map(|node| {
+                    serde_json::json!({
+                        "node_id": node.node_id,
+                        "path": node.path,
+                        "title": node.title,
+                        "content_hash": node.content_hash,
+                        "revision_id": node.current_revision_id,
+                    })
+                }),
+            None => None,
+        };
+        let detail = serde_json::json!({
+            "source": "organizer",
+            "operation_id": plan.operation_id,
+            "decision": assessment.decision,
+            "node_snapshot": node_snapshot,
+        });
+        state
+            .record_knowledge_issue(
+                &space_id,
+                kind,
+                assessment.node_id.as_deref(),
+                assessment.reason.as_deref(),
+                &assessment.observation_ids,
+                &source_ids,
+                &plan.operation_id,
+                Some(&detail),
+                "organizer",
+                now,
+            )
+            .map_err(|error| error.to_string())?;
+        recorded += 1;
+    }
+    Ok(recorded)
 }
 
 /// Update claimed observations after the external plan is applied. Cited

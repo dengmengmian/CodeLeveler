@@ -1405,6 +1405,134 @@ pub enum RuntimeEvent {
         session_id: leveler_core::SessionId,
         output: crate::UiToolOutput,
     },
+    /// Result of [`crate::ClientCommand::QueryMindSpace`].
+    MindSpaceLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        status: Box<crate::UiMindSpaceStatus>,
+    },
+    /// Result of [`crate::ClientCommand::ListMindSpaceNodes`].
+    MindSpaceNodesLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceNodePage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ReadMindSpaceNode`].
+    MindSpaceNodeLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<Box<crate::UiMindSpaceNodeDetail>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ReadMindSpaceRevision`].
+    MindSpaceRevisionLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<Box<crate::UiMindSpaceRevisionDetail>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::SearchMindSpace`].
+    MindSpaceSearchLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceSearchPage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::QueryMindSpaceGraph`].
+    MindSpaceGraphLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        graph: Option<Box<crate::UiMindSpaceGraph>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ListMindSpaceProposals`].
+    MindSpaceProposalsLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceProposalPage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ReadMindSpaceProposal`].
+    MindSpaceProposalLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal: Option<Box<crate::UiMindSpaceProposalDetail>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ListMindSpaceIssues`].
+    MindSpaceIssuesLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceIssuePage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ReadMindSpaceIssue`].
+    MindSpaceIssueLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<Box<crate::UiMindSpaceIssue>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::QueryMindSpaceHealth`].
+    MindSpaceHealthLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        health: Option<Box<crate::UiMindSpaceHealth>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::PreviewMindSpaceLayoutMigration`].
+    MindSpaceLayoutPlanLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<Box<crate::UiMindSpaceMigrationPlan>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Settled outcome of a MindSpace mutation command. `status` in `result`
+    /// is the authoritative outcome (`applied`, `unchanged`, `conflicted`,
+    /// `accepted`, `already_applied`, `failed`, ...).
+    MindSpaceActionFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        action: String,
+        result: Box<crate::UiMindSpaceActionResult>,
+    },
+    /// Settled outcome of a background issue reassessment.
+    MindSpaceIssueReassessmentFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        issue_id: String,
+        result: Box<crate::UiMindSpaceActionResult>,
+    },
+    /// Settled outcome of a conflicted-proposal reassessment.
+    MindSpaceProposalReassessmentFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        proposal_id: String,
+        result: Box<crate::UiMindSpaceActionResult>,
+    },
 }
 
 /// The current contents and controls of an undelivered input.

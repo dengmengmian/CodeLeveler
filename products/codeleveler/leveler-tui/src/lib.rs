@@ -47,6 +47,7 @@ pub mod layout;
 pub mod markdown;
 pub mod mcp;
 pub mod memory;
+pub mod mindspace;
 pub mod motion;
 pub mod multi_agent;
 mod observability;

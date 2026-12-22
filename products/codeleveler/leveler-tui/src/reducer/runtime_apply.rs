@@ -2153,6 +2153,23 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 message: text,
             });
         }
+        event @ (RuntimeEvent::MindSpaceLoaded { .. }
+        | RuntimeEvent::MindSpaceNodesLoaded { .. }
+        | RuntimeEvent::MindSpaceNodeLoaded { .. }
+        | RuntimeEvent::MindSpaceRevisionLoaded { .. }
+        | RuntimeEvent::MindSpaceSearchLoaded { .. }
+        | RuntimeEvent::MindSpaceGraphLoaded { .. }
+        | RuntimeEvent::MindSpaceProposalsLoaded { .. }
+        | RuntimeEvent::MindSpaceProposalLoaded { .. }
+        | RuntimeEvent::MindSpaceIssuesLoaded { .. }
+        | RuntimeEvent::MindSpaceIssueLoaded { .. }
+        | RuntimeEvent::MindSpaceHealthLoaded { .. }
+        | RuntimeEvent::MindSpaceLayoutPlanLoaded { .. }
+        | RuntimeEvent::MindSpaceActionFinished { .. }
+        | RuntimeEvent::MindSpaceIssueReassessmentFinished { .. }
+        | RuntimeEvent::MindSpaceProposalReassessmentFinished { .. }) => {
+            crate::mindspace::apply_runtime_event(state, event);
+        }
     }
 }
 

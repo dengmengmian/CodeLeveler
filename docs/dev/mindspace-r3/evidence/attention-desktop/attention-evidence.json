@@ -1,0 +1,15 @@
+{
+  "scope": "fixture tool-call provider, isolated HOME/Vault, real Electron+bridge+Runtime",
+  "space_id": "sp_01maetgjhqget5dpvppcqmtb94",
+  "passed": true,
+  "organizer_first": 1,
+  "open_issues": 2,
+  "conflict_ignore_reopen": true,
+  "defer_reassessed_resolved": true,
+  "proposal_state_before": "approved",
+  "approval_conflict_no_overwrite": true,
+  "conflict_actions_visible": true,
+  "reload_persistence": true,
+  "organizer_calls": 2,
+  "page_errors": []
+}

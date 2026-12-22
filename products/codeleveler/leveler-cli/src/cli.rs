@@ -1009,6 +1009,204 @@ pub enum MindspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Create, edit, inspect and restore user-authored Markdown notes through
+    /// the managed write authority.
+    Notes {
+        #[command(subcommand)]
+        command: MindspaceNotesCommand,
+    },
+    /// List, inspect and settle persisted defer/conflict attention items.
+    Issues {
+        #[command(subcommand)]
+        command: MindspaceIssuesCommand,
+    },
+    /// Explicitly enable or disable the low-risk Inbox auto-commit policy.
+    AutoCommit {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// `on` or `off`.
+        mode: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceNotesCommand {
+    /// List current notes, optionally under one relative directory.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Relative Vault directory filter.
+        #[arg(long)]
+        directory: Option<String>,
+        /// Maximum rows.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read one note (by node id or Vault path) and its content.
+    Show {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id or Vault-relative path.
+        node: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a user-authored Markdown note.
+    Create {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Relative Vault directory (defaults to the canonical Inbox).
+        #[arg(long)]
+        directory: Option<String>,
+        /// Filename stem without `.md` (defaults to the title).
+        #[arg(long)]
+        filename: Option<String>,
+        /// Note title.
+        title: String,
+        /// Note body text (use --file for larger content).
+        #[arg(long)]
+        content: Option<String>,
+        /// Read note body from a UTF-8 file.
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace an existing note's content with an exact base hash and revision.
+    Edit {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id (nd_...) or Vault-relative path.
+        node: String,
+        /// New full Markdown content.
+        #[arg(long)]
+        content: Option<String>,
+        /// Read new content from a UTF-8 file.
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Base content hash from the inspected note.
+        #[arg(long = "expected-hash", value_name = "BLAKE3")]
+        expected_hash: String,
+        /// Base revision id from the inspected note.
+        #[arg(long = "expected-revision", value_name = "REVISION")]
+        expected_revision: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List a note's revisions.
+    Revisions {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id (nd_...) or Vault-relative path.
+        node: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore an earlier revision as a new revert revision at an exact base.
+    Restore {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Node id (nd_...) or Vault-relative path.
+        node: String,
+        /// Revision id to restore (rev_...).
+        revision: String,
+        /// Base content hash from the inspected note.
+        #[arg(long = "expected-hash", value_name = "BLAKE3")]
+        expected_hash: String,
+        /// Base revision id from the inspected note.
+        #[arg(long = "expected-revision", value_name = "REVISION")]
+        expected_revision: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceIssuesCommand {
+    /// List persisted defer/conflict attention items.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Filter by status: open | deferred | resolved | ignored | reassessing.
+        #[arg(long)]
+        status: Option<String>,
+        /// Filter by kind: defer | conflict.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one attention item with evidence, sources and history.
+    Show {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Issue id (iss_...).
+        issue: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve an attention item.
+    Resolve {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Issue id (iss_...).
+        issue: String,
+        #[arg(long)]
+        revision: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Defer an attention item.
+    Defer {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        issue: String,
+        #[arg(long)]
+        revision: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ignore an attention item.
+    Ignore {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        issue: String,
+        #[arg(long)]
+        revision: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reopen a resolved/deferred/ignored attention item.
+    Reopen {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        issue: String,
+        #[arg(long)]
+        revision: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

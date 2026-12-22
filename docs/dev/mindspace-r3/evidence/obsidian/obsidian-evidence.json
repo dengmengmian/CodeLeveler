@@ -1,0 +1,27 @@
+{
+  "scope": "real isolated Obsidian process; own --user-data-dir and HOME; disposable MindSpace Vault",
+  "passed": true,
+  "vault_opened_by_obsidian": true,
+  "obsidian_version": null,
+  "create_edit_save": {
+    "path": "00-Inbox/obsidian-gui-note.md",
+    "contains_typed": true
+  },
+  "frontmatter_wikilink": {
+    "prop": "value",
+    "linkPath": "00-Inbox/obsidian-target.md"
+  },
+  "rename_move": {
+    "moved_to": "01-Projects/obsidian-target.md",
+    "link_target": "01-Projects/obsidian-target.md"
+  },
+  "external_edit_observed": true,
+  "reconcile": {
+    "status": 0,
+    "output": "{\n  \"scanned_files\": 5,\n  \"unchanged\": 0,\n  \"adopted\": 5,\n  \"adopted_existing_identity\": 0,\n  \"external_edits\": 0,\n  \"moves\": 0,\n  \"renames\": 0,\n  \"deleted\": 0,\n  \"revived\": 0,\n  \"parse_errors\": 0,\n  \"identity_conflicts\": 0,\n  \"pending_adoptions\": 0,\n  \"truncated\": false,\n  \"index_synced\": true,\n  \"index_error\": null,\n  \"intent_recovery\": {\n    \"rolled_forward\": [],\n    \"aborted\": [],\n    \"conflicted\": [],\n    \"critical\": []\n  },\n  \"forget_recovery\": {\n    \"completed\": [],\n    \"failed\": []\n  },\n  \"warnings\": []\n}\n"
+  },
+  "nodes": {
+    "status": 0,
+    "output": "[\n  {\n    \"schema_version\": 1,\n    \"tenant_id\": \"local\",\n    \"principal_id\": \"usr_local\",\n    \"space_id\": \"sp_01maett9hb1ckkf46jempt5smb\",\n    \"owner_id\": null,\n    \"project_id\": null,\n    \"node_id\": \"nd_01maettfxwpbnfpkvw3mzkmepx\",\n    \"type\": \"note\",\n    \"title\": \"External watch\",\n    \"status\": \"active\",\n    \"path\": \"00-Inbox/obsidian-external.md\",\n    \"content_hash\": \"bdbbbc4b282ecefa9009b297c15f729ba1ec2a4531a65a02fbd42cff9262f7d4\",\n    \"current_revision_id\": \"rev_01maettfz2c39sp74wbvn35jkk\",\n    \"created_at\": \"2026-12-22T12:15:06Z\",\n    \"updated_at\": \"2026-12-22T12:15:06Z\",\n    \"valid_from\": null,\n    \"valid_until\": null,\n    \"trust\": \"user_authored\",\n    \"source_ids\": [],\n    \"tags\": [],\n    \"aliases\": [],\n    \"memberships\": []\n  },\n  {\n    \"schema_version\": 1,\n    \"tenant_id\": \"local\",\n    \"principal_id\": \"usr_local\",\n    \"space_id\": \"sp_01maett9hb1ckkf46jempt5smb\",\n    \"owner_id\": null,\n    \"project_id\": null,\n    \"node_id\": \"nd_01maettg03288wkfe9vek3k265\",\n    \"type\": \"note\",\n    \"title\": \"Obsidian GUI 验收\",\n    \"status\": \"active\",\n    \"path\": \"00-Inbox/obsidian-gui-note.md\",\n    \"content_hash\": \"38e886f64e0dbe41566017f3e218768ab86c27ee0223dd75e2a40ab5c9c8c35c\",\n    \"current_revision_id\": \"rev_01maettg09f7jeywmp0kwmn1jd\",\n    \"created_at\": \"2026-12-22T12:15:06Z\",\n    \"updated_at\": \"2026-12-22T12:15:06Z\",\n    \"valid_from\": null,\n    \"valid_until\": null,\n    \"trust\": \"user_authored\",\n    \"source_ids\": [],\n    \"tags\": [],\n    \"aliases\": [],\n    \"memberships\": []\n  },\n  {\n    \"schema_version\": 1,\n    \"tenant_id\": \"local\",\n    \"principal_id\": \"usr_local\",\n    \"space_id\":"
+  }
+}

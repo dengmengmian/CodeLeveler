@@ -1,0 +1,25 @@
+{
+  "scope": "fixture provider, isolated HOME/Vault, real Electron+bridge+Runtime",
+  "space_id": "sp_01maetg0fd3jnh721rv8cc95jy",
+  "passed": true,
+  "session_ready": true,
+  "overview": true,
+  "create_edit": true,
+  "revision_restore": true,
+  "conflict_no_overwrite": true,
+  "search": true,
+  "graph": {
+    "nodes": 4,
+    "wikilink_edges": 1,
+    "filter": "wikilink"
+  },
+  "settings_health_layout": {
+    "health_plan": true,
+    "layout_apply": true
+  },
+  "remember": "00-Inbox/R3 记住验收 REMEMBER_1797941367302.md",
+  "reload_persistence": true,
+  "runtime_loss_recovered": true,
+  "bridge_loss_recovered": true,
+  "page_errors": []
+}

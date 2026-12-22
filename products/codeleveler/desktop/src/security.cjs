@@ -1,5 +1,5 @@
 const {SNAPSHOT_VERSIONED_COMMANDS}=require('./command-policy.gen.cjs');
-const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell']);
+const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell','query_mind_space','list_mind_space_nodes','read_mind_space_node','read_mind_space_revision','search_mind_space','query_mind_space_graph','list_mind_space_proposals','read_mind_space_proposal','decide_mind_space_proposal','commit_mind_space_proposal','list_mind_space_issues','read_mind_space_issue','decide_mind_space_issue','reassess_mind_space_issue','create_mind_space_note','update_mind_space_note','restore_mind_space_revision','set_mind_space_auto_commit','query_mind_space_health','preview_mind_space_layout_migration','apply_mind_space_layout_migration','reassess_mind_space_proposal']);
 const decisions=new Set(['approve_once','approve_session','approve_always','deny']);
 const {validRef}=require('./attachment-ingress.cjs');
 function string(value,max=256){return typeof value==='string'&&value.length>0&&value.length<=max;}
@@ -131,10 +131,131 @@ function memoryQuery(command,keys,sessionId){
   return exactKeys(command,keys)&&nonblank(command.session_id)&&command.session_id===sessionId
     &&string(command.query_id,256)&&command.query_id.trim().length>0;
 }
+// MindSpace Knowledge Space commands. These are typed, bounded requests over
+// the selected session's stream; the Rust bridge and Runtime still re-check
+// identities, hashes, authorization, CAS and filesystem boundaries.
+const MINDSPACE_ID=/^[A-Za-z0-9_.-]{1,128}$/;
+const MINDSPACE_HASH=/^[0-9a-f]{64}$/;
+const MINDSPACE_PROPOSAL_ACTIONS=new Set(['approve','reject','defer','resume']);
+const MINDSPACE_ISSUE_ACTIONS=new Set(['resolve','defer','ignore','reopen']);
+function msId(value){return typeof value==='string'&&MINDSPACE_ID.test(value);}
+function msHash(value){return typeof value==='string'&&MINDSPACE_HASH.test(value);}
+function msOptional(command,key,check){
+  if(!Object.hasOwn(command,key)||command[key]===undefined||command[key]===null)return true;
+  return check(command[key]);
+}
+function msKeys(command,required,optional=[]){
+  return Object.keys(command).every(key=>required.includes(key)||optional.includes(key))
+    && required.every(key=>Object.hasOwn(command,key)&&command[key]!==undefined);
+}
+function msQueryId(command){return string(command.query_id,256)&&command.query_id.trim().length>0;}
+function msBase(command,required,optional=[]){
+  return msKeys(command,['type','session_id','query_id',...required],['space_id',...optional])
+    && nonblank(command.session_id)&&msQueryId(command)
+    && msOptional(command,'space_id',msId);
+}
+function msFilter(value){return string(value,32)&&/^[a-z0-9_]+$/.test(value);}
+function msDirectory(value){return string(value,512)&&!/[\u0000-\u001f\u007f]/.test(value);}
+function msFilename(value){return typeof value==='string'&&value.trim().length>0&&[...value].length<=80&&utf8Bytes(value)<=512&&!/[\u0000-\u001f\u007f]/.test(value);}
+function msReason(value){return typeof value==='string'&&[...value].length<=2000;}
+function msPage(command,required,optional){
+  return msBase(command,required,['limit','offset',...(optional??[])])
+    && msOptional(command,'limit',value=>Number.isInteger(value)&&value>=1&&value<=200)
+    && msOptional(command,'offset',value=>Number.isInteger(value)&&value>=0&&value<=1000000);
+}
+function validMindspaceCommand(command){
+  const keys=Object.keys(command);
+  switch(command.type){
+    case 'query_mind_space':
+      return msBase(command,[],[]);
+    case 'list_mind_space_nodes':
+      return msPage(command,[],['directory'])
+        && msOptional(command,'directory',msDirectory);
+    case 'read_mind_space_node':
+      return msBase(command,['node_id'],['max_content_bytes'])
+        && msId(command.node_id)
+        && msOptional(command,'max_content_bytes',value=>Number.isInteger(value)&&value>=1&&value<=256*1024);
+    case 'read_mind_space_revision':
+      return msBase(command,['node_id','revision_id'],[])
+        && msId(command.node_id)&&msId(command.revision_id);
+    case 'search_mind_space':
+      return msPage(command,['query'],[])&&typeof command.query==='string'
+        &&command.query.trim().length>0&&[...command.query].length<=200
+        &&msOptional(command,'limit',value=>Number.isInteger(value)&&value>=1&&value<=100);
+    case 'query_mind_space_graph':
+      return msBase(command,[],['max_nodes','max_edges'])
+        && msOptional(command,'max_nodes',value=>Number.isInteger(value)&&value>=1&&value<=300)
+        && msOptional(command,'max_edges',value=>Number.isInteger(value)&&value>=1&&value<=600);
+    case 'list_mind_space_proposals':
+      return msPage(command,[],['state'])
+        && msOptional(command,'state',msFilter);
+    case 'read_mind_space_proposal':
+      return msBase(command,['proposal_id'],[])&&msId(command.proposal_id);
+    case 'decide_mind_space_proposal':
+      return msBase(command,['proposal_id','action','expected_content_hash'],['reason'])
+        && msId(command.proposal_id)
+        && MINDSPACE_PROPOSAL_ACTIONS.has(command.action)
+        && msHash(command.expected_content_hash)
+        && msOptional(command,'reason',msReason);
+    case 'commit_mind_space_proposal':
+      return msBase(command,['proposal_id','expected_content_hash'],[])
+        && msId(command.proposal_id)&&msHash(command.expected_content_hash);
+    case 'list_mind_space_issues':
+      return msPage(command,[],['status','kind'])
+        && msOptional(command,'status',msFilter)
+        && msOptional(command,'kind',msFilter);
+    case 'read_mind_space_issue':
+      return msBase(command,['issue_id'],[])&&msId(command.issue_id);
+    case 'decide_mind_space_issue':
+      return msBase(command,['issue_id','issue_revision','action'],['reason'])
+        && msId(command.issue_id)
+        && Number.isSafeInteger(command.issue_revision)&&command.issue_revision>0
+        && MINDSPACE_ISSUE_ACTIONS.has(command.action)
+        && msOptional(command,'reason',msReason);
+    case 'reassess_mind_space_issue':
+      return msBase(command,['issue_id','issue_revision'],[])
+        && msId(command.issue_id)
+        && Number.isSafeInteger(command.issue_revision)&&command.issue_revision>0;
+    case 'create_mind_space_note':
+      return msBase(command,['title','content'],['directory','filename'])
+        && msOptional(command,'directory',msDirectory)
+        && msOptional(command,'filename',msFilename)
+        && typeof command.title==='string'&&command.title.trim().length>0
+        && [...command.title].length<=200
+        && typeof command.content==='string'&&command.content.trim().length>0
+        && utf8Bytes(command.content)<=256*1024;
+    case 'update_mind_space_note':
+      return msBase(command,['node_id','content','expected_content_hash','expected_revision_id'],[])
+        && msId(command.node_id)
+        && typeof command.content==='string'&&command.content.trim().length>0
+        && utf8Bytes(command.content)<=256*1024
+        && msHash(command.expected_content_hash)&&msId(command.expected_revision_id);
+    case 'restore_mind_space_revision':
+      return msBase(command,['node_id','revision_id','expected_content_hash','expected_revision_id'],[])
+        && msId(command.node_id)&&msId(command.revision_id)
+        && msHash(command.expected_content_hash)&&msId(command.expected_revision_id);
+    case 'set_mind_space_auto_commit':
+      return msBase(command,['enabled'],[])&&typeof command.enabled==='boolean';
+    case 'query_mind_space_health':
+      return msBase(command,[],[]);
+    case 'preview_mind_space_layout_migration':
+      return msBase(command,[],[]);
+    case 'apply_mind_space_layout_migration':
+      return msBase(command,['expected_plan_hash'],[])&&msHash(command.expected_plan_hash);
+    case 'reassess_mind_space_proposal':
+      return msBase(command,['proposal_id','expected_content_hash'],[])
+        && msId(command.proposal_id)&&msHash(command.expected_content_hash);
+    default:
+      return false;
+  }
+}
 function validateEnvelope(envelope,authorizeAttachment){
   if(!envelope||!string(envelope.command_id)||!string(envelope.session_id)||typeof envelope.issued_at!=='string'||!Number.isFinite(Date.parse(envelope.issued_at)))throw new Error('Invalid command envelope');
   const command=envelope.command;
   if(!command||!allowed.has(command.type))throw new Error('Unsupported Desktop command');
+  if(command.type.startsWith('query_mind_space')||command.type.startsWith('list_mind_space')||command.type.startsWith('read_mind_space')||command.type.startsWith('search_mind_space')||command.type.startsWith('decide_mind_space')||command.type.startsWith('commit_mind_space')||command.type.startsWith('reassess_mind_space')||command.type.startsWith('create_mind_space')||command.type.startsWith('update_mind_space')||command.type.startsWith('restore_mind_space')||command.type.startsWith('set_mind_space')||command.type.startsWith('preview_mind_space')||command.type.startsWith('apply_mind_space')){
+    if(!validMindspaceCommand(command)||command.session_id!==envelope.session_id)throw new Error('Invalid MindSpace command');
+  }
   if(SNAPSHOT_VERSIONED_COMMANDS.includes(command.type)?(!Number.isSafeInteger(envelope.expected_version)||envelope.expected_version<0):envelope.expected_version!==null)throw new Error('Invalid snapshot version');
   if(command.session_id && command.session_id!==envelope.session_id)throw new Error('Session mismatch');
   if(['submit_message','steer_current_turn'].includes(command.type)&&((!string(command.content,100000)&&!(command.content===''&&Array.isArray(command.attachments)&&command.attachments.length>0))||command.session_id!==envelope.session_id))throw new Error('Invalid message');

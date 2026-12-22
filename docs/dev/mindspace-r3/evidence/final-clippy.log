@@ -1,0 +1,5 @@
+    Checking leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 32.57s

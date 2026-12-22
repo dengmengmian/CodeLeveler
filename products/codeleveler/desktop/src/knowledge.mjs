@@ -1,0 +1,2917 @@
+// Knowledge Space (MindSpace) entry page for the Desktop renderer.
+//
+// The page is a projection over the typed runtime protocol: every read is a
+// correlated query answered by the runtime, and every action is a typed command
+// whose settled result arrives as a runtime event. The page never reads
+// state.sqlite or writes Vault files directly.
+import { el, iconButton, toast, confirmDialog } from './ui.mjs';
+import { renderMarkdown } from './markdown.mjs';
+
+const NODE_LIMIT = 200;
+const PROPOSAL_LIMIT = 100;
+const ISSUE_LIMIT = 100;
+const GRAPH_NODES = 120;
+const GRAPH_EDGES = 240;
+const POLL_MS = 4000;
+const ACTION_TIMEOUT_MS = 30000;
+const QUERY_TIMEOUT_MS = 15000;
+
+const TABS = [
+  ['overview', '总览'],
+  ['notes', '笔记'],
+  ['approvals', '审批中心'],
+  ['attention', '待处理'],
+  ['graph', '知识图谱'],
+  ['settings', '设置与健康'],
+];
+
+const PROPOSAL_FILTERS = [
+  ['pending', '待确认'],
+  ['approved', '已批准待应用'],
+  ['applied', '已应用'],
+  ['rejected', '已拒绝'],
+  ['deferred', '已暂缓'],
+  ['conflicted', '冲突'],
+  ['all', '全部'],
+];
+
+const ISSUE_FILTERS = [
+  ['open', '待处理'],
+  ['deferred', '已暂缓'],
+  ['reassessing', '重新评估中'],
+  ['resolved', '已解决'],
+  ['ignored', '已忽略'],
+  ['all', '全部'],
+];
+
+function localDateKey() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+function formatTime(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString();
+}
+
+function formatUnix(seconds) {
+  if (!seconds) return '-';
+  return new Date(seconds * 1000).toLocaleString();
+}
+
+function shortId(value) {
+  return value ? String(value) : '-';
+}
+
+function toneForStatus(status) {
+  if (['applied', 'resolved', 'active', 'ok'].includes(status)) return 'success';
+  if (['conflicted', 'failed', 'error', 'rejected'].includes(status)) return 'error';
+  if (['pending', 'open', 'reassessing', 'approved', 'deferred'].includes(status)) return 'warning';
+  return 'muted';
+}
+
+export function createKnowledgeSpace(ctx) {
+  const state = emptyState();
+  let host = null;
+  let pollTimer = null;
+  let repaintQueued = false;
+  let newNoteDialog = null;
+  let newNoteError = null;
+  const queryTimers = new Map();
+
+  function emptyState() {
+    return {
+      open: false,
+      sessionFor: null,
+      tab: 'overview',
+      selectedSpaceId: null,
+      status: null,
+      statusQuery: null,
+      statusLoading: false,
+      statusError: null,
+      badgeStatus: null,
+      badgeQuery: null,
+      lastBadgeAt: 0,
+      nodes: [],
+      nodeTotal: 0,
+      nodesQuery: null,
+      nodesLoading: false,
+      nodesLoaded: false,
+      nodesError: null,
+      directory: null,
+      searchText: '',
+      searchResults: null,
+      searchQuery: null,
+      searchLoading: false,
+      searchError: null,
+      selectedNodeId: null,
+      nodeDetail: null,
+      nodeQuery: null,
+      nodeLoading: false,
+      nodeError: null,
+      viewerMode: 'preview',
+      editing: false,
+      editDraft: '',
+      editBaseHash: null,
+      editBaseRevision: null,
+      editDirty: false,
+      conflict: null,
+      revisionDetail: null,
+      revisionQuery: null,
+      revisionLoading: false,
+      revisionError: null,
+      propFilter: 'pending',
+      proposals: [],
+      proposalsTotal: 0,
+      proposalsQuery: null,
+      proposalsLoading: false,
+      proposalsLoaded: false,
+      proposalsError: null,
+      selectedProposalId: null,
+      proposalDetail: null,
+      proposalQuery: null,
+      proposalLoading: false,
+      proposalError: null,
+      issueFilter: 'open',
+      issues: [],
+      issuesTotal: 0,
+      issuesQuery: null,
+      issuesLoading: false,
+      issuesLoaded: false,
+      issuesError: null,
+      selectedIssueId: null,
+      issueDetail: null,
+      issueQuery: null,
+      issueLoading: false,
+      issueError: null,
+      graph: null,
+      graphQuery: null,
+      graphLoading: false,
+      graphError: null,
+      graphType: 'all',
+      graphSelected: null,
+      health: null,
+      healthQuery: null,
+      healthLoading: false,
+      healthError: null,
+      layoutPlan: null,
+      layoutQuery: null,
+      layoutLoading: false,
+      layoutError: null,
+      actionPending: null,
+      proposalReassessPending: null,
+      banner: null,
+    };
+  }
+
+  function sessionId() {
+    return ctx.sessionId?.() ?? null;
+  }
+
+  function spaceField() {
+    return state.selectedSpaceId ? { space_id: state.selectedSpaceId } : {};
+  }
+
+  function trackQuery(id, onTimeout, ms = QUERY_TIMEOUT_MS) {
+    const timer = setTimeout(() => {
+      queryTimers.delete(id);
+      onTimeout?.();
+      repaint();
+    }, ms);
+    queryTimers.set(id, { timer, onTimeout });
+  }
+
+  function finishQuery(id) {
+    const entry = queryTimers.get(id);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    queryTimers.delete(id);
+    return true;
+  }
+
+  function clearQueryTimers() {
+    for (const { timer } of queryTimers.values()) clearTimeout(timer);
+    queryTimers.clear();
+  }
+
+  function sendQuery(command, onTimeout) {
+    const sid = sessionId();
+    if (!sid) return null;
+    const queryId = crypto.randomUUID();
+    trackQuery(queryId, onTimeout);
+    ctx.deliver({ ...command, session_id: sid, query_id: queryId }).catch(error => {
+      if (!finishQuery(queryId)) return;
+      onTimeout?.(error?.message);
+      repaint();
+    });
+    return queryId;
+  }
+
+  function sendAction(command, label, onResult) {
+    if (state.actionPending) {
+      toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return false;
+    }
+    const sid = sessionId();
+    if (!sid) {
+      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
+      return false;
+    }
+    const queryId = crypto.randomUUID();
+    const pending = {
+      queryId,
+      label,
+      onResult,
+      timer: setTimeout(() => {
+        if (state.actionPending?.queryId !== queryId) return;
+        state.actionPending = null;
+        state.banner = {
+          tone: 'warning',
+          text: `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`,
+        };
+        refreshStatus();
+        repaint();
+      }, ACTION_TIMEOUT_MS),
+    };
+    state.actionPending = pending;
+    state.banner = null;
+    repaint();
+    ctx.deliver({ ...command, session_id: sid, query_id: queryId }).catch(error => {
+      if (state.actionPending?.queryId !== queryId) return;
+      clearTimeout(pending.timer);
+      state.actionPending = null;
+      state.banner = {
+        tone: 'error',
+        text: `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；已刷新权威状态，请确认后再操作。`,
+      };
+      refreshStatus();
+      refreshTab();
+      repaint();
+    });
+    return true;
+  }
+
+  // ------------------------------------------------------------- queries
+
+  function refreshStatus() {
+    if (!sessionId()) return;
+    if (state.statusQuery) return;
+    state.statusLoading = !state.status;
+    const queryId = sendQuery(
+      { type: 'query_mind_space', ...spaceField() },
+      error => {
+        state.statusQuery = null;
+        state.statusLoading = false;
+        state.statusError = error ?? '未收到知识空间状态（结果未知）';
+      },
+    );
+    state.statusQuery = queryId;
+  }
+
+  function refreshBadgeStatus() {
+    const sid = sessionId();
+    if (!sid || state.badgeQuery || state.statusQuery) return;
+    const now = Date.now();
+    if (now - state.lastBadgeAt < 2500) return;
+    state.lastBadgeAt = now;
+    const queryId = sendQuery(
+      { type: 'query_mind_space' },
+      () => {
+        state.badgeQuery = null;
+      },
+    );
+    state.badgeQuery = queryId;
+  }
+
+  function refreshNodes() {
+    if (!sessionId() || state.nodesQuery) return;
+    if (state.searchText.trim()) {
+      refreshSearch();
+      return;
+    }
+    state.nodesLoading = true;
+    state.nodesError = null;
+    const queryId = sendQuery(
+      {
+        type: 'list_mind_space_nodes',
+        ...spaceField(),
+        directory: state.directory ?? undefined,
+        limit: NODE_LIMIT,
+        offset: 0,
+      },
+      error => {
+        state.nodesQuery = null;
+        state.nodesLoading = false;
+        state.nodesError = error ?? '未收到笔记列表（结果未知）';
+      },
+    );
+    state.nodesQuery = queryId;
+  }
+
+  function refreshSearch() {
+    const query = state.searchText.trim();
+    if (!query) {
+      state.searchResults = null;
+      state.searchLoading = false;
+      state.searchError = null;
+      refreshNodes();
+      return;
+    }
+    if (!sessionId() || state.searchQuery) return;
+    state.searchLoading = true;
+    state.searchError = null;
+    const queryId = sendQuery(
+      { type: 'search_mind_space', ...spaceField(), query, limit: 50, offset: 0 },
+      error => {
+        state.searchQuery = null;
+        state.searchLoading = false;
+        state.searchError = error ?? '未收到搜索结果（结果未知）';
+      },
+    );
+    state.searchQuery = queryId;
+  }
+
+  function readNode(nodeId) {
+    if (!sessionId() || !nodeId) return;
+    if (state.nodeQuery) {
+      // A newer selection supersedes the old read; drop the old correlation.
+      finishQuery(state.nodeQuery);
+      state.nodeQuery = null;
+    }
+    state.selectedNodeId = nodeId;
+    state.nodeLoading = true;
+    state.nodeError = null;
+    state.revisionDetail = null;
+    state.revisionError = null;
+    const queryId = sendQuery(
+      { type: 'read_mind_space_node', ...spaceField(), node_id: nodeId },
+      error => {
+        state.nodeQuery = null;
+        state.nodeLoading = false;
+        state.nodeError = error ?? '未收到笔记内容（结果未知）';
+      },
+    );
+    state.nodeQuery = queryId;
+  }
+
+  function readRevision(revisionId) {
+    if (!sessionId() || !state.selectedNodeId || !revisionId) return;
+    state.revisionLoading = true;
+    state.revisionError = null;
+    state.revisionDetail = null;
+    const queryId = sendQuery(
+      {
+        type: 'read_mind_space_revision',
+        ...spaceField(),
+        node_id: state.selectedNodeId,
+        revision_id: revisionId,
+      },
+      error => {
+        state.revisionQuery = null;
+        state.revisionLoading = false;
+        state.revisionError = error ?? '未收到历史版本（结果未知）';
+      },
+    );
+    state.revisionQuery = queryId;
+  }
+
+  function refreshProposals() {
+    if (!sessionId() || state.proposalsQuery) return;
+    state.proposalsLoading = true;
+    state.proposalsError = null;
+    const queryId = sendQuery(
+      {
+        type: 'list_mind_space_proposals',
+        ...spaceField(),
+        state: state.propFilter === 'all' ? undefined : state.propFilter,
+        limit: PROPOSAL_LIMIT,
+        offset: 0,
+      },
+      error => {
+        state.proposalsQuery = null;
+        state.proposalsLoading = false;
+        state.proposalsError = error ?? '未收到提案列表（结果未知）';
+      },
+    );
+    state.proposalsQuery = queryId;
+  }
+
+  function readProposal(proposalId) {
+    if (!sessionId() || !proposalId) return;
+    if (state.proposalQuery) {
+      finishQuery(state.proposalQuery);
+      state.proposalQuery = null;
+    }
+    state.selectedProposalId = proposalId;
+    state.proposalLoading = true;
+    state.proposalError = null;
+    const queryId = sendQuery(
+      { type: 'read_mind_space_proposal', ...spaceField(), proposal_id: proposalId },
+      error => {
+        state.proposalQuery = null;
+        state.proposalLoading = false;
+        state.proposalError = error ?? '未收到提案详情（结果未知）';
+      },
+    );
+    state.proposalQuery = queryId;
+  }
+
+  function refreshIssues() {
+    if (!sessionId() || state.issuesQuery) return;
+    state.issuesLoading = true;
+    state.issuesError = null;
+    const queryId = sendQuery(
+      {
+        type: 'list_mind_space_issues',
+        ...spaceField(),
+        status: state.issueFilter === 'all' ? undefined : state.issueFilter,
+        limit: ISSUE_LIMIT,
+        offset: 0,
+      },
+      error => {
+        state.issuesQuery = null;
+        state.issuesLoading = false;
+        state.issuesError = error ?? '未收到待处理列表（结果未知）';
+      },
+    );
+    state.issuesQuery = queryId;
+  }
+
+  function readIssue(issueId) {
+    if (!sessionId() || !issueId) return;
+    if (state.issueQuery) {
+      finishQuery(state.issueQuery);
+      state.issueQuery = null;
+    }
+    state.selectedIssueId = issueId;
+    state.issueLoading = true;
+    state.issueError = null;
+    const queryId = sendQuery(
+      { type: 'read_mind_space_issue', ...spaceField(), issue_id: issueId },
+      error => {
+        state.issueQuery = null;
+        state.issueLoading = false;
+        state.issueError = error ?? '未收到待处理详情（结果未知）';
+      },
+    );
+    state.issueQuery = queryId;
+  }
+
+  function refreshGraph() {
+    if (!sessionId() || state.graphQuery) return;
+    state.graphLoading = true;
+    state.graphError = null;
+    const queryId = sendQuery(
+      {
+        type: 'query_mind_space_graph',
+        ...spaceField(),
+        max_nodes: GRAPH_NODES,
+        max_edges: GRAPH_EDGES,
+      },
+      error => {
+        state.graphQuery = null;
+        state.graphLoading = false;
+        state.graphError = error ?? '未收到知识图谱（结果未知）';
+      },
+    );
+    state.graphQuery = queryId;
+  }
+
+  function refreshHealth() {
+    if (!sessionId() || state.healthQuery) return;
+    state.healthLoading = true;
+    state.healthError = null;
+    const queryId = sendQuery(
+      { type: 'query_mind_space_health', ...spaceField() },
+      error => {
+        state.healthQuery = null;
+        state.healthLoading = false;
+        state.healthError = error ?? '未收到健康体检（结果未知）';
+      },
+    );
+    state.healthQuery = queryId;
+  }
+
+  function refreshLayoutPlan() {
+    if (!sessionId() || state.layoutQuery) return;
+    state.layoutLoading = true;
+    state.layoutError = null;
+    const queryId = sendQuery(
+      { type: 'preview_mind_space_layout_migration', ...spaceField() },
+      error => {
+        state.layoutQuery = null;
+        state.layoutLoading = false;
+        state.layoutError = error ?? '未收到布局迁移预检（结果未知）';
+      },
+    );
+    state.layoutQuery = queryId;
+  }
+
+  function refreshTab() {
+    switch (state.tab) {
+      case 'overview':
+        refreshStatus();
+        break;
+      case 'notes':
+        refreshNodes();
+        if (state.selectedNodeId) readNode(state.selectedNodeId);
+        break;
+      case 'approvals':
+        refreshProposals();
+        if (state.selectedProposalId) readProposal(state.selectedProposalId);
+        break;
+      case 'attention':
+        refreshIssues();
+        if (state.selectedIssueId) readIssue(state.selectedIssueId);
+        break;
+      case 'graph':
+        refreshGraph();
+        break;
+      case 'settings':
+        refreshHealth();
+        refreshLayoutPlan();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function refreshAll() {
+    if (!sessionId()) {
+      repaint();
+      return;
+    }
+    refreshStatus();
+    refreshNodes();
+    refreshTab();
+    repaint();
+  }
+
+  // ------------------------------------------------------------- lifecycle
+
+  function open() {
+    state.open = true;
+    if (state.sessionFor !== sessionId()) {
+      resetForSession();
+    }
+    if (state.banner === null) state.banner = null;
+    refreshAll();
+    if (!pollTimer) {
+      pollTimer = setInterval(poll, POLL_MS);
+    }
+  }
+
+  function close() {
+    state.open = false;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    closeNewNoteDialog();
+  }
+
+  function resetForSession() {
+    clearQueryTimers();
+    const keepOpen = state.open;
+    Object.assign(state, emptyState());
+    state.open = keepOpen;
+    state.sessionFor = sessionId();
+    closeNewNoteDialog();
+  }
+
+  function poll() {
+    if (!state.open || document.hidden || !sessionId()) return;
+    if (state.actionPending) return;
+    if (state.statusQuery || state.statusLoading) return;
+    const typing = document.activeElement && host?.contains(document.activeElement)
+      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+    if (typing) return;
+    refreshStatus();
+    // Refresh list data on a slower cadence through the active tab.
+    if (!state.nodesLoading && !state.proposalsLoading && !state.issuesLoading
+      && !state.graphLoading && !state.statusQuery) {
+      if (state.tab === 'approvals') refreshProposals();
+      else if (state.tab === 'attention') refreshIssues();
+      else if (state.tab === 'graph') refreshGraph();
+      else if (state.tab === 'notes' && !state.editing) refreshNodes();
+    }
+  }
+
+  function scheduleRepaint() {
+    if (!state.open || repaintQueued) return;
+    repaintQueued = true;
+    setTimeout(() => {
+      repaintQueued = false;
+      repaint();
+    }, 0);
+  }
+
+  function repaint(force = false) {
+    if (!state.open || !host) return;
+    if (!force && document.activeElement && host.contains(document.activeElement)
+      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
+      return;
+    }
+    renderPage();
+  }
+
+  // ------------------------------------------------------------- event stream
+
+  function consumeEvent(frame) {
+    if (frame?.event !== 'runtime') return false;
+    const type = String(frame.data?.type ?? '');
+    if (!type.startsWith('mind_space_')) return false;
+    if (frame.session_id !== sessionId()) return true;
+    const data = frame.data;
+    if (type === 'mind_space_loaded') {
+      const matched = finishQuery(data.query_id);
+      if (!matched && data.query_id !== state.statusQuery && data.query_id !== state.badgeQuery) {
+        return true;
+      }
+      if (data.query_id === state.badgeQuery) {
+        state.badgeQuery = null;
+        state.badgeStatus = data.status ?? null;
+        updateBadge(data.status);
+        maybeRemind(data.status);
+        return true;
+      }
+      if (data.query_id !== state.statusQuery && matched === false) return true;
+      state.statusQuery = null;
+      state.statusLoading = false;
+      state.status = data.status ?? null;
+      state.statusError = data.status?.error ?? null;
+      if (state.status && !state.selectedSpaceId) {
+        state.selectedSpaceId = state.status.selected_space_id || state.status.active_space_id || null;
+      }
+      if (state.status && !state.badgeStatus) {
+        state.badgeStatus = state.status;
+        updateBadge(state.status);
+      }
+      if (state.open) {
+        refreshTab();
+        scheduleRepaint();
+      }
+      return true;
+    }
+    finishQuery(data.query_id);
+    switch (type) {
+      case 'mind_space_nodes_loaded':
+        if (data.query_id !== state.nodesQuery) return true;
+        state.nodesQuery = null;
+        state.nodesLoading = false;
+        state.nodesLoaded = true;
+        if (data.error || !data.page) {
+          state.nodesError = data.error ?? '笔记列表不可用';
+        } else {
+          state.nodes = data.page.items ?? [];
+          state.nodeTotal = data.page.total ?? state.nodes.length;
+          state.nodesError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_search_loaded':
+        if (data.query_id !== state.searchQuery) return true;
+        state.searchQuery = null;
+        state.searchLoading = false;
+        if (data.error || !data.page) {
+          state.searchError = data.error ?? '搜索不可用';
+          state.searchResults = null;
+        } else {
+          state.searchResults = data.page.items ?? [];
+          state.searchError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_node_loaded':
+        if (data.query_id !== state.nodeQuery) return true;
+        state.nodeQuery = null;
+        state.nodeLoading = false;
+        if (data.error || !data.node) {
+          state.nodeError = data.error ?? '笔记不可用';
+          state.nodeDetail = null;
+        } else {
+          const previousNodeId = state.nodeDetail?.node?.node_id;
+          state.nodeDetail = data.node;
+          state.nodeError = null;
+          if (previousNodeId !== data.node.node?.node_id && previousNodeId !== data.node.node?.node_id) {
+            // Selection changed: reset edit state to the newly read bytes.
+          }
+          if (!state.editing) {
+            state.editDraft = '';
+            state.editDirty = false;
+          }
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_revision_loaded':
+        if (data.query_id !== state.revisionQuery) return true;
+        state.revisionQuery = null;
+        state.revisionLoading = false;
+        if (data.error || !data.revision) {
+          state.revisionError = data.error ?? '历史版本不可用';
+          state.revisionDetail = null;
+        } else {
+          state.revisionDetail = data.revision;
+          state.revisionError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_graph_loaded':
+        if (data.query_id !== state.graphQuery) return true;
+        state.graphQuery = null;
+        state.graphLoading = false;
+        if (data.error || !data.graph) {
+          state.graphError = data.error ?? '知识图谱不可用';
+          state.graph = null;
+        } else {
+          state.graph = data.graph;
+          state.graphError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_proposals_loaded':
+        if (data.query_id !== state.proposalsQuery) return true;
+        state.proposalsQuery = null;
+        state.proposalsLoading = false;
+        state.proposalsLoaded = true;
+        if (data.error || !data.page) {
+          state.proposalsError = data.error ?? '提案列表不可用';
+        } else {
+          state.proposals = data.page.items ?? [];
+          state.proposalsTotal = data.page.total ?? state.proposals.length;
+          state.proposalsError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_proposal_loaded':
+        if (data.query_id !== state.proposalQuery) return true;
+        state.proposalQuery = null;
+        state.proposalLoading = false;
+        if (data.error || !data.proposal) {
+          state.proposalError = data.error ?? '提案详情不可用';
+          state.proposalDetail = null;
+        } else {
+          state.proposalDetail = data.proposal;
+          state.proposalError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_issues_loaded':
+        if (data.query_id !== state.issuesQuery) return true;
+        state.issuesQuery = null;
+        state.issuesLoading = false;
+        state.issuesLoaded = true;
+        if (data.error || !data.page) {
+          state.issuesError = data.error ?? '待处理列表不可用';
+        } else {
+          state.issues = data.page.items ?? [];
+          state.issuesTotal = data.page.total ?? state.issues.length;
+          state.issuesError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_issue_loaded':
+        if (data.query_id !== state.issueQuery) return true;
+        state.issueQuery = null;
+        state.issueLoading = false;
+        if (data.error || !data.issue) {
+          state.issueError = data.error ?? '待处理详情不可用';
+          state.issueDetail = null;
+        } else {
+          state.issueDetail = data.issue;
+          state.issueError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_health_loaded':
+        if (data.query_id !== state.healthQuery) return true;
+        state.healthQuery = null;
+        state.healthLoading = false;
+        if (data.error || !data.health) {
+          state.healthError = data.error ?? '健康体检不可用';
+          state.health = null;
+        } else {
+          state.health = data.health;
+          state.healthError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_layout_plan_loaded':
+        if (data.query_id !== state.layoutQuery) return true;
+        state.layoutQuery = null;
+        state.layoutLoading = false;
+        if (data.error || !data.plan) {
+          state.layoutError = data.error ?? '布局预检不可用';
+          state.layoutPlan = null;
+        } else {
+          state.layoutPlan = data.plan;
+          state.layoutError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_action_finished':
+        handleActionFinished(data);
+        break;
+      case 'mind_space_issue_reassessment_finished':
+        state.banner = {
+          tone: data.result?.ok ? 'success' : 'error',
+          text: data.result?.ok
+            ? `重新评估完成：${data.result.message ?? ''}`
+            : `重新评估失败：${data.result?.message ?? '未知错误'}`,
+        };
+        refreshStatus();
+        refreshIssues();
+        if (state.selectedIssueId === data.issue_id) readIssue(data.issue_id);
+        scheduleRepaint();
+        break;
+      case 'mind_space_proposal_reassessment_finished':
+        state.proposalReassessPending = null;
+        state.banner = {
+          tone: data.result?.ok ? 'success' : 'error',
+          text: data.result?.ok
+            ? `提案重新评估：${data.result.message ?? ''}`
+            : `提案重新评估失败：${data.result?.message ?? '未知错误'}`,
+        };
+        refreshStatus();
+        refreshProposals();
+        if (state.selectedProposalId) readProposal(state.selectedProposalId);
+        scheduleRepaint();
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+
+  function handleActionFinished(data) {
+    const pending = state.actionPending;
+    if (!pending || pending.queryId !== data.query_id) return;
+    clearTimeout(pending.timer);
+    const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
+    state.actionPending = null;
+    state.banner = {
+      tone: result.ok ? (result.status === 'conflicted' ? 'warning' : 'success') : (result.status === 'conflicted' ? 'warning' : 'error'),
+      text: `${pending.label}：${result.message || result.status}`,
+    };
+    try {
+      pending.onResult?.(result);
+    } catch {
+      // A presentation callback must not break state settlement.
+    }
+    refreshStatus();
+    refreshTab();
+    scheduleRepaint(true);
+  }
+
+  function onTurnSettled() {
+    if (!sessionId()) return;
+    refreshBadgeStatus();
+  }
+
+  function onSessionChanged() {
+    if (state.sessionFor !== sessionId()) {
+      const wasOpen = state.open;
+      resetForSession();
+      if (wasOpen) refreshAll();
+    }
+    refreshBadgeStatus();
+  }
+
+  function onConnection(frame) {
+    if (state.open && sessionId()) {
+      refreshStatus();
+      refreshTab();
+    }
+    if (frame?.state === 'connected') refreshBadgeStatus();
+  }
+
+  function onRuntimeEvent(frame) {
+    if (frame?.event === 'runtime' && frame.session_id === sessionId()) {
+      if (state.open) {
+        // Terminal events can change pending counts; let the next poll settle.
+      } else {
+        refreshBadgeStatus();
+      }
+    }
+  }
+
+  function updateBadge(status) {
+    const badge = document.getElementById('nav-knowledge-count');
+    if (!badge) return;
+    const counts = status?.counts;
+    if (!counts || status.backend !== 'mindspace' || !status.initialized) {
+      badge.hidden = true;
+      badge.textContent = '';
+      return;
+    }
+    const pending = counts.proposals_pending ?? 0;
+    const issues = (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0);
+    const total = pending + issues;
+    badge.hidden = total <= 0;
+    badge.textContent = total > 99 ? '99+' : String(total);
+    badge.title = `待确认提案 ${pending} · 待处理事项 ${issues}`;
+    const button = document.getElementById('nav-knowledge');
+    if (button) {
+      button.dataset.tooltip = total > 0 ? `知识空间 · ${total} 项待确认` : '知识空间';
+    }
+  }
+
+  function maybeRemind(status) {
+    if (state.open || !status || status.backend !== 'mindspace' || !status.initialized) return;
+    const counts = status.counts ?? {};
+    const pending = counts.proposals_pending ?? 0;
+    const issues = (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0);
+    const total = pending + issues;
+    if (total <= 0) return;
+    let busy = false;
+    try { busy = Boolean(ctx.busy?.()); } catch { busy = false; }
+    if (busy) return;
+    const today = localDateKey();
+    try {
+      if (localStorage.getItem('clKnowledgeReminderDay') === today) return;
+      localStorage.setItem('clKnowledgeReminderDay', today);
+    } catch { /* private mode: treat as not persisted, still bounded to this page */ }
+    toast(`知识空间有 ${total} 项待确认事项（${pending} 提案 · ${issues} 待处理）`, {
+      tone: 'info',
+      holdMs: 6000,
+      action: { label: '打开知识空间', onClick: () => ctx.openPage?.('knowledge') },
+    });
+  }
+
+  // ------------------------------------------------------------- rendering
+
+  function render(container) {
+    host = container;
+    renderPage();
+  }
+
+  function renderPage() {
+    if (!host) return;
+    const scrollHost = host.closest('#entry-page');
+    const scrollTop = scrollHost?.scrollTop ?? 0;
+    host.replaceChildren(renderContent());
+    if (scrollHost) scrollHost.scrollTop = scrollTop;
+  }
+
+  function renderContent() {
+    const page = el('div', 'entry-inner knowledge-page');
+    const head = el('div', 'entry-head');
+    const copy = el('div');
+    copy.append(
+      el('h1', undefined, '知识空间'),
+      el('p', undefined, 'MindSpace 个人与项目知识：笔记、提案审批、待处理事项、关系图谱与健康状态'),
+    );
+    const actions = el('div', 'settings-actions');
+    const refresh = iconButton('refresh', '刷新', {
+      tooltip: '刷新知识空间',
+      onClick: () => {
+        state.statusQuery = null;
+        state.nodesQuery = null;
+        state.proposalsQuery = null;
+        state.issuesQuery = null;
+        state.graphQuery = null;
+        state.healthQuery = null;
+        state.layoutQuery = null;
+        state.status = null;
+        refreshAll();
+      },
+    });
+    refresh.disabled = !sessionId() || !!state.statusLoading;
+    actions.append(refresh);
+    head.append(copy, actions);
+    page.append(head);
+
+    if (!sessionId()) {
+      page.append(card('先打开一个会话', '知识空间通过当前会话所属的运行时读取与写入；请先打开或新建一个会话。'));
+      return page;
+    }
+    if (state.banner) {
+      const banner = el('div', `knowledge-banner tone-${state.banner.tone}`);
+      banner.setAttribute('role', state.banner.tone === 'error' ? 'alert' : 'status');
+      banner.textContent = state.banner.text;
+      const close = el('button', 'knowledge-banner-close', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', '关闭提示');
+      close.addEventListener('click', () => { state.banner = null; repaint(true); });
+      banner.append(close);
+      page.append(banner);
+    }
+    const status = state.status;
+    if (status?.error && !status.initialized) {
+      page.append(renderUnavailable(status));
+      return page;
+    }
+    if (status && status.backend !== 'mindspace' && status.backend !== 'disabled') {
+      page.append(renderUnavailable(status, status.reason));
+    }
+    if (status && status.backend === 'disabled') {
+      page.append(renderUnavailable(status));
+    }
+
+    const tabs = el('div', 'entry-tabs knowledge-tabs');
+    tabs.setAttribute('role', 'tablist');
+    for (const [id, label] of TABS) {
+      const button = el('button', 'entry-tab', label);
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(state.tab === id));
+      if (id === 'approvals') {
+        const count = (status?.counts?.proposals_pending ?? 0) + (status?.counts?.proposals_approved_awaiting_commit ?? 0);
+        if (count > 0) button.append(el('span', 'knowledge-count', String(count)));
+      }
+      if (id === 'attention') {
+        const count = (status?.counts?.issues_open ?? 0) + (status?.counts?.issues_deferred ?? 0) + (status?.counts?.issues_reassessing ?? 0);
+        if (count > 0) button.append(el('span', 'knowledge-count', String(count)));
+      }
+      button.addEventListener('click', () => {
+        if (state.tab === id) return;
+        if (state.editing && state.editDirty) {
+          confirmDialog({
+            title: '放弃未保存的编辑？',
+            body: '当前笔记有未保存的修改。切换页面会保留编辑器内容但不保存；请先保存或取消。',
+            confirm: '留在编辑器',
+            cancel: '切换',
+          }).then(stay => {
+            if (!stay) switchTab(id);
+          });
+          return;
+        }
+        switchTab(id);
+      });
+      tabs.append(button);
+    }
+    page.append(tabs);
+
+    if (!status || !status.initialized) {
+      page.append(card('正在读取知识空间…', state.statusError ?? '等待运行时回答。'));
+      return page;
+    }
+
+    switch (state.tab) {
+      case 'overview':
+        page.append(renderOverview(status));
+        break;
+      case 'notes':
+        page.append(renderNotes(status));
+        break;
+      case 'approvals':
+        page.append(renderApprovals(status));
+        break;
+      case 'attention':
+        page.append(renderAttention(status));
+        break;
+      case 'graph':
+        page.append(renderGraph(status));
+        break;
+      case 'settings':
+        page.append(renderSettings(status));
+        break;
+      default:
+        break;
+    }
+    return page;
+  }
+
+  function switchTab(id) {
+    state.tab = id;
+    state.banner = null;
+    refreshTab();
+    repaint(true);
+  }
+
+  function card(title, body) {
+    const node = el('div', 'entry-card knowledge-card');
+    node.append(el('h2', undefined, title));
+    if (Array.isArray(body)) body.forEach(child => child && node.append(child));
+    else if (body instanceof Node) node.append(body);
+    else node.append(el('p', undefined, String(body)));
+    return node;
+  }
+
+  function renderUnavailable(status, extra) {
+    const cardNode = el('div', 'entry-card knowledge-unavailable');
+    cardNode.append(el('h2', undefined, '知识空间不可用'));
+    cardNode.append(el('p', undefined, status?.error || extra || status?.reason || 'MindSpace 未启用或尚未初始化。'));
+    cardNode.append(el('p', undefined, '在 ~/.leveler/config.toml 的 [mindspace] 中启用并配置 vault_path / state_path 后，运行 `leveler mindspace init` 初始化 Space；客户端不会自行创建 Vault 或状态数据库。'));
+    if (status?.backend) cardNode.append(el('p', 'knowledge-muted', `当前后端：${status.backend}`));
+    return cardNode;
+  }
+
+  function spaceSelector(status) {
+    const wrap = el('div', 'knowledge-space-picker');
+    wrap.append(el('span', 'knowledge-field-label', '当前 Space'));
+    if (!status.spaces || status.spaces.length <= 1) {
+      const space = status.active_space || status.spaces?.[0];
+      const label = space ? `${space.name}（${space.space_id} · ${space.kind} · ${space.layout}）` : (status.selected_space_id || '-');
+      wrap.append(el('span', 'knowledge-field-value', label));
+      return wrap;
+    }
+    const select = el('select', 'knowledge-select');
+    select.setAttribute('aria-label', '选择授权 Space');
+    for (const space of status.spaces) {
+      const option = el('option', undefined, `${space.name}（${space.space_id} · ${space.kind} · ${space.layout}）`);
+      option.value = space.space_id;
+      if (space.space_id === (status.selected_space_id || status.active_space_id)) option.selected = true;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      state.selectedSpaceId = select.value;
+      state.selectedNodeId = null;
+      state.nodeDetail = null;
+      state.editing = false;
+      state.editDirty = false;
+      state.conflict = null;
+      state.selectedProposalId = null;
+      state.proposalDetail = null;
+      state.selectedIssueId = null;
+      state.issueDetail = null;
+      state.graph = null;
+      state.health = null;
+      state.layoutPlan = null;
+      state.status = null;
+      state.statusQuery = null;
+      state.nodesLoaded = false;
+      refreshAll();
+      repaint(true);
+    });
+    wrap.append(select);
+    return wrap;
+  }
+
+  function renderOverview(status) {
+    const wrap = el('div', 'knowledge-overview');
+    wrap.append(spaceSelector(status));
+    if (status.error) {
+      const banner = el('div', 'knowledge-banner tone-warning');
+      banner.textContent = status.error;
+      wrap.append(banner);
+    }
+    const counts = status.counts ?? {};
+    const stats = el('div', 'knowledge-stats');
+    const statItems = [
+      ['总笔记', counts.nodes ?? 0],
+      ['版本', counts.revisions ?? 0],
+      ['关系', counts.relations ?? 0],
+      ['待确认提案', counts.proposals_pending ?? 0],
+      ['已批准待应用', counts.proposals_approved_awaiting_commit ?? 0],
+      ['已应用', counts.proposals_applied ?? 0],
+      ['已拒绝', counts.proposals_rejected ?? 0],
+      ['暂缓提案', counts.proposals_deferred ?? 0],
+      ['冲突提案', counts.proposals_conflicted ?? 0],
+      ['待处理事项', (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0)],
+      ['已解决事项', counts.issues_resolved ?? 0],
+    ];
+    for (const [label, value] of statItems) {
+      const cardNode = el('button', 'knowledge-stat');
+      cardNode.type = 'button';
+      cardNode.append(el('span', 'knowledge-stat-value', String(value)), el('span', 'knowledge-stat-label', label));
+      cardNode.addEventListener('click', () => {
+        if (label.includes('提案') || label.includes('已应用')) switchTab('approvals');
+        else if (label.includes('事项') || label.includes('待处理')) switchTab('attention');
+        else switchTab('notes');
+      });
+      stats.append(cardNode);
+    }
+    wrap.append(stats);
+
+    const activity = status.activity ?? {};
+    const panel = el('div', 'knowledge-grid-2');
+    const activityCard = el('div', 'entry-card knowledge-card');
+    activityCard.append(el('h2', undefined, '后台整理状态'));
+    const rows = [
+      ['后端', `${status.backend} · 布局 ${status.vault_layout || '-'} · 输出语言 ${status.output_language || '-'}`],
+      ['Vault', status.vault_path || status.active_space?.vault_path || '-'],
+      ['Watcher', `${activity.watcher_running ? '运行中' : '未运行'} · 对账 ${activity.watcher_reconciles ?? 0} · 忽略自身写入 ${activity.watcher_self_writes_ignored ?? 0} · 外编辑 ${activity.watcher_last_external_edits ?? 0} · 移动 ${activity.watcher_last_moves ?? 0} · 重命名 ${activity.watcher_last_renames ?? 0}`],
+      ['Capture', `${activity.capture_active ? '进行中' : (activity.capture_kind || '空闲')} · 最近捕获 ${activity.last_captured_from != null ? `T${activity.last_captured_from}-T${activity.last_captured_through}` : '-'} · 导入观察 ${activity.last_imported_observations ?? 0}`],
+      ['Dream / Organizer', `${activity.dream_active ? '进行中' : '空闲'} · 上次整理 ${formatUnix(activity.last_dream_at)}`],
+    ];
+    for (const [label, value] of rows) {
+      const row = el('div', 'knowledge-kv');
+      row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+      activityCard.append(row);
+    }
+    if (activity.last_plan_decisions && typeof activity.last_plan_decisions === 'object') {
+      const p = activity.last_plan_decisions;
+      activityCard.append(el('p', 'knowledge-muted',
+        `最近计划：no_op ${p.no_op ?? 0} · defer ${p.deferred ?? 0} · conflict ${(p.conflict_node_ids ?? []).length} · update ${p.update_existing ?? 0} · create ${p.create_new ?? 0} · relation ${p.propose_relation ?? 0}`));
+    }
+    if (activity.last_error || activity.watcher_last_error) {
+      activityCard.append(el('p', 'knowledge-error', `最近错误：${activity.last_error || activity.watcher_last_error}`));
+    }
+    if (status.index && status.index.status !== 'ready') {
+      activityCard.append(el('p', 'knowledge-warning', `索引状态：${status.index.status}${status.index.dirty ? '（dirty）' : ''}${status.index.detail ? ` · ${status.index.detail}` : ''}`));
+    }
+    panel.append(activityCard);
+
+    const historyCard = el('div', 'entry-card knowledge-card');
+    historyCard.append(el('h2', undefined, '自动应用与策略历史'));
+    const history = status.auto_commit_history ?? [];
+    if (!history.length) {
+      historyCard.append(el('p', 'knowledge-muted', '暂无自动提交记录。默认关闭低风险自动提交。'));
+    } else {
+      const list = el('div', 'knowledge-history');
+      for (const entry of history.slice(0, 12)) {
+        const row = el('div', 'knowledge-history-row');
+        row.append(
+          el('span', `knowledge-badge tone-${entry.action.includes('failed') || entry.action.includes('conflicted') ? 'error' : 'success'}`, entry.action),
+          el('span', 'knowledge-history-detail', `${formatTime(entry.created_at)} · ${entry.actor || '-'} · ${entry.target_id || '-'}`),
+        );
+        historyCard.append(row);
+      }
+      historyCard.append(el('p', 'knowledge-muted', `策略状态：${status.settings?.auto_commit_low_auto ? '低风险 Inbox 自动提交已开启' : '低风险 Inbox 自动提交关闭（需用户手动提交）'}`));
+    }
+    panel.append(historyCard);
+    wrap.append(panel);
+
+    // Recent notes
+    const recentCard = el('div', 'entry-card knowledge-card');
+    recentCard.append(el('h2', undefined, '最近更新'));
+    const recent = status.recent_nodes ?? [];
+    if (!recent.length) recentCard.append(el('p', 'knowledge-muted', '暂无笔记。'));
+    for (const node of recent) {
+      const row = el('button', 'knowledge-note-row');
+      row.type = 'button';
+      row.append(
+        el('span', 'knowledge-note-title', node.title || node.path),
+        el('span', 'knowledge-note-path', node.path),
+        el('span', 'knowledge-note-meta', `${node.status} · ${formatTime(node.updated_at)}`),
+      );
+      row.addEventListener('click', () => {
+        state.tab = 'notes';
+        state.selectedNodeId = node.node_id;
+        state.editing = false;
+        state.editDirty = false;
+        state.conflict = null;
+        readNode(node.node_id);
+        refreshNodes();
+        repaint(true);
+      });
+      recentCard.append(row);
+    }
+    wrap.append(recentCard);
+
+    // Entry shortcuts
+    const shortcuts = el('div', 'knowledge-shortcuts');
+    for (const [tab, label, icon] of [
+      ['notes', '浏览笔记与目录', 'folder'],
+      ['approvals', '审核提案', 'review'],
+      ['attention', '处理暂缓与冲突', 'alert'],
+      ['graph', '查看知识图谱', 'share'],
+      ['settings', '设置与健康', 'settings'],
+    ]) {
+      const button = el('button', 'button secondary small');
+      button.type = 'button';
+      button.append(el('span', undefined, label));
+      button.addEventListener('click', () => switchTab(tab));
+      shortcuts.append(button);
+    }
+    wrap.append(shortcuts);
+    return wrap;
+  }
+
+  function renderNotes(status) {
+    const wrap = el('div', 'knowledge-notes');
+    const toolbar = el('div', 'knowledge-toolbar');
+    const search = el('input', 'knowledge-search');
+    search.type = 'search';
+    search.placeholder = '搜索笔记内容…';
+    search.value = state.searchText;
+    search.setAttribute('aria-label', '搜索笔记');
+    let searchTimer = null;
+    search.addEventListener('input', () => {
+      state.searchText = search.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        if (state.searchText.trim()) refreshSearch();
+        else {
+          state.searchResults = null;
+          refreshNodes();
+        }
+        repaint(true);
+      }, 300);
+    });
+    if (state.searchText) {
+      const clear = el('button', 'button ghost small', '清除搜索');
+      clear.type = 'button';
+      clear.addEventListener('click', () => {
+        state.searchText = '';
+        state.searchResults = null;
+        refreshNodes();
+        repaint(true);
+      });
+      toolbar.append(search, clear);
+    } else {
+      toolbar.append(search);
+    }
+    const newButton = el('button', 'button primary small', '新建笔记');
+    newButton.type = 'button';
+    newButton.disabled = !!state.actionPending;
+    newButton.addEventListener('click', () => openNewNoteDialog(status));
+    toolbar.append(newButton);
+    const refresh = el('button', 'button secondary small', '刷新');
+    refresh.type = 'button';
+    refresh.addEventListener('click', () => {
+      if (state.searchText.trim()) refreshSearch();
+      else refreshNodes();
+      if (state.selectedNodeId) readNode(state.selectedNodeId);
+      repaint(true);
+    });
+    toolbar.append(refresh);
+    wrap.append(toolbar);
+
+    const columns = el('div', 'knowledge-columns');
+    // Directories
+    const dirPane = el('aside', 'knowledge-dir-pane');
+    dirPane.append(el('div', 'knowledge-pane-title', '目录'));
+    const allButton = el('button', 'knowledge-dir');
+    allButton.type = 'button';
+    allButton.setAttribute('aria-pressed', String(!state.directory));
+    allButton.append(el('span', undefined, '全部笔记'), el('span', 'knowledge-dir-count', String(state.nodeTotal || '')));
+    allButton.addEventListener('click', () => {
+      state.directory = null;
+      state.nodesLoaded = false;
+      refreshNodes();
+      repaint(true);
+    });
+    dirPane.append(allButton);
+    for (const dir of status.directories ?? []) {
+      const button = el('button', 'knowledge-dir');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(state.directory === dir.path));
+      button.append(
+        el('span', undefined, `${dir.path}${dir.system ? ' · 系统' : ''}`),
+        el('span', 'knowledge-dir-count', String(dir.node_count ?? 0)),
+      );
+      button.addEventListener('click', () => {
+        state.directory = dir.path;
+        state.nodesLoaded = false;
+        refreshNodes();
+        repaint(true);
+      });
+      dirPane.append(button);
+    }
+    columns.append(dirPane);
+
+    // Note list
+    const listPane = el('div', 'knowledge-list-pane');
+    listPane.append(el('div', 'knowledge-pane-title', state.searchText.trim() ? `搜索结果` : (state.directory || '全部笔记')));
+    if (state.searchError) listPane.append(el('div', 'knowledge-error', state.searchError));
+    if (state.nodesError) listPane.append(el('div', 'knowledge-error', state.nodesError));
+    if (state.searchLoading) listPane.append(el('div', 'knowledge-empty', '正在搜索…'));
+    if (state.nodesLoading) listPane.append(el('div', 'knowledge-empty', '正在读取笔记列表…'));
+    const items = state.searchText.trim() ? (state.searchResults ?? []) : state.nodes;
+    if (!state.searchLoading && !state.nodesLoading && !items.length) {
+      listPane.append(el('div', 'knowledge-empty', state.searchText.trim() ? '没有匹配的笔记。' : '该目录没有笔记。'));
+    }
+    for (const item of items) {
+      const nodeId = item.node_id;
+      const selected = state.selectedNodeId === nodeId;
+      const row = el('button', `knowledge-node-row${selected ? ' selected' : ''}`);
+      row.type = 'button';
+      row.setAttribute('aria-current', String(selected));
+      row.append(el('span', 'knowledge-node-title', item.title || item.path));
+      row.append(el('span', 'knowledge-node-path', item.path));
+      if (item.snippet) row.append(el('span', 'knowledge-node-snippet', item.snippet));
+      else if (item.status || item.trust) row.append(el('span', 'knowledge-node-meta', `${item.status ?? ''}${item.trust ? ` · ${item.trust}` : ''}`));
+      row.addEventListener('click', () => {
+        if (state.editing && state.editDirty && nodeId !== state.selectedNodeId) {
+          confirmDialog({
+            title: '放弃未保存的编辑？',
+            body: '切换到另一篇笔记会放弃当前未保存的草稿。',
+            confirm: '继续编辑',
+            cancel: '切换笔记',
+          }).then(stay => {
+            if (stay) return;
+            discardEdit();
+            openNote(nodeId);
+          });
+          return;
+        }
+        openNote(nodeId);
+      });
+      listPane.append(row);
+    }
+    columns.append(listPane);
+
+    // Viewer / editor
+    columns.append(renderNoteViewer());
+    wrap.append(columns);
+    return wrap;
+  }
+
+  function openNote(nodeId) {
+    state.selectedNodeId = nodeId;
+    state.viewerMode = 'preview';
+    state.editing = false;
+    state.editDirty = false;
+    state.editDraft = '';
+    state.editBaseHash = null;
+    state.editBaseRevision = null;
+    state.conflict = null;
+    state.revisionDetail = null;
+    readNode(nodeId);
+    repaint(true);
+  }
+
+  function discardEdit() {
+    state.viewerMode = 'preview';
+    state.editing = false;
+    state.editDirty = false;
+    state.editDraft = '';
+    state.conflict = null;
+  }
+
+  function renderNoteViewer() {
+    const pane = el('div', 'knowledge-viewer');
+    const node = state.nodeDetail;
+    if (state.nodeLoading) {
+      pane.append(el('div', 'knowledge-empty', '正在读取笔记…'));
+      return pane;
+    }
+    if (state.nodeError) {
+      pane.append(el('div', 'knowledge-error', state.nodeError));
+      return pane;
+    }
+    if (!node) {
+      pane.append(el('div', 'knowledge-empty', '选择左侧笔记查看内容、来源与历史版本。'));
+      return pane;
+    }
+    const summary = node.node;
+    const head = el('div', 'knowledge-viewer-head');
+    const titleWrap = el('div', 'knowledge-viewer-title');
+    titleWrap.append(
+      el('h2', undefined, summary.title || summary.path),
+      el('div', 'knowledge-node-path', summary.path),
+    );
+    const meta = el('div', 'knowledge-meta-row');
+    meta.append(
+      badge(summary.status, toneForStatus(summary.status)),
+      badge(summary.trust || 'trust unknown', 'muted'),
+      el('span', 'knowledge-mono', summary.node_id),
+      el('span', 'knowledge-muted', `修订 ${shortId(summary.current_revision_id)} · ${formatTime(summary.updated_at)}`),
+      el('span', 'knowledge-mono', summary.content_hash),
+    );
+    titleWrap.append(meta);
+    head.append(titleWrap);
+    const buttons = el('div', 'knowledge-viewer-actions');
+    if (!state.editing) {
+      const edit = el('button', 'button secondary small', '编辑 Markdown');
+      edit.type = 'button';
+      edit.disabled = !!state.actionPending;
+      edit.addEventListener('click', () => {
+        state.editing = true;
+        state.viewerMode = 'edit';
+        state.editDraft = node.content ?? '';
+        state.editBaseHash = summary.content_hash;
+        state.editBaseRevision = summary.current_revision_id;
+        state.editDirty = false;
+        state.conflict = null;
+        repaint(true);
+      });
+      buttons.append(edit);
+    } else {
+      const save = el('button', 'button primary small', state.actionPending ? '保存中…' : '保存');
+      save.type = 'button';
+      save.disabled = !!state.actionPending;
+      save.addEventListener('click', () => saveNoteEdit());
+      const cancel = el('button', 'button secondary small', '取消');
+      cancel.type = 'button';
+      cancel.disabled = !!state.actionPending;
+      cancel.addEventListener('click', () => {
+        if (!state.editDirty) {
+          discardEdit();
+          repaint(true);
+          return;
+        }
+        confirmDialog({
+          title: '放弃未保存的修改？',
+          body: '当前 Markdown 草稿不会被保存。',
+          confirm: '放弃',
+          cancel: '继续编辑',
+          danger: true,
+        }).then(ok => {
+          if (!ok) return;
+          discardEdit();
+          if (state.selectedNodeId) readNode(state.selectedNodeId);
+          repaint(true);
+        });
+      });
+      buttons.append(save, cancel);
+      if (state.editDirty) buttons.append(el('span', 'knowledge-dirty', '未保存'));
+    }
+    head.append(buttons);
+    pane.append(head);
+
+    if (state.conflict) {
+      pane.append(renderNoteConflict());
+    }
+
+    if (state.editing) {
+      const editor = el('textarea', 'knowledge-editor');
+      editor.value = state.editDraft;
+      editor.spellcheck = false;
+      editor.setAttribute('aria-label', 'Markdown 编辑器');
+      editor.addEventListener('input', () => {
+        state.editDraft = editor.value;
+        state.editDirty = true;
+        const dirty = pane.querySelector('.knowledge-dirty');
+        if (!dirty) {
+          const marker = el('span', 'knowledge-dirty', '未保存');
+          pane.querySelector('.knowledge-viewer-actions')?.append(marker);
+        }
+      });
+      pane.append(editor);
+      pane.append(el('p', 'knowledge-muted', `保存前会比较基线版本 ${shortId(state.editBaseRevision)} 与哈希 ${state.editBaseHash || '-'}；如果文件在此期间被其他编辑器或运行时修改，将报告冲突而不会覆盖。`));
+    } else {
+      const preview = el('div', 'knowledge-markdown');
+      renderMarkdown(preview, node.content ?? '', {
+        onLink: href => {
+          if (/^https?:\/\//i.test(href)) window.desktop?.openExternal?.(href);
+          else toast('相对链接请在笔记列表中打开对应文件。', { tone: 'info', holdMs: 2600 });
+        },
+      });
+      pane.append(preview);
+    }
+
+    if (node.content_truncated) {
+      pane.append(el('div', 'knowledge-warning', `笔记内容超过显示上限（共 ${node.content_bytes} 字节），仅显示前一部分；请谨慎编辑。`));
+    }
+
+    // Metadata: sources, relations, wikilinks
+    if (node.sources?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '来源与可信等级'));
+      for (const source of node.sources) {
+        const row = el('div', 'knowledge-source-row');
+        row.append(
+          badge(source.evidence_level, source.evidence_level === 'observed' ? 'success' : 'warning'),
+          el('span', 'knowledge-muted', `${source.kind} · ${source.status} · ${source.source_id} · 捕获 ${formatTime(source.captured_at)}`),
+        );
+        if (source.verification_note) row.append(el('span', 'knowledge-muted', source.verification_note));
+        section.append(row);
+      }
+      pane.append(section);
+    }
+    if (node.relations?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '正式语义关系（MKP Relation）'));
+      for (const relation of node.relations) {
+        const direction = relation.from_node_id === summary.node_id ? '→' : '←';
+        const other = relation.from_node_id === summary.node_id ? relation.to_node_id : relation.from_node_id;
+        const row = el('div', 'knowledge-relation-row');
+        row.append(
+          badge(relation.relation_type, 'accent'),
+          el('span', 'knowledge-mono', `${direction} ${other}`),
+          el('span', 'knowledge-muted', relation.status),
+        );
+        const open = el('button', 'button ghost small', '打开');
+        open.type = 'button';
+        open.addEventListener('click', () => openNote(other));
+        row.append(open);
+        section.append(row);
+      }
+      pane.append(section);
+    }
+    if (node.wikilinks?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, 'Wikilink 导航关系'));
+      const links = el('div', 'knowledge-chip-row');
+      for (const target of node.wikilinks) links.append(el('span', 'knowledge-chip', target));
+      section.append(links, el('p', 'knowledge-muted', 'Wikilink 仅表示导航关联，不等同于 supports / supersedes 等正式语义关系。'));
+      pane.append(section);
+    }
+
+    // Revisions
+    const revisions = node.revisions ?? [];
+    if (revisions.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, `历史版本（${revisions.length}）`));
+      const list = el('div', 'knowledge-history');
+      for (const revision of [...revisions].reverse().slice(0, 40)) {
+        const current = revision.revision_id === summary.current_revision_id;
+        const row = el('button', `knowledge-revision-row${state.revisionDetail?.revision?.revision_id === revision.revision_id ? ' selected' : ''}`);
+        row.type = 'button';
+        row.append(
+          el('span', 'knowledge-mono', revision.revision_id),
+          el('span', undefined, revision.reason),
+          el('span', 'knowledge-muted', `${revision.author?.actor ?? '-'} · ${formatTime(revision.created_at)}`),
+          current ? badge('当前', 'success') : el('span', 'knowledge-muted', '查看'),
+        );
+        row.addEventListener('click', () => readRevision(revision.revision_id));
+        list.append(row);
+      }
+      section.append(list);
+      if (state.revisionLoading) section.append(el('div', 'knowledge-empty', '正在读取历史版本…'));
+      if (state.revisionError) section.append(el('div', 'knowledge-error', state.revisionError));
+      if (state.revisionDetail) {
+        const detail = state.revisionDetail;
+        const box = el('div', 'knowledge-revision-detail');
+        box.append(el('div', 'knowledge-pane-title', `版本 ${detail.revision.revision_id} · ${detail.revision.reason} · ${formatTime(detail.revision.created_at)}`));
+        const pre = el('pre', 'knowledge-raw');
+        pre.textContent = detail.content;
+        box.append(pre);
+        if (!state.editing && !state.actionPending && detail.revision.revision_id !== summary.current_revision_id) {
+          const restore = el('button', 'button secondary small', '恢复此版本');
+          restore.type = 'button';
+          restore.addEventListener('click', () => restoreRevision(detail.revision.revision_id));
+          box.append(restore);
+        }
+        section.append(box);
+      }
+      pane.append(section);
+    }
+    return pane;
+  }
+
+  function renderNoteConflict() {
+    const conflict = state.conflict;
+    const box = el('div', 'knowledge-conflict');
+    box.append(el('h3', undefined, '保存冲突：未覆盖任何一方内容'));
+    box.append(el('p', undefined, conflict.message || '笔记在此次编辑期间发生了变化。'));
+    const compare = el('div', 'knowledge-conflict-compare');
+    const left = el('div', 'knowledge-conflict-side');
+    left.append(el('h4', undefined, '我的本地草稿'));
+    const leftPre = el('pre', 'knowledge-raw');
+    leftPre.textContent = state.editDraft || conflict.localDraft || '';
+    left.append(leftPre);
+    const right = el('div', 'knowledge-conflict-side');
+    right.append(el('h4', undefined, '服务器当前版本'));
+    const rightPre = el('pre', 'knowledge-raw');
+    rightPre.textContent = conflict.serverContent ?? '（未取得服务器内容；请重新加载）';
+    right.append(rightPre);
+    compare.append(left, right);
+    box.append(compare);
+    box.append(el('p', 'knowledge-muted', `基线哈希 ${conflict.expectedHash || '-'} · 当前哈希 ${conflict.actualHash || '-'} · 当前修订 ${conflict.actualRevisionId || '-'}`));
+    const actions = el('div', 'knowledge-shortcut-row');
+    const reload = el('button', 'button secondary small', '重新加载服务器版本');
+    reload.type = 'button';
+    reload.addEventListener('click', () => {
+      state.conflict = null;
+      discardEdit();
+      if (state.selectedNodeId) readNode(state.selectedNodeId);
+      repaint(true);
+    });
+    actions.append(reload);
+    if (conflict.actualHash && conflict.actualRevisionId) {
+      const adopt = el('button', 'button primary small', '基于最新内容继续编辑');
+      adopt.type = 'button';
+      adopt.addEventListener('click', () => {
+        state.editBaseHash = conflict.actualHash;
+        state.editBaseRevision = conflict.actualRevisionId;
+        state.conflict = null;
+        state.editing = true;
+        state.viewerMode = 'edit';
+        state.editDirty = true;
+        state.actionPending = null;
+        repaint(true);
+      });
+      actions.append(adopt);
+    }
+    box.append(actions);
+    return box;
+  }
+
+  function saveNoteEdit() {
+    const node = state.nodeDetail?.node;
+    if (!node) return;
+    const content = state.editDraft;
+    if (content === '') {
+      state.banner = { tone: 'warning', text: '笔记内容不能为空。' };
+      repaint(true);
+      return;
+    }
+    sendAction(
+      {
+        type: 'update_mind_space_note',
+        ...spaceField(),
+        node_id: node.node_id,
+        content,
+        expected_content_hash: state.editBaseHash,
+        expected_revision_id: state.editBaseRevision,
+      },
+      '保存笔记',
+      result => {
+        if (result.status === 'applied' || result.status === 'unchanged') {
+          state.conflict = null;
+          discardEdit();
+          if (node.node_id) readNode(node.node_id);
+          refreshNodes();
+        } else if (result.status === 'conflicted') {
+          state.conflict = {
+            message: result.message || result.reason || '笔记基线已过期',
+            expectedHash: result.expected_hash || state.editBaseHash,
+            actualHash: result.content_hash || null,
+            actualRevisionId: result.actual_revision_id || null,
+            serverContent: result.current_content ?? null,
+            localDraft: state.editDraft,
+          };
+          state.editing = true;
+          state.viewerMode = 'edit';
+          state.editDirty = true;
+        }
+      },
+    );
+  }
+
+  function restoreRevision(revisionId) {
+    const node = state.nodeDetail?.node;
+    if (!node) return;
+    confirmDialog({
+      title: '恢复历史版本',
+      body: `将把 ${revisionId} 的内容作为新的“恢复”修订写入当前笔记 ${node.path}。当前内容会保留在历史中。`,
+      confirm: '恢复',
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(
+        {
+          type: 'restore_mind_space_revision',
+          ...spaceField(),
+          node_id: node.node_id,
+          revision_id: revisionId,
+          expected_content_hash: node.content_hash,
+          expected_revision_id: node.current_revision_id,
+        },
+        '恢复历史版本',
+        result => {
+          if (result.status === 'applied' || result.status === 'unchanged') {
+            state.conflict = null;
+            discardEdit();
+            readNode(node.node_id);
+            refreshNodes();
+          } else if (result.status === 'conflicted') {
+            state.conflict = {
+              message: result.message || result.reason || '恢复时发现基线已变化',
+              expectedHash: result.expected_hash || node.content_hash,
+              actualHash: result.content_hash || null,
+              actualRevisionId: result.actual_revision_id || null,
+              serverContent: result.current_content ?? null,
+              localDraft: state.editDraft,
+            };
+          }
+        },
+      );
+    });
+  }
+
+  function closeNewNoteDialog() {
+    if (newNoteDialog) {
+      try { newNoteDialog.close(); newNoteDialog.remove(); } catch { /* already closed */ }
+      newNoteDialog = null;
+    }
+    newNoteError = null;
+  }
+
+  function openNewNoteDialog(status) {
+    closeNewNoteDialog();
+    newNoteError = null;
+    const dialog = el('dialog', 'modal knowledge-note-dialog');
+    const cardNode = el('div', 'modal-card');
+    const head = el('div', 'modal-head');
+    head.append(el('h2', undefined, '新建 Markdown 笔记'));
+    const closeButton = iconButton('close', '关闭', { size: 16, tooltip: '关闭' });
+    closeButton.addEventListener('click', () => dialog.close());
+    head.append(closeButton);
+    const body = el('div', 'knowledge-note-form');
+    const dirs = status?.directories ?? [];
+    const directoryLabel = el('label', 'knowledge-form-field');
+    directoryLabel.append(el('span', undefined, '目录（相对 Vault）'));
+    const directoryInput = el('input');
+    directoryInput.type = 'text';
+    directoryInput.placeholder = canonInbox(status);
+    directoryInput.value = state.directory || '';
+    const dirSelect = el('select', 'knowledge-select');
+    const defaultOption = el('option', undefined, `默认（${canonInbox(status)}）`);
+    defaultOption.value = '';
+    dirSelect.append(defaultOption);
+    for (const dir of dirs) {
+      const option = el('option', undefined, dir.path);
+      option.value = dir.path;
+      if (state.directory === dir.path) option.selected = true;
+      dirSelect.append(option);
+    }
+    dirSelect.addEventListener('change', () => { directoryInput.value = dirSelect.value; });
+    directoryLabel.append(dirSelect, directoryInput);
+    const titleLabel = el('label', 'knowledge-form-field');
+    titleLabel.append(el('span', undefined, '标题'));
+    const titleInput = el('input');
+    titleInput.type = 'text';
+    titleInput.maxLength = 200;
+    titleLabel.append(titleInput);
+    const fileLabel = el('label', 'knowledge-form-field');
+    fileLabel.append(el('span', undefined, '文件名（不含 .md，可选）'));
+    const fileInput = el('input');
+    fileInput.type = 'text';
+    fileLabel.append(fileInput);
+    const contentLabel = el('label', 'knowledge-form-field');
+    contentLabel.append(el('span', undefined, 'Markdown 正文'));
+    const contentInput = el('textarea', 'knowledge-editor small');
+    contentInput.spellcheck = false;
+    contentLabel.append(contentInput);
+    const errorLine = el('div', 'knowledge-error');
+    errorLine.hidden = true;
+    body.append(directoryLabel, titleLabel, fileLabel, contentLabel, errorLine);
+    const actions = el('div', 'modal-actions');
+    const cancel = el('button', 'button secondary', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => dialog.close());
+    const save = el('button', 'button primary', '保存笔记');
+    save.type = 'button';
+    save.addEventListener('click', () => {
+      const title = titleInput.value.trim();
+      const content = contentInput.value;
+      if (!title) {
+        errorLine.textContent = '标题不能为空。';
+        errorLine.hidden = false;
+        return;
+      }
+      if (!content.trim()) {
+        errorLine.textContent = '正文不能为空。';
+        errorLine.hidden = false;
+        return;
+      }
+      errorLine.hidden = true;
+      save.disabled = true;
+      sendAction(
+        {
+          type: 'create_mind_space_note',
+          ...spaceField(),
+          directory: directoryInput.value.trim() || undefined,
+          filename: fileInput.value.trim() || undefined,
+          title,
+          content,
+        },
+        '新建笔记',
+        result => {
+          if (result.ok) {
+            closeNewNoteDialog();
+            refreshNodes();
+            if (result.node_id) {
+              state.tab = 'notes';
+              readNode(result.node_id);
+            }
+          } else {
+            save.disabled = false;
+            errorLine.textContent = result.message || '新建笔记失败';
+            errorLine.hidden = false;
+          }
+        },
+      );
+    });
+    actions.append(cancel, save);
+    cardNode.append(head, body, actions);
+    dialog.append(cardNode);
+    document.body.append(dialog);
+    newNoteDialog = dialog;
+    dialog.addEventListener('close', () => {
+      if (newNoteDialog === dialog) newNoteDialog = null;
+      dialog.remove();
+    }, { once: true });
+    dialog.showModal();
+    titleInput.focus();
+  }
+
+  function canonInbox(status) {
+    const dirs = status?.canonical_directories ?? [];
+    const inbox = dirs.find(name => /inbox|收件箱/i.test(name));
+    return inbox || '00-Inbox';
+  }
+
+  // ------------------------------------------------------------- approvals
+
+  function renderApprovals(status) {
+    const wrap = el('div', 'knowledge-approvals');
+    const filterBar = el('div', 'entry-tabs knowledge-filter-tabs');
+    filterBar.setAttribute('role', 'tablist');
+    for (const [id, label] of PROPOSAL_FILTERS) {
+      const button = el('button', 'entry-tab', label);
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(state.propFilter === id));
+      button.addEventListener('click', () => {
+        if (state.propFilter === id) return;
+        state.propFilter = id;
+        state.proposalsLoaded = false;
+        state.selectedProposalId = null;
+        state.proposalDetail = null;
+        refreshProposals();
+        repaint(true);
+      });
+      filterBar.append(button);
+    }
+    wrap.append(filterBar);
+    if (state.proposalsError) wrap.append(el('div', 'knowledge-error', state.proposalsError));
+
+    const layout = el('div', 'knowledge-split');
+    const list = el('div', 'knowledge-proposal-list');
+    if (state.proposalsLoading && !state.proposals.length) list.append(el('div', 'knowledge-empty', '正在读取提案…'));
+    if (!state.proposalsLoading && !state.proposals.length) {
+      list.append(el('div', 'knowledge-empty', `当前筛选（${PROPOSAL_FILTERS.find(([id]) => id === state.propFilter)?.[1]}）下没有提案。`));
+    }
+    for (const proposal of state.proposals) {
+      const selected = proposal.proposal_id === state.selectedProposalId;
+      const row = el('button', `knowledge-proposal-row${selected ? ' selected' : ''}`);
+      row.type = 'button';
+      row.setAttribute('aria-current', String(selected));
+      row.append(
+        el('div', 'knowledge-proposal-row-head', undefined),
+        el('strong', 'knowledge-proposal-kind', `${proposal.kind} · ${proposal.risk}`),
+      );
+      row.firstChild.append(
+        badge(proposal.state, toneForStatus(proposal.state)),
+        proposal.has_conflict ? badge('conflict', 'error') : el('span'),
+      );
+      row.append(el('span', 'knowledge-proposal-path', (proposal.target_paths ?? []).join(', ') || proposal.proposal_id));
+      row.append(el('span', 'knowledge-muted', `证据 ${proposal.evidence_observation_ids?.length ?? 0} · ${formatTime(proposal.updated_at)}`));
+      row.addEventListener('click', () => {
+        readProposal(proposal.proposal_id);
+        repaint(true);
+      });
+      list.append(row);
+    }
+    layout.append(list);
+
+    const detailPane = el('div', 'knowledge-proposal-detail');
+    detailPane.append(renderProposalDetailBody());
+    layout.append(detailPane);
+    wrap.append(layout);
+    return wrap;
+  }
+
+  function renderProposalDetailBody() {
+    const pane = el('div', 'knowledge-detail-body');
+    if (state.proposalLoading && !state.proposalDetail) {
+      pane.append(el('div', 'knowledge-empty', '正在读取提案详情…'));
+      return pane;
+    }
+    if (state.proposalError) pane.append(el('div', 'knowledge-error', state.proposalError));
+    const detail = state.proposalDetail;
+    if (!detail) {
+      pane.append(el('div', 'knowledge-empty', '选择左侧提案查看证据、可信等级、差异与审批操作。'));
+      return pane;
+    }
+    const proposal = detail.proposal;
+    const head = el('div', 'knowledge-detail-head');
+    const titleWrap = el('div');
+    titleWrap.append(el('h2', undefined, `${proposal.kind} · ${proposal.proposal_id}`));
+    const meta = el('div', 'knowledge-meta-row');
+    meta.append(
+      badge(proposal.state, toneForStatus(proposal.state)),
+      badge(`risk: ${proposal.risk}`, proposal.risk === 'low_auto' ? 'warning' : 'accent'),
+      el('span', 'knowledge-mono', proposal.content_hash),
+    );
+    titleWrap.append(meta);
+    head.append(titleWrap);
+    pane.append(head);
+
+    if (proposal.state === 'approved' && proposal.risk === 'low_auto') {
+      pane.append(el('p', 'knowledge-muted', '该 low_auto 提案已被策略确定性批准，但应用仍是独立的提交步骤；只有在用户显式开启低风险自动提交后，宿主才会自动提交符合条件的 Inbox 新建提案。'));
+    }
+
+    const info = el('div', 'knowledge-info-grid');
+    for (const [label, value] of [
+      ['状态', proposal.state],
+      ['风险', proposal.risk],
+      ['类型', proposal.kind],
+      ['目标文件', (proposal.target_paths ?? []).join(', ') || '-'],
+      ['目标节点', (proposal.target_node_ids ?? []).join(', ') || '-'],
+      ['来源 Actor', proposal.actor || '-'],
+      ['会话', proposal.session_id || '-'],
+      ['模型', proposal.model || '-'],
+      ['操作 ID', detail.operation_id || '-'],
+      ['创建时间', formatTime(proposal.created_at)],
+      ['更新时间', formatTime(proposal.updated_at)],
+      ['内容哈希', proposal.content_hash],
+    ]) {
+      const row = el('div', 'knowledge-info');
+      row.append(el('span', 'knowledge-info-label', label), el('span', 'knowledge-info-value', String(value)));
+      info.append(row);
+    }
+    pane.append(info);
+
+    if (detail.decision) {
+      pane.append(el('div', 'knowledge-decision',
+        `决定：${detail.decision.action} · ${detail.decision.actor_principal} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
+    }
+    if (detail.commit) {
+      pane.append(el('div', 'knowledge-decision',
+        `提交：尝试 ${detail.commit.attempt} · Intent ${detail.commit.intent_id || '-'} · 应用时间 ${formatTime(detail.commit.applied_at)}${detail.commit.conflict ? ` · 冲突 ${JSON.stringify(detail.commit.conflict)}` : ''}`));
+    }
+    if (proposal.last_error) {
+      pane.append(el('div', 'knowledge-error', `最近错误/冲突：${proposal.last_error}`));
+    }
+
+    // Target preview and diff
+    const target = detail.target;
+    if (target) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '目标预览与内容 Diff'));
+      const targetMeta = el('div', 'knowledge-meta-row');
+      targetMeta.append(
+        badge(target.change_kind, 'accent'),
+        el('span', 'knowledge-mono', target.path || '-'),
+        el('span', 'knowledge-muted', `当前${target.current_exists ? '存在' : '不存在'} · 当前哈希 ${shortId(target.current_content_hash)} · 基线哈希 ${shortId(target.base_content_hash)}`),
+      );
+      section.append(targetMeta);
+      if (target.conflict_reason) {
+        section.append(el('div', 'knowledge-warning', `冲突原因：${target.conflict_reason}`));
+      }
+      if (target.diff_truncated || target.preview_truncated) {
+        section.append(el('div', 'knowledge-warning', '预览或差异已截断；以下仅显示有界内容。'));
+      }
+      if (target.diff?.length) {
+        const diff = el('div', 'knowledge-diff');
+        for (const line of target.diff) {
+          const row = el('div', `knowledge-diff-line diff-${line.kind}`);
+          const marker = line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : line.kind === 'truncated' ? '…' : ' ';
+          row.append(
+            el('span', 'knowledge-diff-num', `${line.old_line ?? ''}`.padStart(4, ' ')),
+            el('span', 'knowledge-diff-num', `${line.new_line ?? ''}`.padStart(4, ' ')),
+            el('span', 'knowledge-diff-marker', marker),
+            el('span', 'knowledge-diff-text', line.text),
+          );
+          diff.append(row);
+        }
+        section.append(diff);
+      } else {
+        section.append(el('p', 'knowledge-muted', '此提案没有可显示的 Markdown 行差异。'));
+      }
+      const previews = el('div', 'knowledge-grid-3');
+      for (const [label, content] of [
+        ['基线版本', target.base_content],
+        ['当前 Vault 版本', target.current_content],
+        ['提案候选版本', target.candidate_content],
+      ]) {
+        if (content == null) continue;
+        const box = el('div', 'knowledge-preview-box');
+        box.append(el('h4', undefined, label));
+        const pre = el('pre', 'knowledge-raw');
+        pre.textContent = content;
+        box.append(pre);
+        previews.append(box);
+      }
+      if (previews.childElementCount) section.append(previews);
+      pane.append(section);
+    }
+
+    // Evidence observations and sources
+    const evidence = el('section', 'knowledge-section');
+    evidence.append(el('h3', undefined, '原始事实与证据（Observation）'));
+    if (!detail.evidence?.length) evidence.append(el('p', 'knowledge-muted', '此提案没有证据观察。'));
+    for (const observation of detail.evidence ?? []) {
+      const box = el('div', 'knowledge-evidence');
+      const source = (detail.sources ?? []).find(item => item.source_id === observation.source_id);
+      const row = el('div', 'knowledge-meta-row');
+      row.append(
+        badge(observation.status, toneForStatus(observation.status)),
+        badge(`evidence: ${source?.evidence_level ?? 'unknown'}`, source?.evidence_level === 'observed' ? 'success' : 'warning'),
+        el('span', 'knowledge-mono', observation.observation_id),
+      );
+      box.append(row);
+      box.append(el('div', 'knowledge-evidence-statement', observation.statement));
+      if (observation.body) {
+        const pre = el('pre', 'knowledge-raw small');
+        pre.textContent = observation.body;
+        box.append(pre);
+      }
+      if (source) {
+        box.append(el('div', 'knowledge-muted', `来源 ${source.source_id} · ${source.kind} · ${source.status} · 捕获 ${formatTime(source.captured_at)}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+      }
+      evidence.append(box);
+    }
+    evidence.append(el('p', 'knowledge-muted', '以上是经过 Capture 落盘的原始观察；提案中的文件路径、风险与 Diff 是宿主校验后的确定性变更，不是模型对事实的声明。'));
+    pane.append(evidence);
+
+    if (detail.attention_issue_ids?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '关联待处理事项'));
+      for (const issueId of detail.attention_issue_ids) {
+        const button = el('button', 'knowledge-link-button', issueId);
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          state.tab = 'attention';
+          readIssue(issueId);
+          refreshIssues();
+          repaint(true);
+        });
+        section.append(button);
+      }
+      pane.append(section);
+    }
+
+    // Actions
+    const actions = el('div', 'knowledge-action-row');
+    const busy = !!state.actionPending;
+    const addAction = (label, className, handler) => {
+      const button = el('button', `button ${className} small`, busy ? `${label}…` : label);
+      button.type = 'button';
+      button.disabled = busy;
+      button.addEventListener('click', handler);
+      actions.append(button);
+    };
+    const decide = (action, label) => {
+      sendAction(
+        {
+          type: 'decide_mind_space_proposal',
+          ...spaceField(),
+          proposal_id: proposal.proposal_id,
+          action,
+          expected_content_hash: proposal.content_hash,
+          reason: `desktop ${action}`,
+        },
+        label,
+        () => {
+          refreshProposals();
+          readProposal(proposal.proposal_id);
+          if (state.tab === 'approvals') refreshProposals();
+        },
+      );
+    };
+    if (proposal.state === 'pending') {
+      addAction('批准', 'primary', () => decide('approve', '批准提案'));
+      addAction('拒绝', 'secondary', () => decide('reject', '拒绝提案'));
+      addAction('暂缓', 'secondary', () => decide('defer', '暂缓提案'));
+    } else if (proposal.state === 'approved') {
+      addAction('提交应用', 'primary', () => {
+        sendAction(
+          {
+            type: 'commit_mind_space_proposal',
+            ...spaceField(),
+            proposal_id: proposal.proposal_id,
+            expected_content_hash: proposal.content_hash,
+          },
+          '提交提案',
+          result => {
+            refreshProposals();
+            readProposal(proposal.proposal_id);
+            if (result.status === 'applied' && result.node_id) {
+              // Keep the proposal view; the graph/notes list refresh on next poll.
+            }
+          },
+        );
+      });
+    } else if (proposal.state === 'deferred') {
+      addAction('恢复', 'primary', () => decide('resume', '恢复提案'));
+      addAction('拒绝', 'secondary', () => decide('reject', '拒绝提案'));
+    } else if (proposal.state === 'conflicted') {
+      addAction('放弃建议（拒绝）', 'secondary danger-outline', () => {
+        confirmDialog({
+          title: '放弃冲突提案',
+          body: '将把该提案标记为已拒绝，并记录当前证据的抑制关系；不会修改 Vault 中的人工版本。',
+          confirm: '放弃建议',
+          danger: true,
+        }).then(ok => { if (ok) decide('reject', '放弃冲突提案'); });
+      });
+      const keep = el('button', 'button ghost small', '保留人工版本');
+      keep.type = 'button';
+      keep.title = '不对 Vault 执行任何操作；可稍后重新评估来源证据。';
+      keep.addEventListener('click', () => {
+        state.banner = { tone: 'info', text: '已保留当前人工版本，未覆盖任何内容。冲突提案仍保留在列表中供后续审阅。' };
+        repaint(true);
+      });
+      actions.append(keep);
+      const recreate = el('button', 'button primary small',
+        state.proposalReassessPending === proposal.proposal_id ? '重新评估中…' : '基于最新内容重新创建受控提案');
+      recreate.type = 'button';
+      recreate.disabled = !!state.actionPending || state.proposalReassessPending === proposal.proposal_id;
+      recreate.title = '用该提案的原始证据在最新内容上重新运行 Organizer；生成的新提案仍需审批，不会自动覆盖人工版本。';
+      recreate.addEventListener('click', () => {
+        confirmDialog({
+          title: '基于最新内容重新创建受控提案',
+          body: '宿主会读取该提案持久化的原始证据，在当前 Vault 最新内容上重新运行 Organizer。新提案会进入常规审批流程；旧冲突提案不会覆盖任何人工内容。',
+          confirm: '重新评估',
+        }).then(ok => {
+          if (!ok) return;
+          sendAction(
+            {
+              type: 'reassess_mind_space_proposal',
+              ...spaceField(),
+              proposal_id: proposal.proposal_id,
+              expected_content_hash: proposal.content_hash,
+            },
+            '重新评估冲突提案',
+            result => {
+              if (result.status === 'accepted') {
+                state.proposalReassessPending = proposal.proposal_id;
+                state.banner = { tone: 'info', text: '已提交重新评估请求；结果将异步返回。' };
+              }
+            },
+          );
+        });
+      });
+      actions.append(recreate);
+    } else if (proposal.state === 'applied') {
+      actions.append(el('span', 'knowledge-muted', `已应用 · 修订 ${(detail.commit?.revision_ids ?? []).join(', ') || '-'}`));
+    }
+    if (actions.childElementCount) pane.append(actions);
+
+    if (detail.events?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '审批与提交历史'));
+      for (const event of [...detail.events].reverse()) {
+        const row = el('div', 'knowledge-event-row');
+        row.append(
+          el('span', 'knowledge-mono', formatTime(event.at)),
+          badge(event.action, 'muted'),
+          el('span', 'knowledge-muted', `${event.actor || '-'}${event.detail ? ` · ${JSON.stringify(event.detail)}` : ''}`),
+        );
+        section.append(row);
+      }
+      pane.append(section);
+    }
+    return pane;
+  }
+
+  // ------------------------------------------------------------- attention
+
+  function renderAttention(status) {
+    const wrap = el('div', 'knowledge-attention');
+    const filterBar = el('div', 'entry-tabs knowledge-filter-tabs');
+    filterBar.setAttribute('role', 'tablist');
+    for (const [id, label] of ISSUE_FILTERS) {
+      const button = el('button', 'entry-tab', label);
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(state.issueFilter === id));
+      button.addEventListener('click', () => {
+        if (state.issueFilter === id) return;
+        state.issueFilter = id;
+        state.issuesLoaded = false;
+        state.selectedIssueId = null;
+        state.issueDetail = null;
+        refreshIssues();
+        repaint(true);
+      });
+      filterBar.append(button);
+    }
+    wrap.append(filterBar);
+    wrap.append(el('p', 'knowledge-muted', '暂缓（defer）与冲突（conflict）的 Organizer 评估在此持久保存；no_op 不会成为待处理工作。证据引用指向原始 Observation 与 Source，不依赖已结束的 Dream Worker。'));
+    if (state.issuesError) wrap.append(el('div', 'knowledge-error', state.issuesError));
+    const layout = el('div', 'knowledge-split');
+    const list = el('div', 'knowledge-issue-list');
+    if (state.issuesLoading && !state.issues.length) list.append(el('div', 'knowledge-empty', '正在读取待处理事项…'));
+    if (!state.issuesLoading && !state.issues.length) list.append(el('div', 'knowledge-empty', '当前筛选下没有待处理事项。'));
+    for (const issue of state.issues) {
+      const selected = issue.issue_id === state.selectedIssueId;
+      const row = el('button', `knowledge-issue-row${selected ? ' selected' : ''}`);
+      row.type = 'button';
+      row.setAttribute('aria-current', String(selected));
+      const head = el('div', 'knowledge-proposal-row-head');
+      head.append(badge(issue.status, toneForStatus(issue.status)), badge(issue.kind, issue.kind === 'conflict' ? 'error' : 'warning'));
+      row.append(head);
+      row.append(el('strong', 'knowledge-issue-reason', issue.reason || '(无原因)'));
+      if (issue.node_path) row.append(el('span', 'knowledge-node-path', issue.node_path));
+      row.append(el('span', 'knowledge-muted', `证据 ${issue.observation_count} · 来源 ${issue.source_count} · ${formatTime(issue.updated_at)}`));
+      row.addEventListener('click', () => {
+        readIssue(issue.issue_id);
+        repaint(true);
+      });
+      list.append(row);
+    }
+    layout.append(list);
+    layout.append(renderIssueDetailBody());
+    wrap.append(layout);
+    return wrap;
+  }
+
+  function renderIssueDetailBody() {
+    const pane = el('div', 'knowledge-detail-body');
+    if (state.issueLoading && !state.issueDetail) {
+      pane.append(el('div', 'knowledge-empty', '正在读取待处理详情…'));
+      return pane;
+    }
+    if (state.issueError) pane.append(el('div', 'knowledge-error', state.issueError));
+    const detail = state.issueDetail;
+    if (!detail) {
+      pane.append(el('div', 'knowledge-empty', '选择左侧待处理事项查看原因、涉及知识与证据。'));
+      return pane;
+    }
+    const issue = detail.issue;
+    const head = el('div', 'knowledge-detail-head');
+    const titleWrap = el('div');
+    titleWrap.append(el('h2', undefined, `${issue.kind} · ${issue.issue_id}`));
+    const meta = el('div', 'knowledge-meta-row');
+    meta.append(
+      badge(issue.status, toneForStatus(issue.status)),
+      el('span', 'knowledge-muted', `修订 ${issue.revision} · 首次 ${formatTime(issue.created_at)} · 更新 ${formatTime(issue.updated_at)}`),
+    );
+    titleWrap.append(meta);
+    head.append(titleWrap);
+    pane.append(head);
+
+    if (issue.reason) pane.append(el('div', 'knowledge-issue-reason-line', `原因：${issue.reason}`));
+    if (detail.node) {
+      const nodeRow = el('div', 'knowledge-linked-node');
+      nodeRow.append(
+        el('span', 'knowledge-muted', '涉及知识：'),
+        el('strong', undefined, detail.node.title),
+        el('span', 'knowledge-node-path', detail.node.path),
+      );
+      const open = el('button', 'button ghost small', '打开笔记');
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        state.tab = 'notes';
+        state.selectedNodeId = detail.node.node_id;
+        readNode(detail.node.node_id);
+        refreshNodes();
+        repaint(true);
+      });
+      nodeRow.append(open);
+      pane.append(nodeRow);
+    }
+
+    const evidence = el('section', 'knowledge-section');
+    evidence.append(el('h3', undefined, '涉及证据（原始 Observation）'));
+    if (!detail.observations?.length) evidence.append(el('p', 'knowledge-muted', '证据观察已不可用或已被遗忘。'));
+    for (const observation of detail.observations ?? []) {
+      const box = el('div', 'knowledge-evidence');
+      const source = (detail.sources ?? []).find(item => item.source_id === observation.source_id);
+      const row = el('div', 'knowledge-meta-row');
+      row.append(
+        badge(observation.status, toneForStatus(observation.status)),
+        badge(`evidence: ${source?.evidence_level ?? 'unknown'}`, source?.evidence_level === 'observed' ? 'success' : 'warning'),
+        el('span', 'knowledge-mono', observation.observation_id),
+      );
+      box.append(row);
+      box.append(el('div', 'knowledge-evidence-statement', observation.statement));
+      if (observation.body) {
+        const pre = el('pre', 'knowledge-raw small');
+        pre.textContent = observation.body;
+        box.append(pre);
+      }
+      if (source) {
+        box.append(el('div', 'knowledge-muted', `来源 ${source.source_id} · ${source.kind} · ${source.status} · ${formatTime(source.captured_at)}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+      }
+      evidence.append(box);
+    }
+    pane.append(evidence);
+
+    if (detail.reassessment_proposal_ids?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '重新评估产生的提案'));
+      for (const proposalId of detail.reassessment_proposal_ids) {
+        const button = el('button', 'knowledge-link-button', proposalId);
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          state.tab = 'approvals';
+          state.propFilter = 'all';
+          readProposal(proposalId);
+          refreshProposals();
+          repaint(true);
+        });
+        section.append(button);
+      }
+      pane.append(section);
+    }
+
+    const actions = el('div', 'knowledge-action-row');
+    const busy = !!state.actionPending || issue.status === 'reassessing';
+    const issueAction = (action, label) => {
+      sendAction(
+        {
+          type: 'decide_mind_space_issue',
+          ...spaceField(),
+          issue_id: issue.issue_id,
+          issue_revision: issue.revision,
+          action,
+          reason: `desktop ${action}`,
+        },
+        label,
+        () => {
+          refreshIssues();
+          readIssue(issue.issue_id);
+        },
+      );
+    };
+    const add = (label, className, handler, disabled = false) => {
+      const button = el('button', `button ${className} small`, busy && label !== '重新评估' ? `${label}…` : label);
+      button.type = 'button';
+      button.disabled = busy || disabled;
+      button.addEventListener('click', handler);
+      actions.append(button);
+    };
+    if (issue.status === 'reassessing') {
+      actions.append(el('span', 'knowledge-warning', '正在重新评估中；结果将在完成后显示，不依赖本地内存。'));
+    } else {
+      if (issue.status !== 'resolved') add('标记已解决', 'primary', () => issueAction('resolve', '解决待处理事项'));
+      if (issue.status !== 'deferred') add('暂缓', 'secondary', () => issueAction('defer', '暂缓待处理事项'));
+      if (issue.status !== 'ignored') add('忽略', 'secondary', () => issueAction('ignore', '忽略待处理事项'));
+      if (['resolved', 'ignored', 'deferred'].includes(issue.status)) add('重新打开', 'secondary', () => issueAction('reopen', '重新打开待处理事项'));
+      add('重新评估', 'secondary', () => {
+        sendAction(
+          {
+            type: 'reassess_mind_space_issue',
+            ...spaceField(),
+            issue_id: issue.issue_id,
+            issue_revision: issue.revision,
+          },
+          '重新评估',
+          () => {
+            refreshIssues();
+            readIssue(issue.issue_id);
+          },
+        );
+      });
+    }
+    pane.append(actions);
+
+    if (detail.events?.length) {
+      const section = el('section', 'knowledge-section');
+      section.append(el('h3', undefined, '审计历史'));
+      for (const event of [...detail.events].reverse()) {
+        const row = el('div', 'knowledge-event-row');
+        row.append(
+          el('span', 'knowledge-mono', formatTime(event.at)),
+          badge(event.action, 'muted'),
+          el('span', 'knowledge-muted', `${event.actor || '-'}${event.detail ? ` · ${JSON.stringify(event.detail)}` : ''}`),
+        );
+        section.append(row);
+      }
+      pane.append(section);
+    }
+    return pane;
+  }
+
+  // ------------------------------------------------------------- graph
+
+  function renderGraph(status) {
+    const wrap = el('div', 'knowledge-graph');
+    const toolbar = el('div', 'knowledge-toolbar');
+    const filterLabel = el('label', 'knowledge-form-field inline');
+    filterLabel.append(el('span', undefined, '关系类型'));
+    const select = el('select', 'knowledge-select');
+    const types = new Set();
+    for (const edge of state.graph?.edges ?? []) {
+      if (edge.kind === 'relation' && edge.relation_type) types.add(edge.relation_type);
+    }
+    const options = [['all', '全部（含 Wikilink）'], ['relation', '全部 MKP Relation'], ['wikilink', '仅 Wikilink 导航'], ...Array.from(types).sort().map(type => [type, `Relation: ${type}`])];
+    for (const [value, label] of options) {
+      const option = el('option', undefined, label);
+      option.value = value;
+      if (state.graphType === value) option.selected = true;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      state.graphType = select.value;
+      repaint(true);
+    });
+    filterLabel.append(select);
+    toolbar.append(filterLabel);
+    const refresh = el('button', 'button secondary small', '刷新图谱');
+    refresh.type = 'button';
+    refresh.addEventListener('click', () => {
+      state.graphQuery = null;
+      refreshGraph();
+      repaint(true);
+    });
+    toolbar.append(refresh);
+    wrap.append(toolbar);
+    wrap.append(el('p', 'knowledge-muted', 'Wikilink 是导航关系（虚线），MKP Relation 是正式语义关系（实线并按类型着色）；两者不会互相提升。已删除/遗忘的节点和边由宿主排除。'));
+    if (state.graphError) wrap.append(el('div', 'knowledge-error', state.graphError));
+    if (state.graphLoading && !state.graph) {
+      wrap.append(el('div', 'knowledge-empty', '正在读取知识图谱…'));
+      return wrap;
+    }
+    if (!state.graph) {
+      wrap.append(el('div', 'knowledge-empty', '暂无图谱数据。'));
+      return wrap;
+    }
+    const graph = state.graph;
+    if (graph.truncated) {
+      wrap.append(el('div', 'knowledge-warning', `图谱已按上限截断：显示 ${graph.nodes.length}/${graph.total_nodes} 节点、${graph.edges.length}/${graph.total_edges} 边。`));
+    }
+    const layout = computeGraphLayout(graph.nodes, graph.edges, 920, 540);
+    const filteredEdges = (graph.edges ?? []).filter(edge => {
+      if (state.graphType === 'all') return true;
+      if (state.graphType === 'wikilink') return edge.kind === 'wikilink';
+      if (state.graphType === 'relation') return edge.kind === 'relation';
+      return edge.kind === 'relation' && edge.relation_type === state.graphType;
+    });
+    const body = el('div', 'knowledge-graph-layout');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 920 540');
+    svg.setAttribute('class', 'knowledge-graph-svg');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '知识图谱');
+    const positions = layout.positions;
+    const selectedId = state.graphSelected;
+    const neighborIds = new Set();
+    if (selectedId) {
+      neighborIds.add(selectedId);
+      for (const edge of filteredEdges) {
+        if (edge.from_node_id === selectedId) neighborIds.add(edge.to_node_id);
+        if (edge.to_node_id === selectedId) neighborIds.add(edge.from_node_id);
+      }
+    }
+    for (const edge of filteredEdges) {
+      const from = positions.get(edge.from_node_id);
+      const to = positions.get(edge.to_node_id);
+      if (!from || !to) continue;
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', String(from.x));
+      line.setAttribute('y1', String(from.y));
+      line.setAttribute('x2', String(to.x));
+      line.setAttribute('y2', String(to.y));
+      const active = selectedId && (edge.from_node_id === selectedId || edge.to_node_id === selectedId);
+      line.setAttribute('class', `kg-edge kg-edge-${edge.kind}${edge.kind === 'relation' ? ` kg-type-${edge.relation_type}` : ''}${active ? ' active' : ''}`);
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      title.textContent = edge.kind === 'relation'
+        ? `${edge.relation_type}${edge.status ? ` (${edge.status})` : ''}: ${edge.from_node_id} → ${edge.to_node_id}${edge.sources?.length ? ` · 来源 ${edge.sources.join(', ')}` : ''}`
+        : `Wikilink 导航: ${edge.from_node_id} → ${edge.to_node_id}`;
+      line.append(title);
+      svg.append(line);
+    }
+    for (const node of graph.nodes) {
+      const pos = positions.get(node.node_id);
+      if (!pos) continue;
+      const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      const selected = node.node_id === selectedId;
+      const dim = selectedId && !neighborIds.has(node.node_id);
+      group.setAttribute('class', `kg-node${selected ? ' selected' : ''}${dim ? ' dim' : ''}`);
+      group.setAttribute('transform', `translate(${pos.x.toFixed(1)},${pos.y.toFixed(1)})`);
+      group.setAttribute('tabindex', '0');
+      group.setAttribute('role', 'button');
+      group.setAttribute('aria-label', `${node.title} (${node.path})`);
+      const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      circle.setAttribute('r', String(6 + Math.min(8, Number(pos.degree) || 0)));
+      group.append(circle);
+      const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      label.setAttribute('x', '10');
+      label.setAttribute('y', '4');
+      label.textContent = node.title.length > 16 ? `${node.title.slice(0, 16)}…` : node.title;
+      group.append(label);
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      title.textContent = `${node.title}\n${node.path}\n${node.node_type} · ${node.status} · ${node.trust}`;
+      group.append(title);
+      const choose = () => {
+        state.graphSelected = state.graphSelected === node.node_id ? null : node.node_id;
+        repaint(true);
+      };
+      group.addEventListener('click', choose);
+      group.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); }
+      });
+      svg.append(group);
+    }
+    body.append(svg);
+
+    const side = el('aside', 'knowledge-graph-side');
+    const selectedNode = graph.nodes.find(node => node.node_id === state.graphSelected);
+    if (!selectedNode) {
+      side.append(el('h3', undefined, '图谱统计'));
+      side.append(el('p', undefined, `节点 ${graph.nodes.length}/${graph.total_nodes}`));
+      side.append(el('p', undefined, `边 ${filteredEdges.length}/${graph.edges.length}（图谱总计 ${graph.total_edges}）`));
+      const relationCount = (graph.edges ?? []).filter(edge => edge.kind === 'relation').length;
+      const wikilinkCount = (graph.edges ?? []).filter(edge => edge.kind === 'wikilink').length;
+      side.append(el('p', undefined, `MKP Relation ${relationCount} · Wikilink ${wikilinkCount}`));
+      side.append(el('p', 'knowledge-muted', '点击节点高亮邻居并查看关系与来源。'));
+    } else {
+      const head = el('div', 'knowledge-graph-node-head');
+      head.append(el('h3', undefined, selectedNode.title), badge(selectedNode.status, toneForStatus(selectedNode.status)));
+      side.append(head);
+      side.append(el('div', 'knowledge-node-path', selectedNode.path));
+      side.append(el('div', 'knowledge-meta-row', undefined));
+      side.lastChild.append(badge(selectedNode.node_type, 'accent'), badge(selectedNode.trust, 'muted'), el('span', 'knowledge-muted', selectedNode.revision_id));
+      const open = el('button', 'button primary small', '打开笔记');
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        state.tab = 'notes';
+        state.selectedNodeId = selectedNode.node_id;
+        readNode(selectedNode.node_id);
+        refreshNodes();
+        repaint(true);
+      });
+      side.append(open);
+      const edges = filteredEdges.filter(edge => edge.from_node_id === selectedNode.node_id || edge.to_node_id === selectedNode.node_id);
+      side.append(el('h4', undefined, `关联（${edges.length}）`));
+      if (!edges.length) side.append(el('p', 'knowledge-muted', '没有符合当前筛选的关系。'));
+      for (const edge of edges) {
+        const otherId = edge.from_node_id === selectedNode.node_id ? edge.to_node_id : edge.from_node_id;
+        const other = graph.nodes.find(node => node.node_id === otherId);
+        const row = el('button', 'knowledge-graph-edge-row');
+        row.type = 'button';
+        row.append(
+          badge(edge.kind === 'wikilink' ? 'wikilink（导航）' : edge.relation_type, edge.kind === 'wikilink' ? 'muted' : 'accent'),
+          el('span', undefined, `${edge.from_node_id === selectedNode.node_id ? '→' : '←'} ${other?.title || otherId}`),
+        );
+        if (edge.sources?.length) row.append(el('span', 'knowledge-muted', `来源 ${edge.sources.join(', ')}`));
+        if (edge.dangling) row.append(badge('dangling', 'warning'));
+        row.addEventListener('click', () => {
+          state.graphSelected = otherId;
+          repaint(true);
+        });
+        side.append(row);
+      }
+    }
+    body.append(side);
+    wrap.append(body);
+    return wrap;
+  }
+
+  function computeGraphLayout(nodes, edges, width, height) {
+    const positions = new Map();
+    const n = nodes.length;
+    const index = new Map(nodes.map((node, i) => [node.node_id, i]));
+    const degree = new Map(nodes.map(node => [node.node_id, 0]));
+    for (const edge of edges) {
+      degree.set(edge.from_node_id, (degree.get(edge.from_node_id) ?? 0) + 1);
+      degree.set(edge.to_node_id, (degree.get(edge.to_node_id) ?? 0) + 1);
+    }
+    const xs = new Float64Array(n);
+    const ys = new Float64Array(n);
+    const cx = width / 2;
+    const cy = height / 2;
+    for (let i = 0; i < n; i += 1) {
+      const angle = (i / Math.max(1, n)) * Math.PI * 2;
+      const radius = Math.min(width, height) * (0.22 + 0.22 * ((i * 7) % 11) / 10);
+      xs[i] = cx + Math.cos(angle) * radius;
+      ys[i] = cy + Math.sin(angle) * radius;
+    }
+    const adjacency = [];
+    for (const edge of edges) {
+      const a = index.get(edge.from_node_id);
+      const b = index.get(edge.to_node_id);
+      if (a != null && b != null && a !== b) adjacency.push([a, b]);
+    }
+    const iterations = n > 180 ? 20 : 70;
+    for (let step = 0; step < iterations; step += 1) {
+      const dx = new Float64Array(n);
+      const dy = new Float64Array(n);
+      // Repulsion (bounded: default graph is <= 120 nodes).
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          let vx = xs[i] - xs[j];
+          let vy = ys[i] - ys[j];
+          let dist2 = vx * vx + vy * vy;
+          if (dist2 < 1) { vx = (i - j) || 1; vy = 1; dist2 = 2; }
+          const force = 900 / dist2;
+          const dist = Math.sqrt(dist2);
+          const fx = (vx / dist) * force;
+          const fy = (vy / dist) * force;
+          dx[i] += fx; dy[i] += fy;
+          dx[j] -= fx; dy[j] -= fy;
+        }
+      }
+      // Spring attraction on edges.
+      for (const [a, b] of adjacency) {
+        const vx = xs[b] - xs[a];
+        const vy = ys[b] - ys[a];
+        const dist = Math.sqrt(vx * vx + vy * vy) || 1;
+        const force = (dist - 85) * 0.015;
+        const fx = (vx / dist) * force;
+        const fy = (vy / dist) * force;
+        dx[a] += fx; dy[a] += fy;
+        dx[b] -= fx; dy[b] -= fy;
+      }
+      // Weak centering and bounds.
+      for (let i = 0; i < n; i += 1) {
+        dx[i] += (cx - xs[i]) * 0.004;
+        dy[i] += (cy - ys[i]) * 0.004;
+        const damping = 0.35;
+        xs[i] = Math.max(40, Math.min(width - 90, xs[i] + dx[i] * damping));
+        ys[i] = Math.max(30, Math.min(height - 30, ys[i] + dy[i] * damping));
+      }
+    }
+    nodes.forEach((node, i) => {
+      positions.set(node.node_id, { x: xs[i], y: ys[i], degree: degree.get(node.node_id) ?? 0 });
+    });
+    return { positions };
+  }
+
+  // ------------------------------------------------------------- settings & health
+
+  function renderSettings(status) {
+    const wrap = el('div', 'knowledge-settings');
+    const grid = el('div', 'knowledge-grid-2');
+
+    const configCard = el('div', 'entry-card knowledge-card');
+    configCard.append(el('h2', undefined, '知识与后端设置'));
+    const settings = status.settings ?? {};
+    for (const [label, value] of [
+      ['当前后端', `${status.backend}${status.reason ? `（${status.reason}）` : ''}`],
+      ['Space', `${status.active_space?.name ?? '-'}（${status.selected_space_id || status.active_space_id || '-'} · ${status.active_space?.kind ?? '-'}）`],
+      ['Vault 路径', status.vault_path || status.active_space?.vault_path || '-'],
+      ['State 路径', status.state_path || '-'],
+      ['Vault 布局', `${status.vault_layout || '-'}（系统目录：${(status.canonical_directories ?? []).join(', ') || '-'}）`],
+      ['输出语言', `${status.output_language || '-'}（仅约束自动生成笔记的文件名与正文；系统目录固定英文）`],
+      ['Capture 自动捕获', settings.auto_capture ? '开启' : '关闭'],
+      ['Dream 自动整理', settings.auto_dream ? '开启' : '关闭'],
+      ['Dream 最小待处理', String(settings.dream_min_pending ?? '-')],
+      ['空闲触发秒数', String(settings.idle_secs ?? '-')],
+      ['Recall 限制', `${settings.recall_limit ?? '-'} 条 / ${settings.recall_max_bytes ?? '-'} 字节`],
+      ['完整访问 Shell', '保留 FullAccess 行为，不新增 Vault Shell 写隔离（残余风险由受管文件工具策略与 Commit Authority 承担）'],
+    ]) {
+      const row = el('div', 'knowledge-kv');
+      row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+      configCard.append(row);
+    }
+    grid.append(configCard);
+
+    const policyCard = el('div', 'entry-card knowledge-card');
+    policyCard.append(el('h2', undefined, '低风险自动提交策略'));
+    policyCard.append(el('p', undefined, '仅覆盖宿主已确定性批准（R2+ low_auto）、目标位于当前布局 canonical Inbox 的新建 Inbox 提案。人工知识覆盖、更新现有笔记与关系修改永远不会自动提交。默认关闭。'));
+    policyCard.append(el('p', 'knowledge-muted', `当前状态：${settings.auto_commit_low_auto ? '已开启' : '关闭（保留 R2 手动 Commit 语义）'}`));
+    const toggle = el('button', `button ${settings.auto_commit_low_auto ? 'secondary' : 'primary'} small`, settings.auto_commit_low_auto ? '关闭低风险自动提交' : '开启低风险自动提交');
+    toggle.type = 'button';
+    toggle.disabled = !!state.actionPending;
+    toggle.addEventListener('click', () => {
+      const target = !settings.auto_commit_low_auto;
+      const confirm = target
+        ? confirmDialog({
+            title: '开启低风险自动提交',
+            body: '开启后，后续符合策略的 Inbox 新建 proposal 以及当前已批准的符合条件的 low_auto Inbox 提案，会由宿主经 KnowledgeCommitAuthority 自动提交写入 Vault。其它提案仍需手动审批和提交。',
+            confirm: '开启',
+          })
+        : confirmDialog({
+            title: '关闭低风险自动提交',
+            body: '关闭后，新提案保持“已批准待应用”，需要用户显式提交。',
+            confirm: '关闭',
+          });
+      confirm.then(ok => {
+        if (!ok) return;
+        sendAction(
+          { type: 'set_mind_space_auto_commit', ...spaceField(), enabled: target },
+          target ? '开启低风险自动提交' : '关闭低风险自动提交',
+          () => {
+            refreshStatus();
+            refreshHealth();
+          },
+        );
+      });
+    });
+    policyCard.append(toggle);
+    if (status.auto_commit_history?.length) {
+      policyCard.append(el('h3', undefined, '自动应用历史'));
+      for (const entry of status.auto_commit_history) {
+        policyCard.append(el('div', 'knowledge-history-row',
+          `${formatTime(entry.created_at)} · ${entry.action} · ${entry.target_id || '-'}${entry.detail?.error ? ` · ${entry.detail.error}` : ''}`));
+      }
+    }
+    grid.append(policyCard);
+    wrap.append(grid);
+
+    // Activity / index summary
+    const activityCard = el('div', 'entry-card knowledge-card');
+    activityCard.append(el('h2', undefined, 'Watcher、索引与最近错误'));
+    const activity = status.activity ?? {};
+    const index = status.index ?? {};
+    for (const [label, value] of [
+      ['Watcher', `${activity.watcher_running ? '运行中' : '未运行'} · 对账 ${activity.watcher_reconciles ?? 0} · 全量扫描 ${activity.watcher_full_scans ?? 0} · 溢出全量扫描 ${activity.watcher_overflow_full_scans ?? 0} · 自身写入忽略 ${activity.watcher_self_writes_ignored ?? 0} · 最近对账 ${formatUnix(activity.watcher_last_reconcile_at)} · 耗时 ${activity.watcher_last_reconcile_ms ?? 0}ms`],
+      ['Watcher 最近错误', activity.watcher_last_error || '-'],
+      ['索引状态', `${index.status || '-'}${index.dirty ? '（dirty）' : ''} · 索引节点 ${index.indexed_nodes ?? '-'}${index.detail ? ` · ${index.detail}` : ''}`],
+      ['Capture / Dream 最近错误', activity.last_error || '-'],
+      ['待确认 Proposal', String(status.counts?.proposals_pending ?? 0)],
+      ['已批准待应用', String(status.counts?.proposals_approved_awaiting_commit ?? 0)],
+      ['冲突提案', String(status.counts?.proposals_conflicted ?? 0)],
+      ['待处理事项', String((status.counts?.issues_open ?? 0) + (status.counts?.issues_deferred ?? 0) + (status.counts?.issues_reassessing ?? 0))],
+    ]) {
+      const row = el('div', 'knowledge-kv');
+      row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+      activityCard.append(row);
+    }
+    wrap.append(activityCard);
+
+    // Health check
+    const healthCard = el('div', 'entry-card knowledge-card');
+    const healthHead = el('div', 'knowledge-card-head');
+    healthHead.append(el('h2', undefined, '健康体检'));
+    const runHealth = el('button', 'button secondary small', state.healthLoading ? '正在体检…' : '运行体检');
+    runHealth.type = 'button';
+    runHealth.disabled = state.healthLoading;
+    runHealth.addEventListener('click', () => {
+      refreshHealth();
+      repaint(true);
+    });
+    healthHead.append(runHealth);
+    healthCard.append(healthHead);
+    if (state.healthError) healthCard.append(el('div', 'knowledge-error', state.healthError));
+    if (state.health) {
+      const health = state.health;
+      healthCard.append(el('div', 'knowledge-meta-row', undefined));
+      healthCard.lastChild.append(
+        badge(health.ok ? '健康' : health.status, health.ok ? 'success' : 'error'),
+        el('span', 'knowledge-muted', `生成于 ${formatTime(health.generated_at)} · 待处理提案 ${health.pending_proposals} · 待处理事项 ${health.pending_issues}`),
+      );
+      if (health.watcher_last_error) healthCard.append(el('div', 'knowledge-error', `Watcher 错误：${health.watcher_last_error}`));
+      if (health.truncated) healthCard.append(el('div', 'knowledge-warning', '体检发现超过显示上限，以下仅显示前 200 条；完整结果请使用 CLI `leveler mindspace health`。'));
+      if (!health.findings?.length) healthCard.append(el('p', 'knowledge-muted', '未发现断链、重复节点、缺失修订、未完成 Intent、隔离记录或索引问题。'));
+      for (const finding of health.findings ?? []) {
+        const row = el('div', 'knowledge-finding');
+        row.append(
+          badge(finding.kind, finding.severity === 'error' ? 'error' : finding.severity === 'warning' ? 'warning' : 'muted'),
+          el('div', 'knowledge-finding-copy', undefined),
+        );
+        row.lastChild.append(
+          el('strong', undefined, finding.path || finding.node_id || finding.relation_id || finding.kind),
+          el('span', 'knowledge-muted', finding.detail),
+        );
+        healthCard.append(row);
+      }
+    } else if (!state.healthLoading) {
+      healthCard.append(el('p', 'knowledge-muted', '尚未运行体检。体检读取 Vault、state、索引与冲突记录，不修改任何内容。'));
+    }
+    wrap.append(healthCard);
+
+    // Layout migration
+    const migrationCard = el('div', 'entry-card knowledge-card');
+    const migrationHead = el('div', 'knowledge-card-head');
+    migrationHead.append(el('h2', undefined, 'Vault 布局迁移'));
+    const previewButton = el('button', 'button secondary small', state.layoutLoading ? '正在预检…' : '预检布局迁移');
+    previewButton.type = 'button';
+    previewButton.disabled = state.layoutLoading;
+    previewButton.addEventListener('click', () => {
+      refreshLayoutPlan();
+      repaint(true);
+    });
+    migrationHead.append(previewButton);
+    migrationCard.append(migrationHead);
+    if (state.layoutError) migrationCard.append(el('div', 'knowledge-error', state.layoutError));
+    if (state.layoutPlan) {
+      const plan = state.layoutPlan;
+      for (const [label, value] of [
+        ['当前布局', plan.current_layout],
+        ['目标布局', plan.target_layout],
+        ['待改路径', `${(plan.renames ?? []).length} 项`],
+        ['冲突', `${(plan.conflicts ?? []).length} 项`],
+        ['待处理提案', String(plan.pending_proposals)],
+        ['安全应用', plan.safe_to_apply ? '是' : '否（需先人工解决冲突/待处理提案）'],
+        ['计划哈希', plan.plan_hash],
+      ]) {
+        const row = el('div', 'knowledge-kv');
+        row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+        migrationCard.append(row);
+      }
+      for (const rename of plan.renames ?? []) {
+        migrationCard.append(el('div', 'knowledge-migration-row', `重命名 ${rename.kind}: ${rename.from} → ${rename.to}`));
+      }
+      for (const conflict of plan.conflicts ?? []) {
+        migrationCard.append(el('div', 'knowledge-error', `冲突 ${conflict.path}（${conflict.kind}）：${conflict.detail}`));
+      }
+      for (const warning of plan.warnings ?? []) {
+        migrationCard.append(el('div', 'knowledge-warning', `提示：${warning}`));
+      }
+      const applyButton = el('button', 'button primary small', state.actionPending ? '应用中…' : '应用布局迁移');
+      applyButton.type = 'button';
+      applyButton.disabled = !plan.safe_to_apply || !!state.actionPending;
+      if (!plan.safe_to_apply) applyButton.title = '存在冲突或待处理提案，迁移被门禁阻止。';
+      applyButton.addEventListener('click', () => {
+        const summary = [
+          `当前布局：${plan.current_layout} → 目标布局：${plan.target_layout}`,
+          `将重命名 ${(plan.renames ?? []).length} 项：`,
+          ...(plan.renames ?? []).map(item => `  ${item.from} → ${item.to}`),
+          (plan.conflicts ?? []).length ? `存在 ${plan.conflicts.length} 项冲突：` : '',
+          ...(plan.conflicts ?? []).map(item => `  ${item.path}: ${item.detail}`),
+          '应用由用户显式确认；宿主会在迁移前再次校验计划哈希与门禁。',
+        ].filter(Boolean).join('\n');
+        confirmDialog({
+          title: '应用 Vault 布局迁移',
+          body: summary,
+          confirm: '应用迁移',
+          danger: true,
+        }).then(ok => {
+          if (!ok) return;
+          sendAction(
+            {
+              type: 'apply_mind_space_layout_migration',
+              ...spaceField(),
+              expected_plan_hash: plan.plan_hash,
+            },
+            '应用布局迁移',
+            () => {
+              refreshStatus();
+              refreshLayoutPlan();
+              refreshHealth();
+              refreshNodes();
+            },
+          );
+        });
+      });
+      migrationCard.append(applyButton);
+    } else if (!state.layoutLoading) {
+      migrationCard.append(el('p', 'knowledge-muted', '预检只读，不会改动文件。默认只显示待迁移目录与冲突；只有点击“应用布局迁移”并确认后才会执行。'));
+    }
+    wrap.append(migrationCard);
+    return wrap;
+  }
+
+  function badge(text, tone = 'muted') {
+    return el('span', `knowledge-badge tone-${tone}`, String(text));
+  }
+
+  // ------------------------------------------------------------- public API
+
+  return {
+    open,
+    close,
+    render,
+    consumeEvent,
+    onTurnSettled,
+    onSessionChanged,
+    onConnection,
+    onRuntimeEvent,
+    focused: () => state.open,
+  };
+}

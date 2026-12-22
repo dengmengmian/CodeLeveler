@@ -25,6 +25,7 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     //       remains discoverable for a handover.
     // 1.24: FetchSessionAttachment adds a session-scoped read. The original
     //       digest-only request is reserved for trusted local management.
+    // 1.25: MindSpace Knowledge Space typed queries/actions/events (additive).
     //
     // Minor bumps are normally additive per-message changes, not envelope
     // changes: a peer that does not know an event variant skips it. 1.23 is
@@ -35,7 +36,7 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 24,
+    minor: 25,
 };
 
 /// Features this build announces on every envelope it writes.
@@ -165,7 +166,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":24},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
+            r#"{"protocol":{"major":1,"minor":25},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

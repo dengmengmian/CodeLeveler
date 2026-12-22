@@ -1882,6 +1882,53 @@ fn require_model(
 }
 
 /// The action name a Dream result carries; batch Dream is a distinct command.
+fn mindspace_optional_space(space_id: &Option<String>) -> Result<Option<String>, String> {
+    match space_id.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(value) if mindspace_id_ok(value) => Ok(Some(value.to_owned())),
+        Some(_) => Err("invalid space_id".to_owned()),
+    }
+}
+
+fn mindspace_optional_directory(directory: &Option<String>) -> Result<Option<String>, String> {
+    match directory.as_deref() {
+        None => Ok(None),
+        Some(value) if value.trim().is_empty() => Ok(None),
+        Some(value) if value.len() <= 512 && !value.contains('\0') => {
+            Ok(Some(value.trim().to_owned()))
+        }
+        Some(_) => Err("invalid directory".to_owned()),
+    }
+}
+
+fn mindspace_id_ok(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+        })
+}
+
+fn mindspace_hash_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn mindspace_failed_action(
+    action: &str,
+    message: &str,
+) -> leveler_client_protocol::UiMindSpaceActionResult {
+    leveler_client_protocol::UiMindSpaceActionResult {
+        action: action.to_owned(),
+        status: "failed".to_owned(),
+        ok: false,
+        message: message.to_owned(),
+        ..Default::default()
+    }
+}
+
 fn dream_action_name(batch: bool) -> &'static str {
     if batch { "batch_dream" } else { "dream" }
 }
@@ -11106,9 +11153,29 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 query_id,
             } => {
-                // Read-only projection. It opens each scope's state database,
-                // so it runs off the async thread and never starts a turn.
-                let status = self.app.memory().ui_status(Some(&session_id)).await;
+                // `/memory` is the single memory overlay. When MindSpace is
+                // the active knowledge backend, it reports the `mindspace`
+                // mode instead of projecting the inert legacy store; clients
+                // then read the Knowledge Space through the typed MindSpace
+                // commands. The legacy store is never opened in this mode.
+                let status = if self.app.knowledge_backend() == "mindspace" {
+                    leveler_client_protocol::UiMemoryStatus {
+                        rollout: "mindspace".to_owned(),
+                        enabled: true,
+                        config_path: String::new(),
+                        capture_enabled: true,
+                        automatic_dream_enabled: true,
+                        manual_dream_enabled: false,
+                        batch_dream_enabled: false,
+                        workspace_ephemeral: false,
+                        ..leveler_client_protocol::UiMemoryStatus::default()
+                    }
+                } else {
+                    // Read-only projection. It opens each scope's state
+                    // database, so it runs off the async thread and never
+                    // starts a turn.
+                    self.app.memory().ui_status(Some(&session_id)).await
+                };
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryLoaded {
@@ -11134,6 +11201,53 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
+                if self.app.knowledge_backend() == "mindspace" {
+                    let app = self.app.clone();
+                    let task_session = session_id.as_str().to_owned();
+                    let task_content = content.clone();
+                    let mindspace_result = tokio::task::spawn_blocking(move || {
+                        app.mindspace()
+                            .remember_active(Some(&task_session), &task_content)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        let mut result = leveler_client_protocol::UiMindSpaceActionResult {
+                            action: "remember_note".to_owned(),
+                            status: "failed".to_owned(),
+                            ok: false,
+                            message: format!("MindSpace remember task failed: {error}"),
+                            ..Default::default()
+                        };
+                        result.current_content = None;
+                        result
+                    });
+                    let memory_result = UiMemoryActionResult {
+                        action: "remember".to_owned(),
+                        ok: mindspace_result.ok,
+                        message: if mindspace_result.ok {
+                            format!(
+                                "Saved to MindSpace: {}",
+                                mindspace_result.path.as_deref().unwrap_or("")
+                            )
+                        } else {
+                            mindspace_result.message.clone()
+                        },
+                    };
+                    let _ = self.events_for(&session_id).send(
+                        RuntimeEvent::MindSpaceActionFinished {
+                            query_id: query_id.clone(),
+                            action: mindspace_result.action.clone(),
+                            result: Box::new(mindspace_result),
+                        },
+                    );
+                    let _ = self.events_for(&session_id).send(
+                        RuntimeEvent::MemoryActionFinished {
+                            query_id,
+                            result: memory_result,
+                        },
+                    );
+                    return Ok(());
+                }
                 let result = match self.app.memory().remember(&content).await {
                     Ok(Some(path)) => UiMemoryActionResult {
                         action: "remember".to_owned(),
@@ -11159,6 +11273,1024 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::QueryMindSpace {
+                session_id,
+                query_id,
+                space_id,
+            } => {
+                let validated_space = match mindspace_optional_space(&space_id) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = self.events_for(&session_id).send(RuntimeEvent::MindSpaceLoaded {
+                            query_id,
+                            status: Box::new(leveler_client_protocol::UiMindSpaceStatus {
+                                error: Some(error),
+                                ..Default::default()
+                            }),
+                        });
+                        return Ok(());
+                    }
+                };
+                let app = self.app.clone();
+                let status = match tokio::task::spawn_blocking(move || {
+                    app.mindspace().query_status(validated_space.as_deref())
+                })
+                .await
+                {
+                    Ok(status) => status,
+                    Err(error) => leveler_client_protocol::UiMindSpaceStatus {
+                        error: Some(format!("MindSpace status task failed: {error}")),
+                        ..Default::default()
+                    },
+                };
+                let _ = self.events_for(&session_id).send(RuntimeEvent::MindSpaceLoaded {
+                    query_id,
+                    status: Box::new(status),
+                });
+                Ok(())
+            }
+            ClientCommand::ListMindSpaceNodes {
+                session_id,
+                query_id,
+                space_id,
+                directory,
+                limit,
+                offset,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    let directory = mindspace_optional_directory(&directory)?;
+                    let limit = limit
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_NODE_PAGE_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_NODE_PAGE_MAX);
+                    let offset = offset.unwrap_or(0).min(1_000_000);
+                    let app = self.app.clone();
+                    let page = tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_nodes(
+                            space.as_deref(),
+                            directory.as_deref(),
+                            limit,
+                            offset,
+                        )
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace nodes task failed: {error}"))??;
+                    Ok(page)
+                }.await;
+                let (page, error) = match result {
+                    Ok(page) => (Some(Box::new(page)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceNodesLoaded {
+                        query_id,
+                        page,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ReadMindSpaceNode {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                max_content_bytes,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&node_id) {
+                        return Err("invalid node_id".to_owned());
+                    }
+                    let max_bytes = max_content_bytes
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_CONTENT_MAX_BYTES)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_CONTENT_MAX_BYTES);
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace()
+                            .query_node(space.as_deref(), &node_id, max_bytes)
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace node task failed: {error}"))?
+                }.await;
+                let (node, error) = match result {
+                    Ok(node) => (Some(Box::new(node)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceNodeLoaded {
+                        query_id,
+                        node,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ReadMindSpaceRevision {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                revision_id,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&node_id) || !mindspace_id_ok(&revision_id) {
+                        return Err("invalid node or revision id".to_owned());
+                    }
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_revision(
+                            space.as_deref(),
+                            &node_id,
+                            &revision_id,
+                        )
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace revision task failed: {error}"))?
+                }.await;
+                let (revision, error) = match result {
+                    Ok(revision) => (Some(Box::new(revision)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceRevisionLoaded {
+                        query_id,
+                        revision,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::SearchMindSpace {
+                session_id,
+                query_id,
+                space_id,
+                query,
+                limit,
+                offset,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    let query = query.trim().to_owned();
+                    if query.is_empty()
+                        || query.chars().count()
+                            > leveler_client_protocol::MINDSPACE_SEARCH_QUERY_MAX_CHARS as usize
+                    {
+                        return Err("search query is empty or too long".to_owned());
+                    }
+                    let limit = limit
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_SEARCH_LIMIT_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_SEARCH_LIMIT_MAX);
+                    let offset = offset.unwrap_or(0).min(100_000);
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().search(
+                            space.as_deref(),
+                            &query,
+                            limit,
+                            offset,
+                        )
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace search task failed: {error}"))?
+                }.await;
+                let (page, error) = match result {
+                    Ok(page) => (Some(Box::new(page)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceSearchLoaded {
+                        query_id,
+                        page,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::QueryMindSpaceGraph {
+                session_id,
+                query_id,
+                space_id,
+                max_nodes,
+                max_edges,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    let max_nodes = max_nodes
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_GRAPH_NODE_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_GRAPH_NODE_MAX);
+                    let max_edges = max_edges
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_GRAPH_EDGE_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_GRAPH_EDGE_MAX);
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace()
+                            .query_graph(space.as_deref(), max_nodes, max_edges)
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace graph task failed: {error}"))?
+                }.await;
+                let (graph, error) = match result {
+                    Ok(graph) => (Some(Box::new(graph)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceGraphLoaded {
+                        query_id,
+                        graph,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ListMindSpaceProposals {
+                session_id,
+                query_id,
+                space_id,
+                state,
+                limit,
+                offset,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if state.as_ref().is_some_and(|value| value.len() > 32) {
+                        return Err("invalid proposal state filter".to_owned());
+                    }
+                    let limit = limit
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_PROPOSAL_PAGE_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_PROPOSAL_PAGE_MAX);
+                    let offset = offset.unwrap_or(0).min(1_000_000);
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_proposals(
+                            space.as_deref(),
+                            state.as_deref(),
+                            limit,
+                            offset,
+                        )
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace proposals task failed: {error}"))?
+                }.await;
+                let (page, error) = match result {
+                    Ok(page) => (Some(Box::new(page)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceProposalsLoaded {
+                        query_id,
+                        page,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ReadMindSpaceProposal {
+                session_id,
+                query_id,
+                space_id,
+                proposal_id,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&proposal_id) {
+                        return Err("invalid proposal_id".to_owned());
+                    }
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace()
+                            .query_proposal(space.as_deref(), &proposal_id)
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace proposal task failed: {error}"))?
+                }.await;
+                let (proposal, error) = match result {
+                    Ok(proposal) => (Some(Box::new(proposal)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceProposalLoaded {
+                        query_id,
+                        proposal,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::DecideMindSpaceProposal {
+                session_id,
+                query_id,
+                space_id,
+                proposal_id,
+                action,
+                expected_content_hash,
+                reason,
+            } => {
+                let invalid = |message: &str| {
+                    mindspace_failed_action("proposal_decision", message)
+                };
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => invalid(&error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&proposal_id)
+                            || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            invalid("invalid proposal id or expected content hash")
+                        } else if reason.as_ref().is_some_and(|reason| {
+                            reason.chars().count()
+                                > leveler_client_protocol::MINDSPACE_REASON_MAX_CHARS as usize
+                        }) {
+                            invalid("reason is too long")
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().decide_proposal(
+                                    space.as_deref(),
+                                    &proposal_id,
+                                    action,
+                                    &expected_content_hash,
+                                    reason.as_deref(),
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                invalid(&format!("proposal decision task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::CommitMindSpaceProposal {
+                session_id,
+                query_id,
+                space_id,
+                proposal_id,
+                expected_content_hash,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("proposal_commit", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&proposal_id)
+                            || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            mindspace_failed_action(
+                                "proposal_commit",
+                                "invalid proposal id or expected content hash",
+                            )
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().commit_proposal(
+                                    space.as_deref(),
+                                    &proposal_id,
+                                    &expected_content_hash,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "proposal_commit",
+                                    &format!("proposal commit task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::ListMindSpaceIssues {
+                session_id,
+                query_id,
+                space_id,
+                status,
+                kind,
+                limit,
+                offset,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if status.as_ref().is_some_and(|value| value.len() > 32)
+                        || kind.as_ref().is_some_and(|value| value.len() > 32)
+                    {
+                        return Err("invalid issue filter".to_owned());
+                    }
+                    let limit = limit
+                        .unwrap_or(leveler_client_protocol::MINDSPACE_ISSUE_PAGE_DEFAULT)
+                        .clamp(1, leveler_client_protocol::MINDSPACE_ISSUE_PAGE_MAX);
+                    let offset = offset.unwrap_or(0).min(1_000_000);
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_issues(
+                            space.as_deref(),
+                            status.as_deref(),
+                            kind.as_deref(),
+                            limit,
+                            offset,
+                        )
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace issues task failed: {error}"))?
+                }
+                .await;
+                let (page, error) = match result {
+                    Ok(page) => (Some(Box::new(page)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceIssuesLoaded {
+                        query_id,
+                        page,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ReadMindSpaceIssue {
+                session_id,
+                query_id,
+                space_id,
+                issue_id,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&issue_id) {
+                        return Err("invalid issue_id".to_owned());
+                    }
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_issue(space.as_deref(), &issue_id)
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace issue task failed: {error}"))?
+                }
+                .await;
+                let (issue, error) = match result {
+                    Ok(issue) => (Some(Box::new(issue)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceIssueLoaded {
+                        query_id,
+                        issue,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::DecideMindSpaceIssue {
+                session_id,
+                query_id,
+                space_id,
+                issue_id,
+                issue_revision,
+                action,
+                reason,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("issue_action", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&issue_id) {
+                            mindspace_failed_action("issue_action", "invalid issue_id")
+                        } else if reason.as_ref().is_some_and(|reason| {
+                            reason.chars().count()
+                                > leveler_client_protocol::MINDSPACE_REASON_MAX_CHARS as usize
+                        }) {
+                            mindspace_failed_action("issue_action", "reason is too long")
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().decide_issue(
+                                    space.as_deref(),
+                                    &issue_id,
+                                    issue_revision,
+                                    action,
+                                    reason.as_deref(),
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "issue_action",
+                                    &format!("issue action task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::ReassessMindSpaceIssue {
+                session_id,
+                query_id,
+                space_id,
+                issue_id,
+                issue_revision,
+            } => {
+                let prepared = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&issue_id) || issue_revision == 0 {
+                            Err("invalid issue id or revision".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                crate::mindspace::r3::begin_issue_reassessment(
+                                    app.mindspace(),
+                                    space.as_deref(),
+                                    &issue_id,
+                                    issue_revision,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("reassessment request task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                match prepared {
+                    Err(error) => {
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id,
+                                action: "issue_reassess".to_owned(),
+                                result: Box::new(mindspace_failed_action(
+                                    "issue_reassess",
+                                    &error,
+                                )),
+                            },
+                        );
+                    }
+                    Ok((issue, operation_id)) => {
+                        let accepted =
+                            crate::mindspace::r3::issue_reassessment_accepted(&issue);
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id: query_id.clone(),
+                                action: accepted.action.clone(),
+                                result: Box::new(accepted),
+                            },
+                        );
+                        let key = format!("{}:{}", issue.issue_id, operation_id);
+                        if self.app.mindspace().try_claim_reassessment_task(&key) {
+                            let app = self.app.clone();
+                            let events = self.events_for(&session_id);
+                            let task_session = session_id.clone();
+                            let task_issue = issue.issue_id.clone();
+                            let task_space = space_id
+                                .as_ref()
+                                .map(|value| value.trim().to_owned())
+                                .filter(|value| !value.is_empty());
+                            let task_operation = operation_id.clone();
+                            let task_key = key.clone();
+                            tokio::spawn(async move {
+                                let (status, proposals, error) =
+                                    crate::mindspace::reassessment::run_issue_reassessment(
+                                        app.clone(),
+                                        task_session,
+                                        task_space,
+                                        task_issue.clone(),
+                                        task_operation,
+                                    )
+                                    .await;
+                                let event =
+                                    crate::mindspace::reassessment::reassessment_result_event(
+                                        query_id,
+                                        &task_issue,
+                                        status,
+                                        &proposals,
+                                        error.as_deref(),
+                                    );
+                                let _ = events.send(event);
+                                app.mindspace().finish_reassessment_task(&task_key);
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ClientCommand::ReassessMindSpaceProposal {
+                session_id,
+                query_id,
+                space_id,
+                proposal_id,
+                expected_content_hash,
+            } => {
+                let prepared = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&proposal_id)
+                            || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            Err("invalid proposal id or expected content hash".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            let hash_for_request = expected_content_hash.clone();
+                            tokio::task::spawn_blocking(move || {
+                                crate::mindspace::r3::begin_proposal_reassessment(
+                                    app.mindspace(),
+                                    space.as_deref(),
+                                    &proposal_id,
+                                    &hash_for_request,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("reassessment request task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                match prepared {
+                    Err(error) => {
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id,
+                                action: "proposal_reassess".to_owned(),
+                                result: Box::new(mindspace_failed_action(
+                                    "proposal_reassess",
+                                    &error,
+                                )),
+                            },
+                        );
+                    }
+                    Ok((proposal, operation_id)) => {
+                        let accepted = crate::mindspace::r3::proposal_reassessment_accepted(
+                            &proposal,
+                        );
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id: query_id.clone(),
+                                action: accepted.action.clone(),
+                                result: Box::new(accepted),
+                            },
+                        );
+                        let key = format!("proposal:{}:{}", proposal.proposal_id, operation_id);
+                        if self.app.mindspace().try_claim_reassessment_task(&key) {
+                            let app = self.app.clone();
+                            let events = self.events_for(&session_id);
+                            let task_session = session_id.clone();
+                            let task_proposal = proposal.proposal_id.clone();
+                            let task_hash = expected_content_hash.clone();
+                            let task_space = space_id
+                                .as_ref()
+                                .map(|value| value.trim().to_owned())
+                                .filter(|value| !value.is_empty());
+                            let task_operation = operation_id.clone();
+                            let task_key = key.clone();
+                            tokio::spawn(async move {
+                                let (proposals, error) =
+                                    crate::mindspace::reassessment::run_proposal_reassessment(
+                                        app.clone(),
+                                        task_session,
+                                        task_space,
+                                        task_proposal.clone(),
+                                        task_hash,
+                                        task_operation,
+                                    )
+                                    .await;
+                                let event =
+                                    crate::mindspace::reassessment::proposal_reassessment_result_event(
+                                        query_id,
+                                        &task_proposal,
+                                        &proposals,
+                                        error.as_deref(),
+                                    );
+                                let _ = events.send(event);
+                                app.mindspace().finish_reassessment_task(&task_key);
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ClientCommand::CreateMindSpaceNote {
+                session_id,
+                query_id,
+                space_id,
+                directory,
+                filename,
+                title,
+                content,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("create_note", &error),
+                    Ok(space) => {
+                        let directory_check = mindspace_optional_directory(&directory);
+                        let title_ok = !title.trim().is_empty()
+                            && title.chars().count()
+                                <= leveler_client_protocol::MINDSPACE_TITLE_MAX_CHARS as usize;
+                        let filename_ok = filename.as_ref().is_none_or(|value| {
+                            value.chars().count()
+                                <= leveler_client_protocol::MINDSPACE_FILENAME_MAX_CHARS
+                                    as usize
+                                && value.len()
+                                    <= leveler_client_protocol::MINDSPACE_PATH_MAX_BYTES as usize
+                        });
+                        let content_ok = !content.trim().is_empty()
+                            && content.len()
+                                <= leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize;
+                        match directory_check {
+                            Err(error) => mindspace_failed_action("create_note", &error),
+                            Ok(_) if !title_ok || !filename_ok || !content_ok => {
+                                mindspace_failed_action(
+                                    "create_note",
+                                    "title, filename or content is empty or exceeds its bound",
+                                )
+                            }
+                            Ok(directory) => {
+                                let app = self.app.clone();
+                                let session = session_id.as_str().to_owned();
+                                tokio::task::spawn_blocking(move || {
+                                    app.mindspace().create_note(
+                                        space.as_deref(),
+                                        &session,
+                                        directory,
+                                        filename,
+                                        title,
+                                        content,
+                                    )
+                                })
+                                .await
+                                .unwrap_or_else(|error| {
+                                    mindspace_failed_action(
+                                        "create_note",
+                                        &format!("create note task failed: {error}"),
+                                    )
+                                })
+                            }
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::UpdateMindSpaceNote {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                content,
+                expected_content_hash,
+                expected_revision_id,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("update_note", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&node_id)
+                            || !mindspace_id_ok(&expected_revision_id)
+                            || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            mindspace_failed_action(
+                                "update_note",
+                                "invalid node id, base revision or base hash",
+                            )
+                        } else if content.is_empty()
+                            || content.len()
+                                > leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize
+                        {
+                            mindspace_failed_action(
+                                "update_note",
+                                "content is empty or exceeds its bound",
+                            )
+                        } else {
+                            let app = self.app.clone();
+                            let session = session_id.as_str().to_owned();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().update_note(
+                                    space.as_deref(),
+                                    &session,
+                                    &node_id,
+                                    &content,
+                                    &expected_content_hash,
+                                    &expected_revision_id,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "update_note",
+                                    &format!("update note task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::RestoreMindSpaceRevision {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                revision_id,
+                expected_content_hash,
+                expected_revision_id,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("restore_revision", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&node_id)
+                            || !mindspace_id_ok(&revision_id)
+                            || !mindspace_id_ok(&expected_revision_id)
+                            || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            mindspace_failed_action(
+                                "restore_revision",
+                                "invalid node, revision or base hash",
+                            )
+                        } else {
+                            let app = self.app.clone();
+                            let session = session_id.as_str().to_owned();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().restore_revision(
+                                    space.as_deref(),
+                                    &session,
+                                    &node_id,
+                                    &revision_id,
+                                    &expected_content_hash,
+                                    &expected_revision_id,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "restore_revision",
+                                    &format!("restore revision task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::SetMindSpaceAutoCommit {
+                session_id,
+                query_id,
+                space_id,
+                enabled,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("auto_commit_setting", &error),
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace()
+                                .set_auto_commit(space.as_deref(), enabled)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "auto_commit_setting",
+                                &format!("auto-commit setting task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::QueryMindSpaceHealth {
+                session_id,
+                query_id,
+                space_id,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_health(space.as_deref())
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace health task failed: {error}"))?
+                }
+                .await;
+                let (health, error) = match result {
+                    Ok(health) => (Some(Box::new(health)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceHealthLoaded {
+                        query_id,
+                        health,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::PreviewMindSpaceLayoutMigration {
+                session_id,
+                query_id,
+                space_id,
+            } => {
+                let result: Result<_, String> = async {
+                    let space = mindspace_optional_space(&space_id)?;
+                    let app = self.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        app.mindspace().query_layout_plan(space.as_deref())
+                    })
+                    .await
+                    .map_err(|error| format!("MindSpace layout plan task failed: {error}"))?
+                }
+                .await;
+                let (plan, error) = match result {
+                    Ok(plan) => (Some(Box::new(plan)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceLayoutPlanLoaded {
+                        query_id,
+                        plan,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ApplyMindSpaceLayoutMigration {
+                session_id,
+                query_id,
+                space_id,
+                expected_plan_hash,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("migrate_layout", &error),
+                    Ok(space) => {
+                        if !mindspace_hash_ok(&expected_plan_hash) {
+                            mindspace_failed_action("migrate_layout", "invalid plan hash")
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace()
+                                    .apply_layout_migration(space.as_deref(), &expected_plan_hash)
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "migrate_layout",
+                                    &format!("layout migration task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    },
+                );
                 Ok(())
             }
             ClientCommand::RunMemoryDream {

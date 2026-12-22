@@ -159,6 +159,7 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     }
     state.memory = MemoryState::default();
+    state.mindspace.reset();
     state.active_screen = Screen::Memory;
     state.screen_scroll = 0;
     state.memory.last_refresh = Some(Instant::now());
@@ -169,12 +170,13 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
     vec![status_effect(state)]
 }
 
-fn close(state: &mut AppState) {
+pub(crate) fn close(state: &mut AppState) {
     state.active_screen = Screen::Conversation;
     state.screen_scroll = 0;
     state.memory.status_query = None;
     state.memory.preview_query = None;
     state.memory.action_query = None;
+    state.mindspace.reset();
 }
 
 /// The queries the open page still owes: a counter refresh on a bounded
@@ -182,6 +184,9 @@ fn close(state: &mut AppState) {
 pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
     if state.active_screen != Screen::Memory {
         return Vec::new();
+    }
+    if state.mindspace.active {
+        return crate::mindspace::tail_queries(state, now);
     }
     let mut effects = Vec::new();
     if let Some(pending) = state.memory.pending_forget.as_ref()
@@ -217,6 +222,14 @@ pub fn apply_status(
     status: Box<UiMemoryStatus>,
 ) {
     if query_id.is_none() || state.memory.status_query.as_ref() != query_id {
+        return;
+    }
+    if status.rollout == "mindspace" {
+        state.memory.status_query = None;
+        state.memory.status = Some(*status);
+        state.memory.error = None;
+        state.memory.notice = None;
+        crate::mindspace::activate(state);
         return;
     }
     state.memory.status_query = None;
@@ -305,6 +318,10 @@ pub fn apply_action(
     query_id: Option<&CommandId>,
     result: UiMemoryActionResult,
 ) {
+    if state.mindspace.active {
+        crate::mindspace::apply_memory_action(state, query_id, result);
+        return;
+    }
     if query_id.is_none() || state.memory.action_query.as_ref() != query_id {
         return;
     }
@@ -642,6 +659,9 @@ fn visible(state: &AppState) -> bool {
 }
 
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.mindspace.active {
+        return crate::mindspace::handle_key(state, key);
+    }
     if !visible(state) {
         // Esc is the only action a page that cannot paint may still perform.
         if key.code == KeyCode::Esc {
@@ -795,6 +815,10 @@ fn handle_preview_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
 /// One level back: search → reading → fullscreen → conversation. The same rule
 /// backs Esc and the shared back navigation.
 pub fn back(state: &mut AppState) {
+    if state.mindspace.active {
+        crate::mindspace::back(state);
+        return;
+    }
     if state.memory.filter_editing {
         state.memory.filter_editing = false;
         return;
@@ -818,6 +842,10 @@ pub fn back(state: &mut AppState) {
 /// A wheel notch moves the list cursor; in the reading mode it scrolls the
 /// document three rows.
 pub fn wheel(state: &mut AppState, notches: isize) {
+    if state.mindspace.active {
+        crate::mindspace::wheel(state, notches);
+        return;
+    }
     if state.memory.expanded {
         let lines = (notches * 3).unsigned_abs();
         state.memory.preview_scroll = if notches < 0 {
@@ -833,6 +861,10 @@ pub fn wheel(state: &mut AppState, notches: isize) {
 /// A click on a painted list row, keyed by its index in the flattened entry
 /// list.
 pub fn select_row(state: &mut AppState, key: &str) {
+    if state.mindspace.active {
+        crate::mindspace::select_row(state, key);
+        return;
+    }
     if state.memory.expanded {
         return;
     }
@@ -960,6 +992,10 @@ fn default_selection(entries: &[Entry]) -> usize {
 /// the workbench first, so the transcript, composer draft and background turn
 /// remain visible around the modal.
 pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    if state.mindspace.active {
+        crate::mindspace::render_overlay(frame, area, state);
+        return;
+    }
     state.screen_rows.clear();
     if area.width < 20 || area.height < 8 {
         return;

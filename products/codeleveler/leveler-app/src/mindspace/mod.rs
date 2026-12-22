@@ -14,11 +14,14 @@ mod observation;
 mod organizer;
 #[cfg(test)]
 mod organizer_eval;
+mod projection;
 mod quality;
+pub(crate) mod r3;
+pub(crate) mod reassessment;
 mod recall;
 mod watcher;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -172,6 +175,7 @@ pub(crate) struct MindSpaceRuntime {
     watcher_started: Arc<AtomicBool>,
     watcher_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     watcher_status: Arc<Mutex<watcher::WatcherStatus>>,
+    reassessment_tasks: Arc<Mutex<HashSet<String>>>,
     activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
     last_activity_at: Arc<Mutex<i64>>,
     process_started: leveler_core::Timestamp,
@@ -199,6 +203,7 @@ impl MindSpaceRuntime {
             watcher_started: Arc::new(AtomicBool::new(false)),
             watcher_token: Arc::new(tokio::sync::Mutex::new(None)),
             watcher_status: Arc::new(Mutex::new(watcher::WatcherStatus::default())),
+            reassessment_tasks: Arc::new(Mutex::new(HashSet::new())),
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
             process_started: leveler_core::now(),
@@ -394,6 +399,58 @@ impl MindSpaceRuntime {
             .unwrap_or_default()
     }
 
+    /// Deterministic aggregate of in-memory worker activity for the overview
+    /// page. Content-free; worker state only supplements durable counters.
+    pub(crate) fn aggregate_activity(&self) -> MindSpaceActivity {
+        let map = self
+            .activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut keys: Vec<&String> = map.keys().collect();
+        keys.sort();
+        let mut aggregate = MindSpaceActivity::default();
+        let mut best_dream_at: Option<i64> = None;
+        for key in keys {
+            let Some(activity) = map.get(key) else {
+                continue;
+            };
+            if activity.active {
+                aggregate.active = true;
+                if aggregate.kind.is_empty() || activity.kind == "dreaming" {
+                    aggregate.kind = activity.kind.clone();
+                }
+            } else if aggregate.kind.is_empty() && !activity.kind.is_empty() {
+                aggregate.kind = activity.kind.clone();
+            }
+            if let Some(error) = &activity.last_error {
+                aggregate.last_error = Some(error.clone());
+            }
+            if let Some(range) = activity.last_captured_range
+                && aggregate
+                    .last_captured_range
+                    .is_none_or(|current| range.1 >= current.1)
+            {
+                aggregate.last_captured_range = Some(range);
+            }
+            if let Some(dream_at) = activity.last_dream_at
+                && best_dream_at.is_none_or(|best| dream_at >= best)
+            {
+                best_dream_at = Some(dream_at);
+                aggregate.last_dream_at = Some(dream_at);
+                if !activity.last_proposal_ids.is_empty() {
+                    aggregate.last_proposal_ids = activity.last_proposal_ids.clone();
+                }
+                if activity.last_plan_decisions.is_some() {
+                    aggregate.last_plan_decisions = activity.last_plan_decisions.clone();
+                }
+            }
+            aggregate.last_imported_observations = aggregate
+                .last_imported_observations
+                .max(activity.last_imported_observations);
+        }
+        aggregate
+    }
+
     fn record_activity(&self, session_scope: &str, update: MindSpaceActivity) {
         self.activity
             .lock()
@@ -435,6 +492,22 @@ impl MindSpaceRuntime {
 
     async fn release_dream_worker(&self) {
         *self.dream_worker.lock().await = None;
+    }
+
+    /// Claim the single in-process worker slot for one issue reassessment
+    /// attempt. Returns false when the same attempt is already running.
+    pub(crate) fn try_claim_reassessment_task(&self, key: &str) -> bool {
+        self.reassessment_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned())
+    }
+
+    pub(crate) fn finish_reassessment_task(&self, key: &str) {
+        self.reassessment_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(key);
     }
 
     pub(crate) fn cancel_workers(&self) {
@@ -1390,6 +1463,14 @@ impl MindSpaceRuntime {
             )
             .map_err(|error| error.to_string())?;
             let outcome = dream::apply_stored_plan(&service, &apply_plan, &now_text)?;
+            let issues_recorded =
+                dream::record_plan_issues(&service, &apply_plan, &now_text)?;
+            if issues_recorded > 0 {
+                tracing::info!(
+                    issues_recorded,
+                    "MindSpace Dream recorded defer/conflict attention items"
+                );
+            }
             let cited: BTreeSet<String> = dream::cited_ids(&apply_plan);
             let assessment_cited: BTreeSet<String> = dream::assessment_cited_ids(&apply_plan);
             dream::settle_observations(
@@ -1404,6 +1485,35 @@ impl MindSpaceRuntime {
             let completed = apply_store
                 .complete_external_plan(&apply_lease_complete, now)
                 .map_err(|error| error.to_string())?;
+            if service
+                .auto_commit_low_auto_enabled()
+                .map_err(|error| error.to_string())?
+            {
+                match service.auto_commit_low_auto(16, &now_text) {
+                    Ok(report) => {
+                        tracing::info!(
+                            attempted = report.attempted,
+                            applied = report.applied.len(),
+                            conflicted = report.conflicted.len(),
+                            failed = report.failed.len(),
+                            "MindSpace low_auto policy commit pass finished"
+                        );
+                    }
+                    Err(error) => {
+                        let detail = error.to_string();
+                        tracing::warn!(%detail, "MindSpace low_auto policy commit pass failed");
+                        let _ = service.state().record_audit(
+                            Some(&service.space().space_id),
+                            Some("policy-auto"),
+                            "auto_commit_failed",
+                            Some("space"),
+                            Some(&service.space().space_id),
+                            Some(&serde_json::json!({"error": detail})),
+                            &now_text,
+                        );
+                    }
+                }
+            }
             let summary = dream::plan_summary(&apply_plan);
             Ok::<_, String>((outcome, completed.observation_count, summary))
         })
@@ -1426,6 +1536,45 @@ impl MindSpaceRuntime {
         };
         self.spawn_scheduler();
         self.ensure_watcher_task(binding.clone());
+        let binding_r3 = binding.clone();
+        let r3_recovery = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let service = MindSpaceService::open_existing(
+                &binding_r3.config,
+                Some(&binding_r3.space_id),
+            )
+            .map_err(|error| error.to_string())?;
+            let now = now_utc_rfc3339();
+            let recovered_issues = service
+                .state()
+                .recover_interrupted_reassessments(&service.space().space_id, &now)
+                .map_err(|error| error.to_string())?
+                .len();
+            let auto = if service
+                .auto_commit_low_auto_enabled()
+                .map_err(|error| error.to_string())?
+            {
+                let report = service
+                    .auto_commit_low_auto(16, &now)
+                    .map_err(|error| error.to_string())?;
+                format!(
+                    "auto_commit applied={} conflicted={} failed={}",
+                    report.applied.len(),
+                    report.conflicted.len(),
+                    report.failed.len()
+                )
+            } else {
+                "auto_commit=disabled".to_owned()
+            };
+            Ok(format!(
+                "reassessment_recovered={recovered_issues} {auto}"
+            ))
+        })
+        .await;
+        match r3_recovery {
+            Ok(Ok(report)) => tracing::info!(%report, "MindSpace R3 recovery pass finished"),
+            Ok(Err(error)) => tracing::warn!(%error, "MindSpace R3 recovery pass failed"),
+            Err(error) => tracing::warn!(%error, "MindSpace R3 recovery task failed"),
+        }
         let binding_import = binding.clone();
         let imported =
             tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import)).await;

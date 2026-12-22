@@ -137,6 +137,127 @@ pub struct AuditEntry {
     pub created_at: String,
 }
 
+/// A defer/conflict assessment that needs a person's attention. Persisted
+/// across restarts with its durable evidence references instead of relying on
+/// the finished Dream worker's in-memory plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueKind {
+    Defer,
+    Conflict,
+}
+
+impl IssueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Defer => "defer",
+            Self::Conflict => "conflict",
+        }
+    }
+
+    pub fn parse(value: &str) -> MindSpaceResult<Self> {
+        match value {
+            "defer" => Ok(Self::Defer),
+            "conflict" => Ok(Self::Conflict),
+            other => Err(MindSpaceError::InvalidModel(format!(
+                "unknown knowledge issue kind: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueStatus {
+    Open,
+    Deferred,
+    Resolved,
+    Ignored,
+    Reassessing,
+}
+
+impl IssueStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Deferred => "deferred",
+            Self::Resolved => "resolved",
+            Self::Ignored => "ignored",
+            Self::Reassessing => "reassessing",
+        }
+    }
+
+    pub fn parse(value: &str) -> MindSpaceResult<Self> {
+        match value {
+            "open" => Ok(Self::Open),
+            "deferred" => Ok(Self::Deferred),
+            "resolved" => Ok(Self::Resolved),
+            "ignored" => Ok(Self::Ignored),
+            "reassessing" => Ok(Self::Reassessing),
+            other => Err(MindSpaceError::InvalidModel(format!(
+                "unknown knowledge issue status: {other}"
+            ))),
+        }
+    }
+
+    pub fn is_open_work(self) -> bool {
+        matches!(self, Self::Open | Self::Deferred | Self::Reassessing)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KnowledgeIssue {
+    pub schema_version: u32,
+    pub issue_id: String,
+    pub space_id: String,
+    pub kind: IssueKind,
+    pub status: IssueStatus,
+    pub dedup_key: String,
+    pub reason: Option<String>,
+    pub node_id: Option<String>,
+    pub observation_ids: Vec<String>,
+    pub source_ids: Vec<String>,
+    pub first_operation_id: Option<String>,
+    pub last_operation_id: Option<String>,
+    pub reassessment_operation_id: Option<String>,
+    pub detail: Option<serde_json::Value>,
+    pub revision: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueEvent {
+    pub id: i64,
+    pub issue_id: String,
+    pub action: String,
+    pub actor: Option<String>,
+    pub at: String,
+    pub detail: Option<serde_json::Value>,
+}
+
+/// Actions a user may apply to an issue through the attention workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueUserAction {
+    Resolve,
+    Defer,
+    Ignore,
+    Reopen,
+}
+
+impl IssueUserAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resolve => "resolve",
+            Self::Defer => "defer",
+            Self::Ignore => "ignore",
+            Self::Reopen => "reopen",
+        }
+    }
+}
+
 fn schema_sql() -> &'static str {
     r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -452,6 +573,38 @@ CREATE TABLE IF NOT EXISTS parsed_wikilinks_cache (
     aliases_json TEXT NOT NULL,
     PRIMARY KEY(space_id, node_id)
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_issues (
+    issue_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    dedup_key TEXT NOT NULL,
+    reason TEXT,
+    node_id TEXT,
+    observation_ids_json TEXT NOT NULL,
+    source_ids_json TEXT NOT NULL,
+    first_operation_id TEXT,
+    last_operation_id TEXT,
+    reassessment_operation_id TEXT,
+    detail_json TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE(space_id, dedup_key)
+);
+CREATE INDEX IF NOT EXISTS idx_issues_space_status ON knowledge_issues(space_id, status);
+
+CREATE TABLE IF NOT EXISTS knowledge_issue_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT,
+    at TEXT NOT NULL,
+    detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_issue_events_issue ON knowledge_issue_events(issue_id);
 "#
 }
 
@@ -464,6 +617,128 @@ fn from_json<T: DeserializeOwned>(value: &str, field: &str) -> MindSpaceResult<T
         MindSpaceError::StateDb(rusqlite::Error::InvalidParameterName(format!(
             "corrupt JSON in {field}: {error}"
         )))
+    })
+}
+
+fn audit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEntry> {
+    let detail: Option<String> = row.get(6)?;
+    Ok(AuditEntry {
+        id: row.get(0)?,
+        space_id: row.get(1)?,
+        actor: row.get(2)?,
+        action: row.get(3)?,
+        target_kind: row.get(4)?,
+        target_id: row.get(5)?,
+        detail: match detail {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::InvalidParameterName(format!("audit detail JSON: {error}"))
+            })?),
+            None => None,
+        },
+        created_at: row.get(7)?,
+    })
+}
+
+const ISSUE_SELECT: &str = "SELECT issue_id, space_id, kind, status, dedup_key, reason, node_id, \
+    observation_ids_json, source_ids_json, first_operation_id, last_operation_id, \
+    reassessment_operation_id, detail_json, revision, created_at, updated_at, resolved_at \
+    FROM knowledge_issues";
+
+fn knowledge_issue_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KnowledgeIssue> {
+    let obs_json: String = row.get(7)?;
+    let src_json: String = row.get(8)?;
+    let detail: Option<String> = row.get(12)?;
+    Ok(KnowledgeIssue {
+        schema_version: 1,
+        issue_id: row.get(0)?,
+        space_id: row.get(1)?,
+        kind: parse_enum(row.get(2)?, IssueKind::parse, "knowledge issue kind")?,
+        status: parse_enum(row.get(3)?, IssueStatus::parse, "knowledge issue status")?,
+        dedup_key: row.get(4)?,
+        reason: row.get(5)?,
+        node_id: row.get(6)?,
+        observation_ids: serde_json::from_str(&obs_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("issue observation_ids JSON: {error}"))
+        })?,
+        source_ids: serde_json::from_str(&src_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("issue source_ids JSON: {error}"))
+        })?,
+        first_operation_id: row.get(9)?,
+        last_operation_id: row.get(10)?,
+        reassessment_operation_id: row.get(11)?,
+        detail: match detail {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::InvalidParameterName(format!("issue detail JSON: {error}"))
+            })?),
+            None => None,
+        },
+        revision: row.get::<_, i64>(13)? as u64,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
+        resolved_at: row.get(16)?,
+    })
+}
+
+fn merge_unique_sorted(left: &[String], right: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = left.iter().chain(right.iter()).cloned().collect();
+    merged.sort();
+    merged.dedup();
+    merged
+}
+
+fn issue_dedup_key(
+    kind: IssueKind,
+    node_id: Option<&str>,
+    observation_ids: &[String],
+) -> String {
+    let mut observations = observation_ids.to_vec();
+    observations.sort();
+    observations.dedup();
+    blake3::hash(format!(
+        "{}\0{}\0{}",
+        kind.as_str(),
+        node_id.unwrap_or(""),
+        observations.join(",")
+    )
+    .as_bytes())
+    .to_hex()
+    .to_string()
+}
+
+fn merge_detail(
+    existing: Option<serde_json::Value>,
+    update: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (existing, update) {
+        (Some(serde_json::Value::Object(mut left)), Some(serde_json::Value::Object(right))) => {
+            for (key, value) in right {
+                if !value.is_null() {
+                    left.insert(key, value);
+                }
+            }
+            Some(serde_json::Value::Object(left))
+        }
+        (Some(existing), None) => Some(existing),
+        (None, Some(update)) => Some(update),
+        (Some(_), Some(update)) => Some(update),
+        (None, None) => None,
+    }
+}
+
+fn issue_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueEvent> {
+    let detail: Option<String> = row.get(5)?;
+    Ok(IssueEvent {
+        id: row.get(0)?,
+        issue_id: row.get(1)?,
+        action: row.get(2)?,
+        actor: row.get(3)?,
+        at: row.get(4)?,
+        detail: match detail {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::InvalidParameterName(format!("issue event detail JSON: {error}"))
+            })?),
+            None => None,
+        },
     })
 }
 
@@ -2542,6 +2817,637 @@ impl StateStore {
             |row| row.get(0),
         )?;
         Ok(count)
+    }
+
+    /// Record a defer/conflict assessment as a durable attention item. The
+    /// dedup key binds kind, target node and the evidence observation set, so
+    /// repeated assessment of the same evidence updates one issue instead of
+    /// manufacturing duplicates. A resolved/ignored issue reopens with an
+    /// event when the same evidence is explicitly assessed again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_knowledge_issue(
+        &self,
+        space_id: &str,
+        kind: IssueKind,
+        node_id: Option<&str>,
+        reason: Option<&str>,
+        observation_ids: &[String],
+        source_ids: &[String],
+        operation_id: &str,
+        detail: Option<&serde_json::Value>,
+        actor: &str,
+        now: &str,
+    ) -> MindSpaceResult<(KnowledgeIssue, bool)> {
+        if observation_ids.is_empty() {
+            return Err(MindSpaceError::InvalidModel(
+                "knowledge issue requires at least one evidence observation".to_owned(),
+            ));
+        }
+        let reason = reason.map(str::trim).filter(|value| !value.is_empty());
+        let dedup_key = issue_dedup_key(kind, node_id, observation_ids);
+        let tx = self.begin_immediate()?;
+        let existing = tx
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND dedup_key = ?2"),
+                params![space_id, dedup_key],
+                knowledge_issue_from_row,
+            )
+            .optional()?;
+        let (issue, created) = if let Some(existing) = existing {
+            let observations =
+                merge_unique_sorted(&existing.observation_ids, observation_ids);
+            let sources = merge_unique_sorted(&existing.source_ids, source_ids);
+            let evidence_changed = observations != existing.observation_ids;
+            let reopen = matches!(existing.status, IssueStatus::Resolved | IssueStatus::Ignored);
+            let reason_changed = reason.is_some_and(|reason| {
+                existing.reason.as_deref() != Some(reason)
+            });
+            if !evidence_changed
+                && !reopen
+                && !reason_changed
+                && existing.last_operation_id.as_deref() == Some(operation_id)
+            {
+                // A retried apply of the same Dream operation is a no-op.
+                return Ok((existing, false));
+            }
+            let mut updated = existing.clone();
+            updated.observation_ids = observations;
+            updated.source_ids = sources;
+            if reason.is_some() {
+                updated.reason = reason.map(str::to_owned);
+            }
+            if reopen {
+                updated.status = IssueStatus::Open;
+                updated.resolved_at = None;
+            }
+            updated.last_operation_id = Some(operation_id.to_owned());
+            updated.detail = merge_detail(updated.detail, detail.cloned());
+            updated.revision = updated.revision.saturating_add(1);
+            updated.updated_at = now.to_owned();
+            tx.execute(
+                "UPDATE knowledge_issues SET status = ?1, reason = ?2, observation_ids_json = ?3, \
+                 source_ids_json = ?4, last_operation_id = ?5, detail_json = ?6, revision = ?7, \
+                 updated_at = ?8, resolved_at = ?9 WHERE issue_id = ?10",
+                params![
+                    updated.status.as_str(),
+                    updated.reason,
+                    to_json(&updated.observation_ids)?,
+                    to_json(&updated.source_ids)?,
+                    updated.last_operation_id,
+                    updated.detail.as_ref().map(to_json).transpose()?,
+                    updated.revision as i64,
+                    updated.updated_at,
+                    updated.resolved_at,
+                    updated.issue_id,
+                ],
+            )?;
+            let action = if reopen {
+                "reopened"
+            } else if evidence_changed {
+                "evidence_added"
+            } else {
+                "reassessed"
+            };
+            tx.execute(
+                "INSERT INTO knowledge_issue_events(issue_id, action, actor, at, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    updated.issue_id,
+                    action,
+                    actor,
+                    now,
+                    serde_json::json!({
+                        "operation_id": operation_id,
+                        "reason": reason,
+                        "observation_ids": observation_ids,
+                    })
+                    .to_string(),
+                ],
+            )?;
+            (updated, false)
+        } else {
+            let issue_id = crate::ids::new_id("iss")?;
+            let issue = KnowledgeIssue {
+                schema_version: 1,
+                issue_id: issue_id.clone(),
+                space_id: space_id.to_owned(),
+                kind,
+                status: IssueStatus::Open,
+                dedup_key,
+                reason: reason.map(str::to_owned),
+                node_id: node_id.map(str::to_owned),
+                observation_ids: {
+                    let mut ids = observation_ids.to_vec();
+                    ids.sort();
+                    ids.dedup();
+                    ids
+                },
+                source_ids: {
+                    let mut ids = source_ids.to_vec();
+                    ids.sort();
+                    ids.dedup();
+                    ids
+                },
+                first_operation_id: Some(operation_id.to_owned()),
+                last_operation_id: Some(operation_id.to_owned()),
+                reassessment_operation_id: None,
+                detail: detail.cloned(),
+                revision: 1,
+                created_at: now.to_owned(),
+                updated_at: now.to_owned(),
+                resolved_at: None,
+            };
+            tx.execute(
+                "INSERT INTO knowledge_issues(issue_id, space_id, kind, status, dedup_key, reason, \
+                 node_id, observation_ids_json, source_ids_json, first_operation_id, \
+                 last_operation_id, reassessment_operation_id, detail_json, revision, created_at, \
+                 updated_at, resolved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, \
+                 NULL, ?12, 1, ?13, ?14, NULL)",
+                params![
+                    issue.issue_id,
+                    issue.space_id,
+                    issue.kind.as_str(),
+                    issue.status.as_str(),
+                    issue.dedup_key,
+                    issue.reason,
+                    issue.node_id,
+                    to_json(&issue.observation_ids)?,
+                    to_json(&issue.source_ids)?,
+                    issue.first_operation_id,
+                    issue.last_operation_id,
+                    issue.detail.as_ref().map(to_json).transpose()?,
+                    issue.created_at,
+                    issue.updated_at,
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO knowledge_issue_events(issue_id, action, actor, at, detail_json) \
+                 VALUES (?1, 'created', ?2, ?3, ?4)",
+                params![
+                    issue_id,
+                    actor,
+                    now,
+                    serde_json::json!({
+                        "operation_id": operation_id,
+                        "kind": kind.as_str(),
+                        "node_id": node_id,
+                        "reason": reason,
+                    })
+                    .to_string(),
+                ],
+            )?;
+            (issue, true)
+        };
+        tx.commit()?;
+        Ok((issue, created))
+    }
+
+    pub fn get_knowledge_issue(
+        &self,
+        space_id: &str,
+        issue_id: &str,
+    ) -> MindSpaceResult<Option<KnowledgeIssue>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND issue_id = ?2"),
+                params![space_id, issue_id],
+                knowledge_issue_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_knowledge_issues(
+        &self,
+        space_id: &str,
+        status: Option<IssueStatus>,
+        kind: Option<IssueKind>,
+    ) -> MindSpaceResult<Vec<KnowledgeIssue>> {
+        let mut statement = self.conn.prepare(&format!(
+            "{ISSUE_SELECT} WHERE space_id = ?1 ORDER BY created_at, issue_id"
+        ))?;
+        let rows = statement.query_map(params![space_id], knowledge_issue_from_row)?;
+        let mut issues = Vec::new();
+        for row in rows {
+            let issue = row?;
+            if status.is_some_and(|wanted| wanted != issue.status)
+                || kind.is_some_and(|wanted| wanted != issue.kind)
+            {
+                continue;
+            }
+            issues.push(issue);
+        }
+        Ok(issues)
+    }
+
+    pub fn list_issue_events(&self, issue_id: &str) -> MindSpaceResult<Vec<IssueEvent>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, issue_id, action, actor, at, detail_json FROM knowledge_issue_events \
+             WHERE issue_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![issue_id], issue_from_row)?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    fn append_issue_event_conn(
+        conn: &Connection,
+        issue_id: &str,
+        action: &str,
+        actor: &str,
+        detail: Option<&serde_json::Value>,
+        now: &str,
+    ) -> MindSpaceResult<()> {
+        conn.execute(
+            "INSERT INTO knowledge_issue_events(issue_id, action, actor, at, detail_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                issue_id,
+                action,
+                actor,
+                now,
+                detail.map(to_json).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Apply a user-led status decision to an issue. Repeating the decision
+    /// that already holds is idempotent and writes no duplicate event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_knowledge_issue(
+        &self,
+        space_id: &str,
+        issue_id: &str,
+        expected_revision: u64,
+        action: IssueUserAction,
+        actor: &str,
+        reason: Option<&str>,
+        now: &str,
+    ) -> MindSpaceResult<KnowledgeIssue> {
+        let tx = self.begin_immediate()?;
+        let current = tx
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND issue_id = ?2"),
+                params![space_id, issue_id],
+                knowledge_issue_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("knowledge issue {issue_id}")))?;
+        if current.status == IssueStatus::Reassessing {
+            return Err(MindSpaceError::Conflict(format!(
+                "knowledge issue {issue_id} is being reassessed"
+            )));
+        }
+        if current.revision != expected_revision {
+            return Err(MindSpaceError::Conflict(format!(
+                "knowledge issue {issue_id} revision {} does not match expected {expected_revision}",
+                current.revision
+            )));
+        }
+        let target = match action {
+            IssueUserAction::Resolve => IssueStatus::Resolved,
+            IssueUserAction::Defer => IssueStatus::Deferred,
+            IssueUserAction::Ignore => IssueStatus::Ignored,
+            IssueUserAction::Reopen => IssueStatus::Open,
+        };
+        if current.status == target {
+            return Ok(current);
+        }
+        let reason = reason.map(str::trim).filter(|value| !value.is_empty());
+        let resolved_at = match target {
+            IssueStatus::Resolved => Some(now.to_owned()),
+            IssueStatus::Open | IssueStatus::Deferred | IssueStatus::Ignored => None,
+            IssueStatus::Reassessing => unreachable!("not a user target"),
+        };
+        let revision = current.revision.saturating_add(1);
+        tx.execute(
+            "UPDATE knowledge_issues SET status = ?1, revision = ?2, updated_at = ?3, \
+             resolved_at = ?4 WHERE issue_id = ?5",
+            params![
+                target.as_str(),
+                revision as i64,
+                now,
+                resolved_at,
+                issue_id
+            ],
+        )?;
+        Self::append_issue_event_conn(
+            &tx,
+            issue_id,
+            match action {
+                IssueUserAction::Resolve => "resolved",
+                IssueUserAction::Defer => "deferred",
+                IssueUserAction::Ignore => "ignored",
+                IssueUserAction::Reopen => "reopened",
+            },
+            actor,
+            Some(&serde_json::json!({
+                "previous_status": current.status.as_str(),
+                "reason": reason,
+            })),
+            now,
+        )?;
+        tx.commit()?;
+        let mut updated = current;
+        updated.status = target;
+        updated.resolved_at = resolved_at;
+        updated.revision = revision;
+        updated.updated_at = now.to_owned();
+        Ok(updated)
+    }
+
+    /// Move an issue into the in-flight reassessment state. Retrying after a
+    /// crash reuses the persisted operation id so proposal creation stays
+    /// idempotent for the same evidence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_issue_reassessment(
+        &self,
+        space_id: &str,
+        issue_id: &str,
+        expected_revision: Option<u64>,
+        operation_id: Option<&str>,
+        actor: &str,
+        now: &str,
+    ) -> MindSpaceResult<KnowledgeIssue> {
+        let tx = self.begin_immediate()?;
+        let current = tx
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND issue_id = ?2"),
+                params![space_id, issue_id],
+                knowledge_issue_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("knowledge issue {issue_id}")))?;
+        let operation_id = match current.reassessment_operation_id.clone() {
+            Some(existing) if !existing.is_empty() => existing,
+            _ => match operation_id {
+                Some(operation_id) if !operation_id.is_empty() => operation_id.to_owned(),
+                _ => crate::ids::new_id("op")?,
+            },
+        };
+        if current.status == IssueStatus::Reassessing {
+            // A repeated request while the worker is still running returns
+            // the existing attempt instead of spawning a second one.
+            if expected_revision.is_some_and(|revision| revision != current.revision) {
+                return Err(MindSpaceError::Conflict(format!(
+                    "knowledge issue {issue_id} revision {} does not match expected",
+                    current.revision
+                )));
+            }
+            return Ok(current);
+        }
+        if let Some(expected) = expected_revision
+            && current.revision != expected
+        {
+            return Err(MindSpaceError::Conflict(format!(
+                "knowledge issue {issue_id} revision {} does not match expected {expected}",
+                current.revision
+            )));
+        }
+        let revision = current.revision.saturating_add(1);
+        tx.execute(
+            "UPDATE knowledge_issues SET status = 'reassessing', reassessment_operation_id = ?1, \
+             revision = ?2, updated_at = ?3, resolved_at = NULL WHERE issue_id = ?4",
+            params![operation_id, revision as i64, now, issue_id],
+        )?;
+        Self::append_issue_event_conn(
+            &tx,
+            issue_id,
+            "reassessment_requested",
+            actor,
+            Some(&serde_json::json!({
+                "operation_id": operation_id,
+                "previous_status": current.status.as_str(),
+            })),
+            now,
+        )?;
+        tx.commit()?;
+        let mut updated = current;
+        updated.status = IssueStatus::Reassessing;
+        updated.reassessment_operation_id = Some(operation_id);
+        updated.revision = revision;
+        updated.updated_at = now.to_owned();
+        updated.resolved_at = None;
+        Ok(updated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_issue_reassessment(
+        &self,
+        space_id: &str,
+        issue_id: &str,
+        result_status: IssueStatus,
+        reason: Option<&str>,
+        detail: serde_json::Value,
+        actor: &str,
+        now: &str,
+    ) -> MindSpaceResult<KnowledgeIssue> {
+        let tx = self.begin_immediate()?;
+        let current = tx
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND issue_id = ?2"),
+                params![space_id, issue_id],
+                knowledge_issue_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("knowledge issue {issue_id}")))?;
+        if current.status != IssueStatus::Reassessing {
+            // The outcome was already settled (e.g. a retried completion).
+            return Ok(current);
+        }
+        let operation_id = current
+            .reassessment_operation_id
+            .clone()
+            .filter(|value| !value.is_empty());
+        let reason = reason.map(str::trim).filter(|value| !value.is_empty());
+        let merged_detail = merge_detail(
+            current.detail.clone(),
+            Some(serde_json::json!({
+                "last_reassessment": {
+                    "operation_id": operation_id,
+                    "at": now,
+                    "result": result_status.as_str(),
+                    "proposal_ids": detail.get("proposal_ids").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+                }
+            })),
+        );
+        let revision = current.revision.saturating_add(1);
+        let resolved_at = match result_status {
+            IssueStatus::Resolved => Some(now.to_owned()),
+            _ => None,
+        };
+        tx.execute(
+            "UPDATE knowledge_issues SET status = ?1, reason = COALESCE(?2, reason), \
+             detail_json = ?3, reassessment_operation_id = NULL, revision = ?4, updated_at = ?5, \
+             resolved_at = ?6 WHERE issue_id = ?7",
+            params![
+                result_status.as_str(),
+                reason,
+                merged_detail.as_ref().map(to_json).transpose()?,
+                revision as i64,
+                now,
+                resolved_at,
+                issue_id
+            ],
+        )?;
+        Self::append_issue_event_conn(
+            &tx,
+            issue_id,
+            "reassessed",
+            actor,
+            Some(&serde_json::json!({
+                "operation_id": operation_id,
+                "result": result_status.as_str(),
+                "reason": reason,
+                "proposal_ids": merged_detail
+                    .as_ref()
+                    .and_then(|value| value.get("last_reassessment"))
+                    .and_then(|value| value.get("proposal_ids"))
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Array(Vec::new())),
+                "outcome": merged_detail,
+            })),
+            now,
+        )?;
+        tx.commit()?;
+        let mut updated = current;
+        updated.status = result_status;
+        if let Some(reason) = reason {
+            updated.reason = Some(reason.to_owned());
+        }
+        updated.detail = merged_detail;
+        updated.reassessment_operation_id = None;
+        updated.revision = revision;
+        updated.updated_at = now.to_owned();
+        updated.resolved_at = resolved_at;
+        Ok(updated)
+    }
+
+    pub fn fail_issue_reassessment(
+        &self,
+        space_id: &str,
+        issue_id: &str,
+        error: &str,
+        now: &str,
+    ) -> MindSpaceResult<KnowledgeIssue> {
+        let tx = self.begin_immediate()?;
+        let current = tx
+            .query_row(
+                &format!("{ISSUE_SELECT} WHERE space_id = ?1 AND issue_id = ?2"),
+                params![space_id, issue_id],
+                knowledge_issue_from_row,
+            )
+            .optional()?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("knowledge issue {issue_id}")))?;
+        if current.status != IssueStatus::Reassessing {
+            return Ok(current);
+        }
+        let revision = current.revision.saturating_add(1);
+        tx.execute(
+            "UPDATE knowledge_issues SET status = 'open', revision = ?1, updated_at = ?2 \
+             WHERE issue_id = ?3",
+            params![revision as i64, now, issue_id],
+        )?;
+        Self::append_issue_event_conn(
+            &tx,
+            issue_id,
+            "reassessment_failed",
+            "system",
+            Some(&serde_json::json!({
+                "operation_id": current.reassessment_operation_id,
+                "error": error,
+            })),
+            now,
+        )?;
+        tx.commit()?;
+        let mut updated = current;
+        updated.status = IssueStatus::Open;
+        updated.revision = revision;
+        updated.updated_at = now.to_owned();
+        Ok(updated)
+    }
+
+    /// Recover issues whose reassessment worker did not survive a restart.
+    /// The persisted operation id is retained so a retry stays idempotent.
+    pub fn recover_interrupted_reassessments(
+        &self,
+        space_id: &str,
+        now: &str,
+    ) -> MindSpaceResult<Vec<KnowledgeIssue>> {
+        let mut recovered = Vec::new();
+        for issue in self.list_knowledge_issues(
+            space_id,
+            Some(IssueStatus::Reassessing),
+            None,
+        )? {
+            let tx = self.begin_immediate()?;
+            let revision = issue.revision.saturating_add(1);
+            tx.execute(
+                "UPDATE knowledge_issues SET status = 'open', revision = ?1, updated_at = ?2 \
+                 WHERE issue_id = ?3 AND status = 'reassessing'",
+                params![revision as i64, now, issue.issue_id],
+            )?;
+            Self::append_issue_event_conn(
+                &tx,
+                &issue.issue_id,
+                "reassessment_interrupted",
+                "system",
+                Some(&serde_json::json!({
+                    "operation_id": issue.reassessment_operation_id,
+                })),
+                now,
+            )?;
+            tx.commit()?;
+            let mut updated = issue;
+            updated.status = IssueStatus::Open;
+            updated.revision = revision;
+            updated.updated_at = now.to_owned();
+            recovered.push(updated);
+        }
+        Ok(recovered)
+    }
+
+    pub fn list_audit_entries(
+        &self,
+        space_id: &str,
+        actions: &[&str],
+        limit: usize,
+    ) -> MindSpaceResult<Vec<AuditEntry>> {
+        let limit = limit.min(500) as i64;
+        let mut entries = Vec::new();
+        if actions.is_empty() {
+            let mut statement = self.conn.prepare(
+                "SELECT id, space_id, actor, action, target_kind, target_id, detail_json, \
+                 created_at FROM audit_log WHERE space_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            for row in statement.query_map(params![space_id, limit], audit_from_row)? {
+                entries.push(row?);
+            }
+            return Ok(entries);
+        }
+        let placeholders = (0..actions.len())
+            .map(|index| format!("?{}", index + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, space_id, actor, action, target_kind, target_id, detail_json, \
+             created_at FROM audit_log WHERE space_id = ?1 AND action IN ({placeholders}) \
+             ORDER BY id DESC LIMIT ?2"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let space_value = space_id.to_owned();
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&space_value, &limit];
+        for action in actions {
+            values.push(action as &dyn rusqlite::ToSql);
+        }
+        for row in statement.query_map(rusqlite::params_from_iter(values), audit_from_row)? {
+            entries.push(row?);
+        }
+        Ok(entries)
     }
 
     pub fn count_nodes(&self, space_id: &str) -> MindSpaceResult<usize> {

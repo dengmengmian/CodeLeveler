@@ -7,14 +7,20 @@
 
 use leveler_mindspace::model::{DecisionAction, ObservationStatus, ProposalState, now_utc_rfc3339};
 use leveler_mindspace::proposal::{CommitOutcome, decide_proposal};
+use leveler_mindspace::state::{IssueKind, IssueStatus, IssueUserAction};
+use leveler_mindspace::user::{
+    UserNoteDraft, UserNoteOutcome, create_user_note, restore_user_revision, update_user_note,
+};
 use leveler_mindspace::{
     ForgetReason, ForgetTarget, MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind,
     init_space,
 };
 use serde::Serialize;
+use std::path::PathBuf;
 
 use crate::cli::{
-    MindspaceCommand, MindspaceNodesCommand, MindspacePaths, MindspaceProposalsCommand,
+    MindspaceCommand, MindspaceIssuesCommand, MindspaceNodesCommand, MindspaceNotesCommand,
+    MindspacePaths, MindspaceProposalsCommand,
 };
 
 fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
@@ -481,6 +487,48 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
                 Ok(std::process::ExitCode::SUCCESS)
             }
         },
+        MindspaceCommand::Notes { command } => cmd_notes(command).await,
+        MindspaceCommand::Issues { command } => cmd_issues(command).await,
+        MindspaceCommand::AutoCommit { paths, mode, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let enabled = match mode.trim().to_ascii_lowercase().as_str() {
+                "on" | "true" | "enable" | "enabled" => true,
+                "off" | "false" | "disable" | "disabled" => false,
+                other => anyhow::bail!("state must be `on` or `off`, got `{other}`"),
+            };
+            let now = now_utc_rfc3339();
+            let principal = service.space().principal_id.clone();
+            let previous = service.set_auto_commit_low_auto(enabled, &principal, &now)?;
+            let report = if enabled {
+                Some(service.auto_commit_low_auto(16, &now)?)
+            } else {
+                None
+            };
+            if json {
+                print_json(&serde_json::json!({
+                    "enabled": enabled,
+                    "previous": previous,
+                    "report": report,
+                }))?;
+            } else {
+                println!(
+                    "low_auto auto-commit: {} -> {}",
+                    if previous { "on" } else { "off" },
+                    if enabled { "on" } else { "off" }
+                );
+                if let Some(report) = report {
+                    println!(
+                        "attempted {} applied {} conflicted {} failed {}",
+                        report.attempted,
+                        report.applied.len(),
+                        report.conflicted.len(),
+                        report.failed.len()
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         MindspaceCommand::MigrateLayout { paths, apply, json } => {
             let config = build_config(&paths);
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
@@ -554,6 +602,389 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
+}
+
+fn read_note_body(content: Option<String>, file: Option<PathBuf>) -> anyhow::Result<String> {
+    match (content, file) {
+        (Some(_), Some(_)) => anyhow::bail!("pass either --content or --file, not both"),
+        (Some(content), None) => Ok(content),
+        (None, Some(path)) => {
+            let metadata = std::fs::symlink_metadata(&path)?;
+            anyhow::ensure!(
+                metadata.file_type().is_file(),
+                "content file is not a regular file"
+            );
+            anyhow::ensure!(
+                metadata.len() <= 256 * 1024,
+                "content file exceeds 256 KiB"
+            );
+            let bytes = std::fs::read(&path)?;
+            String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("content file is not UTF-8"))
+        }
+        (None, None) => anyhow::bail!("pass --content or --file"),
+    }
+}
+
+fn user_outcome_exit(
+    action: &str,
+    outcome: &UserNoteOutcome,
+    json: bool,
+) -> anyhow::Result<std::process::ExitCode> {
+    if json {
+        print_json(&serde_json::json!({
+            "action": action,
+            "outcome": outcome,
+        }))?;
+    } else {
+        println!(
+            "{action}: {}  node {}  path {}  revision {}  hash {}",
+            outcome.status,
+            outcome.node_id.as_deref().unwrap_or("-"),
+            outcome.path,
+            outcome.revision_id.as_deref().unwrap_or("-"),
+            outcome.content_hash.as_deref().unwrap_or("-")
+        );
+        if let Some(reason) = &outcome.reason {
+            println!("reason: {reason}");
+        }
+        if outcome.is_conflicted() {
+            println!(
+                "expected hash {} revision {}; current revision {}",
+                outcome.expected_hash.as_deref().unwrap_or("-"),
+                outcome.expected_revision_id.as_deref().unwrap_or("-"),
+                outcome.actual_revision_id.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    Ok(if outcome.is_conflicted() {
+        std::process::ExitCode::from(2)
+    } else {
+        std::process::ExitCode::SUCCESS
+    })
+}
+
+async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::process::ExitCode> {
+    match command {
+        MindspaceNotesCommand::List {
+            paths,
+            directory,
+            limit,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let mut nodes = service.list_nodes(false)?;
+            if let Some(directory) = directory.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                let prefix = format!("{}/", directory.trim_matches('/'));
+                nodes.retain(|node| node.path.starts_with(&prefix) || node.path == directory);
+            }
+            nodes.sort_by(|left, right| left.path.cmp(&right.path));
+            nodes.truncate(limit);
+            if json {
+                print_json(&nodes)?;
+            } else {
+                for node in nodes {
+                    println!(
+                        "{}  {:<8}  {}  {}",
+                        node.node_id,
+                        node.status.as_str(),
+                        node.path,
+                        node.title
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceNotesCommand::Show { paths, node, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let node = service.get_node(&node)?;
+            let (bytes, _) = service.vault().read_node_file(&node.path)?;
+            let content = String::from_utf8_lossy(&bytes).into_owned();
+            let revisions: Vec<_> = service
+                .state()
+                .list_revisions_for_node(&service.space().space_id, &node.node_id)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "node": node,
+                    "content": content,
+                    "revisions": revisions,
+                }))?;
+            } else {
+                println!("node: {}", node.node_id);
+                println!("path: {}", node.path);
+                println!("title: {}", node.title);
+                println!("hash: {}", node.content_hash);
+                println!("revision: {}", node.current_revision_id);
+                println!("---");
+                println!("{content}");
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceNotesCommand::Create {
+            paths,
+            directory,
+            filename,
+            title,
+            content,
+            file,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let body = read_note_body(content, file)?;
+            let principal = service.space().principal_id.clone();
+            let outcome = create_user_note(
+                &service,
+                UserNoteDraft {
+                    directory,
+                    filename,
+                    title,
+                    content: body,
+                },
+                &principal,
+                None,
+                &now_utc_rfc3339(),
+            )?;
+            user_outcome_exit("create", &outcome, json)
+        }
+        MindspaceNotesCommand::Edit {
+            paths,
+            node,
+            content,
+            file,
+            expected_hash,
+            expected_revision,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let body = read_note_body(content, file)?;
+            let node_id = service.get_node(&node)?.node_id;
+            let principal = service.space().principal_id.clone();
+            let outcome = update_user_note(
+                &service,
+                &node_id,
+                &expected_hash,
+                &expected_revision,
+                &body,
+                &principal,
+                None,
+                &now_utc_rfc3339(),
+            )?;
+            user_outcome_exit("edit", &outcome, json)
+        }
+        MindspaceNotesCommand::Revisions { paths, node, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let node = service.get_node(&node)?;
+            let revisions = service
+                .state()
+                .list_revisions_for_node(&service.space().space_id, &node.node_id)?;
+            if json {
+                print_json(&revisions)?;
+            } else {
+                for revision in revisions {
+                    println!(
+                        "{}  {}  {}  parent {}",
+                        revision.revision_id,
+                        revision.reason.as_str(),
+                        revision.created_at,
+                        revision.parent_revision_id.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceNotesCommand::Restore {
+            paths,
+            node,
+            revision,
+            expected_hash,
+            expected_revision,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let node_id = service.get_node(&node)?.node_id;
+            let principal = service.space().principal_id.clone();
+            let outcome = restore_user_revision(
+                &service,
+                &node_id,
+                &revision,
+                &expected_hash,
+                &expected_revision,
+                &principal,
+                None,
+                &now_utc_rfc3339(),
+            )?;
+            user_outcome_exit("restore", &outcome, json)
+        }
+    }
+}
+
+fn issue_action_label(action: IssueUserAction) -> &'static str {
+    match action {
+        IssueUserAction::Resolve => "resolve",
+        IssueUserAction::Defer => "defer",
+        IssueUserAction::Ignore => "ignore",
+        IssueUserAction::Reopen => "reopen",
+    }
+}
+
+async fn cmd_issues(command: MindspaceIssuesCommand) -> anyhow::Result<std::process::ExitCode> {
+    match command {
+        MindspaceIssuesCommand::List {
+            paths,
+            status,
+            kind,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let status = status
+                .as_deref()
+                .map(IssueStatus::parse)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let kind = kind
+                .as_deref()
+                .map(IssueKind::parse)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let issues = service
+                .state()
+                .list_knowledge_issues(&service.space().space_id, status, kind)?;
+            if json {
+                print_json(&issues)?;
+            } else if issues.is_empty() {
+                println!("no attention items");
+            } else {
+                for issue in issues {
+                    println!(
+                        "{}  {:<11}  {:<8}  rev {}  {}",
+                        issue.issue_id,
+                        issue.status.as_str(),
+                        issue.kind.as_str(),
+                        issue.revision,
+                        issue.reason.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceIssuesCommand::Show { paths, issue, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let space_id = &service.space().space_id;
+            let issue = service
+                .state()
+                .get_knowledge_issue(space_id, &issue)?
+                .ok_or_else(|| anyhow::anyhow!("attention item not found"))?;
+            let events = service.state().list_issue_events(&issue.issue_id)?;
+            let mut observations = Vec::new();
+            for id in &issue.observation_ids {
+                if let Some(observation) = service.state().get_observation(space_id, id)? {
+                    observations.push(observation);
+                }
+            }
+            if json {
+                print_json(&serde_json::json!({
+                    "issue": issue,
+                    "events": events,
+                    "observations": observations,
+                }))?;
+            } else {
+                println!("issue: {}", issue.issue_id);
+                println!("kind: {}", issue.kind.as_str());
+                println!("status: {}", issue.status.as_str());
+                println!("revision: {}", issue.revision);
+                println!("reason: {}", issue.reason.as_deref().unwrap_or("-"));
+                println!("node: {}", issue.node_id.as_deref().unwrap_or("-"));
+                println!("observations: {}", issue.observation_ids.join(", "));
+                println!("sources: {}", issue.source_ids.join(", "));
+                for event in events {
+                    println!(
+                        "event {}  {}  {}  {}",
+                        event.at,
+                        event.action,
+                        event.actor.as_deref().unwrap_or("-"),
+                        event
+                            .detail
+                            .map(|detail| detail.to_string())
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceIssuesCommand::Resolve {
+            paths,
+            issue,
+            revision,
+            reason,
+            json,
+        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Resolve, reason, json),
+        MindspaceIssuesCommand::Defer {
+            paths,
+            issue,
+            revision,
+            reason,
+            json,
+        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Defer, reason, json),
+        MindspaceIssuesCommand::Ignore {
+            paths,
+            issue,
+            revision,
+            reason,
+            json,
+        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Ignore, reason, json),
+        MindspaceIssuesCommand::Reopen {
+            paths,
+            issue,
+            revision,
+            reason,
+            json,
+        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Reopen, reason, json),
+    }
+}
+
+fn decide_issue_cli(
+    paths: MindspacePaths,
+    issue_id: &str,
+    revision: Option<u64>,
+    action: IssueUserAction,
+    reason: Option<String>,
+    json: bool,
+) -> anyhow::Result<std::process::ExitCode> {
+    let config = build_config(&paths);
+    let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+    let space_id = service.space().space_id.clone();
+    let current = service
+        .state()
+        .get_knowledge_issue(&space_id, issue_id)?
+        .ok_or_else(|| anyhow::anyhow!("attention item not found"))?;
+    let expected_revision = revision.unwrap_or(current.revision);
+    let updated = service.state().decide_knowledge_issue(
+        &space_id,
+        issue_id,
+        expected_revision,
+        action,
+        &service.space().principal_id,
+        reason.as_deref(),
+        &now_utc_rfc3339(),
+    )?;
+    if json {
+        print_json(&updated)?;
+    } else {
+        println!(
+            "{} -> {} ({})",
+            issue_action_label(action),
+            updated.status.as_str(),
+            updated.issue_id
+        );
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 fn decide_cli(

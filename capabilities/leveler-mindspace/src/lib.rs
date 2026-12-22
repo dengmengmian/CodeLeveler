@@ -20,6 +20,7 @@ pub mod reconcile;
 pub mod secret;
 pub mod service;
 pub mod state;
+pub mod user;
 pub mod vault;
 
 pub use config::MindSpaceConfig;
@@ -31,7 +32,12 @@ pub use layout::{
 };
 pub use model::*;
 pub use service::{
-    MindSpaceService, RebuildReport, SearchOptions, SpaceStatusReport, StatusReport, init_space,
-    rebuild_index_from_state, status,
+    AutoCommitApplied, AutoCommitFailure, AutoCommitReport, MindSpaceService, RebuildReport,
+    SearchOptions, SpaceStatusReport, StatusReport, init_space, rebuild_index_from_state,
+    status,
 };
+pub use state::{
+    AuditEntry, IssueEvent, IssueKind, IssueStatus, IssueUserAction, KnowledgeIssue,
+};
+pub use user::{UserNoteDraft, UserNoteOutcome};
 pub use state::StateStore;

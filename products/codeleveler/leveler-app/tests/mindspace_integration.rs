@@ -1470,3 +1470,1105 @@ async fn dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_
         "failed Dream keeps the observation file for retry"
     );
 }
+
+async fn next_event_matching<F>(
+    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    mut predicate: F,
+) -> RuntimeEvent
+where
+    F: FnMut(&RuntimeEvent) -> bool,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(event)) => {
+                if predicate(&event) {
+                    return event;
+                }
+            }
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("expected runtime event did not arrive: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip() {
+    use leveler_client_protocol::{
+        UiMindSpaceIssueAction, UiMindSpaceProposalAction,
+    };
+    let harness = harness(vec![]).await;
+    let session = harness.session.clone();
+
+    // Overview.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::QueryMindSpace {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceLoaded { status, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(status.backend, "mindspace");
+    assert!(status.initialized, "{status:?}");
+    assert!(status.error.is_none(), "{status:?}");
+    assert_eq!(status.active_space_id.as_deref(), Some(harness.space_id.as_str()));
+
+    // Create a user note through the typed authority.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::CreateMindSpaceNote {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            directory: Some("03-Knowledge".to_owned()),
+            filename: Some("r3-direct-note".to_owned()),
+            title: "R3 Direct Note".to_owned(),
+            content: "First paragraph.\nSecond line.".to_owned(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.action, "create_note");
+    assert_eq!(result.status, "applied", "{result:?}");
+    let node_id = result.node_id.clone().expect("node id");
+    let path = result.path.clone().expect("path");
+    assert_eq!(path, "03-Knowledge/r3-direct-note.md");
+    let absolute = harness.vault_file(&path);
+    let first_content = std::fs::read_to_string(&absolute).unwrap();
+    assert!(first_content.contains("First paragraph.\nSecond line."));
+
+    // Read the note detail and revisions via the typed query.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReadMindSpaceNode {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            node_id: node_id.clone(),
+            max_content_bytes: None,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceNodeLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceNodeLoaded { node, .. } = event else {
+        unreachable!()
+    };
+    let node = node.expect("node detail");
+    assert_eq!(node.node.node_id, node_id);
+    assert_eq!(node.content, first_content);
+    assert_eq!(node.revisions.len(), 1);
+    assert_eq!(node.revisions[0].reason, "create");
+    let base_hash = node.node.content_hash.clone();
+    let base_revision = node.node.current_revision_id.clone();
+
+    // Stale base is a conflict, never an overwrite.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::UpdateMindSpaceNote {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            node_id: node_id.clone(),
+            content: "# Changed\n\nnever\n".to_owned(),
+            expected_content_hash: "0".repeat(64),
+            expected_revision_id: base_revision.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "conflicted", "{result:?}");
+    assert!(!result.ok);
+    assert_eq!(std::fs::read_to_string(&absolute).unwrap(), first_content);
+
+    // Correct base edits through the managed authority.
+    let edited_content = first_content.replace("Second line.", "Edited line.");
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::UpdateMindSpaceNote {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            node_id: node_id.clone(),
+            content: edited_content.clone(),
+            expected_content_hash: base_hash.clone(),
+            expected_revision_id: base_revision.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "applied", "{result:?}");
+    let edited_revision = result.revision_id.clone().expect("edit revision");
+    let edited_hash = result.content_hash.clone().expect("edit hash");
+    assert_eq!(std::fs::read_to_string(&absolute).unwrap(), edited_content);
+
+    // Restore the first revision as a new revert revision.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::RestoreMindSpaceRevision {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            node_id: node_id.clone(),
+            revision_id: base_revision.clone(),
+            expected_content_hash: edited_hash.clone(),
+            expected_revision_id: edited_revision.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "applied", "{result:?}");
+    assert_eq!(std::fs::read_to_string(&absolute).unwrap(), first_content);
+
+    // Manual `/remember` routes to MindSpace Inbox, never Legacy memory.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::RememberMemory {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            content: "Remember that the deploy uses blue-green switches.".to_owned(),
+        })
+        .await
+        .unwrap();
+    let mut saw_mindspace = false;
+    let mut saw_memory = false;
+    for _ in 0..20 {
+        let event = next_event_matching(&mut rx, |event| {
+            matches!(
+                event,
+                RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. }
+                    | RuntimeEvent::MemoryActionFinished { query_id: Some(id), .. }
+                    if id == &query_id
+            )
+        })
+        .await;
+        match event {
+            RuntimeEvent::MindSpaceActionFinished { result, .. } => {
+                assert_eq!(result.action, "remember_note");
+                assert_eq!(result.status, "applied", "{result:?}");
+                let path = result.path.expect("remember path");
+                assert!(path.starts_with("00-Inbox/"), "{path}");
+                let body = std::fs::read_to_string(harness.vault_file(&path)).unwrap();
+                assert!(body.contains("blue-green switches"));
+                saw_mindspace = true;
+            }
+            RuntimeEvent::MemoryActionFinished { result, .. } => {
+                assert!(result.ok, "{result:?}");
+                assert!(result.message.contains("MindSpace"), "{result:?}");
+                saw_memory = true;
+            }
+            _ => {}
+        }
+        if saw_mindspace && saw_memory {
+            break;
+        }
+    }
+    assert!(saw_mindspace && saw_memory);
+
+    // `/memory` discovery reports MindSpace mode and opens no legacy store.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::QueryMemory {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MemoryLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MemoryLoaded { status, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(status.rollout, "mindspace");
+
+    // Persisted attention item: list, detail, decide at exact revision.
+    let service = harness.service();
+    let source_id = leveler_mindspace::ids::new_id("src").unwrap();
+    service
+        .state()
+        .insert_source(&leveler_mindspace::model::Source {
+            schema_version: 1,
+            source_id: source_id.clone(),
+            space_id: harness.space_id.clone(),
+            kind: leveler_mindspace::model::SourceKind::AgentSessionTurn,
+            locator: serde_json::json!({"session_id": session.as_str()}),
+            content_hash: Some("a".repeat(64)),
+            artifact_ref: None,
+            captured_at: leveler_mindspace::model::now_utc_rfc3339(),
+            evidence_level: leveler_mindspace::model::EvidenceLevel::Claimed,
+            verification_note: None,
+            status: leveler_mindspace::model::SourceStatus::Active,
+        })
+        .unwrap();
+    let observation_id = leveler_mindspace::ids::new_id("obs").unwrap();
+    service
+        .state()
+        .insert_observation(&leveler_mindspace::model::Observation {
+            schema_version: 1,
+            observation_id: observation_id.clone(),
+            space_id: harness.space_id.clone(),
+            source_id: Some(source_id.clone()),
+            kind: leveler_mindspace::model::ObservationKind::Project,
+            statement: "The deployment schedule is uncertain.".to_owned(),
+            body: None,
+            topic_hint: None,
+            keywords: vec!["deploy".to_owned()],
+            aliases: Vec::new(),
+            status: leveler_mindspace::model::ObservationStatus::Archived,
+            content_hash: "b".repeat(64),
+            created_at: leveler_mindspace::model::now_utc_rfc3339(),
+            consumed_by_operation: Some("op_fixture".to_owned()),
+            origin: serde_json::json!({"job_id": "job-r3"}),
+        })
+        .unwrap();
+    let (issue, _) = service
+        .state()
+        .record_knowledge_issue(
+            &harness.space_id,
+            leveler_mindspace::state::IssueKind::Defer,
+            None,
+            Some("needs human review"),
+            std::slice::from_ref(&observation_id),
+            std::slice::from_ref(&source_id),
+            "op_r3",
+            None,
+            "organizer",
+            &leveler_mindspace::model::now_utc_rfc3339(),
+        )
+        .unwrap();
+
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ListMindSpaceIssues {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            status: None,
+            kind: None,
+            limit: None,
+            offset: None,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceIssuesLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceIssuesLoaded { page, error, .. } = event else {
+        unreachable!()
+    };
+    assert!(error.is_none(), "{error:?}");
+    let page = page.expect("issue page");
+    assert!(page.items.iter().any(|item| item.issue_id == issue.issue_id));
+
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReadMindSpaceIssue {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: issue.issue_id.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceIssueLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceIssueLoaded { issue: detail, .. } = event else {
+        unreachable!()
+    };
+    let detail = detail.expect("issue detail");
+    assert_eq!(detail.observations[0].statement, "The deployment schedule is uncertain.");
+    assert_eq!(detail.sources[0].source_id, source_id);
+    assert_eq!(detail.sources[0].evidence_level, "claimed");
+
+    // Wrong revision is refused without transitioning.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::DecideMindSpaceIssue {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: issue.issue_id.clone(),
+            issue_revision: issue.revision + 9,
+            action: UiMindSpaceIssueAction::Resolve,
+            reason: Some("done".to_owned()),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(!result.ok, "{result:?}");
+
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::DecideMindSpaceIssue {
+            session_id: session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: issue.issue_id.clone(),
+            issue_revision: issue.revision,
+            action: UiMindSpaceIssueAction::Resolve,
+            reason: Some("confirmed by operator".to_owned()),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.issue_status.as_deref(), Some("resolved"));
+    // Unused action import guard: proposal action enum remains the typed contract.
+    let _ = UiMindSpaceProposalAction::Approve;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing() {
+    use leveler_client_protocol::UiMindSpaceIssueAction;
+    let harness = harness(vec![]).await;
+    let evidence_path = harness.observation_capture_path(&harness.session);
+
+    // Existing node for the conflict assessment.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::CreateMindSpaceNote {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            directory: Some("03-Knowledge".to_owned()),
+            filename: Some("existing-note".to_owned()),
+            title: "Existing Note".to_owned(),
+            content: "Existing deployment rule.".to_owned(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    let existing_node_id = result.node_id.expect("existing node");
+
+    harness.server.push(text_response("answer")).await;
+    harness
+        .server
+        .push(capture_response(observation(
+            "The deployment cadence might be changing.",
+        )))
+        .await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([
+            {
+                "decision": "no_op",
+                "reason": "no durable value",
+                "evidence": [evidence_path]
+            },
+            {
+                "decision": "defer",
+                "reason": "evidence is uncertain",
+                "evidence": [evidence_path]
+            },
+            {
+                "decision": "conflict",
+                "node_id": existing_node_id,
+                "reason": "contradicts the existing rule",
+                "evidence": [evidence_path]
+            }
+        ])))
+        .await;
+    harness
+        .submit(&harness.session, "the deploy cadence might change")
+        .await;
+    harness.wait_for_dream(&harness.session).await;
+
+    let issues = harness
+        .service()
+        .state()
+        .list_knowledge_issues(&harness.space_id, None, None)
+        .unwrap();
+    assert_eq!(issues.len(), 2, "no_op must not become pending work: {issues:?}");
+    assert!(issues.iter().any(|issue| issue.kind == leveler_mindspace::state::IssueKind::Defer));
+    let conflict = issues
+        .iter()
+        .find(|issue| issue.kind == leveler_mindspace::state::IssueKind::Conflict)
+        .expect("conflict issue");
+    assert_eq!(conflict.node_id.as_deref(), Some(existing_node_id.as_str()));
+    assert_eq!(conflict.reason.as_deref(), Some("contradicts the existing rule"));
+
+    // Reopen state from disk: both attention items persisted.
+    let reopened = leveler_mindspace::StateStore::open_existing(&harness.ms_config.state_db_path())
+        .unwrap();
+    assert_eq!(
+        reopened
+            .list_knowledge_issues(&harness.space_id, None, None)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // The conflict issue carries the node and original evidence/source detail.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReadMindSpaceIssue {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: conflict.issue_id.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceIssueLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceIssueLoaded { issue, .. } = event else {
+        unreachable!()
+    };
+    let detail = issue.expect("conflict detail");
+    assert_eq!(
+        detail.node.as_ref().map(|node| node.path.as_str()),
+        Some("03-Knowledge/existing-note.md")
+    );
+    assert_eq!(detail.observations.len(), 1);
+    assert!(detail.observations[0].status == "archived");
+    assert!(!detail.sources.is_empty());
+
+    // Resolve via the typed command at exact revision.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::DecideMindSpaceIssue {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: conflict.issue_id.clone(),
+            issue_revision: detail.issue.revision,
+            action: UiMindSpaceIssueAction::Resolve,
+            reason: Some("reviewed".to_owned()),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.issue_status.as_deref(), Some("resolved"));
+
+    // Controlled reassessment uses the persisted archived observation as
+    // evidence and creates a normal proposal through the Organizer pipeline.
+    let defer = issues
+        .iter()
+        .find(|issue| issue.kind == leveler_mindspace::state::IssueKind::Defer)
+        .unwrap();
+    let observation_id = defer.observation_ids[0].clone();
+    harness.server.clear().await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([{
+            "decision": "create_new",
+            "category": "knowledge",
+            "title": "Deployment cadence decision",
+            "filename": "deployment-cadence-decision",
+            "node_type": "note",
+            "content": "The deployment cadence requires confirmation before changes.",
+            "evidence": [observation_id]
+        }])))
+        .await;
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReassessMindSpaceIssue {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            issue_id: defer.issue_id.clone(),
+            issue_revision: defer.revision,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.action, "issue_reassess");
+    assert_eq!(result.status, "accepted", "{result:?}");
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceIssueReassessmentFinished { issue_id, .. } if issue_id == &defer.issue_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceIssueReassessmentFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "reassessment failed: {result:?}");
+    let service = harness.service();
+    let proposals = service
+        .state()
+        .list_proposals(&harness.space_id, None)
+        .unwrap();
+    assert!(
+        proposals
+            .iter()
+            .any(|proposal| proposal.kind == leveler_mindspace::model::ProposalKind::CreateNode),
+        "{proposals:?}"
+    );
+    let updated = service
+        .state()
+        .get_knowledge_issue(&harness.space_id, &defer.issue_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.status, leveler_mindspace::state::IssueStatus::Open);
+    assert!(
+        updated
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("last_reassessment"))
+            .and_then(|detail| detail.get("proposal_ids"))
+            .and_then(|ids| ids.as_array())
+            .is_some_and(|ids| !ids.is_empty()),
+        "{updated:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates() {
+    let harness = harness(vec![]).await;
+    let evidence_path = harness.observation_capture_path(&harness.session);
+    harness.server.push(text_response("answer")).await;
+    harness
+        .server
+        .push(capture_response(observation(
+            "Inbox captures should land without extra clicks.",
+        )))
+        .await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([{
+            "decision": "create_new",
+            "category": "inbox",
+            "title": "Inbox auto note",
+            "filename": "inbox-auto-note",
+            "node_type": "note",
+            "content": "Inbox captures should land without extra clicks.",
+            "evidence": [evidence_path]
+        }])))
+        .await;
+    harness.submit(&harness.session, "remember this inbox rule").await;
+    harness.wait_for_dream(&harness.session).await;
+
+    let service = harness.service();
+    let proposals = service
+        .state()
+        .list_proposals(&harness.space_id, None)
+        .unwrap();
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].risk, ProposalRisk::LowAuto);
+    assert_eq!(proposals[0].state, ProposalState::Approved);
+    let inbox_file = harness.vault_file("00-Inbox/inbox-auto-note.md");
+    assert!(!inbox_file.exists(), "policy is off by default");
+
+    // Explicit user enable applies the already-approved eligible proposal.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::SetMindSpaceAutoCommit {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.auto_commit_low_auto, Some(true));
+    assert_eq!(result.auto_committed, Some(1), "{result:?}");
+    assert!(inbox_file.exists());
+    let updated = service
+        .state()
+        .get_proposal(&harness.space_id, &proposals[0].proposal_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.state, ProposalState::Applied);
+    // An applied proposal's detail must not report a stale apply-time conflict
+    // just because the created node now exists in the Space.
+    let detail_query = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReadMindSpaceProposal {
+            session_id: harness.session.clone(),
+            query_id: Some(detail_query.clone()),
+            space_id: None,
+            proposal_id: proposals[0].proposal_id.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceProposalLoaded { query_id: Some(id), .. } if id == &detail_query)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceProposalLoaded { proposal, error, .. } = event else {
+        unreachable!()
+    };
+    assert!(error.is_none(), "{error:?}");
+    let detail = proposal.expect("proposal detail");
+    let target = detail.target.expect("proposal target");
+    assert!(
+        target.conflict_reason.is_none(),
+        "applied proposal must not show a conflict: {target:?}"
+    );
+
+    // A second Dream batch auto-applies without any extra command.
+    let evidence_path_two = harness.observation_capture_path_for(&harness.session, 2, 2);
+    harness.server.clear().await;
+    harness.server.push(text_response("second answer")).await;
+    harness
+        .server
+        .push(capture_response(observation(
+            "A second inbox item is also auto-applied.",
+        )))
+        .await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([{
+            "decision": "create_new",
+            "category": "inbox",
+            "title": "Second auto note",
+            "filename": "second-auto-note",
+            "node_type": "note",
+            "content": "A second inbox item is also auto-applied.",
+            "evidence": [evidence_path_two]
+        }])))
+        .await;
+    harness.submit(&harness.session, "second turn").await;
+    harness.wait_for_proposals(2).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !harness.vault_file("00-Inbox/second-auto-note.md").exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "auto-commit did not settle the second proposal"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Auto-apply history is exposed by the status projection.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::QueryMindSpace {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceLoaded { status, .. } = event else {
+        unreachable!()
+    };
+    assert!(status.settings.auto_commit_low_auto);
+    assert!(
+        status
+            .auto_commit_history
+            .iter()
+            .filter(|entry| entry.action == "auto_commit_applied")
+            .count()
+            >= 2,
+        "{:?}",
+        status.auto_commit_history
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal() {
+    let harness = harness(vec![]).await;
+    let mut rx = harness.client.subscribe();
+    // 1. User note.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::CreateMindSpaceNote {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            directory: Some("03-Knowledge".to_owned()),
+            filename: Some("conflict-note".to_owned()),
+            title: "Conflict Note".to_owned(),
+            content: "Original body.".to_owned(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    let node_id = result.node_id.expect("node");
+    let service = harness.service();
+    let node = service.get_node(&node_id).unwrap();
+
+    // 2. Persisted archived evidence for an AI update proposal.
+    let source_id = leveler_mindspace::ids::new_id("src").unwrap();
+    service
+        .state()
+        .insert_source(&leveler_mindspace::model::Source {
+            schema_version: 1,
+            source_id: source_id.clone(),
+            space_id: harness.space_id.clone(),
+            kind: leveler_mindspace::model::SourceKind::AgentSessionTurn,
+            locator: serde_json::json!({"session_id": harness.session.as_str()}),
+            content_hash: Some("d".repeat(64)),
+            artifact_ref: None,
+            captured_at: leveler_mindspace::model::now_utc_rfc3339(),
+            evidence_level: leveler_mindspace::model::EvidenceLevel::Claimed,
+            verification_note: None,
+            status: leveler_mindspace::model::SourceStatus::Active,
+        })
+        .unwrap();
+    let observation_id = leveler_mindspace::ids::new_id("obs").unwrap();
+    service
+        .state()
+        .insert_observation(&leveler_mindspace::model::Observation {
+            schema_version: 1,
+            observation_id: observation_id.clone(),
+            space_id: harness.space_id.clone(),
+            source_id: Some(source_id.clone()),
+            kind: leveler_mindspace::model::ObservationKind::Project,
+            statement: "The conflict note should mention AI proposals.".to_owned(),
+            body: None,
+            topic_hint: None,
+            keywords: vec!["conflict".to_owned()],
+            aliases: Vec::new(),
+            status: leveler_mindspace::model::ObservationStatus::Archived,
+            content_hash: "e".repeat(64),
+            created_at: leveler_mindspace::model::now_utc_rfc3339(),
+            consumed_by_operation: Some("op_old".to_owned()),
+            origin: serde_json::json!({"job_id": "job-r3-conflict"}),
+        })
+        .unwrap();
+
+    let proposal = leveler_mindspace::proposal::create_proposal(
+        service.state(),
+        &harness.space_id,
+        ProposalDraft {
+            kind: leveler_mindspace::model::ProposalKind::UpdateNode,
+            origin: leveler_mindspace::model::ProposalOrigin {
+                actor: "organizer".to_owned(),
+                operation_id: Some(leveler_mindspace::ids::new_id("op").unwrap()),
+                session_id: Some(harness.session.as_str().to_owned()),
+                model: Some("mock/m".to_owned()),
+            },
+            risk: ProposalRisk::RequiresApproval,
+            base_targets: vec![leveler_mindspace::model::BaseTarget {
+                node_id: Some(node.node_id.clone()),
+                path: Some(node.path.clone()),
+                base_revision_id: Some(node.current_revision_id.clone()),
+                base_content_hash: Some(node.content_hash.clone()),
+            }],
+            changes: vec![leveler_mindspace::model::Change::PatchNode {
+                node_id: node.node_id.clone(),
+                base_revision: Some(node.current_revision_id.clone()),
+                old_text: "Original body.".to_owned(),
+                new_text: "AI proposed body.".to_owned(),
+            }],
+            evidence_observation_ids: vec![observation_id.clone()],
+            source_ids: vec![source_id.clone()],
+            supersedes: None,
+        },
+        &leveler_mindspace::model::now_utc_rfc3339(),
+        false,
+    )
+    .unwrap();
+    leveler_mindspace::proposal::decide_proposal(
+        service.state(),
+        &harness.space_id,
+        &proposal.proposal_id,
+        &proposal.content_hash,
+        leveler_mindspace::model::DecisionAction::Approve,
+        &harness.space_id,
+        Some("approved"),
+        &leveler_mindspace::model::now_utc_rfc3339(),
+    )
+    .unwrap();
+
+    // 3. The human edits the note before commit -> commit conflicts, no overwrite.
+    let node = service.get_node(&node_id).unwrap();
+    let edited = String::from_utf8(
+        service.vault().read_node_file(&node.path).unwrap().0,
+    )
+    .unwrap()
+    .replace("Original body.", "Human edited body.");
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::UpdateMindSpaceNote {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            node_id: node_id.clone(),
+            content: edited.clone(),
+            expected_content_hash: node.content_hash.clone(),
+            expected_revision_id: node.current_revision_id.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "applied", "{result:?}");
+
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::CommitMindSpaceProposal {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            proposal_id: proposal.proposal_id.clone(),
+            expected_content_hash: proposal.content_hash.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "conflicted", "{result:?}");
+    assert!(!result.ok);
+    let note_file = harness.vault_file("03-Knowledge/conflict-note.md");
+    assert!(std::fs::read_to_string(&note_file).unwrap().contains("Human edited body."));
+    let conflicted = service
+        .state()
+        .get_proposal(&harness.space_id, &proposal.proposal_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(conflicted.state, ProposalState::Conflicted);
+
+    // 4. Reassess the conflicted proposal on the latest content.
+    harness.server.clear().await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([{
+            "decision": "update_existing",
+            "node_id": node_id,
+            "old_text": "Human edited body.",
+            "new_text": "Human edited body with AI detail.",
+            "evidence": [observation_id]
+        }])))
+        .await;
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::ReassessMindSpaceProposal {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+            proposal_id: proposal.proposal_id.clone(),
+            expected_content_hash: proposal.content_hash.clone(),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(result.status, "accepted", "{result:?}");
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceProposalReassessmentFinished { proposal_id, .. } if proposal_id == &proposal.proposal_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceProposalReassessmentFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "proposal reassessment failed: {result:?}");
+    let proposals = service
+        .state()
+        .list_proposals(&harness.space_id, None)
+        .unwrap();
+    assert!(
+        proposals.iter().any(|item| {
+            item.proposal_id != proposal.proposal_id
+                && item.state == ProposalState::Pending
+                && item.kind == leveler_mindspace::model::ProposalKind::UpdateNode
+        }),
+        "{proposals:?}"
+    );
+    let old = service
+        .state()
+        .get_proposal(&harness.space_id, &proposal.proposal_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.state, ProposalState::Rejected);
+    assert!(std::fs::read_to_string(&note_file).unwrap().contains("Human edited body."));
+    assert!(!std::fs::read_to_string(&note_file).unwrap().contains("with AI detail"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r3_space_queries_reject_unknown_and_read_denied_spaces() {
+    let harness = harness(vec![]).await;
+    let mut rx = harness.client.subscribe();
+
+    let unknown_space = leveler_mindspace::ids::new_id("sp").unwrap();
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::QueryMindSpace {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: Some(unknown_space.clone()),
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceLoaded { status, .. } = event else {
+        unreachable!()
+    };
+    assert!(
+        status
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("not found")),
+        "unknown Space must fail closed: {status:?}"
+    );
+    assert!(!status.initialized);
+
+    // Revoke the bound Space's read policy: every R3 query/action must refuse.
+    let service = harness.service();
+    let space = service.space().clone();
+    let policy_id = space.default_policy_id.clone().unwrap();
+    let mut policy = service
+        .state()
+        .get_access_policy(&policy_id)
+        .unwrap()
+        .unwrap();
+    policy.default_effect = "deny_owner".to_owned();
+    policy.rules.clear();
+    service
+        .state()
+        .insert_access_policy(&leveler_mindspace::model::now_utc_rfc3339(), &policy)
+        .unwrap();
+    let query_id = leveler_client_protocol::CommandId::generate();
+    harness
+        .client
+        .send(ClientCommand::QueryMindSpace {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            space_id: None,
+        })
+        .await
+        .unwrap();
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(event, RuntimeEvent::MindSpaceLoaded { query_id: Some(id), .. } if id == &query_id)
+    })
+    .await;
+    let RuntimeEvent::MindSpaceLoaded { status, .. } = event else {
+        unreachable!()
+    };
+    assert!(
+        status
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("not authorized")),
+        "read-denied Space must fail closed: {status:?}"
+    );
+    assert!(!status.initialized);
+    assert_eq!(status.counts.nodes, 0);
+}

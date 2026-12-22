@@ -2522,6 +2522,1036 @@
           ]
         }
       }
+    },
+    {
+      "description": "Read-only MindSpace overview for the bound (or authorized selected) Space: backend facts, counters, watcher/capture/dream activity, settings, health summary, directories and recent notes. Answered by [`crate::RuntimeEvent::MindSpaceLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "query_mind_space"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Paginated list of notes in one Vault directory (or the whole Space). Answered by [`crate::RuntimeEvent::MindSpaceNodesLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "list_mind_space_nodes"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Read one note's bounded content, metadata, sources, relations and revision summaries. Answered by [`crate::RuntimeEvent::MindSpaceNodeLoaded`].",
+      "type": "object",
+      "required": [
+        "node_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "max_content_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read_mind_space_node"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Read one historical revision's bounded Markdown content. Answered by [`crate::RuntimeEvent::MindSpaceRevisionLoaded`].",
+      "type": "object",
+      "required": [
+        "node_id",
+        "revision_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read_mind_space_revision"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Search the rebuildable MindSpace index. Answered by [`crate::RuntimeEvent::MindSpaceSearchLoaded`].",
+      "type": "object",
+      "required": [
+        "query",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "search_mind_space"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Bounded node/relation/wikilink graph for one Space. Answered by [`crate::RuntimeEvent::MindSpaceGraphLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "max_edges": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "max_nodes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "query_mind_space_graph"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Paginated proposal queue, optionally filtered by state. Answered by [`crate::RuntimeEvent::MindSpaceProposalsLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "list_mind_space_proposals"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Proposal detail with evidence, trust levels, diff/preview and history. Answered by [`crate::RuntimeEvent::MindSpaceProposalLoaded`].",
+      "type": "object",
+      "required": [
+        "proposal_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read_mind_space_proposal"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Approve, reject, defer or resume one proposal. `expected_content_hash` binds the decision to the inspected proposal; a changed hash is refused. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "action",
+        "expected_content_hash",
+        "proposal_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/UiMindSpaceProposalAction"
+        },
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "decide_mind_space_proposal"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Commit an approved proposal through the single commit authority. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "expected_content_hash",
+        "proposal_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "commit_mind_space_proposal"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Paginated attention queue (defer/conflict issues). Answered by [`crate::RuntimeEvent::MindSpaceIssuesLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "list_mind_space_issues"
+          ]
+        }
+      }
+    },
+    {
+      "description": "One attention issue with its durable evidence, sources and history. Answered by [`crate::RuntimeEvent::MindSpaceIssueLoaded`].",
+      "type": "object",
+      "required": [
+        "issue_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "issue_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read_mind_space_issue"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Resolve, defer, ignore or reopen an attention issue at an exact revision. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "action",
+        "issue_id",
+        "issue_revision",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/UiMindSpaceIssueAction"
+        },
+        "issue_id": {
+          "type": "string"
+        },
+        "issue_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "decide_mind_space_issue"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Request a controlled re-evaluation of one issue's persisted evidence. The immediate answer records `reassessing`; a later [`crate::RuntimeEvent::MindSpaceIssueReassessmentFinished`] carries the settled outcome.",
+      "type": "object",
+      "required": [
+        "issue_id",
+        "issue_revision",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "issue_id": {
+          "type": "string"
+        },
+        "issue_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "reassess_mind_space_issue"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Create a user-authored Markdown note through the managed write authority. `directory` is a relative Vault directory; `None` uses the canonical Inbox. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "content",
+        "session_id",
+        "title",
+        "type"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filename": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "create_mind_space_note"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Replace an existing note's content with user-authored Markdown. The inspected base hash and revision are required; a changed note returns a conflict and is never overwritten. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "content",
+        "expected_content_hash",
+        "expected_revision_id",
+        "node_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "expected_revision_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "update_mind_space_note"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Restore an earlier revision as a new revert revision at an exact base. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "expected_content_hash",
+        "expected_revision_id",
+        "node_id",
+        "revision_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "expected_revision_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "restore_mind_space_revision"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Explicitly enable or disable the low-risk Inbox auto-commit policy for the Space. Default off; the change is audited. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "enabled",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "set_mind_space_auto_commit"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Health、watcher、index、intent 与冲突的完整体检报告。Answered by [`crate::RuntimeEvent::MindSpaceHealthLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "query_mind_space_health"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Dry-run Vault layout migration plan. Answered by [`crate::RuntimeEvent::MindSpaceLayoutPlanLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "preview_mind_space_layout_migration"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Apply a previously previewed layout migration. The expected plan hash binds the explicit user confirmation to the inspected plan; mixed layouts or pending conflicts are refused. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "expected_plan_hash",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_plan_hash": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "apply_mind_space_layout_migration"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Re-run the Organizer on a conflicted proposal's persisted evidence to create controlled proposal(s) against the latest content. The immediate answer records acceptance; a later [`crate::RuntimeEvent::MindSpaceProposalReassessmentFinished`] carries the settled outcome.",
+      "type": "object",
+      "required": [
+        "expected_content_hash",
+        "proposal_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "reassess_mind_space_proposal"
+          ]
+        }
+      }
     }
   ],
   "x-snapshot-versioned-commands": [
@@ -4216,6 +5246,26 @@
             "codex"
           ]
         }
+      ]
+    },
+    "UiMindSpaceIssueAction": {
+      "description": "One issue status decision requested by a person.",
+      "type": "string",
+      "enum": [
+        "resolve",
+        "defer",
+        "ignore",
+        "reopen"
+      ]
+    },
+    "UiMindSpaceProposalAction": {
+      "description": "One proposal decision requested by a person.",
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject",
+        "defer",
+        "resume"
       ]
     },
     "UiReviewScope": {

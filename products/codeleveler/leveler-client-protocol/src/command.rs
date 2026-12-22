@@ -947,6 +947,286 @@ pub enum ClientCommand {
     /// The runtime owner is shutting down; all work should stop. Disconnecting
     /// an individual UI client must not issue this command.
     Quit,
+    /// Read-only MindSpace overview for the bound (or authorized selected)
+    /// Space: backend facts, counters, watcher/capture/dream activity,
+    /// settings, health summary, directories and recent notes.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceLoaded`].
+    QueryMindSpace {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
+    /// Paginated list of notes in one Vault directory (or the whole Space).
+    /// Answered by [`crate::RuntimeEvent::MindSpaceNodesLoaded`].
+    ListMindSpaceNodes {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Read one note's bounded content, metadata, sources, relations and
+    /// revision summaries. Answered by [`crate::RuntimeEvent::MindSpaceNodeLoaded`].
+    ReadMindSpaceNode {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_content_bytes: Option<u32>,
+    },
+    /// Read one historical revision's bounded Markdown content. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceRevisionLoaded`].
+    ReadMindSpaceRevision {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        revision_id: String,
+    },
+    /// Search the rebuildable MindSpace index. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceSearchLoaded`].
+    SearchMindSpace {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Bounded node/relation/wikilink graph for one Space. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceGraphLoaded`].
+    QueryMindSpaceGraph {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_nodes: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_edges: Option<u16>,
+    },
+    /// Paginated proposal queue, optionally filtered by state. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceProposalsLoaded`].
+    ListMindSpaceProposals {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Proposal detail with evidence, trust levels, diff/preview and history.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceProposalLoaded`].
+    ReadMindSpaceProposal {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        proposal_id: String,
+    },
+    /// Approve, reject, defer or resume one proposal. `expected_content_hash`
+    /// binds the decision to the inspected proposal; a changed hash is refused.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    DecideMindSpaceProposal {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        proposal_id: String,
+        action: crate::UiMindSpaceProposalAction,
+        expected_content_hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Commit an approved proposal through the single commit authority.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    CommitMindSpaceProposal {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        proposal_id: String,
+        expected_content_hash: String,
+    },
+    /// Paginated attention queue (defer/conflict issues). Answered by
+    /// [`crate::RuntimeEvent::MindSpaceIssuesLoaded`].
+    ListMindSpaceIssues {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// One attention issue with its durable evidence, sources and history.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceIssueLoaded`].
+    ReadMindSpaceIssue {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        issue_id: String,
+    },
+    /// Resolve, defer, ignore or reopen an attention issue at an exact
+    /// revision. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    DecideMindSpaceIssue {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        issue_id: String,
+        issue_revision: u64,
+        action: crate::UiMindSpaceIssueAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Request a controlled re-evaluation of one issue's persisted evidence.
+    /// The immediate answer records `reassessing`; a later
+    /// [`crate::RuntimeEvent::MindSpaceIssueReassessmentFinished`] carries the
+    /// settled outcome.
+    ReassessMindSpaceIssue {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        issue_id: String,
+        issue_revision: u64,
+    },
+    /// Create a user-authored Markdown note through the managed write
+    /// authority. `directory` is a relative Vault directory; `None` uses the
+    /// canonical Inbox. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    CreateMindSpaceNote {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+        title: String,
+        content: String,
+    },
+    /// Replace an existing note's content with user-authored Markdown. The
+    /// inspected base hash and revision are required; a changed note returns a
+    /// conflict and is never overwritten. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    UpdateMindSpaceNote {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        content: String,
+        expected_content_hash: String,
+        expected_revision_id: String,
+    },
+    /// Restore an earlier revision as a new revert revision at an exact base.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    RestoreMindSpaceRevision {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        revision_id: String,
+        expected_content_hash: String,
+        expected_revision_id: String,
+    },
+    /// Explicitly enable or disable the low-risk Inbox auto-commit policy for
+    /// the Space. Default off; the change is audited. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    SetMindSpaceAutoCommit {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        enabled: bool,
+    },
+    /// Health、watcher、index、intent 与冲突的完整体检报告。Answered by
+    /// [`crate::RuntimeEvent::MindSpaceHealthLoaded`].
+    QueryMindSpaceHealth {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
+    /// Dry-run Vault layout migration plan. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceLayoutPlanLoaded`].
+    PreviewMindSpaceLayoutMigration {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
+    /// Apply a previously previewed layout migration. The expected plan hash
+    /// binds the explicit user confirmation to the inspected plan; mixed
+    /// layouts or pending conflicts are refused. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    ApplyMindSpaceLayoutMigration {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        expected_plan_hash: String,
+    },
+    /// Re-run the Organizer on a conflicted proposal's persisted evidence to
+    /// create controlled proposal(s) against the latest content. The immediate
+    /// answer records acceptance; a later
+    /// [`crate::RuntimeEvent::MindSpaceProposalReassessmentFinished`] carries
+    /// the settled outcome.
+    ReassessMindSpaceProposal {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        proposal_id: String,
+        expected_content_hash: String,
+    },
 }
 
 /// Commands replacing a user-selected setting require an observed snapshot version.
@@ -1087,6 +1367,28 @@ impl ClientCommand {
             | ClientCommand::FlushMemory { session_id, .. }
             | ClientCommand::ToggleMemory { session_id, .. }
             | ClientCommand::ForgetMemory { session_id, .. }
+            | ClientCommand::QueryMindSpace { session_id, .. }
+            | ClientCommand::ListMindSpaceNodes { session_id, .. }
+            | ClientCommand::ReadMindSpaceNode { session_id, .. }
+            | ClientCommand::ReadMindSpaceRevision { session_id, .. }
+            | ClientCommand::SearchMindSpace { session_id, .. }
+            | ClientCommand::QueryMindSpaceGraph { session_id, .. }
+            | ClientCommand::ListMindSpaceProposals { session_id, .. }
+            | ClientCommand::ReadMindSpaceProposal { session_id, .. }
+            | ClientCommand::DecideMindSpaceProposal { session_id, .. }
+            | ClientCommand::CommitMindSpaceProposal { session_id, .. }
+            | ClientCommand::ListMindSpaceIssues { session_id, .. }
+            | ClientCommand::ReadMindSpaceIssue { session_id, .. }
+            | ClientCommand::DecideMindSpaceIssue { session_id, .. }
+            | ClientCommand::ReassessMindSpaceIssue { session_id, .. }
+            | ClientCommand::CreateMindSpaceNote { session_id, .. }
+            | ClientCommand::UpdateMindSpaceNote { session_id, .. }
+            | ClientCommand::RestoreMindSpaceRevision { session_id, .. }
+            | ClientCommand::SetMindSpaceAutoCommit { session_id, .. }
+            | ClientCommand::QueryMindSpaceHealth { session_id, .. }
+            | ClientCommand::PreviewMindSpaceLayoutMigration { session_id, .. }
+            | ClientCommand::ApplyMindSpaceLayoutMigration { session_id, .. }
+            | ClientCommand::ReassessMindSpaceProposal { session_id, .. }
             | ClientCommand::QueryContext { session_id, .. } => Some(session_id),
             ClientCommand::QueryGlobalTasks { requester_session_id, .. }
             | ClientCommand::QueryDiagnostics {

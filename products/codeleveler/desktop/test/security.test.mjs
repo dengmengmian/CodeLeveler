@@ -393,3 +393,47 @@ test('confirm_plan is a bounded session-scoped user command', () => {
     { ...valid, extra: true },
   ]) assert.throws(() => security.validateEnvelope(envelope(bad)));
 });
+
+test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',()=>{
+ const hash='a'.repeat(64);
+ const valid=[
+   {type:'query_mind_space',session_id:'s1',query_id:'q'},
+   {type:'list_mind_space_nodes',session_id:'s1',query_id:'q',space_id:'sp_1',directory:'00-Inbox',limit:200,offset:0},
+   {type:'read_mind_space_node',session_id:'s1',query_id:'q',node_id:'nd_1',max_content_bytes:262144},
+   {type:'read_mind_space_revision',session_id:'s1',query_id:'q',node_id:'nd_1',revision_id:'rev_1'},
+   {type:'search_mind_space',session_id:'s1',query_id:'q',query:'验收',limit:100,offset:0},
+   {type:'query_mind_space_graph',session_id:'s1',query_id:'q',max_nodes:300,max_edges:600},
+   {type:'list_mind_space_proposals',session_id:'s1',query_id:'q',state:'pending',limit:200,offset:0},
+   {type:'read_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1'},
+   {type:'decide_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1',action:'approve',expected_content_hash:hash,reason:'ok'},
+   {type:'commit_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1',expected_content_hash:hash},
+   {type:'list_mind_space_issues',session_id:'s1',query_id:'q',status:'open',kind:'conflict',limit:100,offset:0},
+   {type:'read_mind_space_issue',session_id:'s1',query_id:'q',issue_id:'iss_1'},
+   {type:'decide_mind_space_issue',session_id:'s1',query_id:'q',issue_id:'iss_1',issue_revision:1,action:'resolve',reason:'done'},
+   {type:'reassess_mind_space_issue',session_id:'s1',query_id:'q',issue_id:'iss_1',issue_revision:1},
+   {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'标题',content:'正文',directory:undefined,filename:undefined},
+   {type:'update_mind_space_note',session_id:'s1',query_id:'q',node_id:'nd_1',content:'正文',expected_content_hash:hash,expected_revision_id:'rev_1'},
+   {type:'restore_mind_space_revision',session_id:'s1',query_id:'q',node_id:'nd_1',revision_id:'rev_0',expected_content_hash:hash,expected_revision_id:'rev_1'},
+   {type:'set_mind_space_auto_commit',session_id:'s1',query_id:'q',enabled:true},
+   {type:'query_mind_space_health',session_id:'s1',query_id:'q'},
+   {type:'preview_mind_space_layout_migration',session_id:'s1',query_id:'q'},
+   {type:'apply_mind_space_layout_migration',session_id:'s1',query_id:'q',expected_plan_hash:hash},
+   {type:'reassess_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1',expected_content_hash:hash},
+ ];
+ for(const command of valid){
+   assert.doesNotThrow(()=>security.validateEnvelope(envelope(command)),command.type);
+   assert.throws(()=>security.validateEnvelope(envelope({...command,session_id:'s2'})),command.type);
+   assert.throws(()=>security.validateEnvelope(envelope({...command,extra:1})),command.type);
+ }
+ for(const bad of [
+   {type:'query_mind_space',session_id:'s1'},
+   {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'',content:'正文'},
+   {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'标题',content:''},
+   {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'标题',content:'正文',path:'/etc/passwd'},
+   {type:'update_mind_space_note',session_id:'s1',query_id:'q',node_id:'nd_1',content:'正文',expected_content_hash:'bad',expected_revision_id:'rev_1'},
+   {type:'decide_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1',action:'write_file',expected_content_hash:hash},
+   {type:'decide_mind_space_issue',session_id:'s1',query_id:'q',issue_id:'iss_1',issue_revision:0,action:'resolve'},
+   {type:'apply_mind_space_layout_migration',session_id:'s1',query_id:'q',expected_plan_hash:'not-a-hash'},
+   {type:'query_mind_space',session_id:'s1',query_id:'q',path:'/private'},
+ ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
+});

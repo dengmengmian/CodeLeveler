@@ -755,6 +755,28 @@ impl SearchIndex {
         })
     }
 
+    /// Bounded unique resolved Wikilink `(from_node_id, to_node_id)` pairs.
+    /// Navigation links stay distinct from typed MKP relations.
+    pub fn resolved_wikilink_pairs(
+        &self,
+        space_id: &str,
+        limit: usize,
+    ) -> MindSpaceResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT from_node_id, resolved_node_id FROM wikilinks \
+             WHERE space_id = ?1 AND resolved = 1 AND resolved_node_id IS NOT NULL \
+             ORDER BY from_node_id, resolved_node_id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![space_id, limit as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut pairs = Vec::new();
+        for row in rows {
+            pairs.push(row?);
+        }
+        Ok(pairs)
+    }
+
     pub fn unresolved_wikilinks(&self, space_id: &str) -> MindSpaceResult<Vec<UnresolvedWikilink>> {
         let mut stmt = self.conn.prepare(
             "SELECT from_node_id, from_path, target_text, alias, embed FROM wikilinks \

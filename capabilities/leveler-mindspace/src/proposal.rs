@@ -183,6 +183,18 @@ fn normalized_change_for_suppression(change: &Change) -> serde_json::Value {
             "relation_id": relation_id,
             "node_id": node_id,
         }),
+        Change::ReplaceNode {
+            node_id,
+            content,
+            base_hash,
+            base_revision,
+        } => serde_json::json!({
+            "op": "replace_node",
+            "node_id": node_id,
+            "content_hash": hash_bytes(content.as_bytes()),
+            "base_hash": base_hash,
+            "base_revision": base_revision,
+        }),
     }
 }
 
@@ -254,9 +266,15 @@ fn validate_kind_changes(kind: ProposalKind, changes: &[Change]) -> MindSpaceRes
         ProposalKind::UpdateNode => changes.iter().all(|change| {
             matches!(
                 change,
-                Change::PatchNode { .. } | Change::SetFrontmatter { .. } | Change::SetStatus { .. }
+                Change::PatchNode { .. }
+                    | Change::SetFrontmatter { .. }
+                    | Change::SetStatus { .. }
+                    | Change::ReplaceNode { .. }
             )
         }),
+        ProposalKind::RestoreRevision => changes
+            .iter()
+            .all(|change| matches!(change, Change::ReplaceNode { .. })),
         ProposalKind::CreateRelation => changes
             .iter()
             .all(|change| matches!(change, Change::AddRelation { .. })),
@@ -489,6 +507,278 @@ fn load_proposal_conn(
     proposal_get_conn(conn, space_id, proposal_id)
 }
 
+/// Implicit low-risk automatic commit policy stored in the authoritative
+/// MindSpace state (default off). It only ever covers R2+ `low_auto` Inbox
+/// creates; enabling it is an explicit user action and is audited.
+fn auto_commit_meta_key(space_id: &str) -> String {
+    format!("setting.auto_commit_low_auto.{space_id}")
+}
+
+pub fn auto_commit_low_auto_enabled(
+    state: &StateStore,
+    space_id: &str,
+) -> MindSpaceResult<bool> {
+    Ok(state
+        .get_meta(&auto_commit_meta_key(space_id))?
+        .is_some_and(|value| value == "enabled"))
+}
+
+pub fn set_auto_commit_low_auto_enabled(
+    state: &StateStore,
+    space_id: &str,
+    enabled: bool,
+    actor: &str,
+    now: &str,
+) -> MindSpaceResult<bool> {
+    let previous = auto_commit_low_auto_enabled(state, space_id)?;
+    state.set_meta(
+        &auto_commit_meta_key(space_id),
+        if enabled { "enabled" } else { "disabled" },
+    )?;
+    if previous != enabled {
+        state.record_audit(
+            Some(space_id),
+            Some(actor),
+            if enabled {
+                "low_auto_commit_enabled"
+            } else {
+                "low_auto_commit_disabled"
+            },
+            Some("space"),
+            Some(space_id),
+            Some(&serde_json::json!({
+                "enabled": enabled,
+                "previous": previous,
+            })),
+            now,
+        )?;
+    }
+    Ok(previous)
+}
+
+/// The deterministic low-risk shape the host may auto-commit: an
+/// organizer-created, policy-approved `WriteNode` create whose path is a
+/// direct child of the canonical Inbox directory for this Vault layout.
+pub fn is_low_auto_auto_commit_eligible(
+    proposal: &Proposal,
+    layout: crate::layout::VaultLayout,
+) -> bool {
+    if proposal.risk != ProposalRisk::LowAuto
+        || proposal.kind != ProposalKind::CreateNode
+        || proposal.state != ProposalState::Approved
+        || proposal.origin.actor != "organizer"
+        || proposal.evidence_observation_ids.is_empty()
+        || proposal.changes.len() != 1
+    {
+        return false;
+    }
+    let Some(decision) = proposal.decision.as_ref() else {
+        return false;
+    };
+    if decision.action != DecisionAction::AutoApprove
+        || decision.actor_principal != "policy"
+        || decision.content_hash != proposal.content_hash
+    {
+        return false;
+    }
+    if proposal
+        .base_targets
+        .iter()
+        .any(|target| target.base_content_hash.is_some() || target.base_revision_id.is_some())
+    {
+        return false;
+    }
+    let Change::WriteNode {
+        path,
+        content,
+        base_hash,
+        ..
+    } = &proposal.changes[0]
+    else {
+        return false;
+    };
+    if base_hash.is_some() || content.is_empty() {
+        return false;
+    }
+    let inbox = crate::layout::VaultSystemDir::Inbox.dir_name(layout);
+    let Some(rest) = path.strip_prefix(inbox).and_then(|rest| rest.strip_prefix('/')) else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.contains('/')
+        && !rest.starts_with('.')
+        && validate_markdown_path(path).is_ok()
+}
+
+pub fn eligible_low_auto_proposals(
+    state: &StateStore,
+    space_id: &str,
+    layout: crate::layout::VaultLayout,
+    limit: usize,
+) -> MindSpaceResult<Vec<Proposal>> {
+    let mut eligible = Vec::new();
+    for proposal in state.list_proposals(space_id, Some(ProposalState::Approved))? {
+        if eligible.len() >= limit.min(32) {
+            break;
+        }
+        if is_low_auto_auto_commit_eligible(&proposal, layout) {
+            eligible.push(proposal);
+        }
+    }
+    Ok(eligible)
+}
+
+/// Create the Proposal record that carries a direct user mutation into the
+/// shared KnowledgeCommitAuthority. The proposal is recorded as already
+/// approved by the user's explicit action (no AI approval step), still passes
+/// the same secret/forget/path gates, and is committed through the single
+/// proposal commit state machine (CAS, commit intent, revision, audit, index).
+pub fn create_user_proposal(
+    state: &StateStore,
+    space_id: &str,
+    draft: ProposalDraft,
+    principal: &str,
+    now: &str,
+) -> MindSpaceResult<Proposal> {
+    let space = state
+        .get_space(space_id)?
+        .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
+    if draft.origin.actor != "user" {
+        return Err(MindSpaceError::InvalidModel(
+            "user proposal origin actor must be user".to_owned(),
+        ));
+    }
+    if draft.origin.operation_id.is_some() {
+        return Err(MindSpaceError::InvalidModel(
+            "user proposal must not reuse a model operation id".to_owned(),
+        ));
+    }
+    if !draft.evidence_observation_ids.is_empty() || !draft.source_ids.is_empty() {
+        return Err(MindSpaceError::Unsupported(
+            "user direct mutation does not cite model evidence".to_owned(),
+        ));
+    }
+    if !matches!(
+        draft.kind,
+        ProposalKind::CreateNode | ProposalKind::UpdateNode | ProposalKind::RestoreRevision
+    ) {
+        return Err(MindSpaceError::Unsupported(format!(
+            "user direct mutation does not support proposal kind {}",
+            draft.kind.as_str()
+        )));
+    }
+    validate_kind_changes(draft.kind, &draft.changes)?;
+    for change in &draft.changes {
+        change.validate()?;
+    }
+    for target in &draft.base_targets {
+        target.validate()?;
+    }
+    for change in &draft.changes {
+        match change {
+            Change::WriteNode { path, content, .. } => {
+                validate_markdown_path(path)?;
+                if state.is_fingerprint_suppressed(space_id, "path", path)? {
+                    return Err(MindSpaceError::Forbidden(format!(
+                        "path {path} is suppressed by a forget record"
+                    )));
+                }
+                ensure_no_secret(content)
+                    .map_err(|detection| MindSpaceError::SecretDetected(detection.to_string()))?;
+                if crate::forget::is_text_suppressed(state, space_id, content)? {
+                    return Err(MindSpaceError::Forbidden(
+                        "note content matches a forgotten knowledge fingerprint".to_owned(),
+                    ));
+                }
+            }
+            Change::ReplaceNode {
+                node_id, content, ..
+            } => {
+                ensure_no_secret(content)
+                    .map_err(|detection| MindSpaceError::SecretDetected(detection.to_string()))?;
+                if crate::forget::is_text_suppressed(state, space_id, content)? {
+                    return Err(MindSpaceError::Forbidden(
+                        "note content matches a forgotten knowledge fingerprint".to_owned(),
+                    ));
+                }
+                if state.get_node(space_id, node_id)?.is_none() {
+                    return Err(MindSpaceError::NotFound(format!("node {node_id}")));
+                }
+            }
+            other => {
+                return Err(MindSpaceError::Unsupported(format!(
+                    "change {other:?} is not a user direct mutation"
+                )));
+            }
+        }
+    }
+    let mut draft = draft;
+    for change in &mut draft.changes {
+        match change {
+            Change::WriteNode { node_id, .. } if node_id.is_none() => {
+                *node_id = Some(new_id("nd")?);
+            }
+            _ => {}
+        }
+    }
+    for change in &draft.changes {
+        change.validate()?;
+    }
+    let suppression_key = compute_suppression_key(space_id, &draft)?;
+    let content_hash = compute_content_hash(&draft)?;
+    let proposal_id = new_id("prop")?;
+    let proposal = Proposal {
+        schema_version: 1,
+        proposal_id: proposal_id.clone(),
+        space_id: space.space_id.clone(),
+        tenant_id: space.tenant_id.clone(),
+        kind: draft.kind,
+        origin: draft.origin,
+        risk: ProposalRisk::RequiresApproval,
+        state: ProposalState::Approved,
+        content_hash: content_hash.clone(),
+        base_targets: draft.base_targets,
+        changes: draft.changes,
+        evidence_observation_ids: Vec::new(),
+        source_ids: Vec::new(),
+        suppression_key,
+        supersedes: None,
+        superseded_by: None,
+        decision: Some(Decision {
+            decision_id: new_id("op")?,
+            actor_principal: principal.to_owned(),
+            decided_at: now.to_owned(),
+            action: DecisionAction::Approve,
+            reason: Some("user direct edit".to_owned()),
+            content_hash,
+        }),
+        commit: None,
+        created_at: now.to_owned(),
+        updated_at: now.to_owned(),
+        last_error: None,
+    };
+    proposal.validate()?;
+    let tx = state.begin_immediate()?;
+    crate::state::proposal_insert_conn(&tx, &proposal)?;
+    tx.execute(
+        "INSERT INTO proposal_events(proposal_id, action, actor, at, detail_json) \
+         VALUES (?1, 'created', 'user', ?2, NULL)",
+        params![proposal_id, now],
+    )?;
+    tx.execute(
+        "INSERT INTO proposal_events(proposal_id, action, actor, at, detail_json) \
+         VALUES (?1, 'approved', ?2, ?3, ?4)",
+        params![
+            proposal_id,
+            principal,
+            now,
+            serde_json::json!({"reason": "user direct edit"}).to_string()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(proposal)
+}
+
 /// Apply a user/policy decision to a proposal. Repeated identical decisions
 /// return the recorded result without duplicating transitions or events.
 pub fn decide_proposal(
@@ -571,7 +861,9 @@ pub fn decide_proposal(
         DecisionAction::Reject => {
             if !matches!(
                 current.state,
-                ProposalState::Pending | ProposalState::Deferred
+                ProposalState::Pending
+                    | ProposalState::Deferred
+                    | ProposalState::Conflicted
             ) {
                 return Err(MindSpaceError::Proposal(format!(
                     "cannot reject proposal in state {}",
@@ -906,6 +1198,17 @@ fn apply_changes(
                     Err(error) => return Ok(Err(error.to_string())),
                 }
             }
+            Change::ReplaceNode { content, .. } => {
+                if changes.len() != 1 {
+                    return Ok(Err(
+                        "replace_node cannot be mixed with update changes".to_owned()
+                    ));
+                }
+                if parse_document(content).is_err() {
+                    return Ok(Err("replace_node contains invalid frontmatter".to_owned()));
+                }
+                current = content.clone();
+            }
             Change::WriteNode { .. } => {
                 return Ok(Err(
                     "write_node cannot be mixed with update changes".to_owned()
@@ -984,7 +1287,7 @@ fn author_for_proposal(proposal: &Proposal, principal_id: &str) -> RevisionAutho
         match proposal.origin.actor.as_str() {
             "user" => AuthorActor::User,
             "policy" => AuthorActor::Policy,
-            "dream" | "capture" | "agent" => AuthorActor::Agent,
+            "dream" | "capture" | "agent" | "organizer" => AuthorActor::Agent,
             _ => AuthorActor::Agent,
         }
     };
@@ -993,6 +1296,21 @@ fn author_for_proposal(proposal: &Proposal, principal_id: &str) -> RevisionAutho
         actor,
         session_id: proposal.origin.session_id.clone(),
         proposal_id: Some(proposal.proposal_id.clone()),
+    }
+}
+
+/// Revision reason is derived from the proposal's own origin/kind, never from
+/// model text. User direct mutations are recorded as create/edit/revert;
+/// approved organizer proposals remain `proposal_applied`.
+fn revision_reason_for_proposal(proposal: &Proposal) -> RevisionReason {
+    if proposal.origin.actor == "user" {
+        match proposal.kind {
+            ProposalKind::CreateNode => RevisionReason::Create,
+            ProposalKind::RestoreRevision => RevisionReason::Revert,
+            _ => RevisionReason::Edit,
+        }
+    } else {
+        RevisionReason::ProposalApplied
     }
 }
 
@@ -1228,7 +1546,8 @@ fn prepare_target(
         let candidate_id = match change {
             Change::PatchNode { node_id, .. }
             | Change::SetFrontmatter { node_id, .. }
-            | Change::SetStatus { node_id, .. } => Some(node_id.clone()),
+            | Change::SetStatus { node_id, .. }
+            | Change::ReplaceNode { node_id, .. } => Some(node_id.clone()),
             Change::AddRelation { from, .. } => Some(from.clone()),
             Change::DeleteRelation {
                 relation_id,
@@ -1320,7 +1639,8 @@ fn prepare_target(
             Change::PatchNode { base_revision, .. }
             | Change::SetFrontmatter { base_revision, .. }
             | Change::SetStatus { base_revision, .. }
-            | Change::DeleteRelation { base_revision, .. } => base_revision.as_deref(),
+            | Change::DeleteRelation { base_revision, .. }
+            | Change::ReplaceNode { base_revision, .. } => base_revision.as_deref(),
             _ => None,
         };
         if let Some(base_revision) = base_revision
@@ -1330,6 +1650,18 @@ fn prepare_target(
                 format!("change base_revision {base_revision} is stale"),
                 Some(node.content_hash.clone()),
                 None,
+            ));
+        }
+        if let Change::ReplaceNode {
+            base_hash: Some(base_hash),
+            ..
+        } = change
+            && base_hash != &node.content_hash
+        {
+            return Err(make_conflict(
+                format!("replace_node base_hash {base_hash} no longer current"),
+                Some(base_hash.clone()),
+                Some(node.content_hash.clone()),
             ));
         }
     }
@@ -1749,7 +2081,7 @@ fn commit_proposal_with_lease(
         revision_id: revision_id.clone(),
         parent_revision_id,
         author: author_for_proposal(&proposal, &space.principal_id),
-        reason: RevisionReason::ProposalApplied,
+        reason: revision_reason_for_proposal(&proposal),
         source_ids: proposal.source_ids.clone(),
         created_at: now.to_owned(),
     };
@@ -1964,6 +2296,253 @@ fn commit_proposal_with_lease(
             Err(error.into())
         }
     }
+}
+
+/// Bounded, read-only preview of a proposal's target for review UI. Never
+/// writes the Vault or changes state. A conflict still reports the current
+/// bytes and, when available, the stored base candidate so a person can
+/// compare both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalPreview {
+    pub node_id: Option<String>,
+    pub path: String,
+    pub base_content: Option<String>,
+    pub base_hash: Option<String>,
+    pub base_revision_id: Option<String>,
+    pub candidate_content: Option<String>,
+    pub current_content: Option<String>,
+    pub current_content_hash: Option<String>,
+    pub current_revision_id: Option<String>,
+    pub current_exists: bool,
+    pub conflict_reason: Option<String>,
+    pub truncated: bool,
+}
+
+fn truncate_utf8(text: String, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}…", &text[..end]), true)
+}
+
+fn preview_read_file(path: &Path, max_bytes: u64) -> (Option<String>, bool, Option<String>) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return (None, false, None);
+    };
+    if !metadata.file_type().is_file() {
+        return (None, false, None);
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return (None, false, None);
+    };
+    let hash = hash_bytes(&bytes);
+    let truncated = bytes.len() as u64 > max_bytes;
+    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX).min(bytes.len());
+    let (text, cut) = match String::from_utf8(bytes[..limit].to_vec()) {
+        Ok(text) => (text, truncated),
+        Err(error) => {
+            let valid = error.utf8_error().valid_up_to();
+            let text = String::from_utf8_lossy(&bytes[..valid]).into_owned();
+            (text, true)
+        }
+    };
+    let (text, utf8_cut) = truncate_utf8(text, limit);
+    (Some(text), truncated || cut || utf8_cut, Some(hash))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn preview_proposal(
+    state: &StateStore,
+    space: &Space,
+    vault: &Vault,
+    blobs: &BlobStore,
+    proposal: &Proposal,
+    max_bytes: u64,
+    now: &str,
+) -> MindSpaceResult<ProposalPreview> {
+    let first_change = proposal.changes.first();
+    let first_target = proposal.base_targets.first();
+    let node_id = first_change
+        .and_then(Change::target_node_id)
+        .map(str::to_owned)
+        .or_else(|| first_target.and_then(|target| target.node_id.clone()));
+    let mut path = first_target
+        .and_then(|target| target.path.clone())
+        .unwrap_or_default();
+    if path.is_empty()
+        && let Some(Change::WriteNode { path: change_path, .. }) = first_change
+    {
+        path = change_path.clone();
+    }
+    if path.is_empty()
+        && let Some(id) = node_id.as_deref()
+        && let Some(node) = state.get_node(&space.space_id, id)?
+    {
+        path = node.path;
+    }
+    let current_node = match node_id.as_deref() {
+        Some(id) => state.get_node(&space.space_id, id)?,
+        None if !path.is_empty() => state.get_node_by_path(&space.space_id, &path)?,
+        None => None,
+    };
+    let current_path = current_node
+        .as_ref()
+        .map(|node| node.path.clone())
+        .unwrap_or_else(|| path.clone());
+    let (current_content, current_truncated, current_file_hash) = if current_path.is_empty() {
+        (None, false, None)
+    } else {
+        match vault.absolute_for_node_path(&current_path) {
+            Ok(absolute) => preview_read_file(&absolute, max_bytes),
+            Err(_) => (None, false, None),
+        }
+    };
+    let current_exists = current_node.is_some() || current_file_hash.is_some();
+    let current_content_hash = current_file_hash.or_else(|| {
+        current_node.as_ref().map(|node| node.content_hash.clone())
+    });
+    let current_revision_id = current_node
+        .as_ref()
+        .map(|node| node.current_revision_id.clone());
+
+    let mut preview = ProposalPreview {
+        node_id,
+        path: if current_path.is_empty() {
+            path
+        } else {
+            current_path.clone()
+        },
+        base_content: None,
+        base_hash: None,
+        base_revision_id: None,
+        candidate_content: None,
+        current_content,
+        current_content_hash,
+        current_revision_id,
+        current_exists,
+        conflict_reason: None,
+        truncated: current_truncated,
+    };
+
+    match prepare_target(state, space, vault, blobs, proposal, max_bytes, now) {
+        Ok(PreparedTarget::Create {
+            node_id,
+            path,
+            candidate,
+            base_hash,
+            parent_revision_id,
+        }) => {
+            preview.node_id = Some(node_id);
+            preview.path = path;
+            preview.base_content = None;
+            preview.base_hash = base_hash;
+            preview.base_revision_id = parent_revision_id;
+            let (candidate, cut) = truncate_utf8(candidate, max_bytes as usize);
+            preview.candidate_content = Some(candidate);
+            preview.truncated |= cut;
+        }
+        Ok(PreparedTarget::Update {
+            node_id,
+            path,
+            candidate,
+            base_hash,
+            parent_revision_id,
+        }) => {
+            preview.node_id = Some(node_id);
+            preview.path = path;
+            preview.base_content = preview.current_content.clone();
+            preview.base_hash = base_hash;
+            preview.base_revision_id = parent_revision_id;
+            let (candidate, cut) = truncate_utf8(candidate, max_bytes as usize);
+            preview.candidate_content = Some(candidate);
+            preview.truncated |= cut;
+        }
+        Err(PrepError::Conflict {
+            reason,
+            expected_base,
+            actual_hash,
+        }) => {
+            preview.conflict_reason = Some(reason);
+            preview.base_hash = expected_base;
+            preview.base_revision_id = first_target
+                .and_then(|target| target.base_revision_id.clone())
+                .or_else(|| preview.current_revision_id.clone());
+            let base_hash = preview
+                .base_hash
+                .clone()
+                .or_else(|| {
+                    first_change.and_then(|change| match change {
+                        Change::ReplaceNode { base_hash, .. } => base_hash.clone(),
+                        _ => None,
+                    })
+                })
+                .or_else(|| {
+                    first_target.and_then(|target| target.base_content_hash.clone())
+                });
+            let (base_text, base_cut) = match base_hash.as_deref() {
+                Some(hash) => match blobs.get(hash) {
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(text) => {
+                            let (text, cut) = truncate_utf8(text, max_bytes as usize);
+                            (Some(text), cut)
+                        }
+                        Err(_) => (None, false),
+                    },
+                    Err(_) => (None, false),
+                },
+                None => (None, false),
+            };
+            preview.truncated |= base_cut;
+            preview.base_content = match base_text {
+                Some(text) => Some(text),
+                None => preview.current_content.clone(),
+            };
+            if let Change::WriteNode { content, .. } = &proposal.changes[0] {
+                let (content, cut) = truncate_utf8(content.clone(), max_bytes as usize);
+                preview.candidate_content = Some(content);
+                preview.truncated |= cut;
+            } else if let (Some(node), Some(base_text)) =
+                (current_node.as_ref(), preview.base_content.as_deref())
+            {
+                match apply_changes(
+                    state,
+                    &space.space_id,
+                    vault,
+                    node,
+                    base_text,
+                    &proposal.changes,
+                    now,
+                )? {
+                    Ok(candidate) => {
+                        let (candidate, cut) = truncate_utf8(candidate, max_bytes as usize);
+                        preview.candidate_content = Some(candidate);
+                        preview.truncated |= cut;
+                    }
+                    Err(reason) => {
+                        if preview.conflict_reason.is_none() {
+                            preview.conflict_reason = Some(reason);
+                        }
+                    }
+                }
+            }
+            if preview.current_content_hash.is_none() {
+                preview.current_content_hash = actual_hash;
+            }
+        }
+        Err(PrepError::Fatal(error)) => {
+            preview.conflict_reason = Some(error.to_string());
+            if let Some(Change::WriteNode { content, .. }) = proposal.changes.first() {
+                let (content, cut) = truncate_utf8(content.clone(), max_bytes as usize);
+                preview.candidate_content = Some(content);
+                preview.truncated |= cut;
+            }
+        }
+    }
+    Ok(preview)
 }
 
 #[allow(clippy::too_many_arguments)]

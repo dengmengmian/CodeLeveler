@@ -80,6 +80,9 @@ fn help_lists_mindspace_subcommands_without_starting_runtime() {
         "observations",
         "proposals",
         "migrate-layout",
+        "notes",
+        "issues",
+        "auto-commit",
     ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
@@ -809,4 +812,228 @@ fn migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts()
     assert!(!apply.status.success(), "conflicting apply must fail");
     assert!(vault2.join("03-知识/linked.md").is_file());
     assert!(!vault2.join("03-Knowledge").exists());
+}
+
+#[test]
+fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
+    let root = scratch("notes-r3");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "CLI R3",
+            "--json",
+        ],
+    ));
+    assert_eq!(init["name"], "CLI R3");
+
+    let created = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "create",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--directory",
+            "03-Knowledge",
+            "--filename",
+            "cli-note",
+            "CLI Note",
+            "--content",
+            "first body line",
+            "--json",
+        ],
+    ));
+    assert_eq!(created["outcome"]["status"], "applied", "{created}");
+    let node_id = created["outcome"]["node_id"].as_str().unwrap().to_owned();
+    let first_revision = created["outcome"]["revision_id"].as_str().unwrap().to_owned();
+    let first_hash = created["outcome"]["content_hash"].as_str().unwrap().to_owned();
+    let note_path = vault.join("03-Knowledge/cli-note.md");
+    let first_content = std::fs::read_to_string(&note_path).unwrap();
+    assert!(first_content.contains("first body line"));
+
+    let list = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "list",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["node_id"] == node_id));
+
+    let shown = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "show",
+            &node_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(shown["content"].as_str().unwrap().contains("first body line"));
+
+    // Stale expected hash is a conflict: non-zero exit, no overwrite.
+    let stale = leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "edit",
+            &node_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--content",
+            "stale overwrite",
+            "--expected-hash",
+            &"0".repeat(64),
+            "--expected-revision",
+            &first_revision,
+            "--json",
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&note_path).unwrap(), first_content);
+
+    let edited = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "edit",
+            &node_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--content",
+            "second body line",
+            "--expected-hash",
+            &first_hash,
+            "--expected-revision",
+            &first_revision,
+            "--json",
+        ],
+    ));
+    assert_eq!(edited["outcome"]["status"], "applied", "{edited}");
+    let second_revision = edited["outcome"]["revision_id"].as_str().unwrap().to_owned();
+    let second_hash = edited["outcome"]["content_hash"].as_str().unwrap().to_owned();
+    assert!(std::fs::read_to_string(&note_path)
+        .unwrap()
+        .contains("second body line"));
+
+    let revisions = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "revisions",
+            &node_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(revisions.as_array().unwrap().len(), 2);
+
+    let restored = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "restore",
+            &node_id,
+            &first_revision,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--expected-hash",
+            &second_hash,
+            "--expected-revision",
+            &second_revision,
+            "--json",
+        ],
+    ));
+    assert_eq!(restored["outcome"]["status"], "applied", "{restored}");
+    assert!(std::fs::read_to_string(&note_path)
+        .unwrap()
+        .contains("first body line"));
+
+    let issues = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "issues",
+            "list",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(issues.as_array().unwrap().len(), 0);
+
+    let enabled = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "auto-commit",
+            "on",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(enabled["enabled"], true, "{enabled}");
+    assert_eq!(enabled["previous"], false, "{enabled}");
+    let disabled = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "auto-commit",
+            "off",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(disabled["enabled"], false, "{disabled}");
+    assert_eq!(disabled["previous"], true, "{disabled}");
 }

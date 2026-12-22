@@ -58,6 +58,8 @@ mod goals;
 pub mod mcp;
 mod media;
 mod memory;
+/// Typed MindSpace knowledge-space projection and commands.
+pub mod mindspace;
 mod observability;
 mod origin;
 mod progress;
@@ -133,6 +135,28 @@ pub use media::{AttachmentId, AttachmentKind, AttachmentRef};
 pub use memory::{
     UiMemoryActionResult, UiMemoryActivity, UiMemoryFile, UiMemoryFileContent, UiMemoryScope,
     UiMemorySession, UiMemoryStatus,
+};
+pub use mindspace::{
+    MINDSPACE_CONTENT_MAX_BYTES, MINDSPACE_FILENAME_MAX_CHARS, MINDSPACE_GRAPH_EDGE_DEFAULT,
+    MINDSPACE_GRAPH_EDGE_MAX, MINDSPACE_GRAPH_NODE_DEFAULT, MINDSPACE_GRAPH_NODE_MAX,
+    MINDSPACE_HEALTH_FINDINGS_MAX, MINDSPACE_ID_MAX_BYTES, MINDSPACE_ISSUE_PAGE_DEFAULT,
+    MINDSPACE_ISSUE_PAGE_MAX, MINDSPACE_NODE_PAGE_DEFAULT, MINDSPACE_NODE_PAGE_MAX,
+    MINDSPACE_NOTE_MAX_BYTES, MINDSPACE_PATH_MAX_BYTES, MINDSPACE_PROPOSAL_PAGE_DEFAULT,
+    MINDSPACE_PROPOSAL_PAGE_MAX, MINDSPACE_REASON_MAX_CHARS, MINDSPACE_SEARCH_LIMIT_DEFAULT,
+    MINDSPACE_SEARCH_LIMIT_MAX, MINDSPACE_SEARCH_QUERY_MAX_CHARS, MINDSPACE_TITLE_MAX_CHARS,
+    UiMindSpaceActionResult, UiMindSpaceActivityView, UiMindSpaceAuditEntry,
+    UiMindSpaceAuthor, UiMindSpaceCounts, UiMindSpaceDiffLine, UiMindSpaceDirectory,
+    UiMindSpaceGraph, UiMindSpaceGraphEdge, UiMindSpaceGraphNode, UiMindSpaceHealth,
+    UiMindSpaceHealthFinding, UiMindSpaceHealthSummary, UiMindSpaceIndexHealth,
+    UiMindSpaceIssue, UiMindSpaceIssueAction, UiMindSpaceIssuePage, UiMindSpaceIssueSummary,
+    UiMindSpaceMigrationConflict, UiMindSpaceMigrationPlan, UiMindSpaceMigrationRename,
+    UiMindSpaceMigrationResult, UiMindSpaceNodeDetail, UiMindSpaceNodePage,
+    UiMindSpaceNodeSummary, UiMindSpaceObservation, UiMindSpaceProposalAction,
+    UiMindSpaceProposalBaseTarget, UiMindSpaceProposalCommit, UiMindSpaceProposalDecision,
+    UiMindSpaceProposalDetail, UiMindSpaceProposalEvent, UiMindSpaceProposalPage,
+    UiMindSpaceProposalSummary, UiMindSpaceProposalTarget, UiMindSpaceRelation,
+    UiMindSpaceRevision, UiMindSpaceRevisionDetail, UiMindSpaceSearchHit, UiMindSpaceSearchPage,
+    UiMindSpaceSettingsView, UiMindSpaceSource, UiMindSpaceSpaceSummary, UiMindSpaceStatus,
 };
 pub use observability::{
     OBSERVABILITY_REQUESTS_MAX, OBSERVABILITY_WINDOW_MAX, ObservationClass, UiAgentObservation,

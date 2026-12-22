@@ -1,0 +1,59 @@
+[r3-real] launch
+[r3-real] launched
+[r3-real] session-ready
+[r3-real] manual-note-ok
+[r3-real] zh-turn-settled:已回答
+[r3-real] en-turn-settled:已回答
+[r3-real] proposals-visible:1
+[r3-real] committed:ZEPHYR-MXYM8FH3
+[r3-real] committed:ORBIT-MXYM8FH3
+[r3-real] settings-ok
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01maeqwbkhkwzm4fkjst1ye79s",
+  "zh_codename": "ZEPHYR-MXYM8FH3",
+  "en_codename": "ORBIT-MXYM8FH3",
+  "passed": true,
+  "workspace_session": "79cc67ee-1ed2-48b5-9856-a44993ec9bc2",
+  "overview": true,
+  "manual_note": {
+    "path": "00-Inbox/r3-manual-note.md",
+    "revisions": 2,
+    "restore": true
+  },
+  "zh_turn_status": "已回答",
+  "zh_turn_answer_chars": 144,
+  "en_turn_status": "已回答",
+  "en_turn_answer_chars": 201,
+  "proposals_seen": 1,
+  "ZEPHYR-MXYM8FH3_detail": {
+    "has_evidence": true,
+    "has_diff": true,
+    "state_before": "pending"
+  },
+  "ZEPHYR-MXYM8FH3_committed_path": "01-Projects/R3真实验收代号与验收入口命令.md",
+  "ZEPHYR-MXYM8FH3_committed_content_length": 445,
+  "ORBIT-MXYM8FH3_detail": {
+    "has_evidence": true,
+    "has_diff": true,
+    "state_before": "pending"
+  },
+  "ORBIT-MXYM8FH3_committed_path": "01-Projects/R3发布验证英文.md",
+  "ORBIT-MXYM8FH3_committed_content_length": 449,
+  "committed": [
+    "ZEPHYR-MXYM8FH3",
+    "ORBIT-MXYM8FH3"
+  ],
+  "search_hit": true,
+  "graph_nodes": 4,
+  "graph": true,
+  "settings_health_layout": true,
+  "recall_session": "253d9b46-f625-43c8-9d84-6440120a37cd",
+  "recall_answer_contains_zh": true,
+  "recall_answer_contains_en": true,
+  "recall_status": "已回答",
+  "legacy_memory_files": 0,
+  "reload_persistence": true,
+  "page_errors": []
+}
+EXIT:0

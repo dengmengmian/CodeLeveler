@@ -557,6 +557,8 @@ pub struct AppState {
     /// `/memory`: a view over the runtime's memory API. Presentation only; the
     /// store, capture queue and tombstones stay with the runtime.
     pub memory: crate::memory::MemoryState,
+    /// `/memory` in MindSpace mode: typed projection of the knowledge Space.
+    pub mindspace: crate::mindspace::MindSpaceState,
     /// `/tasks`: a read-only aggregation over session, goal, child, background,
     /// schedule and global-session facts the runtime already owns. No second
     /// lifecycle lives here.
@@ -1160,6 +1162,7 @@ impl AppState {
             agents_page: crate::agents_view::AgentsPage::default(),
             schedule: crate::schedules::ScheduleState::default(),
             memory: crate::memory::MemoryState::default(),
+            mindspace: crate::mindspace::MindSpaceState::default(),
             tasks: crate::tasks::TasksState::default(),
             doctor: crate::doctor::DoctorState::default(),
             plan: None,

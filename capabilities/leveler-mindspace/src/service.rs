@@ -111,6 +111,30 @@ pub struct RebuildReport {
     pub index_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCommitApplied {
+    pub proposal_id: String,
+    pub revision_id: String,
+    pub node_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCommitFailure {
+    pub proposal_id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCommitReport {
+    pub policy_enabled: bool,
+    pub attempted: usize,
+    pub applied: Vec<AutoCommitApplied>,
+    pub conflicted: Vec<String>,
+    pub failed: Vec<AutoCommitFailure>,
+    pub already_applied: usize,
+}
+
 pub struct MindSpaceService {
     config: MindSpaceConfig,
     space: Space,
@@ -739,6 +763,156 @@ impl MindSpaceService {
             now_unix,
             &now,
         )
+    }
+
+    /// Whether the explicit user-authorized low-risk auto-commit policy is on.
+    pub fn auto_commit_low_auto_enabled(&self) -> MindSpaceResult<bool> {
+        crate::proposal::auto_commit_low_auto_enabled(self.state(), &self.space.space_id)
+    }
+
+    /// Enable/disable the policy. The state is the single truth source; every
+    /// change is audited.
+    pub fn set_auto_commit_low_auto(
+        &self,
+        enabled: bool,
+        actor: &str,
+        now: &str,
+    ) -> MindSpaceResult<bool> {
+        crate::proposal::set_auto_commit_low_auto_enabled(
+            self.state(),
+            &self.space.space_id,
+            enabled,
+            actor,
+            now,
+        )
+    }
+
+    /// Commit only the R2+ policy-approved `low_auto` Inbox creates. Default
+    /// policy off means nothing is attempted. Bounded by `limit`; every
+    /// outcome is audited and uses the same proposal commit state machine.
+    pub fn auto_commit_low_auto(
+        &self,
+        limit: usize,
+        now: &str,
+    ) -> MindSpaceResult<AutoCommitReport> {
+        let policy_enabled = self.auto_commit_low_auto_enabled()?;
+        let mut report = AutoCommitReport {
+            policy_enabled,
+            ..AutoCommitReport::default()
+        };
+        if !policy_enabled {
+            return Ok(report);
+        }
+        let candidates = crate::proposal::eligible_low_auto_proposals(
+            self.state(),
+            &self.space.space_id,
+            self.layout(),
+            limit,
+        )?;
+        for proposal in candidates {
+            report.attempted += 1;
+            let proposal_id = proposal.proposal_id.clone();
+            let target_path = match proposal.changes.first() {
+                Some(crate::model::Change::WriteNode { path, .. }) => path.clone(),
+                _ => String::new(),
+            };
+            match self.commit_proposal(&proposal_id) {
+                Ok(CommitOutcome::Applied {
+                    proposal,
+                    revision_id,
+                }) => {
+                    let node_id = match proposal.changes.first() {
+                        Some(crate::model::Change::WriteNode { node_id, .. }) => {
+                            node_id.clone().unwrap_or_default()
+                        }
+                        _ => String::new(),
+                    };
+                    self.state.record_audit(
+                        Some(&self.space.space_id),
+                        Some("policy-auto"),
+                        "auto_commit_applied",
+                        Some("proposal"),
+                        Some(&proposal_id),
+                        Some(&serde_json::json!({
+                            "proposal_id": proposal_id,
+                            "node_id": node_id,
+                            "path": target_path,
+                            "revision_id": revision_id,
+                            "content_hash": proposal.content_hash,
+                        })),
+                        now,
+                    )?;
+                    self.state.append_proposal_event(
+                        &proposal_id,
+                        "auto_committed",
+                        Some("policy-auto"),
+                        now,
+                        Some(&serde_json::json!({
+                            "revision_id": revision_id,
+                            "path": target_path,
+                        })),
+                    )?;
+                    report.applied.push(AutoCommitApplied {
+                        proposal_id,
+                        revision_id,
+                        node_id,
+                        path: target_path,
+                    });
+                }
+                Ok(CommitOutcome::AlreadyApplied { .. }) => {
+                    report.already_applied += 1;
+                }
+                Ok(CommitOutcome::Conflicted {
+                    proposal,
+                    actual_hash,
+                }) => {
+                    self.state.record_audit(
+                        Some(&self.space.space_id),
+                        Some("policy-auto"),
+                        "auto_commit_conflicted",
+                        Some("proposal"),
+                        Some(&proposal_id),
+                        Some(&serde_json::json!({
+                            "proposal_id": proposal_id,
+                            "path": target_path,
+                            "actual_hash": actual_hash,
+                            "error": proposal.last_error,
+                        })),
+                        now,
+                    )?;
+                    report.conflicted.push(proposal_id);
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    self.state.record_audit(
+                        Some(&self.space.space_id),
+                        Some("policy-auto"),
+                        "auto_commit_failed",
+                        Some("proposal"),
+                        Some(&proposal_id),
+                        Some(&serde_json::json!({
+                            "proposal_id": proposal_id,
+                            "path": target_path,
+                            "error": detail,
+                        })),
+                        now,
+                    )?;
+                    if let Ok(Some(mut current)) =
+                        self.state.get_proposal(&self.space.space_id, &proposal_id)
+                        && current.state == crate::model::ProposalState::Approved
+                    {
+                        current.last_error = Some(detail.clone());
+                        current.updated_at = now.to_owned();
+                        let _ = self.state.update_proposal(&current);
+                    }
+                    report.failed.push(AutoCommitFailure {
+                        proposal_id,
+                        error: detail,
+                    });
+                }
+            }
+        }
+        Ok(report)
     }
 
     pub fn commit_proposal(&self, proposal_id: &str) -> MindSpaceResult<CommitOutcome> {

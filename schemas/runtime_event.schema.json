@@ -3673,6 +3673,585 @@
           ]
         }
       }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpace`].",
+      "type": "object",
+      "required": [
+        "status",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/UiMindSpaceStatus"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ListMindSpaceNodes`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceNodePage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_nodes_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ReadMindSpaceNode`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceNodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_node_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ReadMindSpaceRevision`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceRevisionDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_revision_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::SearchMindSpace`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceSearchPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_search_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpaceGraph`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceGraph"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_graph_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ListMindSpaceProposals`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceProposalPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_proposals_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ReadMindSpaceProposal`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceProposalDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_proposal_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ListMindSpaceIssues`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceIssuePage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_issues_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ReadMindSpaceIssue`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_issue_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpaceHealth`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceHealth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_health_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::PreviewMindSpaceLayoutMigration`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceMigrationPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_layout_plan_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Settled outcome of a MindSpace mutation command. `status` in `result` is the authoritative outcome (`applied`, `unchanged`, `conflicted`, `accepted`, `already_applied`, `failed`, ...).",
+      "type": "object",
+      "required": [
+        "action",
+        "result",
+        "type"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/definitions/UiMindSpaceActionResult"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_action_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Settled outcome of a background issue reassessment.",
+      "type": "object",
+      "required": [
+        "issue_id",
+        "result",
+        "type"
+      ],
+      "properties": {
+        "issue_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/definitions/UiMindSpaceActionResult"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_issue_reassessment_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Settled outcome of a conflicted-proposal reassessment.",
+      "type": "object",
+      "required": [
+        "proposal_id",
+        "result",
+        "type"
+      ],
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/definitions/UiMindSpaceActionResult"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_proposal_reassessment_finished"
+          ]
+        }
+      }
     }
   ],
   "definitions": {
@@ -9151,6 +9730,585 @@
               ]
             }
           }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpace`].",
+          "type": "object",
+          "required": [
+            "status",
+            "type"
+          ],
+          "properties": {
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/definitions/UiMindSpaceStatus"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ListMindSpaceNodes`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceNodePage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_nodes_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ReadMindSpaceNode`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "node": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceNodeDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_node_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ReadMindSpaceRevision`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "revision": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceRevisionDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_revision_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::SearchMindSpace`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceSearchPage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_search_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpaceGraph`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "graph": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceGraph"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_graph_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ListMindSpaceProposals`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceProposalPage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_proposals_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ReadMindSpaceProposal`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "proposal": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceProposalDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_proposal_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ListMindSpaceIssues`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceIssuePage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_issues_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ReadMindSpaceIssue`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "issue": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceIssue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_issue_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpaceHealth`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "health": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceHealth"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_health_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::PreviewMindSpaceLayoutMigration`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceMigrationPlan"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_layout_plan_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Settled outcome of a MindSpace mutation command. `status` in `result` is the authoritative outcome (`applied`, `unchanged`, `conflicted`, `accepted`, `already_applied`, `failed`, ...).",
+          "type": "object",
+          "required": [
+            "action",
+            "result",
+            "type"
+          ],
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "$ref": "#/definitions/UiMindSpaceActionResult"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_action_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Settled outcome of a background issue reassessment.",
+          "type": "object",
+          "required": [
+            "issue_id",
+            "result",
+            "type"
+          ],
+          "properties": {
+            "issue_id": {
+              "type": "string"
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "$ref": "#/definitions/UiMindSpaceActionResult"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_issue_reassessment_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Settled outcome of a conflicted-proposal reassessment.",
+          "type": "object",
+          "required": [
+            "proposal_id",
+            "result",
+            "type"
+          ],
+          "properties": {
+            "proposal_id": {
+              "type": "string"
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "$ref": "#/definitions/UiMindSpaceActionResult"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_proposal_reassessment_finished"
+              ]
+            }
+          }
         }
       ]
     },
@@ -13082,6 +14240,2259 @@
           ]
         }
       ]
+    },
+    "UiMindSpaceActionResult": {
+      "type": "object",
+      "required": [
+        "action",
+        "message",
+        "ok",
+        "status"
+      ],
+      "properties": {
+        "action": {
+          "description": "`create_note`, `update_note`, `restore_revision`, `remember_note`, `proposal_decision`, `proposal_commit`, `issue_action`, `issue_reassess`, `auto_commit_setting`, `migrate_layout`.",
+          "type": "string"
+        },
+        "actual_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auto_commit_low_auto": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "auto_committed": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "conflict_kind": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue_status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "migration": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceMigrationResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "node_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal_state": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "`applied`, `unchanged`, `conflicted`, `accepted`, `rejected`, `already_applied`, or `failed`.",
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceActivityView": {
+      "type": "object",
+      "properties": {
+        "capture_active": {
+          "default": false,
+          "type": "boolean"
+        },
+        "capture_kind": {
+          "default": "",
+          "type": "string"
+        },
+        "dream_active": {
+          "default": false,
+          "type": "boolean"
+        },
+        "last_captured_from": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "last_captured_through": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "last_dream_at": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "last_error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_imported_observations": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "last_plan_decisions": {
+          "default": null
+        },
+        "watcher_full_scans": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_last_adopted": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_last_error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "watcher_last_external_edits": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_last_moves": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_last_reconcile_at": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "watcher_last_reconcile_ms": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_last_renames": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_overflow_full_scans": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_reconciles": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "watcher_running": {
+          "default": false,
+          "type": "boolean"
+        },
+        "watcher_self_writes_ignored": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceAuditEntry": {
+      "type": "object",
+      "required": [
+        "action",
+        "created_at",
+        "id"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "detail": {
+          "default": null
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "target_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_kind": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceAuthor": {
+      "type": "object",
+      "required": [
+        "actor",
+        "principal_id"
+      ],
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "principal_id": {
+          "type": "string"
+        },
+        "proposal_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceCounts": {
+      "type": "object",
+      "properties": {
+        "issues_deferred": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "issues_ignored": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "issues_open": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "issues_reassessing": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "issues_resolved": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "nodes": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_applied": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_approved_awaiting_commit": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_conflicted": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_deferred": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_pending": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "proposals_rejected": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "relations": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "revisions": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceDiffLine": {
+      "type": "object",
+      "required": [
+        "kind",
+        "text"
+      ],
+      "properties": {
+        "kind": {
+          "description": "`context`, `add`, `remove` or `truncated`.",
+          "type": "string"
+        },
+        "new_line": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "old_line": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceDirectory": {
+      "type": "object",
+      "required": [
+        "name",
+        "node_count",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "node_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        },
+        "system": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceGraph": {
+      "type": "object",
+      "required": [
+        "edge_limit",
+        "node_limit",
+        "space_id",
+        "total_edges",
+        "total_nodes",
+        "truncated"
+      ],
+      "properties": {
+        "edge_limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "edges": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceGraphEdge"
+          }
+        },
+        "node_limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "nodes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceGraphNode"
+          }
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "total_edges": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_nodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceGraphEdge": {
+      "type": "object",
+      "required": [
+        "edge_id",
+        "from_node_id",
+        "kind",
+        "to_node_id"
+      ],
+      "properties": {
+        "dangling": {
+          "default": false,
+          "type": "boolean"
+        },
+        "edge_id": {
+          "type": "string"
+        },
+        "from_node_id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`relation` or `wikilink`.",
+          "type": "string"
+        },
+        "relation_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation_type": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_node_id": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceGraphNode": {
+      "type": "object",
+      "required": [
+        "content_hash",
+        "node_id",
+        "node_type",
+        "path",
+        "revision_id",
+        "status",
+        "title",
+        "trust"
+      ],
+      "properties": {
+        "content_hash": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "node_type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trust": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceHealth": {
+      "type": "object",
+      "required": [
+        "generated_at",
+        "index",
+        "ok",
+        "pending_issues",
+        "pending_proposals",
+        "space_id",
+        "state_path",
+        "status",
+        "truncated",
+        "vault_path"
+      ],
+      "properties": {
+        "findings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceHealthFinding"
+          }
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "index": {
+          "$ref": "#/definitions/UiMindSpaceIndexHealth"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "pending_issues": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_proposals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "state_path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "vault_path": {
+          "type": "string"
+        },
+        "watcher_last_error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceHealthFinding": {
+      "type": "object",
+      "required": [
+        "detail",
+        "kind",
+        "severity"
+      ],
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`broken_link`, `identity_conflict`, `parse_error`, `dangling_relation`, `missing_file`, `hash_mismatch`, `missing_blob`, `pending_intent`, `critical_intent`, `pending_adoption`, `pending_tombstone`, `quarantine`, `vault_issue`, `index`, `watcher`.",
+          "type": "string"
+        },
+        "node_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "description": "`error`, `warning` or `info`.",
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceHealthSummary": {
+      "type": "object",
+      "properties": {
+        "findings": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "index_status": {
+          "default": "",
+          "type": "string"
+        },
+        "ok": {
+          "default": false,
+          "type": "boolean"
+        },
+        "open_issues": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_proposals": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceIndexHealth": {
+      "type": "object",
+      "properties": {
+        "detail": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "indexed_nodes": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceIssue": {
+      "type": "object",
+      "required": [
+        "issue"
+      ],
+      "properties": {
+        "detail": {
+          "default": null
+        },
+        "events": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceProposalEvent"
+          }
+        },
+        "issue": {
+          "$ref": "#/definitions/UiMindSpaceIssueSummary"
+        },
+        "node": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceNodeSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceObservation"
+          }
+        },
+        "reassessment_proposal_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSource"
+          }
+        }
+      }
+    },
+    "UiMindSpaceIssuePage": {
+      "type": "object",
+      "required": [
+        "limit",
+        "offset",
+        "space_id",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceIssueSummary"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceIssueSummary": {
+      "type": "object",
+      "required": [
+        "created_at",
+        "issue_id",
+        "kind",
+        "observation_count",
+        "revision",
+        "source_count",
+        "status",
+        "updated_at"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "issue_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "node_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_title": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observation_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved_at": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "source_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceMigrationConflict": {
+      "type": "object",
+      "required": [
+        "detail",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceMigrationPlan": {
+      "type": "object",
+      "required": [
+        "current_layout",
+        "pending_proposals",
+        "plan_hash",
+        "safe_to_apply",
+        "target_layout"
+      ],
+      "properties": {
+        "conflicts": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceMigrationConflict"
+          }
+        },
+        "current_layout": {
+          "type": "string"
+        },
+        "pending_proposals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "plan_hash": {
+          "type": "string"
+        },
+        "renames": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceMigrationRename"
+          }
+        },
+        "safe_to_apply": {
+          "type": "boolean"
+        },
+        "target_layout": {
+          "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceMigrationRename": {
+      "type": "object",
+      "required": [
+        "from",
+        "kind",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceMigrationResult": {
+      "type": "object",
+      "required": [
+        "applied",
+        "index_rebuilt",
+        "nodes_updated",
+        "plan"
+      ],
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index_rebuilt": {
+          "type": "boolean"
+        },
+        "nodes_updated": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "plan": {
+          "$ref": "#/definitions/UiMindSpaceMigrationPlan"
+        }
+      }
+    },
+    "UiMindSpaceNodeDetail": {
+      "type": "object",
+      "required": [
+        "content",
+        "content_bytes",
+        "content_truncated",
+        "node"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "content_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "content_truncated": {
+          "type": "boolean"
+        },
+        "node": {
+          "$ref": "#/definitions/UiMindSpaceNodeSummary"
+        },
+        "relations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceRelation"
+          }
+        },
+        "revisions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceRevision"
+          }
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSource"
+          }
+        },
+        "wikilinks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceNodePage": {
+      "type": "object",
+      "required": [
+        "limit",
+        "offset",
+        "space_id",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceNodeSummary"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceNodeSummary": {
+      "type": "object",
+      "required": [
+        "content_hash",
+        "created_at",
+        "current_revision_id",
+        "node_id",
+        "node_type",
+        "path",
+        "status",
+        "title",
+        "trust",
+        "updated_at"
+      ],
+      "properties": {
+        "content_hash": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "current_revision_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "node_type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "source_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "tags": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        },
+        "trust": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceObservation": {
+      "type": "object",
+      "required": [
+        "body_truncated",
+        "content_hash",
+        "created_at",
+        "kind",
+        "observation_id",
+        "statement",
+        "status"
+      ],
+      "properties": {
+        "aliases": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body_truncated": {
+          "type": "boolean"
+        },
+        "consumed_by_operation": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "keywords": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        },
+        "observation_id": {
+          "type": "string"
+        },
+        "source_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "statement": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "topic_hint": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceProposalBaseTarget": {
+      "type": "object",
+      "properties": {
+        "base_content_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceProposalCommit": {
+      "type": "object",
+      "required": [
+        "attempt",
+        "intent_id",
+        "lease_generation"
+      ],
+      "properties": {
+        "applied_at": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "conflict": {
+          "default": null
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "lease_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "revision_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceProposalDecision": {
+      "type": "object",
+      "required": [
+        "action",
+        "actor_principal",
+        "content_hash",
+        "decided_at"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "actor_principal": {
+          "type": "string"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "decided_at": {
+          "type": "string"
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceProposalDetail": {
+      "type": "object",
+      "required": [
+        "proposal"
+      ],
+      "properties": {
+        "attention_issue_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "base_targets": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceProposalBaseTarget"
+          }
+        },
+        "commit": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceProposalCommit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceProposalDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "events": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceProposalEvent"
+          }
+        },
+        "evidence": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceObservation"
+          }
+        },
+        "operation_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal": {
+          "$ref": "#/definitions/UiMindSpaceProposalSummary"
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSource"
+          }
+        },
+        "target": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceProposalTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "UiMindSpaceProposalEvent": {
+      "type": "object",
+      "required": [
+        "action",
+        "at",
+        "id"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "actor": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "detail": {
+          "default": null
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "UiMindSpaceProposalPage": {
+      "type": "object",
+      "required": [
+        "limit",
+        "offset",
+        "space_id",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceProposalSummary"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceProposalSummary": {
+      "type": "object",
+      "required": [
+        "actor",
+        "content_hash",
+        "created_at",
+        "kind",
+        "proposal_id",
+        "risk",
+        "state",
+        "updated_at"
+      ],
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "evidence_observation_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "has_conflict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "last_error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "session_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "type": "string"
+        },
+        "target_node_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "target_paths": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceProposalTarget": {
+      "type": "object",
+      "required": [
+        "change_kind",
+        "current_exists",
+        "path"
+      ],
+      "properties": {
+        "base_content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_content_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change_kind": {
+          "description": "`create_node`, `update_node`, `create_relation`, etc.",
+          "type": "string"
+        },
+        "conflict_reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_content_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_exists": {
+          "type": "boolean"
+        },
+        "current_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diff": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceDiffLine"
+          }
+        },
+        "diff_truncated": {
+          "default": false,
+          "type": "boolean"
+        },
+        "node_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "preview_truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceRelation": {
+      "type": "object",
+      "required": [
+        "created_at",
+        "from_node_id",
+        "relation_id",
+        "relation_type",
+        "status",
+        "to_node_id",
+        "updated_at"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "from_node_id": {
+          "type": "string"
+        },
+        "relation_id": {
+          "type": "string"
+        },
+        "relation_type": {
+          "type": "string"
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "target_space_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_node_id": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceRevision": {
+      "type": "object",
+      "required": [
+        "author",
+        "content_hash",
+        "created_at",
+        "node_id",
+        "reason",
+        "revision_id"
+      ],
+      "properties": {
+        "author": {
+          "$ref": "#/definitions/UiMindSpaceAuthor"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "parent_revision_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "source_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceRevisionDetail": {
+      "type": "object",
+      "required": [
+        "content",
+        "content_bytes",
+        "content_truncated",
+        "revision"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "content_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "content_truncated": {
+          "type": "boolean"
+        },
+        "revision": {
+          "$ref": "#/definitions/UiMindSpaceRevision"
+        }
+      }
+    },
+    "UiMindSpaceSearchHit": {
+      "type": "object",
+      "required": [
+        "content_hash",
+        "node_id",
+        "path",
+        "score",
+        "snippet",
+        "title"
+      ],
+      "properties": {
+        "content_hash": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number",
+          "format": "double"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceSearchPage": {
+      "type": "object",
+      "required": [
+        "query",
+        "space_id"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSearchHit"
+          }
+        },
+        "query": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceSettingsView": {
+      "type": "object",
+      "required": [
+        "auto_capture",
+        "auto_dream",
+        "dream_min_pending",
+        "idle_secs",
+        "recall_limit",
+        "recall_max_bytes"
+      ],
+      "properties": {
+        "auto_capture": {
+          "type": "boolean"
+        },
+        "auto_commit_low_auto": {
+          "description": "Explicit user-authorized low_auto policy. Default false.",
+          "default": false,
+          "type": "boolean"
+        },
+        "auto_dream": {
+          "type": "boolean"
+        },
+        "dream_min_pending": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "idle_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "recall_limit": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "recall_max_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceSource": {
+      "type": "object",
+      "required": [
+        "captured_at",
+        "evidence_level",
+        "kind",
+        "source_id",
+        "status"
+      ],
+      "properties": {
+        "captured_at": {
+          "type": "string"
+        },
+        "content_hash": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence_level": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "locator": {
+          "default": null
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "verification_note": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceSpaceSummary": {
+      "type": "object",
+      "required": [
+        "counts",
+        "kind",
+        "layout",
+        "name",
+        "node_count",
+        "revision_count",
+        "space_id",
+        "vault_path"
+      ],
+      "properties": {
+        "bound": {
+          "description": "This space is bound to the current runtime workspace.",
+          "default": false,
+          "type": "boolean"
+        },
+        "counts": {
+          "$ref": "#/definitions/UiMindSpaceCounts"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "layout": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "revision_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "vault_path": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceStatus": {
+      "type": "object",
+      "required": [
+        "activity",
+        "backend",
+        "counts",
+        "enabled",
+        "health",
+        "index",
+        "initialized",
+        "settings"
+      ],
+      "properties": {
+        "active_space": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceSpaceSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_space_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "activity": {
+          "$ref": "#/definitions/UiMindSpaceActivityView"
+        },
+        "auto_commit_history": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceAuditEntry"
+          }
+        },
+        "backend": {
+          "description": "`legacy_memory`, `mindspace` or `disabled`.",
+          "type": "string"
+        },
+        "canonical_directories": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "counts": {
+          "$ref": "#/definitions/UiMindSpaceCounts"
+        },
+        "directories": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceDirectory"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health": {
+          "$ref": "#/definitions/UiMindSpaceHealthSummary"
+        },
+        "index": {
+          "$ref": "#/definitions/UiMindSpaceIndexHealth"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "output_language": {
+          "default": "",
+          "type": "string"
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recent_nodes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceNodeSummary"
+          }
+        },
+        "selected_space_id": {
+          "description": "The Space this response projects (selected request or bound default).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "$ref": "#/definitions/UiMindSpaceSettingsView"
+        },
+        "spaces": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSpaceSummary"
+          }
+        },
+        "state_path": {
+          "description": "MindSpace state directory (never inside the Vault).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vault_layout": {
+          "default": "",
+          "type": "string"
+        },
+        "vault_path": {
+          "description": "Effective Vault root for the selected Space (trusted local clients).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "UiModelSwitch": {
       "description": "The running turn's model-switch state for the current committed selection.\n\nPresent only while a turn is running and the selection has a live state: a committed switch waiting for the next request boundary (`pending`), or a selection this turn rejected (`rejected`). Absence means there is nothing waiting — clients must not infer waiting from `configured_model != model`.",

@@ -895,6 +895,17 @@ pub enum Change {
         #[serde(default)]
         base_revision: Option<String>,
     },
+    /// User-authored replacement of an existing node's full Markdown content.
+    /// The host still enforces CAS, identity, secret, size and authority; the
+    /// field is only produced by the direct user mutation entry points.
+    ReplaceNode {
+        node_id: String,
+        content: String,
+        #[serde(default)]
+        base_hash: Option<String>,
+        #[serde(default)]
+        base_revision: Option<String>,
+    },
 }
 
 impl Change {
@@ -991,6 +1002,27 @@ impl Change {
                 check_optional_id("nd", node_id.as_deref(), "node_id")?;
                 check_optional_id("rev", base_revision.as_deref(), "base_revision")?;
             }
+            Self::ReplaceNode {
+                node_id,
+                content,
+                base_hash,
+                base_revision,
+            } => {
+                check_id("nd", node_id, "node_id")?;
+                if content.is_empty() {
+                    return Err(MindSpaceError::InvalidModel(
+                        "replace_node content must not be empty".to_owned(),
+                    ));
+                }
+                if let Some(hash) = base_hash
+                    && !is_hex64(hash)
+                {
+                    return Err(MindSpaceError::InvalidModel(
+                        "replace_node base_hash must be 64 hex characters".to_owned(),
+                    ));
+                }
+                check_optional_id("rev", base_revision.as_deref(), "base_revision")?;
+            }
         }
         Ok(())
     }
@@ -1000,7 +1032,8 @@ impl Change {
             Self::WriteNode { node_id, .. } => node_id.as_deref(),
             Self::PatchNode { node_id, .. }
             | Self::SetFrontmatter { node_id, .. }
-            | Self::SetStatus { node_id, .. } => Some(node_id),
+            | Self::SetStatus { node_id, .. }
+            | Self::ReplaceNode { node_id, .. } => Some(node_id),
             Self::AddRelation { from, .. } => Some(from),
             Self::DeleteRelation { node_id, .. } => node_id.as_deref(),
         }
@@ -1021,6 +1054,8 @@ pub enum ProposalKind {
     AttachSource,
     UpdateMetadata,
     ForgetNode,
+    /// User-authorized restore of an earlier revision's bytes.
+    RestoreRevision,
 }
 
 impl ProposalKind {
@@ -1037,6 +1072,7 @@ impl ProposalKind {
             Self::AttachSource => "attach_source",
             Self::UpdateMetadata => "update_metadata",
             Self::ForgetNode => "forget_node",
+            Self::RestoreRevision => "restore_revision",
         }
     }
 
@@ -1053,6 +1089,7 @@ impl ProposalKind {
             "attach_source" => Ok(Self::AttachSource),
             "update_metadata" => Ok(Self::UpdateMetadata),
             "forget_node" => Ok(Self::ForgetNode),
+            "restore_revision" => Ok(Self::RestoreRevision),
             other => Err(MindSpaceError::InvalidModel(format!(
                 "unknown proposal kind: {other}"
             ))),

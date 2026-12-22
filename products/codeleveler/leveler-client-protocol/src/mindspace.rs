@@ -1,0 +1,823 @@
+//! Typed MindSpace knowledge-space wire contract shared by Desktop, TUI, CLI
+//! and the runtime.
+//!
+//! Every value here is a bounded projection produced by the host; clients
+//! never open `state.sqlite`, write the Vault, or decide approval/commit
+//! state. Mutation results are settled runtime outcomes, never model claims.
+
+use serde::{Deserialize, Serialize};
+
+use leveler_core::CommandId;
+
+pub const MINDSPACE_NODE_PAGE_DEFAULT: u16 = 50;
+pub const MINDSPACE_NODE_PAGE_MAX: u16 = 200;
+pub const MINDSPACE_PROPOSAL_PAGE_DEFAULT: u16 = 50;
+pub const MINDSPACE_PROPOSAL_PAGE_MAX: u16 = 200;
+pub const MINDSPACE_ISSUE_PAGE_DEFAULT: u16 = 50;
+pub const MINDSPACE_ISSUE_PAGE_MAX: u16 = 200;
+pub const MINDSPACE_SEARCH_LIMIT_DEFAULT: u16 = 20;
+pub const MINDSPACE_SEARCH_LIMIT_MAX: u16 = 100;
+pub const MINDSPACE_SEARCH_QUERY_MAX_CHARS: u32 = 200;
+pub const MINDSPACE_ID_MAX_BYTES: u32 = 128;
+pub const MINDSPACE_PATH_MAX_BYTES: u32 = 512;
+pub const MINDSPACE_TITLE_MAX_CHARS: u32 = 200;
+pub const MINDSPACE_FILENAME_MAX_CHARS: u32 = 80;
+pub const MINDSPACE_NOTE_MAX_BYTES: u32 = 256 * 1024;
+pub const MINDSPACE_REASON_MAX_CHARS: u32 = 2000;
+pub const MINDSPACE_GRAPH_NODE_DEFAULT: u16 = 120;
+pub const MINDSPACE_GRAPH_NODE_MAX: u16 = 300;
+pub const MINDSPACE_GRAPH_EDGE_DEFAULT: u16 = 240;
+pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 600;
+pub const MINDSPACE_CONTENT_MAX_BYTES: u32 = 256 * 1024;
+pub const MINDSPACE_HEALTH_FINDINGS_MAX: u16 = 200;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceCounts {
+    #[serde(default)]
+    pub nodes: u64,
+    #[serde(default)]
+    pub revisions: u64,
+    #[serde(default)]
+    pub relations: u64,
+    #[serde(default)]
+    pub proposals_pending: u64,
+    #[serde(default)]
+    pub proposals_approved_awaiting_commit: u64,
+    #[serde(default)]
+    pub proposals_applied: u64,
+    #[serde(default)]
+    pub proposals_rejected: u64,
+    #[serde(default)]
+    pub proposals_deferred: u64,
+    #[serde(default)]
+    pub proposals_conflicted: u64,
+    #[serde(default)]
+    pub issues_open: u64,
+    #[serde(default)]
+    pub issues_deferred: u64,
+    #[serde(default)]
+    pub issues_reassessing: u64,
+    #[serde(default)]
+    pub issues_resolved: u64,
+    #[serde(default)]
+    pub issues_ignored: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceSpaceSummary {
+    pub space_id: String,
+    pub name: String,
+    pub kind: String,
+    pub vault_path: String,
+    pub layout: String,
+    pub node_count: u64,
+    pub revision_count: u64,
+    pub counts: UiMindSpaceCounts,
+    /// This space is bound to the current runtime workspace.
+    #[serde(default)]
+    pub bound: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceSettingsView {
+    pub auto_capture: bool,
+    pub auto_dream: bool,
+    pub dream_min_pending: u64,
+    pub idle_secs: u64,
+    pub recall_limit: u64,
+    pub recall_max_bytes: u64,
+    /// Explicit user-authorized low_auto policy. Default false.
+    #[serde(default)]
+    pub auto_commit_low_auto: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceActivityView {
+    #[serde(default)]
+    pub capture_kind: String,
+    #[serde(default)]
+    pub capture_active: bool,
+    #[serde(default)]
+    pub dream_active: bool,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_captured_from: Option<u32>,
+    #[serde(default)]
+    pub last_captured_through: Option<u32>,
+    #[serde(default)]
+    pub last_dream_at: Option<i64>,
+    #[serde(default)]
+    pub last_imported_observations: u64,
+    #[serde(default)]
+    pub last_plan_decisions: Option<serde_json::Value>,
+    #[serde(default)]
+    pub watcher_running: bool,
+    #[serde(default)]
+    pub watcher_reconciles: u64,
+    #[serde(default)]
+    pub watcher_full_scans: u64,
+    #[serde(default)]
+    pub watcher_overflow_full_scans: u64,
+    #[serde(default)]
+    pub watcher_self_writes_ignored: u64,
+    #[serde(default)]
+    pub watcher_last_reconcile_at: Option<i64>,
+    #[serde(default)]
+    pub watcher_last_external_edits: u64,
+    #[serde(default)]
+    pub watcher_last_adopted: u64,
+    #[serde(default)]
+    pub watcher_last_moves: u64,
+    #[serde(default)]
+    pub watcher_last_renames: u64,
+    #[serde(default)]
+    pub watcher_last_reconcile_ms: u64,
+    #[serde(default)]
+    pub watcher_last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceIndexHealth {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub indexed_nodes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceHealthSummary {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub findings: u64,
+    #[serde(default)]
+    pub pending_proposals: u64,
+    #[serde(default)]
+    pub open_issues: u64,
+    #[serde(default)]
+    pub index_status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceDirectory {
+    pub path: String,
+    pub name: String,
+    pub node_count: u64,
+    #[serde(default)]
+    pub system: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAuditEntry {
+    pub id: i64,
+    pub action: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub target_kind: Option<String>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceStatus {
+    /// `legacy_memory`, `mindspace` or `disabled`.
+    pub backend: String,
+    pub enabled: bool,
+    pub initialized: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub output_language: String,
+    #[serde(default)]
+    pub vault_layout: String,
+    /// Effective Vault root for the selected Space (trusted local clients).
+    #[serde(default)]
+    pub vault_path: Option<String>,
+    /// MindSpace state directory (never inside the Vault).
+    #[serde(default)]
+    pub state_path: Option<String>,
+    #[serde(default)]
+    pub active_space_id: Option<String>,
+    /// The Space this response projects (selected request or bound default).
+    #[serde(default)]
+    pub selected_space_id: Option<String>,
+    #[serde(default)]
+    pub active_space: Option<UiMindSpaceSpaceSummary>,
+    #[serde(default)]
+    pub spaces: Vec<UiMindSpaceSpaceSummary>,
+    pub counts: UiMindSpaceCounts,
+    pub settings: UiMindSpaceSettingsView,
+    pub activity: UiMindSpaceActivityView,
+    pub index: UiMindSpaceIndexHealth,
+    pub health: UiMindSpaceHealthSummary,
+    #[serde(default)]
+    pub directories: Vec<UiMindSpaceDirectory>,
+    #[serde(default)]
+    pub canonical_directories: Vec<String>,
+    #[serde(default)]
+    pub recent_nodes: Vec<UiMindSpaceNodeSummary>,
+    #[serde(default)]
+    pub auto_commit_history: Vec<UiMindSpaceAuditEntry>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceNodeSummary {
+    pub node_id: String,
+    pub path: String,
+    pub title: String,
+    pub node_type: String,
+    pub status: String,
+    pub trust: String,
+    pub content_hash: String,
+    pub current_revision_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceSource {
+    pub source_id: String,
+    pub kind: String,
+    pub status: String,
+    pub evidence_level: String,
+    #[serde(default)]
+    pub content_hash: Option<String>,
+    pub captured_at: String,
+    #[serde(default)]
+    pub verification_note: Option<String>,
+    #[serde(default)]
+    pub locator: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceRelation {
+    pub relation_id: String,
+    pub from_node_id: String,
+    pub to_node_id: String,
+    #[serde(default)]
+    pub target_space_id: Option<String>,
+    pub relation_type: String,
+    pub status: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAuthor {
+    pub principal_id: String,
+    pub actor: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub proposal_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceRevision {
+    pub revision_id: String,
+    pub node_id: String,
+    #[serde(default)]
+    pub parent_revision_id: Option<String>,
+    pub content_hash: String,
+    pub author: UiMindSpaceAuthor,
+    pub reason: String,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceNodeDetail {
+    pub node: UiMindSpaceNodeSummary,
+    pub content: String,
+    pub content_bytes: u64,
+    pub content_truncated: bool,
+    #[serde(default)]
+    pub sources: Vec<UiMindSpaceSource>,
+    #[serde(default)]
+    pub relations: Vec<UiMindSpaceRelation>,
+    #[serde(default)]
+    pub wikilinks: Vec<String>,
+    #[serde(default)]
+    pub revisions: Vec<UiMindSpaceRevision>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceRevisionDetail {
+    pub revision: UiMindSpaceRevision,
+    pub content: String,
+    pub content_bytes: u64,
+    pub content_truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceNodePage {
+    pub space_id: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceNodeSummary>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceSearchHit {
+    pub node_id: String,
+    pub path: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceSearchPage {
+    pub space_id: String,
+    pub query: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceSearchHit>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceObservation {
+    pub observation_id: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub statement: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    pub body_truncated: bool,
+    #[serde(default)]
+    pub topic_hint: Option<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub content_hash: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub consumed_by_operation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalSummary {
+    pub proposal_id: String,
+    pub kind: String,
+    pub risk: String,
+    pub state: String,
+    pub content_hash: String,
+    pub actor: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub target_paths: Vec<String>,
+    #[serde(default)]
+    pub target_node_ids: Vec<String>,
+    #[serde(default)]
+    pub evidence_observation_ids: Vec<String>,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub has_conflict: bool,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalDecision {
+    pub actor_principal: String,
+    pub decided_at: String,
+    pub action: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalCommit {
+    pub attempt: u32,
+    pub lease_generation: u64,
+    pub intent_id: String,
+    #[serde(default)]
+    pub applied_at: Option<String>,
+    #[serde(default)]
+    pub conflict: Option<serde_json::Value>,
+    #[serde(default)]
+    pub revision_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalBaseTarget {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub base_revision_id: Option<String>,
+    #[serde(default)]
+    pub base_content_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceDiffLine {
+    /// `context`, `add`, `remove` or `truncated`.
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub old_line: Option<u32>,
+    #[serde(default)]
+    pub new_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalTarget {
+    #[serde(default)]
+    pub node_id: Option<String>,
+    pub path: String,
+    /// `create_node`, `update_node`, `create_relation`, etc.
+    pub change_kind: String,
+    #[serde(default)]
+    pub base_revision_id: Option<String>,
+    #[serde(default)]
+    pub base_content_hash: Option<String>,
+    #[serde(default)]
+    pub base_content: Option<String>,
+    #[serde(default)]
+    pub candidate_content: Option<String>,
+    #[serde(default)]
+    pub current_content: Option<String>,
+    #[serde(default)]
+    pub current_content_hash: Option<String>,
+    #[serde(default)]
+    pub current_revision_id: Option<String>,
+    pub current_exists: bool,
+    #[serde(default)]
+    pub preview_truncated: bool,
+    #[serde(default)]
+    pub conflict_reason: Option<String>,
+    #[serde(default)]
+    pub diff: Vec<UiMindSpaceDiffLine>,
+    #[serde(default)]
+    pub diff_truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalEvent {
+    pub id: i64,
+    pub action: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+    pub at: String,
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalDetail {
+    pub proposal: UiMindSpaceProposalSummary,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub decision: Option<UiMindSpaceProposalDecision>,
+    #[serde(default)]
+    pub commit: Option<UiMindSpaceProposalCommit>,
+    #[serde(default)]
+    pub base_targets: Vec<UiMindSpaceProposalBaseTarget>,
+    #[serde(default)]
+    pub target: Option<UiMindSpaceProposalTarget>,
+    #[serde(default)]
+    pub evidence: Vec<UiMindSpaceObservation>,
+    #[serde(default)]
+    pub sources: Vec<UiMindSpaceSource>,
+    #[serde(default)]
+    pub events: Vec<UiMindSpaceProposalEvent>,
+    #[serde(default)]
+    pub attention_issue_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceProposalPage {
+    pub space_id: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceProposalSummary>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceIssueSummary {
+    pub issue_id: String,
+    pub kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub node_title: Option<String>,
+    #[serde(default)]
+    pub node_path: Option<String>,
+    pub observation_count: u64,
+    pub source_count: u64,
+    pub revision: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceIssue {
+    pub issue: UiMindSpaceIssueSummary,
+    #[serde(default)]
+    pub observations: Vec<UiMindSpaceObservation>,
+    #[serde(default)]
+    pub sources: Vec<UiMindSpaceSource>,
+    #[serde(default)]
+    pub node: Option<UiMindSpaceNodeSummary>,
+    #[serde(default)]
+    pub events: Vec<UiMindSpaceProposalEvent>,
+    #[serde(default)]
+    pub reassessment_proposal_ids: Vec<String>,
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceIssuePage {
+    pub space_id: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceIssueSummary>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceGraphNode {
+    pub node_id: String,
+    pub path: String,
+    pub title: String,
+    pub node_type: String,
+    pub status: String,
+    pub trust: String,
+    pub content_hash: String,
+    pub revision_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceGraphEdge {
+    pub edge_id: String,
+    /// `relation` or `wikilink`.
+    pub kind: String,
+    #[serde(default)]
+    pub relation_id: Option<String>,
+    pub from_node_id: String,
+    pub to_node_id: String,
+    #[serde(default)]
+    pub relation_type: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub dangling: bool,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceGraph {
+    pub space_id: String,
+    #[serde(default)]
+    pub nodes: Vec<UiMindSpaceGraphNode>,
+    #[serde(default)]
+    pub edges: Vec<UiMindSpaceGraphEdge>,
+    pub node_limit: u32,
+    pub edge_limit: u32,
+    pub total_nodes: u64,
+    pub total_edges: u64,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceHealthFinding {
+    /// `broken_link`, `identity_conflict`, `parse_error`, `dangling_relation`,
+    /// `missing_file`, `hash_mismatch`, `missing_blob`, `pending_intent`,
+    /// `critical_intent`, `pending_adoption`, `pending_tombstone`,
+    /// `quarantine`, `vault_issue`, `index`, `watcher`.
+    pub kind: String,
+    /// `error`, `warning` or `info`.
+    pub severity: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub relation_id: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceHealth {
+    pub space_id: String,
+    pub generated_at: String,
+    pub status: String,
+    pub ok: bool,
+    pub vault_path: String,
+    pub state_path: String,
+    pub index: UiMindSpaceIndexHealth,
+    #[serde(default)]
+    pub findings: Vec<UiMindSpaceHealthFinding>,
+    pub truncated: bool,
+    pub pending_proposals: u64,
+    pub pending_issues: u64,
+    #[serde(default)]
+    pub watcher_last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceMigrationRename {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceMigrationConflict {
+    pub path: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceMigrationPlan {
+    pub current_layout: String,
+    pub target_layout: String,
+    #[serde(default)]
+    pub renames: Vec<UiMindSpaceMigrationRename>,
+    #[serde(default)]
+    pub conflicts: Vec<UiMindSpaceMigrationConflict>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub pending_proposals: u64,
+    pub safe_to_apply: bool,
+    pub plan_hash: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceMigrationResult {
+    pub plan: UiMindSpaceMigrationPlan,
+    pub applied: bool,
+    pub nodes_updated: u64,
+    pub index_rebuilt: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceActionResult {
+    /// `create_note`, `update_note`, `restore_revision`, `remember_note`,
+    /// `proposal_decision`, `proposal_commit`, `issue_action`,
+    /// `issue_reassess`, `auto_commit_setting`, `migrate_layout`.
+    pub action: String,
+    /// `applied`, `unchanged`, `conflicted`, `accepted`, `rejected`,
+    /// `already_applied`, or `failed`.
+    pub status: String,
+    pub ok: bool,
+    pub message: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub revision_id: Option<String>,
+    #[serde(default)]
+    pub content_hash: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub proposal_id: Option<String>,
+    #[serde(default)]
+    pub proposal_state: Option<String>,
+    #[serde(default)]
+    pub issue_id: Option<String>,
+    #[serde(default)]
+    pub issue_status: Option<String>,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    #[serde(default)]
+    pub expected_revision_id: Option<String>,
+    #[serde(default)]
+    pub actual_revision_id: Option<String>,
+    #[serde(default)]
+    pub current_content: Option<String>,
+    #[serde(default)]
+    pub conflict_kind: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub auto_commit_low_auto: Option<bool>,
+    #[serde(default)]
+    pub auto_committed: Option<u32>,
+    #[serde(default)]
+    pub migration: Option<UiMindSpaceMigrationResult>,
+}
+
+/// One issue status decision requested by a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiMindSpaceIssueAction {
+    Resolve,
+    Defer,
+    Ignore,
+    Reopen,
+}
+
+/// One proposal decision requested by a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiMindSpaceProposalAction {
+    Approve,
+    Reject,
+    Defer,
+    Resume,
+}
+
+/// Correlation key shared by MindSpace queries and actions.
+pub type MindSpaceQueryId = Option<CommandId>;
