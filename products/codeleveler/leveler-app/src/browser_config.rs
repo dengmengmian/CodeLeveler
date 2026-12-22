@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use leveler_browser::BrowserDiscovery;
 pub use leveler_browser::BrowserProduct;
 use serde::Serialize;
 
@@ -24,14 +25,28 @@ pub enum BrowserSettingsError {
     ConcurrentModification,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserOptionState {
+    /// A statically valid executable candidate exists. Launchability and
+    /// protocol compatibility are verified only by a real launch.
+    Candidate,
+    /// No usable executable candidate exists (or the path is not executable).
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BrowserOptionView {
     pub id: String,
     pub label: String,
-    /// Whether this machine can drive the product right now. Safari's answer
-    /// only establishes macOS + safaridriver; the system setting is checked at
-    /// launch, so it is never reported as a proven capability.
+    /// Whether a statically valid executable candidate exists. This is not a
+    /// verified capability: the UI must show `state` and require a real launch
+    /// before claiming the product works.
     pub available: bool,
+    pub state: BrowserOptionState,
+    /// False until a real launch handshake has been observed; static discovery
+    /// never proves launchability or protocol compatibility.
+    pub launch_verified: bool,
     /// A caveat worth showing, never a path or an internal error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -62,14 +77,7 @@ pub fn view(
         .map(|product| product.as_str().to_string());
     let options = BrowserProduct::ALL
         .iter()
-        .map(|product| BrowserOptionView {
-            id: product.as_str().to_string(),
-            label: product_label(*product).to_string(),
-            available: leveler_browser::availability(env, *product).is_ok(),
-            note: matches!(product, BrowserProduct::Safari).then(|| {
-                "需要在 Safari 设置中开启“允许远程自动化”；桌面无法读取该设置".to_string()
-            }),
-        })
+        .map(|product| option_view(*product, leveler_browser::discovery(env, *product)))
         .collect();
     Ok(BrowserSettingsView {
         configured,
@@ -77,6 +85,41 @@ pub fn view(
         options,
         restart_required: vec!["browser".to_string()],
     })
+}
+
+fn option_view(product: BrowserProduct, discovery: BrowserDiscovery) -> BrowserOptionView {
+    let (available, state, discovery_note) = match discovery {
+        BrowserDiscovery::Candidate(_) => (
+            true,
+            BrowserOptionState::Candidate,
+            Some("仅检测到可执行文件；首次启动成功后才验证协议与操作能力".to_string()),
+        ),
+        BrowserDiscovery::Invalid { reason, .. } => (
+            false,
+            BrowserOptionState::Unavailable,
+            Some(format!("发现候选路径但不可用：{reason}")),
+        ),
+        BrowserDiscovery::NotInstalled { .. } => (
+            false,
+            BrowserOptionState::Unavailable,
+            Some("未检测到可执行文件".to_string()),
+        ),
+    };
+    let safari_note = matches!(product, BrowserProduct::Safari)
+        .then(|| "需要在 Safari 设置中开启“允许远程自动化”；桌面无法读取该设置".to_string());
+    let note = match (safari_note, discovery_note) {
+        (Some(safari), Some(discovery)) => Some(format!("{discovery}；{safari}")),
+        (Some(safari), None) => Some(safari),
+        (None, discovery) => discovery,
+    };
+    BrowserOptionView {
+        id: product.as_str().to_string(),
+        label: product_label(product).to_string(),
+        available,
+        state,
+        launch_verified: false,
+        note,
+    }
 }
 
 pub fn save(path: &Path, product: Option<BrowserProduct>) -> Result<(), BrowserSettingsError> {
@@ -172,6 +215,41 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("[browser]"), "{text}");
         assert!(text.contains("default_model"));
+    }
+
+    #[test]
+    fn static_discovery_is_projected_as_candidate_or_unavailable_never_verified() {
+        let candidate = option_view(
+            BrowserProduct::Chrome,
+            BrowserDiscovery::Candidate(leveler_browser::BrowserCandidate {
+                product: BrowserProduct::Chrome,
+                launcher: leveler_browser::Launcher::Cdp {
+                    executable: std::path::PathBuf::from("/tmp/chrome"),
+                },
+                origin: leveler_browser::CandidateOrigin::Path,
+            }),
+        );
+        assert!(candidate.available);
+        assert_eq!(candidate.state, BrowserOptionState::Candidate);
+        assert!(!candidate.launch_verified);
+        assert!(candidate.note.as_deref().unwrap_or("").contains("启动"));
+
+        for discovery in [
+            BrowserDiscovery::Invalid {
+                product: BrowserProduct::Chromium,
+                path: std::path::PathBuf::from("/tmp/chromium"),
+                reason: "not executable".into(),
+            },
+            BrowserDiscovery::NotInstalled {
+                product: BrowserProduct::Edge,
+            },
+        ] {
+            let unavailable = option_view(BrowserProduct::Chromium, discovery);
+            assert!(!unavailable.available);
+            assert_eq!(unavailable.state, BrowserOptionState::Unavailable);
+            assert!(!unavailable.launch_verified);
+            assert!(unavailable.note.is_some());
+        }
     }
 
     #[test]

@@ -39,6 +39,9 @@ pub enum BrowserError {
     Denied(String),
     /// The caller's cancellation token fired while the operation was in flight.
     Cancelled,
+    /// The requested operation conflicts with another live session's owned
+    /// browser resources and cannot be completed safely.
+    Conflict(String),
 }
 
 impl BrowserError {
@@ -56,6 +59,7 @@ impl BrowserError {
             Self::Unsupported(_) => "unsupported",
             Self::Denied(_) => "denied",
             Self::Cancelled => "cancelled",
+            Self::Conflict(_) => "conflict",
         }
     }
 
@@ -81,6 +85,7 @@ impl fmt::Display for BrowserError {
             Self::Unsupported(m) => write!(f, "{m}"),
             Self::Denied(m) => write!(f, "browser navigation refused: {m}"),
             Self::Cancelled => write!(f, "browser operation cancelled"),
+            Self::Conflict(m) => write!(f, "browser resource conflict: {m}"),
         }
     }
 }

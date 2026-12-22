@@ -13514,7 +13514,7 @@ function renderBrowserSettings(content) {
     ...(data.options ?? []).map(option => ({
       value: option.id,
       label: option.label,
-      badge: option.available ? null : '不可用',
+      badge: option.available ? (option.state === 'candidate' ? '待启动验证' : null) : '不可用',
       disabled: false,
     })),
   ];

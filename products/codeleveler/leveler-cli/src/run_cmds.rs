@@ -143,6 +143,9 @@ pub(crate) async fn cmd_run(
         Ok(())
     };
 
+    // Headless run owns the browser for this process only: close it and reap
+    // its process tree before reporting the result or exiting.
+    app.browser().shutdown().await;
     let code = finish(result, &session_id.to_string(), output, execution)?;
     if cancellation.is_cancelled() {
         return Ok(std::process::ExitCode::from(130));
@@ -200,7 +203,7 @@ pub(crate) async fn cmd_run_parallel(
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
 
-    let outcome = app
+    let outcome = match app
         .parallel_edit(
             &model_ref,
             execution_mode,
@@ -210,7 +213,15 @@ pub(crate) async fn cmd_run_parallel(
             sandbox,
             cancellation,
         )
-        .await?;
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            app.browser().shutdown().await;
+            return Err(error.into());
+        }
+    };
+    app.browser().shutdown().await;
 
     if output == OutputFormat::Jsonl {
         emit_jsonl(
@@ -2033,6 +2044,7 @@ pub(crate) async fn cmd_run_resume(
     };
 
     message.finish();
+    app.browser().shutdown().await;
     finish(result, &id, output, execution)
 }
 

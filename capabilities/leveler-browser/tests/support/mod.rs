@@ -18,6 +18,13 @@ pub struct LocalServer {
 
 impl LocalServer {
     pub fn start(routes: HashMap<String, String>) -> Self {
+        Self::start_with_redirects(routes, HashMap::new())
+    }
+
+    pub fn start_with_redirects(
+        routes: HashMap<String, String>,
+        redirects: HashMap<String, String>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -28,7 +35,8 @@ impl LocalServer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let routes = routes.clone();
-                        std::thread::spawn(move || serve(stream, &routes));
+                        let redirects = redirects.clone();
+                        std::thread::spawn(move || serve(stream, &routes, &redirects));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -50,7 +58,11 @@ impl Drop for LocalServer {
     }
 }
 
-fn serve(mut stream: TcpStream, routes: &HashMap<String, String>) {
+fn serve(
+    mut stream: TcpStream,
+    routes: &HashMap<String, String>,
+    redirects: &HashMap<String, String>,
+) {
     // Windows hands back an accepted socket in the LISTENER's blocking mode,
     // and this listener is non-blocking so the accept loop can poll its stop
     // flag. Unix does not do that. Left alone, the first read here returns
@@ -83,18 +95,25 @@ fn serve(mut stream: TcpStream, routes: &HashMap<String, String>) {
     }
     let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
     let path = path.split('?').next().unwrap_or("/").to_string();
-    let (status, body) = match routes.get(&path) {
-        Some(b) => ("200 OK", b.clone()),
-        None => (
-            "404 Not Found",
-            "<html><body>not found</body></html>".into(),
-        ),
+    let response = if let Some(location) = redirects.get(&path) {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\n\
+             Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        )
+    } else {
+        let (status, body) = match routes.get(&path) {
+            Some(b) => ("200 OK", b.clone()),
+            None => (
+                "404 Not Found",
+                "<html><body>not found</body></html>".into(),
+            ),
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     };
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
     let _ = stream.write_all(response.as_bytes());
     let _ = stream.flush();
     // `Connection: close` means the peer closes once it has the body. Send the

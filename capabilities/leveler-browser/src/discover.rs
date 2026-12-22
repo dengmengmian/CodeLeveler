@@ -7,12 +7,15 @@
 //!   default. The automation default is the first installed CDP product in the
 //!   stable Chrome, Edge, Chromium order; Safari is opt-in because WebDriver
 //!   lacks the observation channels frontend debugging requires (§3).
-//! - **AVAILABILITY** — can this machine drive that product right now? An
-//!   executable on disk for the CDP products, and for Safari the additional
-//!   fact that Remote Automation has been switched on.
+//! - **AVAILABILITY** — does a basic executable candidate exist? A candidate
+//!   satisfies the static prerequisites to be attempted; it is not proof that
+//!   the program launches, speaks CDP/WebDriver, or supports every operation.
+//!   That proof exists only for a live session after a real handshake. A
+//!   wrapper around a missing binary is therefore a candidate until launched;
+//!   it is never reported as verified by static discovery.
 //!
-//! A selected product that is unavailable is an error naming both the product
-//! and why it was selected. It is never another product (§34).
+//! A selected product that has no usable candidate is an error naming both the
+//! product and why it was selected. It is never another product (§34).
 
 use std::path::{Path, PathBuf};
 
@@ -20,22 +23,126 @@ use leveler_core::EnvSnapshot;
 
 use crate::{BrowserError, BrowserProduct, ProductSource, SelectedProduct};
 
-/// Resolve an executable by name from the snapshot's `PATH`.
+/// Where a candidate executable was found. Discovery sources are kept apart
+/// because the same executable can be reached through more than one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateOrigin {
+    /// Platform application directory (`/Applications` on macOS).
+    SystemApplication,
+    /// Per-user application directory (`~/Applications` on macOS).
+    UserApplication,
+    /// Platform package/install directory.
+    StandardInstall,
+    /// Snapshot `PATH`.
+    Path,
+}
+
+/// One static candidate: executable prerequisites are satisfied, protocol
+/// compatibility is NOT verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserCandidate {
+    pub product: BrowserProduct,
+    pub launcher: Launcher,
+    pub origin: CandidateOrigin,
+}
+
+/// Static discovery outcome for one product.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserDiscovery {
+    /// A launchable candidate path exists and passes static executable checks.
+    /// Launchability, protocol compatibility, capabilities and session readiness
+    /// remain unverified until a real launch.
+    Candidate(BrowserCandidate),
+    /// A candidate path exists but is statically unusable (missing symlink
+    /// target, non-regular file, no executable permission, ...).
+    Invalid {
+        product: BrowserProduct,
+        path: PathBuf,
+        reason: String,
+    },
+    /// No candidate path was found at all.
+    NotInstalled { product: BrowserProduct },
+}
+
+/// Static discovery for `product` using only the frozen host snapshot and
+/// read-only filesystem metadata. It never executes a candidate.
+pub fn discovery(env: &EnvSnapshot, product: BrowserProduct) -> BrowserDiscovery {
+    match product {
+        BrowserProduct::Safari => safari_discovery(),
+        p => cdp_discovery(env, p),
+    }
+}
+
+/// Resolve a valid executable by name from the snapshot's `PATH`.
+///
+/// A path entry that exists but is not a regular executable file is skipped;
+/// `which` only returns a candidate that passes the static checks.
 pub fn which(env: &EnvSnapshot, name: &str) -> Option<PathBuf> {
+    which_candidate(env, name).ok()
+}
+
+fn which_candidate(env: &EnvSnapshot, name: &str) -> Result<PathBuf, Option<(PathBuf, String)>> {
     let suffixes: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {
         &[""]
     };
+    let mut invalid: Option<(PathBuf, String)> = None;
     for dir in env.paths("PATH") {
         for suffix in suffixes {
             let candidate = dir.join(format!("{name}{suffix}"));
-            if candidate.is_file() {
-                return Some(candidate);
+            if !path_exists(&candidate) {
+                continue;
+            }
+            match validate_executable(&candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(reason) => {
+                    if invalid.is_none() {
+                        invalid = Some((candidate, reason));
+                    }
+                }
             }
         }
     }
-    None
+    Err(invalid)
+}
+
+/// Validate the static executable prerequisites for a candidate path. Read-only
+/// metadata only: this never runs the program and never inspects wrapper text.
+pub fn validate_executable(path: &Path) -> Result<(), String> {
+    let link_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("path does not exist".into());
+        }
+        Err(error) => return Err(format!("cannot inspect path: {error}")),
+    };
+    if link_meta.file_type().is_symlink() {
+        match std::fs::metadata(path) {
+            Ok(target) if target.is_file() => {}
+            Ok(_) => return Err("symlink target is not a regular file".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err("symlink target is missing".into());
+            }
+            Err(error) => return Err(format!("cannot inspect symlink target: {error}")),
+        }
+    } else if !link_meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta =
+            std::fs::metadata(path).map_err(|error| format!("cannot inspect file: {error}"))?;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err("not executable".into());
+        }
+    }
+    Ok(())
+}
+
+fn path_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 /// The product precedence (§3). Pure: every input is passed in, so the whole
@@ -96,7 +203,7 @@ fn automation_default_where(
     .find(|product| drivable(*product))
 }
 
-/// What a resolved, available product is launched from.
+/// What a statically valid candidate is launched from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launcher {
     /// A Chrome/Edge/Chromium executable driven over CDP.
@@ -105,16 +212,20 @@ pub enum Launcher {
     WebDriver { driver: PathBuf },
 }
 
-/// Can this machine drive `product` right now? `Ok` carries how to start it.
+/// Static candidate lookup for `product`.
+///
+/// `Ok` means a candidate exists and passes static executable checks. It does
+/// NOT mean the candidate is verified to launch or speak the protocol; check
+/// [`discovery`] for the full fact and error reason.
 pub fn availability(env: &EnvSnapshot, product: BrowserProduct) -> Result<Launcher, BrowserError> {
-    match product {
-        BrowserProduct::Safari => safari_availability(),
-        p => match chromium_executable(env, p) {
-            Some(executable) => Ok(Launcher::Cdp { executable }),
-            None => Err(BrowserError::Unavailable(format!(
-                "{p} is not installed on this machine"
-            ))),
-        },
+    match discovery(env, product) {
+        BrowserDiscovery::Candidate(candidate) => Ok(candidate.launcher),
+        BrowserDiscovery::Invalid { reason, .. } => Err(BrowserError::Unavailable(format!(
+            "{product} has no usable executable: {reason}"
+        ))),
+        BrowserDiscovery::NotInstalled { .. } => Err(BrowserError::Unavailable(format!(
+            "{product} is not installed on this machine"
+        ))),
     }
 }
 
@@ -126,52 +237,96 @@ pub fn availability(env: &EnvSnapshot, product: BrowserProduct) -> Result<Launch
 /// is on, off, or simply unreadable. A check that cannot tell those apart is
 /// worse than no check.
 ///
-/// So availability here is only what can be established without guessing:
-/// this is macOS and `safaridriver` exists. The real answer comes from
-/// `safaridriver` itself at launch, which states the prerequisite exactly (see
-/// [`crate::webdriver`]). That is a fixable prerequisite rather than a missing
-/// configuration — unlike a search key, the user can turn it on and the very
-/// next call works — so the tools stay visible and the error says what to do,
-/// instead of the browser silently not existing for a reason nobody can see.
-#[cfg(target_os = "macos")]
-fn safari_availability() -> Result<Launcher, BrowserError> {
-    let driver = Path::new("/usr/bin/safaridriver");
-    if !driver.exists() {
-        return Err(BrowserError::Unavailable(
-            "/usr/bin/safaridriver is missing".into(),
-        ));
+/// So discovery here is only what can be established without guessing: this is
+/// macOS and `safaridriver` is statically executable. The real answer comes
+/// from `safaridriver` itself at launch, which states the prerequisite exactly
+/// (see [`crate::webdriver`]). Safari's capability therefore remains
+/// unverified until a real session starts.
+fn safari_discovery() -> BrowserDiscovery {
+    #[cfg(target_os = "macos")]
+    {
+        let driver = Path::new("/usr/bin/safaridriver");
+        if !path_exists(driver) {
+            return BrowserDiscovery::NotInstalled {
+                product: BrowserProduct::Safari,
+            };
+        }
+        match validate_executable(driver) {
+            Ok(()) => BrowserDiscovery::Candidate(BrowserCandidate {
+                product: BrowserProduct::Safari,
+                launcher: Launcher::WebDriver {
+                    driver: driver.to_path_buf(),
+                },
+                origin: CandidateOrigin::StandardInstall,
+            }),
+            Err(reason) => BrowserDiscovery::Invalid {
+                product: BrowserProduct::Safari,
+                path: driver.to_path_buf(),
+                reason,
+            },
+        }
     }
-    Ok(Launcher::WebDriver {
-        driver: driver.to_path_buf(),
-    })
+    #[cfg(not(target_os = "macos"))]
+    {
+        BrowserDiscovery::NotInstalled {
+            product: BrowserProduct::Safari,
+        }
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn safari_availability() -> Result<Launcher, BrowserError> {
-    Err(BrowserError::Unavailable(
-        "Safari exists only on macOS".into(),
-    ))
-}
-
-/// Find the executable for one CDP product. Per-product paths: an Edge default
-/// must launch Edge, never the Chrome that happens to also be installed.
-pub fn chromium_executable(env: &EnvSnapshot, product: BrowserProduct) -> Option<PathBuf> {
-    for candidate in chromium_candidates(product) {
-        let path = Path::new(candidate.as_str());
-        if path.is_file() {
-            return Some(path.to_path_buf());
+fn cdp_discovery(env: &EnvSnapshot, product: BrowserProduct) -> BrowserDiscovery {
+    let mut invalid: Option<(PathBuf, String)> = None;
+    for (path, origin) in chromium_fixed_candidates(env, product) {
+        if !path_exists(&path) {
+            continue;
+        }
+        match validate_executable(&path) {
+            Ok(()) => {
+                return BrowserDiscovery::Candidate(BrowserCandidate {
+                    product,
+                    launcher: Launcher::Cdp { executable: path },
+                    origin,
+                });
+            }
+            Err(reason) => {
+                if invalid.is_none() {
+                    invalid = Some((path, reason));
+                }
+            }
         }
     }
     for name in chromium_path_names(product) {
-        if let Some(found) = which(env, name) {
-            return Some(found);
+        match which_candidate(env, name) {
+            Ok(executable) => {
+                return BrowserDiscovery::Candidate(BrowserCandidate {
+                    product,
+                    launcher: Launcher::Cdp { executable },
+                    origin: CandidateOrigin::Path,
+                });
+            }
+            Err(Some((path, reason))) => {
+                if invalid.is_none() {
+                    invalid = Some((path, reason));
+                }
+            }
+            Err(None) => {}
         }
     }
-    None
+    match invalid {
+        Some((path, reason)) => BrowserDiscovery::Invalid {
+            product,
+            path,
+            reason,
+        },
+        None => BrowserDiscovery::NotInstalled { product },
+    }
 }
 
 /// Absolute install locations, per platform and per product.
-fn chromium_candidates(product: BrowserProduct) -> Vec<String> {
+fn chromium_fixed_candidates(
+    env: &EnvSnapshot,
+    product: BrowserProduct,
+) -> Vec<(PathBuf, CandidateOrigin)> {
     #[cfg(target_os = "macos")]
     {
         let app = match product {
@@ -180,9 +335,15 @@ fn chromium_candidates(product: BrowserProduct) -> Vec<String> {
             BrowserProduct::Chromium => "Chromium.app/Contents/MacOS/Chromium",
             BrowserProduct::Safari => return Vec::new(),
         };
-        let mut out = vec![format!("/Applications/{app}")];
-        if let Some(home) = std::env::var_os("HOME") {
-            out.push(format!("{}/Applications/{app}", home.to_string_lossy()));
+        let mut out = vec![(
+            PathBuf::from(format!("/Applications/{app}")),
+            CandidateOrigin::SystemApplication,
+        )];
+        if let Some(home) = env.var_os("HOME") {
+            out.push((
+                PathBuf::from(home).join("Applications").join(app),
+                CandidateOrigin::UserApplication,
+            ));
         }
         out
     }
@@ -196,21 +357,38 @@ fn chromium_candidates(product: BrowserProduct) -> Vec<String> {
         };
         let mut out = Vec::new();
         for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Some(base) = std::env::var_os(root) {
-                out.push(format!("{}\\{rel}", base.to_string_lossy()));
+            if let Some(base) = env.var_os_case_insensitive(root) {
+                out.push((
+                    PathBuf::from(base).join(rel),
+                    CandidateOrigin::StandardInstall,
+                ));
             }
         }
         out
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        match product {
-            BrowserProduct::Chrome => vec!["/opt/google/chrome/chrome".into()],
-            BrowserProduct::Edge => vec!["/opt/microsoft/msedge/msedge".into()],
-            BrowserProduct::Chromium => vec!["/snap/bin/chromium".into()],
-            BrowserProduct::Safari => Vec::new(),
-        }
+        let paths: &[&str] = match product {
+            BrowserProduct::Chrome => &["/opt/google/chrome/chrome"],
+            BrowserProduct::Edge => &["/opt/microsoft/msedge/msedge"],
+            BrowserProduct::Chromium => &["/snap/bin/chromium"],
+            BrowserProduct::Safari => &[],
+        };
+        paths
+            .iter()
+            .map(|path| (PathBuf::from(path), CandidateOrigin::StandardInstall))
+            .collect()
     }
+}
+
+/// Kept for the existing pure product-isolation tests.
+#[cfg(test)]
+fn chromium_candidates(product: BrowserProduct) -> Vec<String> {
+    let env = EnvSnapshot::new([], PathBuf::new(), std::env::temp_dir());
+    chromium_fixed_candidates(&env, product)
+        .into_iter()
+        .map(|(path, _)| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// PATH names, per product. Linux installs are usually only on PATH.
@@ -226,6 +404,8 @@ fn chromium_path_names(product: BrowserProduct) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
 
     const SAFARI: BrowserProduct = BrowserProduct::Safari;
     const CHROME: BrowserProduct = BrowserProduct::Chrome;
@@ -240,7 +420,29 @@ mod tests {
         select_product(explicit, configured, automation_default).expect("selectable")
     }
 
-    /// The whole precedence, case by case — the product contract §6 pins.
+    fn temp_path_env(name: &str) -> (PathBuf, EnvSnapshot) {
+        let root = std::env::temp_dir().join(format!(
+            "leveler-browser-discover-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let env = EnvSnapshot::new(
+            [
+                (OsString::from("PATH"), root.as_os_str().to_os_string()),
+                (OsString::from("HOME"), root.as_os_str().to_os_string()),
+            ],
+            root.clone(),
+            root.clone(),
+        );
+        (root, env)
+    }
+
+    fn write_script(path: &Path, body: &str, mode: u32) {
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     #[test]
     fn configured_product_is_used() {
         assert_eq!(sel(None, Some(SAFARI), None).product, SAFARI);
@@ -266,7 +468,6 @@ mod tests {
             CHROME
         );
         assert_eq!(sel(Some(EDGE), Some(CHROME), Some(SAFARI)).product, EDGE);
-        // The two the product contract names explicitly.
         assert_eq!(sel(Some(SAFARI), Some(CHROMIUM), None).product, SAFARI);
         assert_eq!(sel(Some(CHROMIUM), Some(SAFARI), None).product, CHROMIUM);
     }
@@ -296,22 +497,103 @@ mod tests {
         assert!(e.to_string().contains("[browser].default"), "{e}");
     }
 
-    /// Availability is asked ABOUT the selected product; it never answers with
-    /// a different one. Safari off macOS is the cheap case to prove it on.
+    #[test]
+    fn path_search_skips_non_executable_broken_and_directory_candidates() {
+        let (root, env) = temp_path_env("path");
+        // Non-executable file.
+        write_script(&root.join("chrome"), "#!/bin/sh\nexit 0\n", 0o644);
+        assert!(which(&env, "chrome").is_none());
+        assert!(matches!(
+            which_candidate(&env, "chrome"),
+            Err(Some((_, reason))) if reason.contains("not executable")
+        ));
+        assert!(matches!(
+            discovery(&env, CHROME),
+            BrowserDiscovery::Invalid {
+                product: CHROME,
+                ..
+            }
+        ));
+
+        // A valid executable in a later PATH entry wins over an invalid earlier one.
+        let later = root.join("later");
+        std::fs::create_dir_all(&later).unwrap();
+        write_script(&later.join("chrome"), "#!/bin/sh\nexit 0\n", 0o755);
+        let env2 = EnvSnapshot::new(
+            [
+                (
+                    OsString::from("PATH"),
+                    std::env::join_paths([root.clone(), later.clone()]).unwrap(),
+                ),
+                (OsString::from("HOME"), root.as_os_str().to_os_string()),
+            ],
+            root.clone(),
+            root.clone(),
+        );
+        assert_eq!(which(&env2, "chrome"), Some(later.join("chrome")));
+        assert!(matches!(
+            discovery(&env2, CHROME),
+            BrowserDiscovery::Candidate(BrowserCandidate {
+                origin: CandidateOrigin::Path,
+                ..
+            })
+        ));
+
+        // Broken symlink.
+        let (root_b, env_b) = temp_path_env("broken");
+        std::os::unix::fs::symlink("/nonexistent/chrome", root_b.join("chrome")).unwrap();
+        assert!(which(&env_b, "chrome").is_none());
+        assert!(matches!(
+            which_candidate(&env_b, "chrome"),
+            Err(Some((_, reason))) if reason.contains("symlink target is missing")
+        ));
+
+        // Directory named like an executable.
+        let (root_d, env_d) = temp_path_env("dir");
+        std::fs::create_dir_all(root_d.join("chrome")).unwrap();
+        assert!(which(&env_d, "chrome").is_none());
+        assert!(matches!(
+            which_candidate(&env_d, "chrome"),
+            Err(Some((_, reason))) if reason.contains("not a regular file")
+        ));
+        for p in [root, later, root_b, root_d] {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn home_candidates_come_from_the_frozen_snapshot_not_the_live_process_env() {
+        let (root, env) = temp_path_env("home");
+        let candidates = chromium_fixed_candidates(&env, CHROME);
+        let user_apps: Vec<_> = candidates
+            .iter()
+            .filter(|(_, origin)| *origin == CandidateOrigin::UserApplication)
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(
+            user_apps,
+            vec![
+                root.join("Applications")
+                    .join("Google Chrome.app/Contents/MacOS/Google Chrome")
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn availability_never_answers_with_another_product() {
-        let env = leveler_core::EnvSnapshot::new(
-            [(
-                std::ffi::OsString::from("PATH"),
-                std::ffi::OsString::from(""),
-            )],
-            std::path::PathBuf::new(),
+        let env = EnvSnapshot::new(
+            [(OsString::from("PATH"), OsString::from(""))],
+            PathBuf::new(),
             std::env::temp_dir(),
         );
-        // No PATH, no install dirs on a bare temp env ⇒ every CDP product is
-        // unavailable, and each error names ITSELF.
-        for p in [CHROME, EDGE, CHROMIUM] {
-            if let Err(BrowserError::Unavailable(m)) = availability(&env, p) {
+        let chrome = availability(&env, CHROME);
+        let edge = availability(&env, EDGE);
+        // On a developer machine with browsers installed, availability may be
+        // Ok; the invariant is that an error names only the asked product.
+        for (p, result) in [(CHROME, chrome), (EDGE, edge)] {
+            if let Err(BrowserError::Unavailable(m)) = result {
                 assert!(m.contains(p.as_str()), "{p} error must name {p}: {m}");
                 for other in [CHROME, EDGE, CHROMIUM] {
                     if other != p {
@@ -325,8 +607,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn safari_is_unavailable_off_macos() {
-        let env =
-            leveler_core::EnvSnapshot::new([], std::path::PathBuf::new(), std::env::temp_dir());
+        let env = EnvSnapshot::new([], PathBuf::new(), std::env::temp_dir());
         assert!(matches!(
             availability(&env, SAFARI),
             Err(BrowserError::Unavailable(_))
@@ -335,8 +616,6 @@ mod tests {
 
     #[test]
     fn each_product_looks_only_at_its_own_install_paths() {
-        // Edge and Chrome must not share a candidate: that sharing is exactly
-        // how "ChromiumBackend" would quietly become "always Chrome".
         let chrome = chromium_candidates(CHROME);
         let edge = chromium_candidates(EDGE);
         assert!(

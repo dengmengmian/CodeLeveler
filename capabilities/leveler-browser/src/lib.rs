@@ -33,12 +33,16 @@ mod backend;
 mod cdp;
 mod discover;
 mod error;
+mod process;
 mod session;
 mod types;
 mod webdriver;
 
 pub use backend::Act;
-pub use discover::{Launcher, automation_default_product, availability, select_product, which};
+pub use discover::{
+    BrowserCandidate, BrowserDiscovery, CandidateOrigin, Launcher, automation_default_product,
+    availability, discovery, select_product, validate_executable, which,
+};
 pub use error::{BrowserError, BrowserResult};
 pub use session::Browser;
 pub use types::{

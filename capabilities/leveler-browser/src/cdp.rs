@@ -10,16 +10,20 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
+use leveler_core::EnvSnapshot;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, oneshot};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{Mutex, broadcast, oneshot};
 
 use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
+use crate::process::{bounded_excerpt, browser_child_env, exit_status_text};
 use crate::{
     BrowserError, BrowserResult, ConsoleEntry, InspectKind, InspectReport, NetworkEntry, TabId,
 };
@@ -33,7 +37,53 @@ const OBSERVATION_CAP: usize = 200;
 
 // ── the connection ───────────────────────────────────────────────────────────
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>>;
+type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>>>;
+
+/// Removes a pending response slot when the awaiting future is dropped
+/// (cancellation), so a cancelled request can never stay in the map forever.
+struct PendingCall {
+    pending: Pending,
+    id: u64,
+    armed: bool,
+}
+
+impl PendingCall {
+    fn new(pending: Pending, id: u64) -> Self {
+        Self {
+            pending,
+            id,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingCall {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut map) = self.pending.lock()
+        {
+            map.remove(&self.id);
+        }
+    }
+}
+
+/// Mark the connection dead exactly once and settle every in-flight waiter.
+fn mark_dead(pending: &Pending, dead: &AtomicBool, reason: &str) {
+    if dead.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let waiters: Vec<_> = match pending.lock() {
+        Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
+        Err(_) => Vec::new(),
+    };
+    for tx in waiters {
+        let _ = tx.send(Err(BrowserError::Disconnected(reason.to_string())));
+    }
+}
 
 /// What one attached page target has been observed doing.
 #[derive(Default)]
@@ -68,6 +118,10 @@ struct Connection {
     pending: Pending,
     dead: Arc<AtomicBool>,
     observations: Arc<Mutex<HashMap<String, Observation>>>,
+    /// Broadcasts any request URL the page layer sends to a metadata address,
+    /// letting a pending navigation abort promptly instead of waiting for a
+    /// 30s protocol timeout when Chrome hangs on the blocked destination.
+    metadata_requests: broadcast::Sender<String>,
 }
 
 type WsStream =
@@ -80,9 +134,10 @@ impl Connection {
             .await
             .map_err(|e| BrowserError::LaunchFailed(format!("CDP connect: {e}")))?;
         let (tx, mut rx) = ws.split();
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Pending = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let dead = Arc::new(AtomicBool::new(false));
         let observations = Arc::new(Mutex::new(HashMap::new()));
+        let (metadata_requests, _) = broadcast::channel(16);
 
         let conn = Arc::new(Self {
             tx: Mutex::new(tx),
@@ -90,6 +145,7 @@ impl Connection {
             pending: pending.clone(),
             dead: dead.clone(),
             observations: observations.clone(),
+            metadata_requests: metadata_requests.clone(),
         });
 
         tokio::spawn(async move {
@@ -103,7 +159,7 @@ impl Connection {
                     continue;
                 };
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
-                    let waiter = pending.lock().await.remove(&id);
+                    let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
                     if let Some(tx) = waiter {
                         let outcome = match v.get("error") {
                             Some(e) => Err(map_protocol_error(e)),
@@ -113,24 +169,46 @@ impl Connection {
                     }
                     continue;
                 }
-                record_event(&observations, &v).await;
+                record_event(&observations, &metadata_requests, &v).await;
             }
             // The socket closed: the browser is gone. Every waiter learns it,
             // and every later call learns it without waiting for a timeout
             // (§24 — a dead connection is never reported as Ready).
-            dead.store(true, Ordering::SeqCst);
-            let mut map = pending.lock().await;
-            for (_, tx) in map.drain() {
-                let _ = tx.send(Err(BrowserError::Disconnected(
-                    "the browser closed its DevTools connection".into(),
-                )));
-            }
+            mark_dead(
+                &pending,
+                &dead,
+                "the browser closed its DevTools connection",
+            );
         });
         Ok(conn)
     }
 
     fn is_dead(&self) -> bool {
         self.dead.load(Ordering::SeqCst)
+    }
+
+    async fn network_len(&self, session: &str) -> usize {
+        self.observations
+            .lock()
+            .await
+            .get(session)
+            .map(|obs| obs.network.len())
+            .unwrap_or(0)
+    }
+
+    async fn network_urls_since(&self, session: &str, start: usize) -> Vec<String> {
+        self.observations
+            .lock()
+            .await
+            .get(session)
+            .map(|obs| {
+                obs.network
+                    .iter()
+                    .skip(start)
+                    .map(|entry| entry.url.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn call(
@@ -147,7 +225,14 @@ impl Connection {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        let guard = PendingCall::new(self.pending.clone(), id);
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(id, tx);
+        } else {
+            return Err(BrowserError::Disconnected(
+                "the browser response registry is poisoned".into(),
+            ));
+        }
 
         let mut frame = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
@@ -159,29 +244,36 @@ impl Connection {
                 .send(tungstenite::Message::Text(frame.to_string().into()))
                 .await
             {
-                self.pending.lock().await.remove(&id);
-                self.dead.store(true, Ordering::SeqCst);
+                mark_dead(
+                    &self.pending,
+                    &self.dead,
+                    "the browser closed its DevTools connection",
+                );
                 return Err(BrowserError::Disconnected(format!("CDP write: {e}")));
             }
         }
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
+            Ok(Ok(outcome)) => {
+                guard.disarm();
+                outcome
+            }
             Ok(Err(_)) => Err(BrowserError::Disconnected(
                 "the browser dropped the response".into(),
             )),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(BrowserError::Timeout {
-                    stage: method.to_string(),
-                    message: format!("no answer within {}ms", timeout.as_millis()),
-                })
-            }
+            Err(_) => Err(BrowserError::Timeout {
+                stage: method.to_string(),
+                message: format!("no answer within {}ms", timeout.as_millis()),
+            }),
         }
     }
 }
 
 /// Fold one CDP event into the observation buffer of the session it came from.
-async fn record_event(observations: &Arc<Mutex<HashMap<String, Observation>>>, v: &Value) {
+async fn record_event(
+    observations: &Arc<Mutex<HashMap<String, Observation>>>,
+    metadata_requests: &broadcast::Sender<String>,
+    v: &Value,
+) {
     let Some(session) = v.get("sessionId").and_then(Value::as_str) else {
         return;
     };
@@ -236,22 +328,26 @@ async fn record_event(observations: &Arc<Mutex<HashMap<String, Observation>>>, v
                     *idx = idx.saturating_sub(1);
                 }
             }
+            let url = req
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             obs.network.push(NetworkEntry {
                 method: req
                     .get("method")
                     .and_then(Value::as_str)
                     .unwrap_or("GET")
                     .to_string(),
-                url: req
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                url: url.clone(),
                 status: None,
                 failure: None,
             });
             let at = obs.network.len() - 1;
             obs.in_flight.insert(id.to_string(), at);
+            if crate::session::is_metadata_url(&url) {
+                let _ = metadata_requests.send(url);
+            }
         }
         "Network.responseReceived" => {
             let Some(id) = p.get("requestId").and_then(Value::as_str) else {
@@ -335,31 +431,76 @@ struct BrowserProcess {
     #[cfg(unix)]
     pgid: i32,
     #[cfg(unix)]
-    _child: tokio::process::Child,
+    child: Mutex<tokio::process::Child>,
     #[cfg(windows)]
     child: Mutex<Box<dyn process_wrap::tokio::TokioChildWrapper>>,
+    reaped: AtomicBool,
+    stderr: Arc<std::sync::Mutex<String>>,
+    stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+fn spawn_stderr_reader(
+    stderr: Option<tokio::process::ChildStderr>,
+) -> (Arc<std::sync::Mutex<String>>, tokio::task::JoinHandle<()>) {
+    let buffer = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = buffer.clone();
+    let task = tokio::spawn(async move {
+        let Some(mut stderr) = stderr else {
+            return;
+        };
+        let mut chunk = [0u8; 512];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    if let Ok(mut guard) = sink.lock()
+                        && guard.len() < 4096
+                    {
+                        guard.push_str(&text);
+                        if guard.len() > 4096 {
+                            let mut cut = 4096;
+                            while !guard.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            guard.truncate(cut);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (buffer, task)
 }
 
 impl BrowserProcess {
-    fn spawn(executable: &Path, args: &[String]) -> BrowserResult<Self> {
+    fn spawn(executable: &Path, args: &[String], env: &EnvSnapshot) -> BrowserResult<Self> {
         let mut cmd = tokio::process::Command::new(executable);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::piped());
+        // Browser code never receives host credentials or unrelated secrets.
+        cmd.env_clear();
+        cmd.envs(browser_child_env(env));
         #[cfg(unix)]
         {
             cmd.kill_on_drop(true).process_group(0);
-            let child = cmd.spawn().map_err(|e| {
+            let mut child = cmd.spawn().map_err(|e| {
                 BrowserError::LaunchFailed(format!("spawn {}: {e}", executable.display()))
             })?;
             let pgid = child
                 .id()
                 .map(|p| p as i32)
                 .ok_or_else(|| BrowserError::LaunchFailed("browser has no pid".into()))?;
+            let stderr = child.stderr.take();
+            let (buffer, task) = spawn_stderr_reader(stderr);
             Ok(Self {
                 pgid,
-                _child: child,
+                child: Mutex::new(child),
+                reaped: AtomicBool::new(false),
+                stderr: buffer,
+                stderr_task: Mutex::new(Some(task)),
             })
         }
         #[cfg(windows)]
@@ -371,26 +512,86 @@ impl BrowserProcess {
             let mut wrap = TokioCommandWrap::from(cmd);
             wrap.wrap(JobObject);
             wrap.wrap(KillOnDrop);
-            let child = wrap.spawn().map_err(|e| {
+            let mut child = wrap.spawn().map_err(|e| {
                 BrowserError::LaunchFailed(format!("spawn {}: {e}", executable.display()))
             })?;
+            let stderr = child.stderr().take();
+            let (buffer, task) = spawn_stderr_reader(stderr);
             Ok(Self {
                 child: Mutex::new(child),
+                reaped: AtomicBool::new(false),
+                stderr: buffer,
+                stderr_task: Mutex::new(Some(task)),
             })
         }
     }
 
+    async fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        #[cfg(unix)]
+        {
+            self.child.lock().await.try_wait()
+        }
+        #[cfg(windows)]
+        {
+            self.child.lock().await.inner_mut().try_wait()
+        }
+    }
+
+    async fn collect_stderr(&self) -> String {
+        if let Some(task) = self.stderr_task.lock().await.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(150), task).await;
+        }
+        let raw = self
+            .stderr
+            .lock()
+            .map(|buffer| buffer.clone())
+            .unwrap_or_default();
+        bounded_excerpt(&raw, 400)
+    }
+
+    async fn exited(&self, executable: &Path, status: ExitStatus) -> BrowserError {
+        let stderr = self.collect_stderr().await;
+        let mut message = format!(
+            "{} exited before publishing an automation endpoint ({})",
+            executable.display(),
+            exit_status_text(status)
+        );
+        if !stderr.is_empty() {
+            message.push_str("; stderr: ");
+            message.push_str(&stderr);
+        }
+        BrowserError::LaunchFailed(message)
+    }
+
     async fn reap(&self) {
+        if self.reaped.swap(true, Ordering::SeqCst) {
+            return;
+        }
         #[cfg(unix)]
         unsafe {
             libc::killpg(self.pgid, libc::SIGTERM);
             tokio::time::sleep(Duration::from_millis(200)).await;
             libc::killpg(self.pgid, libc::SIGKILL);
+            let mut child = self.child.lock().await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         }
         #[cfg(windows)]
         {
             let mut child = self.child.lock().await;
             let _ = Box::into_pin(child.kill()).await;
+        }
+    }
+}
+
+impl Drop for BrowserProcess {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if !self.reaped.swap(true, Ordering::SeqCst) {
+            // Best-effort synchronous group kill; explicit shutdown paths reap
+            // and wait, and the launch/cancellation error paths call reap too.
+            unsafe {
+                libc::killpg(self.pgid, libc::SIGKILL);
+            }
         }
     }
 }
@@ -413,11 +614,30 @@ pub struct CdpBackend {
     process: BrowserProcess,
     tabs: Mutex<HashMap<TabId, Attached>>,
     next_tab: AtomicU64,
+    /// Navigation-target protection for non-Full sessions. Installed on every
+    /// attached page as a best-effort CDP network policy; it is defense in
+    /// depth, not an OS sandbox.
+    block_metadata: bool,
 }
 
+const METADATA_URL_PATTERNS: &[&str] = &[
+    "*://169.254.*/*",
+    "*://[fe80:*/*",
+    "*://[fd00:ec2::254]/*",
+    "*://100.100.100.200/*",
+    "*://metadata.google.internal/*",
+    "*://metadata.goog/*",
+];
+
 impl CdpBackend {
-    /// Start `executable` under `profile_dir` and connect to it.
-    pub async fn launch(executable: &Path, profile_dir: &Path) -> BrowserResult<Self> {
+    /// Start `executable` under `profile_dir` with the minimal child
+    /// environment and connect to it.
+    pub async fn launch_with_metadata_block(
+        executable: &Path,
+        profile_dir: &Path,
+        env: &EnvSnapshot,
+        block_metadata: bool,
+    ) -> BrowserResult<Self> {
         std::fs::create_dir_all(profile_dir)
             .map_err(|e| BrowserError::ProfileUnavailable(format!("create profile dir: {e}")))?;
         // A stale port file from a previous run would be read as this run's.
@@ -425,23 +645,36 @@ impl CdpBackend {
         let _ = std::fs::remove_file(&port_file);
 
         let args = launch_args(profile_dir);
-        let process = BrowserProcess::spawn(executable, &args)?;
-        let ws_url = wait_for_devtools(&port_file, LAUNCH_TIMEOUT).await?;
-        let conn = Connection::open(&ws_url).await?;
-        // Auto-attach so a `window.open` popup is a target we already hold a
-        // session for by the time the model asks about tabs.
-        conn.call(
-            None,
-            "Target.setAutoAttach",
-            json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}),
-            ACTION_TIMEOUT,
-        )
-        .await?;
+        let process = BrowserProcess::spawn(executable, &args, env)?;
+        let connection = async {
+            let ws_url =
+                wait_for_devtools(&process, &port_file, executable, LAUNCH_TIMEOUT).await?;
+            let conn = Connection::open(&ws_url).await?;
+            // Auto-attach so a `window.open` popup is a target we already hold
+            // a session for by the time the model asks about tabs.
+            conn.call(
+                None,
+                "Target.setAutoAttach",
+                json!({"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}),
+                ACTION_TIMEOUT,
+            )
+            .await?;
+            Ok::<_, BrowserError>(conn)
+        }
+        .await;
+        let conn = match connection {
+            Ok(conn) => conn,
+            Err(error) => {
+                process.reap().await;
+                return Err(error);
+            }
+        };
         Ok(Self {
             conn,
             process,
             tabs: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
+            block_metadata,
         })
     }
 
@@ -467,6 +700,16 @@ impl CdpBackend {
                     Some(&session_id),
                     &format!("{domain}.enable"),
                     json!({}),
+                    ACTION_TIMEOUT,
+                )
+                .await?;
+        }
+        if self.block_metadata {
+            self.conn
+                .call(
+                    Some(&session_id),
+                    "Network.setBlockedURLs",
+                    json!({"urls": METADATA_URL_PATTERNS}),
                     ACTION_TIMEOUT,
                 )
                 .await?;
@@ -827,16 +1070,78 @@ impl BrowserBackend for CdpBackend {
 
     async fn navigate(&self, tab: &TabId, url: &str) -> BrowserResult<()> {
         let session = self.session_of(tab).await?;
-        let res = self
-            .conn
-            .call(
+        let before_network = if self.block_metadata {
+            self.conn.network_len(&session).await
+        } else {
+            0
+        };
+        let res = if self.block_metadata {
+            let mut metadata_rx = self.conn.metadata_requests.subscribe();
+            let navigation = self.conn.call(
                 Some(&session),
                 "Page.navigate",
                 json!({"url": url}),
                 NAV_TIMEOUT,
-            )
-            .await?;
+            );
+            tokio::pin!(navigation);
+            tokio::select! {
+                biased;
+                event = metadata_rx.recv() => match event {
+                    Ok(target) => {
+                        let _ = self
+                            .conn
+                            .call(
+                                Some(&session),
+                                "Page.navigate",
+                                json!({"url": "about:blank"}),
+                                Duration::from_secs(2),
+                            )
+                            .await;
+                        return Err(BrowserError::Denied(format!(
+                            "navigation redirected to cloud instance-metadata address: {target}"
+                        )));
+                    }
+                    Err(_) => navigation.await,
+                },
+                res = &mut navigation => res,
+            }
+        } else {
+            self.conn
+                .call(
+                    Some(&session),
+                    "Page.navigate",
+                    json!({"url": url}),
+                    NAV_TIMEOUT,
+                )
+                .await
+        };
+        if self.block_metadata {
+            let requested = self.conn.network_urls_since(&session, before_network).await;
+            if let Some(target) = requested
+                .iter()
+                .find(|target| crate::session::is_metadata_url(target))
+            {
+                let _ = self
+                    .conn
+                    .call(
+                        Some(&session),
+                        "Page.navigate",
+                        json!({"url": "about:blank"}),
+                        Duration::from_secs(2),
+                    )
+                    .await;
+                return Err(BrowserError::Denied(format!(
+                    "navigation redirected to cloud instance-metadata address: {target}"
+                )));
+            }
+        }
+        let res = res?;
         if let Some(err) = res.get("errorText").and_then(Value::as_str) {
+            if self.block_metadata && err == "net::ERR_BLOCKED_BY_CLIENT" {
+                return Err(BrowserError::Denied(format!(
+                    "navigation to {url} was blocked by the browser metadata URL policy: {err}"
+                )));
+            }
             return Err(BrowserError::ActionFailed(format!(
                 "navigation to {url} failed: {err}"
             )));
@@ -869,6 +1174,25 @@ impl BrowserBackend for CdpBackend {
             Act::Click { r#ref } => {
                 let obj = self.object_for(&session, r#ref).await?;
                 let out = async {
+                    if self.block_metadata {
+                        let target = self
+                            .call_on(
+                                &session,
+                                &obj,
+                                "function(){ var a=this.closest && this.closest('a[href]'); \
+                                 if (a) return a.href; var f=this.closest && this.closest('form[action]'); \
+                                 return f ? f.action : ''; }",
+                                vec![],
+                            )
+                            .await?;
+                        if let Some(url) = target.as_str()
+                            && crate::session::is_metadata_url(url)
+                        {
+                            return Err(BrowserError::Denied(format!(
+                                "click target {url} is a cloud instance-metadata address"
+                            )));
+                        }
+                    }
                     let (x, y) = self.centre_of(&session, &obj).await?;
                     self.mouse(&session, "mouseMoved", x, y, 0).await?;
                     self.mouse(&session, "mousePressed", x, y, 1).await?;
@@ -1108,11 +1432,27 @@ fn launch_args(profile_dir: &Path) -> Vec<String> {
     ]
 }
 
-/// Read the port the browser chose, then build its WebSocket URL. The file is
-/// written only once the DevTools endpoint is actually listening.
-async fn wait_for_devtools(port_file: &Path, timeout: Duration) -> BrowserResult<String> {
+/// Wait for the DevTools endpoint while also observing the child process.
+/// An exited child can never publish a later endpoint, so its exit is reported
+/// immediately with the exit status and a bounded stderr excerpt.
+async fn wait_for_devtools(
+    process: &BrowserProcess,
+    port_file: &Path,
+    executable: &Path,
+    timeout: Duration,
+) -> BrowserResult<String> {
     let deadline = Instant::now() + timeout;
     loop {
+        match process.try_wait().await {
+            Ok(Some(status)) => return Err(process.exited(executable, status).await),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(BrowserError::LaunchFailed(format!(
+                    "cannot observe {}: {error}",
+                    executable.display()
+                )));
+            }
+        }
         if let Ok(text) = std::fs::read_to_string(port_file) {
             let mut lines = text.lines();
             if let (Some(port), Some(path)) = (lines.next(), lines.next())
@@ -1122,12 +1462,16 @@ async fn wait_for_devtools(port_file: &Path, timeout: Duration) -> BrowserResult
             }
         }
         if Instant::now() >= deadline {
-            return Err(BrowserError::LaunchFailed(format!(
-                "the browser did not publish a DevTools endpoint within {}s",
-                timeout.as_secs()
-            )));
+            return Err(BrowserError::Timeout {
+                stage: "launch".into(),
+                message: format!(
+                    "{} did not publish a DevTools endpoint within {}s",
+                    executable.display(),
+                    timeout.as_secs()
+                ),
+            });
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -1221,6 +1565,475 @@ mod tests {
         assert!(matches!(e, BrowserError::RefStale(_)), "{e:?}");
         let e = map_protocol_error(&json!({"message":"Target closed"}));
         assert!(matches!(e, BrowserError::TabClosed(_)), "{e:?}");
+    }
+
+    fn test_env() -> EnvSnapshot {
+        EnvSnapshot::new(
+            std::env::vars_os(),
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn r1a_fixture(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("leveler-cdp-r1a-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("chromium");
+        std::fs::write(&exe, body).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (root.clone(), exe)
+    }
+
+    #[cfg(unix)]
+    fn r1a_pid_alive(pid: i32) -> bool {
+        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_failed_launch_returns_fast_with_exit_reason() {
+        let (root, exe) = r1a_fixture("fast-exit", "#!/bin/sh\nexit 7\n");
+        let profile = root.join("profile");
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&root);
+        let result = result.expect("launch must return before the 2s watchdog");
+        let error = result.err().expect("exiting child cannot launch");
+        let text = error.to_string();
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        assert!(text.contains("exited") || text.contains("exit"), "{text}");
+        assert!(text.contains('7'), "{text}");
+        assert!(text.contains("chromium"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_launch_scrubs_environment_and_keeps_minimal_host_env() {
+        let env_dump =
+            std::env::temp_dir().join(format!("leveler-cdp-r1a-env-{}.txt", std::process::id()));
+        let body = format!(
+            "#!/bin/sh\necho \"SECRET=$R1A_PROBE_SECRET\" > '{}'\necho \"PATH=$PATH\" >> '{}'\necho \"HOME=$HOME\" >> '{}'\nexit 7\n",
+            env_dump.display(),
+            env_dump.display(),
+            env_dump.display()
+        );
+        let (root, exe) = r1a_fixture("env", &body);
+        let envfile = env_dump.clone();
+        let profile = root.join("profile");
+        let marker = format!("r1a-secret-{}", std::process::id());
+        unsafe { std::env::set_var("R1A_PROBE_SECRET", &marker) };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await;
+        let leaked = std::fs::read_to_string(&envfile).unwrap_or_default();
+        unsafe { std::env::remove_var("R1A_PROBE_SECRET") };
+        let _ = std::fs::remove_file(&envfile);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!leaked.contains(&marker), "secret leaked: {leaked}");
+        assert!(result.is_ok(), "launch should return quickly (Err)");
+        assert!(result.unwrap().is_err());
+        assert!(leaked.contains("PATH="), "{leaked}");
+        assert!(leaked.contains("HOME="), "{leaked}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_failed_launch_reaps_descendants() {
+        let pidfile =
+            std::env::temp_dir().join(format!("leveler-cdp-r1a-orphan-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pidfile);
+        let (root, exe) = r1a_fixture(
+            "orphan",
+            &format!(
+                "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nexit 7\n",
+                pidfile.display()
+            ),
+        );
+        let profile = root.join("profile");
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await;
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let _ = std::fs::remove_file(&pidfile);
+        let alive = r1a_pid_alive(pid);
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!alive, "descendant {pid} survived failed launch");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_cancelled_launch_reaps_process_tree_and_preserves_unrelated() {
+        let pidfile =
+            std::env::temp_dir().join(format!("leveler-cdp-r1a-cancel-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pidfile);
+        let (root, exe) = r1a_fixture(
+            "cancel",
+            &format!(
+                "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+                pidfile.display()
+            ),
+        );
+        let profile = root.join("profile");
+        let mut unrelated = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn unrelated sleep");
+        let unrelated_pid = unrelated.id() as i32;
+        let timed = tokio::time::timeout(
+            Duration::from_millis(400),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await;
+        assert!(timed.is_err(), "script never publishes DevTools");
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let descendant_alive = r1a_pid_alive(pid);
+        let unrelated_alive = r1a_pid_alive(unrelated_pid);
+        if descendant_alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        let _ = std::fs::remove_file(&pidfile);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !descendant_alive,
+            "descendant {pid} survived cancelled launch"
+        );
+        assert!(
+            unrelated_alive,
+            "unrelated process {unrelated_pid} was killed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_version_only_program_fails_fast_and_is_not_verified() {
+        let (root, exe) = r1a_fixture(
+            "version-only",
+            "#!/bin/sh
+echo 'Chromium 159.0.8154.112'
+exit 0
+",
+        );
+        let profile = root.join("profile");
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await
+        .expect("a version-only program must not hold the 30s launch timeout");
+        let elapsed = started.elapsed();
+        let error = result
+            .err()
+            .expect("printing a version is not an automation handshake");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        let text = error.to_string();
+        assert!(
+            text.contains("exit code 0") || text.contains("exited"),
+            "{text}"
+        );
+        assert!(text.contains("chromium"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_handshake_failure_reaps_the_owned_process() {
+        let pidfile = std::env::temp_dir().join(format!(
+            "leveler-cdp-r1a-handshake-{}.pid",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&pidfile);
+        let (root, exe) = r1a_fixture(
+            "handshake",
+            "#!/bin/sh
+sleep 60
+",
+        );
+        let profile = root.join("profile");
+        let body = format!(
+            "#!/bin/sh\necho $$ > '{}'\nmkdir -p '{}'\nprintf '1\\n/devtools/browser/missing\\n' > '{}/DevToolsActivePort'\nsleep 60\n",
+            pidfile.display(),
+            profile.display(),
+            profile.display()
+        );
+        std::fs::write(&exe, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            CdpBackend::launch_with_metadata_block(&exe, &profile, &test_env(), true),
+        )
+        .await
+        .expect("a refused DevTools handshake must return quickly");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let error = result
+            .err()
+            .expect("unreachable DevTools endpoint is not a session");
+        assert!(error.to_string().contains("CDP connect"), "{error}");
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !r1a_pid_alive(pid),
+            "owned browser {pid} survived handshake failure"
+        );
+        let _ = std::fs::remove_file(&pidfile);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_launch_timeout_is_distinct_and_reap_is_idempotent() {
+        let pidfile = std::env::temp_dir().join(format!(
+            "leveler-cdp-r1a-timeout-{}.pid",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&pidfile);
+        let (root, exe) = r1a_fixture(
+            "timeout",
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nsleep 60 &\nwait\n",
+                pidfile.display()
+            ),
+        );
+        let profile = root.join("profile");
+        let process =
+            BrowserProcess::spawn(&exe, &["--user-data-dir=x".into()], &test_env()).unwrap();
+        let error = wait_for_devtools(
+            &process,
+            &profile.join("DevToolsActivePort"),
+            &exe,
+            Duration::from_millis(150),
+        )
+        .await
+        .expect_err("a silent child times out at launch");
+        assert!(
+            matches!(&error, BrowserError::Timeout { stage, .. } if stage == "launch"),
+            "{error:?}"
+        );
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        process.reap().await;
+        process.reap().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !r1a_pid_alive(pid),
+            "launch timeout left browser {pid} alive"
+        );
+        let _ = std::fs::remove_file(&pidfile);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r1a_dropping_process_kills_the_owned_group_without_async_shutdown() {
+        let pidfile =
+            std::env::temp_dir().join(format!("leveler-cdp-r1a-drop-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&pidfile);
+        let (root, exe) = r1a_fixture(
+            "drop",
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nsleep 60 &\necho $! >> '{}'\nwait\n",
+                pidfile.display(),
+                pidfile.display()
+            ),
+        );
+        let env = test_env();
+        let process = BrowserProcess::spawn(&exe, &["--user-data-dir=x".into()], &env).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while std::fs::read_to_string(&pidfile)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+            < 2
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pids: Vec<i32> = std::fs::read_to_string(&pidfile)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        assert_eq!(
+            pids.len(),
+            2,
+            "fixture must record browser and descendant: {pids:?}"
+        );
+        drop(process);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pids.iter().any(|pid| r1a_pid_alive(*pid)) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for pid in &pids {
+            assert!(
+                !r1a_pid_alive(*pid),
+                "Drop left process {pid} alive: {}",
+                std::process::Command::new("ps")
+                    .args(["-o", "pid=,stat=,args=", "-p", &pid.to_string()])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default()
+            );
+        }
+        let _ = std::fs::remove_file(&pidfile);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn ws_test_server(
+        handle: impl FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) + Send + 'static,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            handle(ws);
+        });
+        format!("ws://{addr}")
+    }
+
+    fn pending_len(conn: &Connection) -> usize {
+        conn.pending
+            .lock()
+            .map(|map| map.len())
+            .unwrap_or(usize::MAX)
+    }
+
+    #[tokio::test]
+    async fn r1a_dropped_cdp_call_removes_pending_entry_and_late_reply_is_ignored() {
+        use futures_util::StreamExt;
+        let (first_seen_tx, first_seen_rx) = oneshot::channel();
+        let url = ws_test_server(move |mut ws| {
+            tokio::spawn(async move {
+                let first = ws.next().await.unwrap().unwrap();
+                let first: Value = tungstenite::Message::into_text(first)
+                    .map(|text| serde_json::from_str(&text).unwrap())
+                    .unwrap();
+                let first_id = first["id"].as_u64().unwrap();
+                let _ = first_seen_tx.send(());
+                // Late reply for the abandoned call arrives after cancellation.
+                let _ = ws
+                    .send(tungstenite::Message::Text(
+                        json!({"id": first_id, "result": {"late": true}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                let second = ws.next().await.unwrap().unwrap();
+                let second: Value = tungstenite::Message::into_text(second)
+                    .map(|text| serde_json::from_str(&text).unwrap())
+                    .unwrap();
+                let second_id = second["id"].as_u64().unwrap();
+                assert!(second_id > first_id, "request ids must never be reused");
+                let _ = ws
+                    .send(tungstenite::Message::Text(
+                        json!({"id": second_id, "result": {"ok": 2}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        })
+        .await;
+
+        let conn = Connection::open(&url).await.unwrap();
+        let call_conn = conn.clone();
+        let task = tokio::spawn(async move {
+            call_conn
+                .call(None, "Slow.first", json!({}), Duration::from_secs(30))
+                .await
+        });
+        first_seen_rx.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        assert_eq!(pending_len(&conn), 0, "cancelled call left a pending entry");
+        let second = conn
+            .call(None, "Fast.second", json!({}), Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(second, json!({"ok": 2}));
+        assert_eq!(pending_len(&conn), 0);
+    }
+
+    #[tokio::test]
+    async fn r1a_cdp_timeout_and_disconnect_release_all_waiters() {
+        use futures_util::StreamExt;
+        // Timeout path.
+        let url = ws_test_server(|mut ws| {
+            tokio::spawn(async move {
+                let _ = ws.next().await;
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        })
+        .await;
+        let conn = Connection::open(&url).await.unwrap();
+        let timed = conn
+            .call(None, "Never.answer", json!({}), Duration::from_millis(80))
+            .await;
+        assert!(
+            matches!(timed, Err(BrowserError::Timeout { .. })),
+            "{timed:?}"
+        );
+        assert_eq!(pending_len(&conn), 0, "timed out call left pending entry");
+
+        // Disconnect path: server closes after receiving the request.
+        let url = ws_test_server(|mut ws| {
+            tokio::spawn(async move {
+                let first = ws.next().await.unwrap().unwrap();
+                let _ = first;
+                let _ = ws.close(None).await;
+            });
+        })
+        .await;
+        let conn = Connection::open(&url).await.unwrap();
+        let closed = conn
+            .call(None, "Disconnect.call", json!({}), Duration::from_secs(2))
+            .await;
+        assert!(
+            matches!(closed, Err(BrowserError::Disconnected(_))),
+            "{closed:?}"
+        );
+        assert_eq!(pending_len(&conn), 0, "disconnect left pending entry");
+        assert!(conn.is_dead());
     }
 
     #[test]

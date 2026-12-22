@@ -105,18 +105,33 @@ impl Browser {
         Ok(selected.product)
     }
 
-    /// Current lifecycle state, without starting anything.
+    /// Current lifecycle state, without starting anything. A live handle
+    /// whose backend no longer answers is reported as disconnected rather than
+    /// as a healthy session; the check is the backend's own liveness signal,
+    /// not a periodic poll.
     pub async fn status(&self) -> BrowserStatus {
-        match &*self.live.lock().await {
-            None => BrowserStatus::NotStarted,
-            Some(l) => match &l.disconnected {
-                Some(reason) => BrowserStatus::Disconnected {
-                    product: l.product,
-                    reason: reason.clone(),
-                },
-                None => BrowserStatus::Live { product: l.product },
-            },
+        let (backend, product, recorded) = {
+            let guard = self.live.lock().await;
+            match guard.as_ref() {
+                None => return BrowserStatus::NotStarted,
+                Some(l) => (l.backend.clone(), l.product, l.disconnected.clone()),
+            }
+        };
+        if let Some(reason) = recorded {
+            return BrowserStatus::Disconnected { product, reason };
         }
+        if !backend.is_live().await {
+            let reason = format!("{product} is no longer answering");
+            let mut guard = self.live.lock().await;
+            if let Some(l) = guard.as_mut()
+                && std::sync::Arc::ptr_eq(&l.backend, &backend)
+                && l.disconnected.is_none()
+            {
+                l.disconnected = Some(reason.clone());
+            }
+            return BrowserStatus::Disconnected { product, reason };
+        }
+        BrowserStatus::Live { product }
     }
 
     /// The product currently driving, if one is live.
@@ -137,7 +152,11 @@ impl Browser {
     /// A disconnected browser is REPLACED here and only here: every other
     /// operation reports the disconnect instead of quietly restarting, so the
     /// model is never handed a fresh, empty page that looks like its old one.
-    async fn ensure_live(&self, explicit: Option<BrowserProduct>) -> BrowserResult<()> {
+    async fn ensure_live(
+        &self,
+        session: &BrowserSessionId,
+        explicit: Option<BrowserProduct>,
+    ) -> BrowserResult<()> {
         let mut guard = self.live.lock().await;
         if let Some(live) = guard.as_ref() {
             // Two reasons to replace what is running: the caller named a
@@ -147,17 +166,45 @@ impl Browser {
             if !another_browser && !gone {
                 return Ok(());
             }
-            if let Some(old) = guard.take() {
-                old.backend.shutdown().await;
+            if another_browser && !gone {
+                let foreign: std::collections::BTreeSet<&str> = live
+                    .tabs
+                    .values()
+                    .filter(|tab| &tab.session != session)
+                    .map(|tab| tab.session.as_str())
+                    .collect();
+                if !foreign.is_empty() {
+                    let owners = foreign.into_iter().collect::<Vec<_>>().join(", ");
+                    return Err(BrowserError::Conflict(format!(
+                        "cannot switch from {} to {} while another session ({owners}) owns live tabs \
+                         in the shared browser",
+                        live.product,
+                        explicit.map(|p| p.to_string()).unwrap_or_default()
+                    )));
+                }
             }
         }
 
+        // Validate the requested target BEFORE tearing down an existing live
+        // browser: an unavailable target must leave the current session intact.
         let product = self.resolve(explicit)?;
-        let backend: Arc<dyn BrowserBackend> = match availability(&self.env, product)? {
-            Launcher::Cdp { executable } => {
-                Arc::new(CdpBackend::launch(&executable, &self.profile_dir).await?)
+        let launcher = availability(&self.env, product)?;
+        if let Some(old) = guard.take() {
+            old.backend.shutdown().await;
+        }
+        let backend: Arc<dyn BrowserBackend> = match launcher {
+            Launcher::Cdp { executable } => Arc::new(
+                CdpBackend::launch_with_metadata_block(
+                    &executable,
+                    &self.profile_dir,
+                    &self.env,
+                    !self.unrestricted,
+                )
+                .await?,
+            ),
+            Launcher::WebDriver { driver } => {
+                Arc::new(WebDriverBackend::launch(&driver, &self.env).await?)
             }
-            Launcher::WebDriver { driver } => Arc::new(WebDriverBackend::launch(&driver).await?),
         };
         *guard = Some(Live {
             backend,
@@ -258,13 +305,22 @@ impl Browser {
         if !self.unrestricted {
             refuse_metadata_target(url)?;
         }
-        self.ensure_live(explicit).await?;
+        self.ensure_live(session, explicit).await?;
         let backend = self.backend().await?;
         let tab = match self.active_tab(session).await {
             Ok(t) => t,
             Err(_) => self.open_tab(session, &backend).await?,
         };
         self.guarded(backend.navigate(&tab, url).await).await?;
+        let (final_url, _) = backend.locate(&tab).await.unwrap_or_default();
+        if !self.unrestricted && is_metadata_url(&final_url) {
+            // Defense in depth for a redirect that landed on metadata; the
+            // initial target was already refused above.
+            let _ = backend.navigate(&tab, "about:blank").await;
+            return Err(BrowserError::Denied(format!(
+                "navigation redirected to cloud instance-metadata address: {final_url}"
+            )));
+        }
         // Navigation replaces the document, so every prior ref is dead before
         // the model can even ask.
         self.bump(&tab).await?;
@@ -430,6 +486,12 @@ impl Browser {
             .await
             .map(|(u, _)| u)
             .unwrap_or_default();
+        if !self.unrestricted && is_metadata_url(&after) {
+            let _ = backend.navigate(&tab, "about:blank").await;
+            return Err(BrowserError::Denied(format!(
+                "action navigated to cloud instance-metadata address: {after}"
+            )));
+        }
         let navigated = !before.is_empty() && before != after;
         if navigated {
             self.bump(&tab).await?;
@@ -605,37 +667,33 @@ fn budget(text: &str, nodes: usize, total: usize) -> (String, bool, usize, Optio
 
 /// The one navigation-target rule that survives.
 ///
-/// It is NOT a network boundary and does not pretend to be one: the browser is
-/// an explicitly network-authorised capability, so localhost, LAN dev servers
-/// and the public internet are all reachable, and nothing here can stop a page
-/// the model already opened from fetching whatever it likes. What it does stop
-/// is the model being steered — by a page, by a search result — into pointing
-/// the browser at a cloud instance-metadata endpoint, which is a credential
-/// read dressed as a navigation.
+/// It is a navigation-target guard, not a network egress boundary: the browser
+/// is an explicitly network-authorised capability, so localhost, LAN dev servers
+/// and the public internet are reachable, and a page can still attempt
+/// subresource/WebSocket/fetch requests. What it does is refuse the model being
+/// steered into a cloud instance-metadata endpoint as a page target, including
+/// literal, trailing-dot, legacy IPv4, IPv4-mapped and redirect/click outcomes
+/// the browser reports. CDP sessions additionally install a best-effort
+/// `Network.setBlockedURLs` pattern set for metadata hosts; this is not an OS
+/// network sandbox and does not claim to stop every page-initiated request.
 fn refuse_metadata_target(url: &str) -> BrowserResult<()> {
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(BrowserError::Denied(format!(
             "{url} is not an http/https URL"
         )));
     };
-    if !matches!(scheme, "http" | "https") {
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
         return Err(BrowserError::Denied(format!(
             "{scheme}: is not a scheme the browser navigates to (http/https only)"
         )));
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority
-        .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(authority);
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(v6),
-        None => host.split(':').next().unwrap_or(host),
-    };
+    let host = metadata_host_of_authority(authority);
     if host.is_empty() {
         return Err(BrowserError::Denied(format!("{url} has no host")));
     }
-    if is_metadata_host(host) {
+    if is_metadata_host(&host) {
         return Err(BrowserError::Denied(format!(
             "{host} is a cloud instance-metadata address"
         )));
@@ -643,18 +701,98 @@ fn refuse_metadata_target(url: &str) -> BrowserResult<()> {
     Ok(())
 }
 
-/// Link-local, which is where every cloud provider parks its metadata service.
+fn metadata_host_of_authority(authority: &str) -> String {
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host_port.split(':').next().unwrap_or(host_port),
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+pub(crate) fn is_metadata_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = metadata_host_of_authority(authority);
+    !host.is_empty() && is_metadata_host(&host)
+}
+
+/// Link-local, which is where every cloud provider parks its metadata service,
+/// plus the known provider endpoints and legacy numeric hosts that resolve to
+/// them.
 fn is_metadata_host(host: &str) -> bool {
-    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
-        return v4.is_link_local();
+    if let Some(v4) = parse_ipv4_legacy(host) {
+        return v4.is_link_local() || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200);
     }
     if let Ok(v6) = host.parse::<std::net::Ipv6Addr>() {
         let seg = v6.segments();
         // fe80::/10 link-local, plus the fd00:ec2::254 EC2 IPv6 endpoint.
-        return (seg[0] & 0xffc0) == 0xfe80
-            || v6 == "fd00:ec2::254".parse::<std::net::Ipv6Addr>().unwrap();
+        if (seg[0] & 0xffc0) == 0xfe80
+            || v6 == "fd00:ec2::254".parse::<std::net::Ipv6Addr>().unwrap()
+        {
+            return true;
+        }
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            return v4.is_link_local() || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200);
+        }
+        return false;
     }
     matches!(host, "metadata.google.internal" | "metadata.goog")
+}
+
+/// Parse the `inet_aton` legacy numeric forms accepted by Chromium: decimal,
+/// octal and hexadecimal parts with one to four components.
+fn parse_ipv4_legacy(host: &str) -> Option<std::net::Ipv4Addr> {
+    if host.is_empty() {
+        return None;
+    }
+    let parts = host.split('.').collect::<Vec<_>>();
+    if parts.is_empty() || parts.len() > 4 || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    let mut values = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let value = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            if hex.is_empty() {
+                0
+            } else {
+                u32::from_str_radix(hex, 16).ok()?
+            }
+        } else if part.len() > 1 && part.starts_with('0') {
+            u32::from_str_radix(&part[1..], 8).ok()?
+        } else {
+            part.parse::<u32>().ok()?
+        };
+        values.push(value);
+    }
+    let n = values.len();
+    let max = |idx: usize| -> u64 {
+        if idx == n - 1 {
+            1u64 << (8 * (5 - n))
+        } else {
+            256
+        }
+    };
+    for (idx, value) in values.iter().enumerate() {
+        if u64::from(*value) >= max(idx) {
+            return None;
+        }
+    }
+    let addr = match n {
+        1 => values[0],
+        2 => (values[0] << 24) | values[1],
+        3 => (values[0] << 24) | (values[1] << 16) | values[2],
+        _ => (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3],
+    };
+    Some(std::net::Ipv4Addr::from(addr))
 }
 
 #[cfg(test)]
@@ -802,8 +940,17 @@ mod tests {
     fn instance_metadata_endpoints_are_refused() {
         for url in [
             "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.169.254./latest/meta-data/",
             "http://[fe80::1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[::ffff:a9fe:a9fe]/",
+            "http://2852039166/latest/meta-data/",
+            "http://0xa9fea9fe/latest/meta-data/",
+            "http://0251.0376.0251.0376/latest/meta-data/",
             "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://metadata.goog./computeMetadata/v1/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
         ] {
             let e = refuse_metadata_target(url).unwrap_err();
             assert!(matches!(e, BrowserError::Denied(_)), "{url}: {e:?}");
@@ -820,5 +967,217 @@ mod tests {
         ] {
             assert!(refuse_metadata_target(url).is_err(), "{url}");
         }
+    }
+
+    #[derive(Default)]
+    struct FakeBackend {
+        alive: Arc<std::sync::atomic::AtomicBool>,
+        shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FakeBackend {
+        fn new(alive: bool) -> (Arc<Self>, Arc<std::sync::atomic::AtomicBool>) {
+            let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            (
+                Arc::new(Self {
+                    alive: Arc::new(std::sync::atomic::AtomicBool::new(alive)),
+                    shutdown_called: shutdown_called.clone(),
+                }),
+                shutdown_called,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BrowserBackend for FakeBackend {
+        async fn new_tab(&self) -> BrowserResult<TabId> {
+            Ok(TabId::new("fake-tab"))
+        }
+        async fn close_tab(&self, _tab: &TabId) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn list_tabs(&self) -> BrowserResult<Vec<crate::backend::RawTab>> {
+            Ok(Vec::new())
+        }
+        async fn navigate(&self, _tab: &TabId, _url: &str) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn reload(&self, _tab: &TabId) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn locate(&self, _tab: &TabId) -> BrowserResult<(String, String)> {
+            Ok(("http://example.test/".into(), "Fake".into()))
+        }
+        async fn snapshot(
+            &self,
+            _tab: &TabId,
+            _generation: u64,
+        ) -> BrowserResult<crate::backend::RawSnapshot> {
+            Ok(crate::backend::RawSnapshot {
+                url: "http://example.test/".into(),
+                title: "Fake".into(),
+                text: String::new(),
+                nodes: 0,
+                total: 0,
+            })
+        }
+        async fn act(&self, _tab: &TabId, _act: &Act<'_>) -> BrowserResult<()> {
+            Ok(())
+        }
+        async fn screenshot(&self, _tab: &TabId) -> BrowserResult<String> {
+            Ok(String::new())
+        }
+        async fn inspect(&self, _tab: &TabId, _kind: InspectKind) -> BrowserResult<InspectReport> {
+            Ok(InspectReport::Console(Vec::new()))
+        }
+        async fn is_live(&self) -> bool {
+            self.alive.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        async fn shutdown(&self) {
+            self.shutdown_called
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn fake_live(
+        backend: Arc<FakeBackend>,
+        product: BrowserProduct,
+        tabs: &[(&str, &str)],
+    ) -> Live {
+        let mut map = HashMap::new();
+        for (tab, session) in tabs {
+            map.insert(TabId::new(*tab), state(session));
+        }
+        Live {
+            backend,
+            product,
+            tabs: map,
+            active: HashMap::new(),
+            disconnected: None,
+        }
+    }
+
+    fn test_browser() -> Browser {
+        Browser::new(
+            EnvSnapshot::new([], std::path::PathBuf::new(), std::env::temp_dir()),
+            std::env::temp_dir().join("leveler-browser-session-test"),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn status_reports_disconnected_when_backend_is_no_longer_live() {
+        let browser = test_browser();
+        let (backend, _) = FakeBackend::new(false);
+        *browser.live.lock().await = Some(fake_live(backend, BrowserProduct::Chrome, &[]));
+        let status = browser.status().await;
+        assert!(
+            matches!(status, BrowserStatus::Disconnected { .. }),
+            "dead backend must not report Live: {status:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn product_switch_refuses_when_another_session_owns_tabs() {
+        let browser = test_browser();
+        let (backend, shutdown) = FakeBackend::new(true);
+        *browser.live.lock().await = Some(fake_live(
+            backend,
+            BrowserProduct::Chrome,
+            &[("t1", "session-a")],
+        ));
+        let error = browser
+            .navigate(
+                &BrowserSessionId::new("session-b"),
+                Some(BrowserProduct::Edge),
+                "http://127.0.0.1:9/",
+            )
+            .await
+            .expect_err("foreign session owns shared browser state");
+        let text = error.to_string();
+        assert!(
+            matches!(error, BrowserError::Conflict(_)),
+            "expected structured conflict, got {error:?}"
+        );
+        assert!(
+            !shutdown.load(std::sync::atomic::Ordering::SeqCst),
+            "conflict must not shut down the shared browser"
+        );
+        let live = browser.live.lock().await;
+        assert!(live.is_some(), "shared browser must remain live");
+        assert!(
+            text.contains("session-a") || text.contains("another session"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_switch_target_does_not_shut_down_existing_browser() {
+        let browser = test_browser();
+        let (backend, shutdown) = FakeBackend::new(true);
+        *browser.live.lock().await = Some(fake_live(
+            backend,
+            BrowserProduct::Chrome,
+            &[("t1", "session-a")],
+        ));
+        // Edge is not installed in this empty EnvSnapshot.
+        let error = browser
+            .navigate(
+                &BrowserSessionId::new("session-a"),
+                Some(BrowserProduct::Edge),
+                "http://127.0.0.1:9/",
+            )
+            .await
+            .expect_err("Edge unavailable");
+        assert!(matches!(error, BrowserError::Unavailable(_)), "{error:?}");
+        assert!(
+            !shutdown.load(std::sync::atomic::Ordering::SeqCst),
+            "failed switch must not destroy the live browser"
+        );
+        assert!(browser.live.lock().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_idempotent_and_clears_live_state() {
+        let browser = test_browser();
+        let (fake, shutdown_called) = FakeBackend::new(true);
+        *browser.live.lock().await = Some(fake_live(fake, BrowserProduct::Chrome, &[]));
+        browser.shutdown().await;
+        browser.shutdown().await;
+        assert!(shutdown_called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(matches!(browser.status().await, BrowserStatus::NotStarted));
+    }
+
+    #[tokio::test]
+    async fn approval_level_authority_cannot_access_foreign_tabs_or_metadata() {
+        // Same call authority wiring the tools use after admission: a non-Full
+        // call must keep tab ownership and the metadata navigation guard.
+        let browser = test_browser().with_call_authority(false);
+        let (fake, _) = FakeBackend::new(true);
+        let live = fake_live(fake, BrowserProduct::Chrome, &[("t1", "session-A")]);
+        *browser.live.lock().await = Some(live);
+        let other = BrowserSessionId::new("session-B");
+        let err = browser
+            .act(
+                &other,
+                Some(TabId::new("t1")),
+                Act::Scroll {
+                    r#ref: None,
+                    dx: 0.0,
+                    dy: 1.0,
+                },
+            )
+            .await
+            .expect_err("non-Full call must not act on another session's tab");
+        assert!(matches!(err, BrowserError::TabClosed(_)), "{err:?}");
+        let err = browser
+            .navigate(
+                &other,
+                Some(BrowserProduct::Chrome),
+                "http://169.254.169.254/",
+            )
+            .await
+            .expect_err("non-Full navigation must still refuse metadata");
+        assert!(matches!(err, BrowserError::Denied(_)), "{err:?}");
     }
 }
