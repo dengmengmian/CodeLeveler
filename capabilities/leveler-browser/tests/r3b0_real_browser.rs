@@ -1547,6 +1547,95 @@ async fn r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean() {
     let _ = std::fs::remove_dir_all(&h.root);
 }
 
+// ── Performance probe (opt-in evidence, not a pass/fail timing gate) ───────
+
+#[tokio::test]
+#[ignore = "real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome"]
+async fn r3b0_performance_probe() {
+    let server = Server::start();
+    let root = unique_root("perf");
+    let env = real_env(&root);
+    let mut first_nav = Vec::new();
+    let mut snapshot = Vec::new();
+    let mut shutdown = Vec::new();
+    let mut window_open = Vec::new();
+    let mut conflict = Vec::new();
+    let mut discovery = Vec::new();
+
+    for sample in 0..3 {
+        let profile = root.join(format!("profile-{sample}"));
+        let browser = Browser::new(env.clone(), profile.clone(), None);
+        let started = Instant::now();
+        let fact = browser.capability_fact().await;
+        discovery.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert!(fact.tool_available);
+        let s = session("perf");
+        let started = Instant::now();
+        navigate(&browser, &s, &format!("{}/target", server.base))
+            .await
+            .expect("navigate");
+        first_nav.push(started.elapsed().as_secs_f64() * 1000.0);
+        for _ in 0..5 {
+            let started = Instant::now();
+            browser.snapshot(&s, None).await.expect("snapshot");
+            snapshot.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        // window.open click measurement on the same browser.
+        navigate(&browser, &s, &format!("{}/win-open", server.base))
+            .await
+            .unwrap();
+        let snap = browser.snapshot(&s, None).await.unwrap();
+        let win_ref = ref_for(&snap.text, "button \"Open Window\"");
+        let started = Instant::now();
+        let outcome = browser
+            .act(&s, None, Act::Click { r#ref: &win_ref })
+            .await
+            .expect("window.open click");
+        window_open.push(started.elapsed().as_secs_f64() * 1000.0);
+        if let Some(tab) = outcome.new_tab {
+            browser.close_tab(&s, &tab).await.unwrap();
+        }
+        // Same-profile conflict detection while this instance holds the lock.
+        let second = Browser::new(env.clone(), profile.clone(), None);
+        let s2 = session("perf2");
+        let started = Instant::now();
+        let error = navigate(&second, &s2, &format!("{}/target", server.base))
+            .await
+            .expect_err("second instance conflicts");
+        assert!(matches!(error, BrowserError::ProfileBusy(_)), "{error:?}");
+        conflict.push(started.elapsed().as_secs_f64() * 1000.0);
+        second.shutdown().await;
+        let started = Instant::now();
+        browser.shutdown().await;
+        shutdown.push(started.elapsed().as_secs_f64() * 1000.0);
+        drop(browser);
+    }
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        values[values.len() / 2]
+    };
+    let data = serde_json::json!({
+        "samples": 3,
+        "discovery_ms_median": median(&mut discovery),
+        "first_navigate_ms_median": median(&mut first_nav),
+        "snapshot_ms_median": median(&mut snapshot),
+        "window_open_click_ms_median": median(&mut window_open),
+        "profile_conflict_detect_ms_median": median(&mut conflict),
+        "graceful_shutdown_ms_median": median(&mut shutdown),
+        "first_navigate_samples_ms": first_nav,
+        "snapshot_samples_ms": snapshot,
+        "window_open_samples_ms": window_open,
+        "conflict_samples_ms": conflict,
+        "shutdown_samples_ms": shutdown,
+        "chrome_after_exit": browser_processes(&root.join("profile-0")),
+    });
+    println!("EVIDENCE_R3B0_PERF {}", data);
+    if let Ok(path) = std::env::var("LEVELER_R3B0_PERF_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // ── open-candidate CDP path (no fixed product enum) ─────────────────────────
 
 #[tokio::test]
