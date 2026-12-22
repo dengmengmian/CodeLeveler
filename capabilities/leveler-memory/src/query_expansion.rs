@@ -354,8 +354,8 @@ pub fn tokenize_query(query: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for (cjk, chars) in collect_runs(query) {
         if cjk {
-            if chars.len() == 1 {
-                push_unique(&mut tokens, chars[0].to_string());
+            if let [single] = chars.as_slice() {
+                push_unique(&mut tokens, single.to_string());
             } else {
                 for pair in chars.windows(2) {
                     push_unique(&mut tokens, pair.iter().collect());

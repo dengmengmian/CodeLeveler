@@ -813,9 +813,7 @@ fn map_safety_error(error: crate::path_safety::PathSafetyError) -> MemoryAccessE
             path,
             source: std::io::Error::other("memory path is not a regular file"),
         },
-        Safety::TooLarge { path, limit_bytes } => {
-            MemoryAccessError::TooLarge { path, limit_bytes }
-        }
+        Safety::TooLarge { path, limit_bytes } => MemoryAccessError::TooLarge { path, limit_bytes },
         Safety::Inspect { path, source } => MemoryAccessError::Inspect { path, source },
         Safety::Io { path, source } => MemoryAccessError::Inspect { path, source },
     }
@@ -823,10 +821,6 @@ fn map_safety_error(error: crate::path_safety::PathSafetyError) -> MemoryAccessE
 
 fn resolve_nearest_existing(path: &Path) -> MemoryAccessResult<PathBuf> {
     crate::path_safety::resolve_nearest_existing(path).map_err(map_safety_error)
-}
-
-fn normalize_path(candidate: &Path, original: &Path) -> MemoryAccessResult<PathBuf> {
-    crate::path_safety::normalize_path(candidate, original).map_err(map_safety_error)
 }
 
 fn reject_symlink_components(root: &Path, path: &Path) -> MemoryAccessResult<()> {

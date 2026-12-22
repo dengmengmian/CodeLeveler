@@ -179,12 +179,10 @@ pub fn read_regular_nofollow(path: &Path, max_bytes: u64) -> PathSafetyResult<Ve
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .map_err(|source| PathSafetyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+    let file = options.open(path).map_err(|source| PathSafetyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let opened = file.metadata().map_err(|source| PathSafetyError::Inspect {
         path: path.to_path_buf(),
         source,
@@ -213,6 +211,23 @@ pub fn read_regular_nofollow(path: &Path, max_bytes: u64) -> PathSafetyResult<Ve
         });
     }
     Ok(bytes)
+}
+
+/// Flush a directory entry update to durable storage after an atomic rename.
+pub fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        let directory = std::fs::File::open(parent)?;
+        directory.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+    }
+    Ok(())
 }
 
 /// Write `contents` to a synced temporary file in the destination directory

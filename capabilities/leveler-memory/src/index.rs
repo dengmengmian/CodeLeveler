@@ -15,9 +15,7 @@ use crate::schema;
 use crate::sqlite_journal::JournalMode;
 use crate::storage::MemoryStorage;
 
-pub use crate::query_expansion::{
-    build_fts_match_query, tokenize_query, tokenize_search_text,
-};
+pub use crate::query_expansion::{build_fts_match_query, tokenize_query, tokenize_search_text};
 
 /// Insert one FTS document into the shared contentless `chunks_fts` table.
 pub fn fts_insert_text(
@@ -641,7 +639,7 @@ mod tokenized_fts_tests {
             let fts_query = build_fts_match_query(query).expect("query tokens");
             let hits = fts_match(&conn, &fts_query, 10).unwrap();
             assert_eq!(hits.len(), 1, "query {query:?} -> {fts_query:?}");
-            assert_eq!(hits[0].0, rowid);
+            assert_eq!(hits.first().expect("one hit").0, rowid);
         }
         let missing = build_fts_match_query("并发控制").unwrap();
         assert!(fts_match(&conn, &missing, 10).unwrap().is_empty());
