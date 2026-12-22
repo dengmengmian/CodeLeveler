@@ -1,27 +1,13 @@
-   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
    Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
-   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
-   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
-   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
-   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
-   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
-   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
-   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
-   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
-   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
-   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
-   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
-   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
-   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
    Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
    Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
    Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
    Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.85s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.25s
      Running tests/mindspace_real_provider.rs (target/debug/deps/mindspace_real_provider-9fd1d29b65a0cdca)
 
 running 1 test
 test real_provider_capture_dream_proposal_commit_and_cross_session_recall ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 66.70s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.50s
 

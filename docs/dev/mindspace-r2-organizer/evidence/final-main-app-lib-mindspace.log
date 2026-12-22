@@ -1,35 +1,23 @@
    Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
-   Compiling uniffi v0.31.0
-   Compiling tungstenite v0.24.0
-   Compiling tokio-native-tls v0.3.1
-   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-os-helper)
-   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-memory)
-   Compiling notify v8.2.2
-   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-contract)
-   Compiling tokio-tungstenite v0.24.0
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
    Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
    Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
    Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
-   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
    Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
-   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
    Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
    Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
-   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
-   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
-   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
    Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
    Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
    Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
-   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-core)
-   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cursor-overlay)
-   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/platform-macos)
-   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
    Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
    Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
    Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
    Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 18s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.49s
      Running unittests src/lib.rs (target/debug/deps/leveler_app-653631157d80fc44)
 
 running 21 tests
@@ -48,12 +36,12 @@ test mindspace::watcher::tests::pending_batch_bounds_paths_and_marks_overflow ..
 test mindspace::watcher::tests::pending_batch_skips_dot_directories_and_non_vault_paths ... ok
 test mindspace::watcher::tests::state_consistency_normalizes_event_paths ... ok
 test mindspace::organizer::tests::mismatched_decision_fields_are_rejected_by_schema_gate ... ok
+test mindspace::organizer::tests::relation_requires_real_nodes_distinct_and_not_duplicate ... ok
 test mindspace::organizer::tests::language_naming_dedup_evidence_and_identity_gates_reject_explicitly ... ok
 test mindspace::organizer::tests::create_new_generates_host_paths_language_and_risk_policy ... ok
-test mindspace::organizer::tests::relation_requires_real_nodes_distinct_and_not_duplicate ... ok
 test mindspace::organizer::tests::rejected_suppression_applies_before_a_later_plan_can_recreate_it ... ok
 test mindspace::organizer::tests::create_then_update_dedup_and_no_op_stability ... ok
 test mindspace::organizer_eval::deterministic_corpus_gate_evaluation ... ok
 
-test result: ok. 19 passed; 0 failed; 2 ignored; 0 measured; 784 filtered out; finished in 4.03s
+test result: ok. 19 passed; 0 failed; 2 ignored; 0 measured; 787 filtered out; finished in 4.24s
 

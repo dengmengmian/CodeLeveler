@@ -86,3 +86,13 @@ cargo test -p leveler-cli --test mindspace_real_product -- --ignored --nocapture
 
 未验证：真实 Obsidian GUI；Windows/Linux 真机；真实网络故障注入/断网超时（确定性 503
 路径已由 R2 测试覆盖）；语义向量搜回的召回质量（R4）。
+
+## 6. 最终 main 复验
+
+最终 main `d0d84986`（tree `fed4c705`）重跑真实 Provider：
+- `evidence/final-main-real-provider-app-zh.log`：App zh 闭环 PASS（34.50s）
+- `evidence/final-main-real-provider-product-en.log`：真实 `leveler` 二进制 en 闭环 PASS（35.92s）
+- A/B 124 样本日志 `evidence/real-provider-ab-eval.log` 产生于同源 R2+ 提交
+  `2821c6cc`/`25ee1248`（合并后的 main 仅包含并发 origin/main browser 变更，不触及 MindSpace
+  Organizer 代码）；最终 main 二进制 `1.0.30 (d0d8498648f4)` 记录在
+  `evidence/final-main-environment.txt`。未替换 `/opt/homebrew/bin/leveler`。

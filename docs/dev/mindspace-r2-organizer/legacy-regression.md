@@ -33,3 +33,16 @@
 - 已发现但未修改的基线差异：`cargo fmt --all -- --check` 在未修改文件
   `capabilities/leveler-memory/src/{query_expansion.rs,schema.rs}` 报告既有格式差异
   （R2 基线已存在，不在本轮范围；本轮变更文件已按 rustfmt 格式化）。
+
+## 最终 main 复验（d0d84986 / tree fed4c705）
+
+最新 main（含并发合并的 origin/main browser 变更）重跑：
+- `final-main-mindspace.log`、`final-main-memory.log`、`final-main-app-lib-mindspace.log`、
+  `final-main-app-mindspace.log`、`final-main-cli-mindspace.log`、
+  `final-main-deterministic-corpus-eval.log` 全 PASS；
+- `final-main-legacy-app.log`（28+3+50）、`final-main-legacy-app-lib-memory.log`（24）、
+  `final-main-legacy-tui-memory.log`（38）、`final-main-legacy-cli-memory.log`（4）、
+  `final-main-legacy-desktop-memory.log`（6）全 PASS；
+- `final-main-clippy.log` PASS、`final-main-arch.log` PASS（50/64/0）；
+- 真实 Provider：`final-main-real-provider-app-zh.log` PASS（34.50s）、
+  `final-main-real-provider-product-en.log` PASS（35.92s）。

@@ -23,9 +23,9 @@ ARCHITECTURE_GATE             = PASS
 R3_READINESS                  = READY_FOR_UI_INTEGRATION
 OVERALL_R2_ORGANIZER          = CLOSED
 
-LOCAL_MAIN_INTEGRATION        = PENDING_FINAL_UPDATE
-FINAL_MAIN_VALIDATION         = PENDING_FINAL_UPDATE
-CLEANUP                       = PENDING_FINAL_UPDATE
+LOCAL_MAIN_INTEGRATION        = PASS
+FINAL_MAIN_VALIDATION         = PASS
+CLEANUP                       = PASS
 ```
 
 R2+ 在既有 R2 闭环（Capture → Dream → Proposal → Approval → KnowledgeCommitAuthority → Recall）
@@ -163,4 +163,41 @@ New Organizer 输入 Token 约 2.94×、总 Token +174.6%、平均延迟 +19%。
 
 ## 6. 主线集成与清理记录
 
-待最终 main 集成/验证后更新（见 `acceptance-matrix.md` 与 `evidence/final-main-*`）。
+- **IMPLEMENTATION COMPLETE**：R2+ 源码/测试/Prompt/语料在专项分支 `mindspace-r2-organizer`：
+  - 源码提交：`2821c6cce5d5d8f2a2f42876fd4f4f3837e769a2`（tree `6e08e786d26f836a61819ae8f001453a86acf2a0`）
+  - 文档/证据提交：`25ee1248023d4dc65f299fdb933220c23b4c887d`（tree `c27594cf479fe50d9cdd430c9a2eadbe50ba24ea`）
+- **VALIDATION COMPLETE (branch)**：确定性/legacy/clippy/arch/真实 Provider zh/en/A-B 日志见
+  `evidence/final-*.log`、`evidence/real-provider-*.log`、`evidence/deterministic-corpus-eval.log`。
+- **COMMITTED / INTEGRATED**：本地 `main` 从 `cd643b87` 以 `--ff-only` 快进到 `25ee1248`
+  （无 merge commit）；R0/R1/R2 提交均在祖先链（`merge-base --is-ancestor` 全部通过）。
+  - **并发任务说明**：验证期间另一并发任务合并了 `origin/main`（browser 变更）到本地 main，
+    产生 merge commit `364ac1b549f607ac7755d72029eafc89a49ce6e7`，并由并发/自动流程提交了
+    本任务验证日志（`84913648`、`d0d84986`，其 trailer 含 AI 标识，**非本任务创建**）。
+    本任务未改写/强制覆盖这些他人提交；R2+ 源码提交 `2821c6cc`/`25ee1248` 保留在 main 祖先链。
+- **FINAL MAIN VALIDATION**：在最新 main `d0d8498648f4190c30f1c721c2f4ea2baaba7c95`
+  （tree `fed4c705478d8e6c61a69dfe5ae50b0be2fc153f`）重新执行并全部通过：
+  - `cargo build -p leveler-cli` PASS；debug 二进制 `target/debug/leveler`，
+    `1.0.30 (d0d8498648f4)`，SHA-256 `6a420d46902ca9773abf13a12775ea458f4f6f0ef66aecbe5bcaea8a7b3a27b3`
+  - 确定性套件：`leveler-mindspace` 86 tests（48+6+5+1+1+9+4+12）；`leveler-memory`
+    250+1；`leveler-app --lib mindspace` 19 passed（2 ignored 真实评估）；app MindSpace
+    套件 18（disabled 1/fail_closed 1/integration 11/language 1/scheduler 2/switch 1/watcher 1）；
+    CLI `mindspace_commands` 5；deterministic corpus 124 样本全 Gate 通过
+  - Legacy：app memory_integration 28 / disabled 3 / manual_review 50 / app lib memory 24 /
+    TUI memory 38 / CLI memory_commands 4 / desktop memory-action 6，全部 PASS
+  - Clippy（mindspace/app/cli all-targets `-D warnings`）PASS；`./dev arch` PASS（50 packages/
+    64 rules/0 ratchet）
+  - 真实 Provider：App zh `mindspace_real_provider` PASS（34.50s）；
+    Product en 真实 `leveler` 二进制 daemon+CLI `mindspace_real_product` PASS（35.92s）
+  - 日志：`evidence/final-main-*.log`、`evidence/final-main-environment.txt`；A/B 124 样本评估
+    日志 `evidence/real-provider-ab-eval.log` 对应同一 R2+ 源码树（`2821c6cc`/`25ee1248`；
+    合并 origin/main 仅带来无关 browser 变更）
+- **INSTALLED（未替换）**：本机 `/opt/homebrew/bin/leveler` 仍为 `1.0.30 (c78171b74cdb)`
+  （symlink → `../Cellar/leveler/1.0.24/bin/leveler`）；未替换安装二进制。
+- **RELEASED / PUSHED（否）**：未 Push、未 Tag、未 Release。
+- **CLEANUP**：确认分支/WT 干净且源码/文档全部已合入后移除临时 Worktree
+  `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer`（其 `target/` 构建产物随
+  worktree 删除）；保留分支 `mindspace-r2-organizer`（指向 `25ee1248`）与 `main` 最终记录；
+  未删除任何含未合入提交的分支；保留 R2 分支与其它任务 worktree 未动。
+- **遗留**：并发任务提交 `84913648`/`d0d84986` 的 `Co-Authored-By` AI 标识属于非本任务创建
+  的历史，未在无授权情况下改写他人提交；真实 Obsidian GUI 仍 `NOT_TESTED`；Windows/Linux
+  未真机验证；FullAccess shell 残余风险保持披露。

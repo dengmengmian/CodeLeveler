@@ -1,9 +1,9 @@
-✔ a pending action is unknown only at the 35-minute bound (0.890375ms)
-✔ crossing the bound neither cancels the work nor claims success (0.098583ms)
-✔ a duplicate answer is not a second outcome (0.059042ms)
-✔ draining the pending state leaves a late answer unmatched, not duplicated (0.054125ms)
-✔ only one action may be pending at a time (0.548333ms)
-✔ the settled-answer window stays bounded (0.087ms)
+✔ a pending action is unknown only at the 35-minute bound (0.8285ms)
+✔ crossing the bound neither cancels the work nor claims success (0.090834ms)
+✔ a duplicate answer is not a second outcome (0.062209ms)
+✔ draining the pending state leaves a late answer unmatched, not duplicated (0.057833ms)
+✔ only one action may be pending at a time (0.513959ms)
+✔ the settled-answer window stays bounded (0.080333ms)
 ℹ tests 6
 ℹ suites 0
 ℹ pass 6
@@ -11,4 +11,4 @@
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 77.477459
+ℹ duration_ms 75.92075

@@ -49,5 +49,12 @@ R1 `8380b4f2`、R2 实现 `5b148f20`、R2 docs `cd643b87` 均已用
 
 ## 3. 集成/最终验证/清理
 
-`LOCAL_MAIN_INTEGRATION`、`FINAL_MAIN_VALIDATION`、`CLEANUP` 在完成本地 main 集成与最终
-验证后写入（见本文件末尾最终记录与 `report.md` 第 6 节）。
+| Gate | 结果 | 证据/说明 |
+| --- | --- | --- |
+| `LOCAL_MAIN_INTEGRATION` | PASS | 分支 `mindspace-r2-organizer`（`2821c6cc` 源码 + `25ee1248` 文档）以 `--ff-only` 合入本地 main（`cd643b87 → 25ee1248`）；R0/R1/R2 均在祖先链。随后并发任务合并 `origin/main`（`364ac1b5`）并产生日志提交 `84913648`/`d0d84986`（非本任务创建，未改写）。 |
+| `FINAL_MAIN_VALIDATION` | PASS | 在最新 main `d0d8498648f4190c30f1c721c2f4ea2baaba7c95` / tree `fed4c705...` 重跑 build/tests/clippy/arch/legacy/真实 Provider zh/en；日志 `evidence/final-main-*.log`、`evidence/final-main-environment.txt`；二进制 `1.0.30 (d0d8498648f4)` SHA-256 `6a420d46...`（`target/debug/leveler`），未替换安装二进制。 |
+| `CLEANUP` | PASS | 源码与文档全部合入 main 后移除临时 Worktree `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r2-organizer`；保留分支 `mindspace-r2-organizer`；无未归属源码修改；未 push/tag/release；未操作其他 worktree/其他任务提交。 |
+
+补充：并发任务提交 `84913648`/`d0d84986` 带 AI `Co-Authored-By` trailer，非本任务创建且
+受“不得覆盖其他任务 main 提交”约束未改写；在最终交接中明确披露。真实 Obsidian GUI 仍
+`NOT_TESTED`，不因其它确定性测试通过而改为 PASS。
