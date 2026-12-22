@@ -1,0 +1,29 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-browser)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 47.23s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-653631157d80fc44)
+
+running 1 test
+deterministic corpus evaluation: samples=124 scenarios={"bug_fix":12,"contradiction":6,"duplicate_existing":8,"ephemeral_status":8,"forgotten":4,"generic_tech":12,"inbox_capture":4,"learning_area":8,"mixed_language":4,"project_decision":16,"project_experience":10,"relation":4,"resource_reference":4,"sensitive":4,"test_failure":8,"uncertain_evidence":4,"update_existing":8} gates={"dedup_gate": 8, "evidence_gate": 128, "evolution_gate": 22, "governance_gate": 4, "identity_gate": 8, "language_gate": 78, "schema_gate": 78}
+test mindspace::organizer_eval::deterministic_corpus_gate_evaluation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 807 filtered out; finished in 4.12s
+

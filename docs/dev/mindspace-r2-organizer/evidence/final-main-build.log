@@ -1,0 +1,60 @@
+   Compiling tempfile v3.27.0
+   Compiling objc2-core-foundation v0.3.2
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling getrandom v0.4.3
+   Compiling tinyvec_macros v0.1.1
+   Compiling notify-types v2.2.0
+   Compiling tinyvec v1.11.0
+   Compiling native-tls v0.2.18
+   Compiling uniffi_pipeline v0.31.0
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-os-helper)
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-memory)
+   Compiling unicode-normalization v0.1.25
+   Compiling tokio-native-tls v0.3.1
+   Compiling objc2-foundation v0.3.2
+   Compiling objc2-core-video v0.3.2
+   Compiling objc2-core-text v0.3.2
+   Compiling objc2-core-graphics v0.3.2
+   Compiling tungstenite v0.24.0
+   Compiling objc2-core-services v0.3.2
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling tokio-tungstenite v0.24.0
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling uniffi_meta v0.31.0
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling notify v8.2.2
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-update)
+   Compiling uniffi_macros v0.31.0
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+   Compiling uniffi v0.31.0
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling objc2-quartz-core v0.3.2
+   Compiling objc2-core-image v0.3.2
+   Compiling objc2-cloud-kit v0.3.2
+   Compiling objc2-core-data v0.3.2
+   Compiling objc2-app-kit v0.3.2
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling clipboard-rs v0.3.5
+   Compiling arboard v3.6.1
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-tui)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 30s

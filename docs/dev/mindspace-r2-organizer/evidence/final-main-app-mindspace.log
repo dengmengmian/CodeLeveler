@@ -1,0 +1,78 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.17s
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-47586c1ae54e9463)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+
+     Running tests/mindspace_fail_closed.rs (target/debug/deps/mindspace_fail_closed-9d8334fd6b69118f)
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-b4c51b0a89614505)
+
+running 11 tests
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.97s
+
+     Running tests/mindspace_language.rs (target/debug/deps/mindspace_language-17d13ae218b42fd0)
+
+running 1 test
+test language_snapshot_zh_en_env_override_and_existing_notes_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.29s
+
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-71255c3caf24984f)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+     Running tests/mindspace_switch.rs (target/debug/deps/mindspace_switch-d6a4ae37947feea2)
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.21s
+
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-3514c1e28cbc715d)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+

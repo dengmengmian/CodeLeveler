@@ -1,0 +1,12 @@
+validated_commit=25ee1248023d4dc65f299fdb933220c23b4c887d
+validated_tree=c27594cf479fe50d9cdd430c9a2eadbe50ba24ea
+date_utc=2026-12-22T09:07:57Z
+uname=Darwin s-macbook.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:29 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T8122 arm64
+rustc=rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo=cargo 1.90.0 (840b83a10 2025-07-30)
+binary=target/debug/leveler
+binary_sha256=703d1bb2e4d5b869518067db5108cc79d93c63e3067dac43823f00fc4b00b9e6
+binary_version=1.0.30 (25ee1248023d)
+LEVELER_LANG=<unset>
+DEEPSEEK_API_KEY_SET=yes
+git_status=1 dirty entries
