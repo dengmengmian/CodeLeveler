@@ -1,0 +1,12 @@
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.44s
+     Running tests/memory_commands.rs (target/debug/deps/memory_commands-4834cf6ce031511e)
+
+running 4 tests
+test help_lists_the_memory_subcommands ... ok
+test status_projects_the_configured_rollout ... ok
+test remember_writes_a_note_that_status_lists_and_show_reads ... ok
+test forget_is_bound_to_the_previewed_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.43s
+
