@@ -1,0 +1,14 @@
+Candidate commit: 27fca3fb5313539481cce680f7a264fc5114cd69 (tree 9d2c3fe4c16d2992e487ccb4a948ef4a64f974a3)
+Commands (run with `env -u NODE_OPTIONS`; cargo/rustc 1.90.0):
+- cargo test -p leveler-browser --lib -> 56 passed, 0 failed
+- cargo test -p leveler-browser --test selection -> 6 passed, 0 failed
+- cargo test -p leveler-browser (default) -> 56 lib + 6 selection + 1 acceptance helper passed; 12 real-browser tests ignored by default
+- LEVELER_BROWSER_ACCEPTANCE=chromium PATH=<temp wrapper> cargo test -p leveler-browser --test acceptance -- --ignored --test-threads=1 -> 12 passed, 0 failed, 1 filtered
+- cargo test -p leveler-tools --lib -> 472 passed, 0 failed, 3 ignored
+- cargo test -p leveler-app --lib -> 781 passed, 0 failed, 2 ignored
+- cargo test --workspace --all-features --locked --exclude leveler-execution --exclude leveler-tools --exclude leveler-agent --exclude leveler-app --exclude leveler-cli -> PASS (all packages)
+- cargo check --workspace --all-features --locked -> PASS
+- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -> PASS
+- cargo fmt --all -- --check -> PASS
+- ./dev arch -> PASS (packages: 49, rules: 62, ratchet entries: 0)
+- node --check products/codeleveler/desktop/src/renderer.mjs -> PASS (syntax; desktop UI real validation belongs R1-B)

@@ -1,0 +1,148 @@
+{
+  "environment": {
+    "machine": "macOS arm64 (darwin 27.2.0)",
+    "provider": "taotoken",
+    "model": "glm-5.3-taotoken",
+    "fixture": "local Python ThreadingHTTPServer 127.0.0.1 ephemeral",
+    "browser": "Google Chrome for Testing 159.0.8154.112 (nonstandard path, exec wrapper)",
+    "baseline_binary": "c78171b7 release",
+    "candidate_binary": "27fca3fb release"
+  },
+  "cli_startup": {
+    "baseline": {
+      "n": 20,
+      "median_ms": 8.62,
+      "min_ms": 7.93,
+      "max_ms": 9.33
+    },
+    "candidate": {
+      "n": 20,
+      "median_ms": 8.71,
+      "min_ms": 7.63,
+      "max_ms": 9.33
+    }
+  },
+  "browser_settings_and_discovery_scan": {
+    "baseline": {
+      "cold_ms": 8.62,
+      "hot": {
+        "n": 20,
+        "median_ms": 0.36,
+        "min_ms": 0.32,
+        "max_ms": 0.44
+      },
+      "extra_processes": 0,
+      "before": 0,
+      "during": 0,
+      "after": 0,
+      "option_count": 4
+    },
+    "candidate": {
+      "cold_ms": 8.53,
+      "hot": {
+        "n": 20,
+        "median_ms": 0.34,
+        "min_ms": 0.32,
+        "max_ms": 0.5
+      },
+      "extra_processes": 0,
+      "before": 0,
+      "during": 0,
+      "after": 0,
+      "option_count": 4
+    },
+    "note": "DesktopBridge browser_settings: cold includes bridge startup; hot is per scan; options=4; no browser process spawned"
+  },
+  "normal_browser_first_navigation": {
+    "baseline_provider_tool_ms": 970,
+    "candidate_provider_tool_ms": 556,
+    "candidate_probe_10_cold_profiles": {
+      "n": 10,
+      "median_ms": 525.32,
+      "min_ms": 475.52,
+      "max_ms": 597.97
+    },
+    "note": "probe uses a fresh profile per launch; baseline provider sample is n=1, candidate provider n=1 + 10 probe samples"
+  },
+  "broken_wrapper_launch_failure": {
+    "baseline_provider_tool_ms": 30035,
+    "baseline_r0_run2_s": 30.014,
+    "candidate_provider_tool_ms": 572,
+    "candidate_probe_20": {
+      "n": 20,
+      "median_ms": 230.28,
+      "min_ms": 227.97,
+      "max_ms": 551.46
+    },
+    "note": "baseline n=2 real runs (~30.014s R0, 30.035s final baseline E), candidate n=1 provider + 20 deterministic broken launches"
+  },
+  "browser_tools": {
+    "count": 3,
+    "schema_tokens": 885,
+    "note": "Tool count unchanged; candidate measured with leveler_model::estimate_tool_definitions. Baseline tool shape was identical except one description field doc edit."
+  },
+  "provider_tasks": {
+    "baseline": {
+      "A_explicit": {
+        "turn_started": "2026-12-22T06:32:56.514094+00:00",
+        "last_business_tool_at": "2026-12-22T06:33:06.621326+00:00",
+        "delivery_committed_at": "2026-12-22T06:33:08.717175+00:00",
+        "BCT_s": 10.11,
+        "SCT_s": 12.2,
+        "closeout_s": 2.1
+      },
+      "E_launch_failure": {
+        "turn_started": "2026-12-22T06:33:08.822138+00:00",
+        "last_business_tool_at": "2026-12-22T06:33:57.691947+00:00",
+        "delivery_committed_at": "2026-12-22T06:34:00.198242+00:00",
+        "BCT_s": 48.87,
+        "SCT_s": 51.38,
+        "closeout_s": 2.51
+      }
+    },
+    "candidate": {
+      "A_natural": {
+        "BCT_s": 9.3,
+        "SCT_s": 10.89,
+        "closeout_s": 1.59
+      },
+      "A_explicit": {
+        "BCT_s": 9.72,
+        "SCT_s": 11.55,
+        "closeout_s": 1.83
+      },
+      "B_errors": {
+        "BCT_s": 6.63,
+        "SCT_s": 10.11,
+        "closeout_s": 3.48
+      },
+      "C_network": {
+        "BCT_s": 5.24,
+        "SCT_s": 8.7,
+        "closeout_s": 3.46
+      },
+      "D_tabs": {
+        "BCT_s": 10.23,
+        "SCT_s": 13.59,
+        "closeout_s": 3.36
+      },
+      "E_launch_failure": {
+        "BCT_s": 3.42,
+        "SCT_s": 6.18,
+        "closeout_s": 2.76
+      },
+      "F_recovery": {
+        "BCT_s": 5.32,
+        "SCT_s": 6.73,
+        "closeout_s": 1.41
+      }
+    },
+    "note": "real model randomness; single samples are behavior evidence, not statistical performance proof"
+  },
+  "session_reuse": {
+    "candidate_provider_A_explicit": "one browser process for 6 browser tool calls (navigate/snapshot/fill/select/click/snapshot), shutdown leaves 0 owned processes"
+  },
+  "resource_residue": {
+    "candidate_after_all_final_runs": "0 Google Chrome for Testing/safaridriver processes under /tmp/r1a-final-provider; 0 unrelated processes killed"
+  }
+}
