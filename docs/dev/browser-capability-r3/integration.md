@@ -16,7 +16,8 @@
 | `21d82a97` | CLI/Desktop environment management + conflict scripts |
 | `ec61cb2c` | concurrent popup opener attribution fix + regression test |
 | `4f190e13` | workspace clippy lint cleanup（**最终产品 commit**） |
-| （见下） | R3 docs/evidence/public docs commit（仅文档与 `.gitignore`，不改产品源码） |
+| `2e7ad4dd` | `docs: record R3 browser capability closure and evidence`（R3 docs/evidence/public docs/.gitignore，仅文档，不改产品源码） |
+| （cleanup record follow-up） | 本文件收尾更新 + `evidence/final-gates/cleanup.txt`（主线 local commit，仅文档） |
 
 ## 最终产品候选与验证身份
 
@@ -27,13 +28,16 @@
 
 ## 主线集成
 
-- 本地 main 在开发结束时仍为 `52b13935…`（无并行推进）。
-- 集成方式：docs commit 后在主仓 local main 执行 fast-forward merge `browser/r3-session-profile-runtime`（无 push/tag/release）。
-- 集成结果：见本文件末尾「集成完成事实」由收尾步骤补充。
+- 本地 main 开发结束时仍为 `52b139352fb83eac6e74a554c939b7d3adb8c7ad`（无并行推进、工作区干净）。
+- 集成方式：在主仓 local main 执行 `git merge --ff-only browser/r3-session-profile-runtime`（从 `52b13935` 快进到 `2e7ad4dd`；无 push/tag/release）。
+- 集成结果：本地 main HEAD `2e7ad4dd7e5f2d1a66a9bb22a04da9135e3d8cff`，main tree `048d4cdb31d72bf0651c4238fbdb8f4613d693ea`；包含全部 4 个产品提交（产品 commit/tree `4f190e13…` / `95dda44e…`）与 docs/evidence。之后仅追加本文档收尾与 cleanup.txt 的 docs-only commit（产品源码不变，最终 main HEAD 见 `git log -1` / 最终交付报告）。
+- 最终验证产品源码身份与集成后 product tree 一致；无未合并有效成果。
 
-## 清理
+## 清理（已完成，证据 `evidence/final-gates/cleanup.txt`）
 
-- 测试临时目录/Profile（`/tmp/r3-*`、测试 harness unique root）均由脚本/测试清理；未触碰用户真实 Browser Profile/Cookie。
-- Desktop 测试用 `node_modules` 符号链接已删除，未进入 Git。
-- 本轮无遗留 Server/Chrome 进程（最终检查见 `evidence/final-gates/cleanup.txt`）。
-- 正式安装 `/opt/homebrew/bin/leveler` 保持 `1.0.30 (712a3e40b852)` SHA-256 `746674…`，未替换/未修改 Homebrew。
+- Worktree：删除本轮开发 worktree `CodeLeveler-browser-r3` 及 detached 干净构建 worktree `/private/tmp/r3-clean-build`；剩余 main 与 `CodeLeveler-mindspace-r0`（HEAD 仍 `c78171b7…`）。
+- 分支：删除已完全合并的 `browser/r3-session-profile-runtime`（`git branch -d`）；当前仅 local `main`。
+- 进程：`ps` 检查无本轮 Chrome/Server/leveler 测试进程；无遗留监听 Server；测试 Browser Profile 已由各脚本清理。
+- 临时文件：本轮 `/tmp` 验收脚本/结果目录已删除；Desktop 测试 `node_modules` 符号链接已移除，未进入 Git。
+- 正式安装 `/opt/homebrew/bin/leveler` 保持 `1.0.30 (712a3e40b852)` SHA-256 `7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12`，未替换/未修改 Homebrew/正式安装。
+- 主仓状态：clean（cleanup.txt 已提交后）；无 push/tag/release。

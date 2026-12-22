@@ -111,9 +111,9 @@
 | WINDOWS_VALIDATION | DEFERRED | 无真机；Windows 依赖既有 JobObject；R4 范围 |
 | LINUX_VALIDATION | DEFERRED | 无真机运行；Linux Headed 无 DISPLAY 返回 Unsupported 单测；R4 范围 |
 | SAFARI_VALIDATION | NOT_TESTED | 保留 Safari opt-in/WebDriver 契约；未改用户 Safari 设置；仅 Headed 能力校验；R4 真机覆盖 |
-| LOCAL_COMMIT | PASS | 3 个产品提交 + 文档提交在本地分支 |
-| LOCAL_MAIN_INTEGRATION | PASS | 见 [integration.md](integration.md)；fast-forward 到本地 main（无 push/tag/release） |
-| WORKTREE_CLEANUP | PASS | 见 [integration.md](integration.md) 与 `evidence/final-gates/cleanup.txt` |
+| LOCAL_COMMIT | PASS | 4 个产品提交（`952a0aac`/`21d82a97`/`ec61cb2c`/`4f190e13`）+ `2e7ad4dd` docs/evidence 提交 + 清理记录 docs commit；均本地，未 push |
+| LOCAL_MAIN_INTEGRATION | PASS | 本地 main `52b13935` → fast-forward `2e7ad4dd`（main tree `048d4cdb…`）；含全部产品提交与 docs/evidence；后续仅 docs-only 清理记录；无 push/tag/release；见 [integration.md](integration.md) |
+| WORKTREE_CLEANUP | PASS | 开发 worktree 与 clean-build worktree 已移除；临时分支已删除；`node_modules` 链接/临时脚本清理；0 Chrome/Server 进程；见 [integration.md](integration.md) 与 `evidence/final-gates/cleanup.txt` |
 | INSTALLATION_UNCHANGED | PASS | `/opt/homebrew/bin/leveler` 仍 `1.0.30 (712a3e40b852)` SHA-256 `746674…`；未替换 Homebrew symlink/正式安装 |
 | R3E_CLOSURE | PASS | 以上最终候选综合验收通过（macOS；平台限制明确标注） |
 | R3_ENGINEERING_CLOSURE | PASS | 实现、测试、安全边界、文档/证据、本地提交与清理完成 |

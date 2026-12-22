@@ -5,6 +5,7 @@
 | Worktree | `<repo>` |
 | Branch | `browser/r3-session-profile-runtime` |
 | 开发基线（本地 main） | `52b139352fb83eac6e74a554c939b7d3adb8c7ad` |
+| 本地 main 集成 commit / tree | `2e7ad4dd7e5f2d1a66a9bb22a04da9135e3d8cff` / `048d4cdb31d72bf0651c4238fbdb8f4613d693ea`（docs/evidence 提交；产品源码为 `4f190e13`） |
 | 最终产品 commit | `4f190e137acaae76550cbbad50d134e9fb16ee04` |
 | 最终产品 tree | `95dda44e4e20e394cc5eb52f60a930dd2ff9aa61` |
 | 最终二进制 | `target/release/leveler` |
