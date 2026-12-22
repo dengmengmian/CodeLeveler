@@ -26,8 +26,9 @@
 3. 集成后验证 main 包含产品提交与文档提交，并核对 `main` 产品源码 tree 与候选构建对应；main 若有变化重新验证受影响范围。
 4. 清理：确认提交已合入、工作树无未提交重要结果、证据已保留、Worktree 属于本轮后，删除本专项 Worktree 与已合并的本地分支；清理临时 Chrome Profile、fixture server、临时 HOME/workspace/provider 日志目录（保留本目录脱敏证据）；不删除其他 Worktree/并行成果。
 
-## 最终状态（集成后更新）
+## 最终记录
 
-- LOCAL_COMMIT：PASS（`27fca3fb`）
-- LOCAL_MAIN_INTEGRATION：见下方最终记录
-- CLEANUP：见下方最终记录
+- LOCAL_COMMIT：PASS（产品提交 `27fca3fb5313539481cce680f7a264fc5114cd69`；R1-A 文档/证据提交 `d0aa93abcc13ab79a2b8e3bd2bc4ca5be1062575`）
+- LOCAL_MAIN_INTEGRATION：PASS。`git merge --ff-only browser/r1a-reliability-safety` 将本地 main 从 `c78171b7` 快进到 `d0aa93ab`；`git merge-base --is-ancestor 27fca3fb... HEAD` 与 `d0aa93ab... HEAD` 均为真。快进未改变产品源码（main 产品 tree 仍为 `9d2c3fe4c16d2992e487ccb4a948ef4a64f974a3`），候选二进制身份保持有效。此后仅新增本报告状态记录文本提交（不改产品源码）。
+- 集成后核验：main 工作树无用户/其他专项未提交改动被覆盖；并行专项无新增 commit 需合并；未 push/tag/release；未修改安装版或 Homebrew symlink。
+- CLEANUP：见本轮最终清理记录（删除本专项 worktree/branch 与 `/tmp` 临时 fixture/profile/Provider 日志；保留本目录脱敏证据）；清理后核对 main 仍包含 R1-A 成果、`/opt/homebrew/bin/leveler` 未变化、无本轮 Chrome/safaridriver 进程与临时服务残留。
