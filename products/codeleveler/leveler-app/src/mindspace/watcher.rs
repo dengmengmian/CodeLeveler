@@ -99,10 +99,16 @@ impl PendingBatch {
             }
             // Ignore transient non-Markdown file events (atomic-write temp
             // files); directory events without `.md` are kept so moves/renames
-            // still reconcile.
-            if !relative.to_ascii_lowercase().ends_with(".md")
-                && !vault_root.join(&relative).is_dir()
-            {
+            // still reconcile. Managed/no-copy asset paths under Assets are
+            // also observed so reconcile can verify or relocate originals
+            // without re-parsing every document on unrelated events.
+            let lower = relative.to_ascii_lowercase();
+            let is_markdown = lower.ends_with(".md");
+            let is_asset_path = relative.split('/').any(|segment| segment == "Assets")
+                && [".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".docx"]
+                    .iter()
+                    .any(|extension| lower.ends_with(extension));
+            if !is_markdown && !is_asset_path && !vault_root.join(&relative).is_dir() {
                 continue;
             }
             self.paths.insert(relative);

@@ -1,0 +1,28 @@
+[r4-real] launch
+[r4-real] session-ready
+[r4-real] pdf-imported
+[r4-real] proposal-created
+[r4-real] committed
+[r4-real] evidence-jump
+[r4-real] asset-search
+[r4-real] recall-ok
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01maf0swew3fshweegg834y75n",
+  "passed": true,
+  "asset_id": "ast_01maf0t0fffs7eafpgcnpsydpw",
+  "pdf_import_parse_preview": true,
+  "proposal_attempt_1": "资料知识提案：Organizer created 1 proposal(s) with document source lineage.\n×",
+  "proposal_evidence_and_lineage": true,
+  "committed_file": "04-Resources/部署与回滚手册摘录.md",
+  "committed_has_reference": true,
+  "evidence_jump_to_page": true,
+  "asset_search_page": 1,
+  "recall_status": "已回答",
+  "recall_answer": "ALPHA_R4_PDF 出现在《manual-zh.pdf》的 第 1 页（“部署窗口”部分）。\n\n来源：\n\n知识空间摘录笔记 ~/.leveler-r4-real-YryJxd/home/mindspace/vault/04-Resources/部署与回滚手册摘录.md:21-24：## 第 1 页 · 部署窗口，标记 ALPHA_R4_PDF。\nPDF 原文件：~/.leveler-r4-real-YryJxd/home/mindspace/vault/04-Resources/Assets/ast_01maf0t0fffs7eafpgcnpsydpw/manual-zh.pdf，第 1 页内容流包含 ALPHA_R4_PDF。\n知识空间索引记录 state.sqlite 中 asset_chunks 的分块 chk_17z38007dcgnqt2crc22j6a1nk 标注 page_number = 1、引文包含 ALPHA_R4_PDF（来源 src_4cmp61qq2hjepx1kmw5dhrq1gk）。",
+  "real_provider_recall": true,
+  "legacy_memory_files": 0,
+  "reload_persistence": true,
+  "page_errors": []
+}
+EXIT=0

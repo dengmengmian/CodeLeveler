@@ -1904,9 +1904,9 @@ fn mindspace_optional_directory(directory: &Option<String>) -> Result<Option<Str
 fn mindspace_id_ok(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= 128
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
-        })
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 fn mindspace_hash_ok(value: &str) -> bool {
@@ -11233,19 +11233,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             mindspace_result.message.clone()
                         },
                     };
-                    let _ = self.events_for(&session_id).send(
-                        RuntimeEvent::MindSpaceActionFinished {
-                            query_id: query_id.clone(),
-                            action: mindspace_result.action.clone(),
-                            result: Box::new(mindspace_result),
-                        },
-                    );
-                    let _ = self.events_for(&session_id).send(
-                        RuntimeEvent::MemoryActionFinished {
+                    let _ =
+                        self.events_for(&session_id)
+                            .send(RuntimeEvent::MindSpaceActionFinished {
+                                query_id: query_id.clone(),
+                                action: mindspace_result.action.clone(),
+                                result: Box::new(mindspace_result),
+                            });
+                    let _ = self
+                        .events_for(&session_id)
+                        .send(RuntimeEvent::MemoryActionFinished {
                             query_id,
                             result: memory_result,
-                        },
-                    );
+                        });
                     return Ok(());
                 }
                 let result = match self.app.memory().remember(&content).await {
@@ -11283,13 +11283,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 let validated_space = match mindspace_optional_space(&space_id) {
                     Ok(value) => value,
                     Err(error) => {
-                        let _ = self.events_for(&session_id).send(RuntimeEvent::MindSpaceLoaded {
-                            query_id,
-                            status: Box::new(leveler_client_protocol::UiMindSpaceStatus {
-                                error: Some(error),
-                                ..Default::default()
-                            }),
-                        });
+                        let _ = self
+                            .events_for(&session_id)
+                            .send(RuntimeEvent::MindSpaceLoaded {
+                                query_id,
+                                status: Box::new(leveler_client_protocol::UiMindSpaceStatus {
+                                    error: Some(error),
+                                    ..Default::default()
+                                }),
+                            });
                         return Ok(());
                     }
                 };
@@ -11305,10 +11307,12 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         ..Default::default()
                     },
                 };
-                let _ = self.events_for(&session_id).send(RuntimeEvent::MindSpaceLoaded {
-                    query_id,
-                    status: Box::new(status),
-                });
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceLoaded {
+                        query_id,
+                        status: Box::new(status),
+                    });
                 Ok(())
             }
             ClientCommand::ListMindSpaceNodes {
@@ -11338,7 +11342,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     .await
                     .map_err(|error| format!("MindSpace nodes task failed: {error}"))??;
                     Ok(page)
-                }.await;
+                }
+                .await;
                 let (page, error) = match result {
                     Ok(page) => (Some(Box::new(page)), None),
                     Err(error) => (None, Some(error)),
@@ -11374,7 +11379,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     })
                     .await
                     .map_err(|error| format!("MindSpace node task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (node, error) = match result {
                     Ok(node) => (Some(Box::new(node)), None),
                     Err(error) => (None, Some(error)),
@@ -11402,15 +11408,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     }
                     let app = self.app.clone();
                     tokio::task::spawn_blocking(move || {
-                        app.mindspace().query_revision(
-                            space.as_deref(),
-                            &node_id,
-                            &revision_id,
-                        )
+                        app.mindspace()
+                            .query_revision(space.as_deref(), &node_id, &revision_id)
                     })
                     .await
                     .map_err(|error| format!("MindSpace revision task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (revision, error) = match result {
                     Ok(revision) => (Some(Box::new(revision)), None),
                     Err(error) => (None, Some(error)),
@@ -11447,16 +11451,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     let offset = offset.unwrap_or(0).min(100_000);
                     let app = self.app.clone();
                     tokio::task::spawn_blocking(move || {
-                        app.mindspace().search(
-                            space.as_deref(),
-                            &query,
-                            limit,
-                            offset,
-                        )
+                        app.mindspace()
+                            .search(space.as_deref(), &query, limit, offset)
                     })
                     .await
                     .map_err(|error| format!("MindSpace search task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (page, error) = match result {
                     Ok(page) => (Some(Box::new(page)), None),
                     Err(error) => (None, Some(error)),
@@ -11492,7 +11493,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     })
                     .await
                     .map_err(|error| format!("MindSpace graph task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (graph, error) = match result {
                     Ok(graph) => (Some(Box::new(graph)), None),
                     Err(error) => (None, Some(error)),
@@ -11534,7 +11536,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     })
                     .await
                     .map_err(|error| format!("MindSpace proposals task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (page, error) = match result {
                     Ok(page) => (Some(Box::new(page)), None),
                     Err(error) => (None, Some(error)),
@@ -11566,7 +11569,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     })
                     .await
                     .map_err(|error| format!("MindSpace proposal task failed: {error}"))?
-                }.await;
+                }
+                .await;
                 let (proposal, error) = match result {
                     Ok(proposal) => (Some(Box::new(proposal)), None),
                     Err(error) => (None, Some(error)),
@@ -11589,9 +11593,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 expected_content_hash,
                 reason,
             } => {
-                let invalid = |message: &str| {
-                    mindspace_failed_action("proposal_decision", message)
-                };
+                let invalid = |message: &str| mindspace_failed_action("proposal_decision", message);
                 let result = match mindspace_optional_space(&space_id) {
                     Err(error) => invalid(&error),
                     Ok(space) => {
@@ -11622,13 +11624,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::CommitMindSpaceProposal {
@@ -11667,13 +11669,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::ListMindSpaceIssues {
@@ -11795,13 +11797,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::ReassessMindSpaceIssue {
@@ -11839,16 +11841,12 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             RuntimeEvent::MindSpaceActionFinished {
                                 query_id,
                                 action: "issue_reassess".to_owned(),
-                                result: Box::new(mindspace_failed_action(
-                                    "issue_reassess",
-                                    &error,
-                                )),
+                                result: Box::new(mindspace_failed_action("issue_reassess", &error)),
                             },
                         );
                     }
                     Ok((issue, operation_id)) => {
-                        let accepted =
-                            crate::mindspace::r3::issue_reassessment_accepted(&issue);
+                        let accepted = crate::mindspace::r3::issue_reassessment_accepted(&issue);
                         let _ = self.events_for(&session_id).send(
                             RuntimeEvent::MindSpaceActionFinished {
                                 query_id: query_id.clone(),
@@ -11940,9 +11938,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         );
                     }
                     Ok((proposal, operation_id)) => {
-                        let accepted = crate::mindspace::r3::proposal_reassessment_accepted(
-                            &proposal,
-                        );
+                        let accepted =
+                            crate::mindspace::r3::proposal_reassessment_accepted(&proposal);
                         let _ = self.events_for(&session_id).send(
                             RuntimeEvent::MindSpaceActionFinished {
                                 query_id: query_id.clone(),
@@ -12007,8 +12004,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                                 <= leveler_client_protocol::MINDSPACE_TITLE_MAX_CHARS as usize;
                         let filename_ok = filename.as_ref().is_none_or(|value| {
                             value.chars().count()
-                                <= leveler_client_protocol::MINDSPACE_FILENAME_MAX_CHARS
-                                    as usize
+                                <= leveler_client_protocol::MINDSPACE_FILENAME_MAX_CHARS as usize
                                 && value.len()
                                     <= leveler_client_protocol::MINDSPACE_PATH_MAX_BYTES as usize
                         });
@@ -12047,13 +12043,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::UpdateMindSpaceNote {
@@ -12107,13 +12103,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::RestoreMindSpaceRevision {
@@ -12160,13 +12156,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::SetMindSpaceAutoCommit {
@@ -12180,8 +12176,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     Ok(space) => {
                         let app = self.app.clone();
                         tokio::task::spawn_blocking(move || {
-                            app.mindspace()
-                                .set_auto_commit(space.as_deref(), enabled)
+                            app.mindspace().set_auto_commit(space.as_deref(), enabled)
                         })
                         .await
                         .unwrap_or_else(|error| {
@@ -12192,13 +12187,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         })
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
                 Ok(())
             }
             ClientCommand::QueryMindSpaceHealth {
@@ -12248,13 +12243,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     Ok(plan) => (Some(Box::new(plan)), None),
                     Err(error) => (None, Some(error)),
                 };
-                let _ = self
-                    .events_for(&session_id)
-                    .send(RuntimeEvent::MindSpaceLayoutPlanLoaded {
-                        query_id,
-                        plan,
-                        error,
-                    });
+                let _ =
+                    self.events_for(&session_id)
+                        .send(RuntimeEvent::MindSpaceLayoutPlanLoaded {
+                            query_id,
+                            plan,
+                            error,
+                        });
                 Ok(())
             }
             ClientCommand::ApplyMindSpaceLayoutMigration {
@@ -12284,13 +12279,400 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 };
-                let _ = self.events_for(&session_id).send(
-                    RuntimeEvent::MindSpaceActionFinished {
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
                         query_id,
                         action: result.action.clone(),
                         result: Box::new(result),
-                    },
-                );
+                    });
+                Ok(())
+            }
+            ClientCommand::ListMindSpaceAssets {
+                session_id,
+                query_id,
+                space_id,
+                parse_status,
+                limit,
+                offset,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        let filter_ok = parse_status
+                            .as_deref()
+                            .is_none_or(|value| mindspace_id_ok(value));
+                        if !filter_ok {
+                            Err("invalid parse_status filter".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            let limit = limit.unwrap_or(50).clamp(1, 200);
+                            let offset = offset.unwrap_or(0);
+                            let parse_status = parse_status
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned);
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().list_assets(
+                                    space.as_deref(),
+                                    parse_status.as_deref(),
+                                    limit,
+                                    offset,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("MindSpace assets task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceAssetsLoaded {
+                        query_id,
+                        page: result.as_ref().ok().map(|page| Box::new(page.clone())),
+                        error: result.err(),
+                    });
+                Ok(())
+            }
+            ClientCommand::ReadMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                max_original_bytes,
+                max_chunks,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&asset_id) {
+                            Err("invalid asset_id".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            let max_original_bytes =
+                                max_original_bytes.unwrap_or(0).min(8 * 1024 * 1024);
+                            let max_chunks = max_chunks.unwrap_or(100).clamp(1, 200);
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().read_asset(
+                                    space.as_deref(),
+                                    &asset_id,
+                                    max_original_bytes,
+                                    max_chunks,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("MindSpace asset read task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceAssetLoaded {
+                        query_id,
+                        asset: result.as_ref().ok().map(|detail| Box::new(detail.clone())),
+                        error: result.err(),
+                    });
+                Ok(())
+            }
+            ClientCommand::SearchMindSpaceAssets {
+                session_id,
+                query_id,
+                space_id,
+                query,
+                limit,
+                offset,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        let query_trimmed = query.trim();
+                        if query_trimmed.is_empty() || query_trimmed.chars().count() > 200 {
+                            Err("asset search query must be 1..=200 characters".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            let query_owned = query_trimmed.to_owned();
+                            let limit = limit.unwrap_or(20).clamp(1, 100);
+                            let offset = offset.unwrap_or(0);
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().search_assets(
+                                    space.as_deref(),
+                                    &query_owned,
+                                    limit,
+                                    offset,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("MindSpace asset search task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                let _ =
+                    self.events_for(&session_id)
+                        .send(RuntimeEvent::MindSpaceAssetSearchLoaded {
+                            query_id,
+                            page: result.as_ref().ok().map(|page| Box::new(page.clone())),
+                            error: result.err(),
+                        });
+                Ok(())
+            }
+            ClientCommand::ImportMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                path,
+                reference_only,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("import_asset", &error),
+                    Ok(space) => {
+                        let path_trimmed = path.trim().to_owned();
+                        let valid = !path_trimmed.is_empty()
+                            && path_trimmed.len() <= 4096
+                            && !path_trimmed.chars().any(|ch| ch == '\0' || ch.is_control())
+                            && std::path::Path::new(&path_trimmed).is_absolute();
+                        if !valid {
+                            mindspace_failed_action(
+                                "import_asset",
+                                "invalid asset path (expected a bounded absolute path)",
+                            )
+                        } else {
+                            let app = self.app.clone();
+                            let session_text = session_id.as_str().to_owned();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().import_asset(
+                                    space.as_deref(),
+                                    Some(&session_text),
+                                    &path_trimmed,
+                                    reference_only,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "import_asset",
+                                    &format!("asset import task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::RetryMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("parse_asset", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&asset_id) {
+                            mindspace_failed_action("parse_asset", "invalid asset_id")
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().retry_asset(space.as_deref(), &asset_id)
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "parse_asset",
+                                    &format!("asset retry task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::ExtractMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("extract_asset", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&asset_id) {
+                            mindspace_failed_action("extract_asset", "invalid asset_id")
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().extract_asset(space.as_deref(), &asset_id)
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "extract_asset",
+                                    &format!("asset extraction task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::ForgetMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                expected_content_hash,
+                remove_original,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("forget_asset", &error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&asset_id) || !mindspace_hash_ok(&expected_content_hash)
+                        {
+                            mindspace_failed_action(
+                                "forget_asset",
+                                "invalid asset id or expected content hash",
+                            )
+                        } else {
+                            let app = self.app.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace().forget_asset(
+                                    space.as_deref(),
+                                    &asset_id,
+                                    &expected_content_hash,
+                                    remove_original,
+                                )
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "forget_asset",
+                                    &format!("asset forget task failed: {error}"),
+                                )
+                            })
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::ProposeMindSpaceAsset {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                focus,
+            } => {
+                let prepared = match mindspace_optional_space(&space_id) {
+                    Err(error) => Err(error),
+                    Ok(space) => {
+                        if !mindspace_id_ok(&asset_id) {
+                            Err("invalid asset_id".to_owned())
+                        } else {
+                            let app = self.app.clone();
+                            let session_text = session_id.as_str().to_owned();
+                            let request_asset_id = asset_id.clone();
+                            let request_focus = focus.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let (operation_id, accepted) =
+                                    app.mindspace().begin_asset_proposal(
+                                        space.as_deref(),
+                                        &session_text,
+                                        &request_asset_id,
+                                        request_focus.as_deref(),
+                                    )?;
+                                Ok::<_, String>((operation_id, accepted, space))
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("asset proposal request task failed: {error}"))
+                            })
+                        }
+                    }
+                };
+                match prepared {
+                    Err(error) => {
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id,
+                                action: "asset_proposal".to_owned(),
+                                result: Box::new(mindspace_failed_action("asset_proposal", &error)),
+                            },
+                        );
+                    }
+                    Ok((operation_id, accepted, space)) => {
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
+                                query_id: query_id.clone(),
+                                action: accepted.action.clone(),
+                                result: Box::new(accepted),
+                            },
+                        );
+                        let key = format!("asset:{asset_id}:{operation_id}");
+                        if self.app.mindspace().try_claim_reassessment_task(&key) {
+                            let app = self.app.clone();
+                            let events = self.events_for(&session_id);
+                            let task_session = session_id.clone();
+                            let task_asset = asset_id.clone();
+                            let task_space = space;
+                            let task_focus = focus.clone();
+                            let task_operation = operation_id.clone();
+                            let task_key = key.clone();
+                            tokio::spawn(async move {
+                                let (proposals, error) =
+                                    crate::mindspace::asset::run_asset_proposal(
+                                        app.clone(),
+                                        task_session,
+                                        task_space,
+                                        task_asset.clone(),
+                                        task_focus,
+                                        task_operation,
+                                    )
+                                    .await;
+                                let event = crate::mindspace::asset::asset_proposal_result(
+                                    query_id,
+                                    &task_asset,
+                                    &proposals,
+                                    error.as_deref(),
+                                );
+                                let _ = events.send(event);
+                                app.mindspace().finish_reassessment_task(&task_key);
+                            });
+                        }
+                    }
+                }
                 Ok(())
             }
             ClientCommand::RunMemoryDream {

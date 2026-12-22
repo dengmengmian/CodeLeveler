@@ -3552,6 +3552,389 @@
           ]
         }
       }
+    },
+    {
+      "description": "Paginated list of managed/external knowledge assets. Answered by [`crate::RuntimeEvent::MindSpaceAssetsLoaded`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "parse_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "list_mind_space_assets"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Read one asset's metadata, bounded chunks, related knowledge and optionally bounded original bytes for preview. Answered by [`crate::RuntimeEvent::MindSpaceAssetLoaded`].",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "max_chunks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "max_original_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "read_mind_space_asset"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Search asset filenames and extracted document chunks. Answered by [`crate::RuntimeEvent::MindSpaceAssetSearchLoaded`].",
+      "type": "object",
+      "required": [
+        "query",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "query": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "search_mind_space_assets"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Import a user-selected file into the Space (managed copy by default, or an external reference with `reference_only`). Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "path",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "path": {
+          "description": "User-selected absolute path from a native picker. The model has no tool that emits this command.",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference_only": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "import_mind_space_asset"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Re-parse and re-index an existing asset from its verified original. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "retry_mind_space_asset"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Explicitly authorize extraction of one external reference. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "extract_mind_space_asset"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Forget an asset's derived data and optionally its managed original. `remove_original = None` defaults to true for managed originals. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "expected_content_hash",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remove_original": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "forget_mind_space_asset"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Ask the Organizer to build knowledge proposals from bounded extracted asset evidence. Immediate acceptance is answered by [`crate::RuntimeEvent::MindSpaceActionFinished`]; the settled outcome arrives later as [`crate::RuntimeEvent::MindSpaceAssetProposalFinished`].",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "focus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "propose_mind_space_asset"
+          ]
+        }
+      }
     }
   ],
   "x-snapshot-versioned-commands": [

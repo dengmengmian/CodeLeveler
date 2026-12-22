@@ -152,20 +152,19 @@ async fn watcher_reconciles_external_edits_debounces_and_ignores_self_writes() {
         "# External Watch\n\nCreated by an external editor.\n",
     )
     .unwrap();
-    wait_until("external file adopted", || {
-        fixture
-            .service()
-            .state()
-            .get_node_by_path(&fixture.space_id, "03-Knowledge/external-watch.md")
-            .unwrap()
-            .is_some()
+    // Reconcile records the status only after its post-write recovery passes;
+    // wait for both the adopted node and the completed reconcile counter so
+    // the assertion does not race the watcher task.
+    wait_until("external file adopted and reconcile recorded", || {
+        fixture.counter("reconciles") > initial_reconciles
+            && fixture
+                .service()
+                .state()
+                .get_node_by_path(&fixture.space_id, "03-Knowledge/external-watch.md")
+                .unwrap()
+                .is_some()
     })
     .await;
-    assert!(
-        fixture.counter("reconciles") > initial_reconciles,
-        "external creation triggered reconcile: {}",
-        fixture.status()
-    );
 
     // 2. Burst of external edits is debounced into one reconcile/one revision.
     let node = fixture
@@ -185,17 +184,19 @@ async fn watcher_reconciles_external_edits_debounces_and_ignores_self_writes() {
         let current = std::fs::read_to_string(&external).unwrap();
         std::fs::write(&external, format!("{current}\nBurst line {suffix}.\n")).unwrap();
     }
-    wait_until("debounced burst converged", || {
-        fixture
-            .service()
-            .state()
-            .get_node_by_path(&fixture.space_id, "03-Knowledge/external-watch.md")
-            .unwrap()
-            .is_some_and(|node| {
-                std::fs::read_to_string(&external).is_ok_and(|text| {
-                    leveler_mindspace::exchange::hash_bytes(text.as_bytes()) == node.content_hash
+    wait_until("debounced burst converged and reconcile recorded", || {
+        fixture.counter("reconciles") > before_reconciles
+            && fixture
+                .service()
+                .state()
+                .get_node_by_path(&fixture.space_id, "03-Knowledge/external-watch.md")
+                .unwrap()
+                .is_some_and(|node| {
+                    std::fs::read_to_string(&external).is_ok_and(|text| {
+                        leveler_mindspace::exchange::hash_bytes(text.as_bytes())
+                            == node.content_hash
+                    })
                 })
-            })
     })
     .await;
     let after_reconciles = fixture.counter("reconciles");

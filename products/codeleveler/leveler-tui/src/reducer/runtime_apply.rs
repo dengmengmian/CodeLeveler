@@ -2167,7 +2167,11 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         | RuntimeEvent::MindSpaceLayoutPlanLoaded { .. }
         | RuntimeEvent::MindSpaceActionFinished { .. }
         | RuntimeEvent::MindSpaceIssueReassessmentFinished { .. }
-        | RuntimeEvent::MindSpaceProposalReassessmentFinished { .. }) => {
+        | RuntimeEvent::MindSpaceProposalReassessmentFinished { .. }
+        | RuntimeEvent::MindSpaceAssetsLoaded { .. }
+        | RuntimeEvent::MindSpaceAssetLoaded { .. }
+        | RuntimeEvent::MindSpaceAssetSearchLoaded { .. }
+        | RuntimeEvent::MindSpaceAssetProposalFinished { .. }) => {
             crate::mindspace::apply_runtime_event(state, event);
         }
     }

@@ -419,6 +419,14 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
    {type:'preview_mind_space_layout_migration',session_id:'s1',query_id:'q'},
    {type:'apply_mind_space_layout_migration',session_id:'s1',query_id:'q',expected_plan_hash:hash},
    {type:'reassess_mind_space_proposal',session_id:'s1',query_id:'q',proposal_id:'prp_1',expected_content_hash:hash},
+   {type:'list_mind_space_assets',session_id:'s1',query_id:'q',space_id:'sp_1',parse_status:'parsed',limit:200,offset:0},
+   {type:'read_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',max_original_bytes:8388608,max_chunks:200},
+   {type:'search_mind_space_assets',session_id:'s1',query_id:'q',query:'部署窗口',limit:100,offset:0},
+   {type:'import_mind_space_asset',session_id:'s1',query_id:'q',path:'/Users/test/Documents/report.pdf',reference_only:false},
+   {type:'retry_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1'},
+   {type:'extract_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1'},
+   {type:'forget_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,remove_original:true},
+   {type:'propose_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',focus:'部署窗口'},
  ];
  for(const command of valid){
    assert.doesNotThrow(()=>security.validateEnvelope(envelope(command)),command.type);
@@ -435,5 +443,13 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
    {type:'decide_mind_space_issue',session_id:'s1',query_id:'q',issue_id:'iss_1',issue_revision:0,action:'resolve'},
    {type:'apply_mind_space_layout_migration',session_id:'s1',query_id:'q',expected_plan_hash:'not-a-hash'},
    {type:'query_mind_space',session_id:'s1',query_id:'q',path:'/private'},
+   {type:'list_mind_space_assets',session_id:'s1',query_id:'q',limit:0},
+   {type:'read_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',max_original_bytes:8388609},
+   {type:'search_mind_space_assets',session_id:'s1',query_id:'q',query:'   '},
+   {type:'import_mind_space_asset',session_id:'s1',query_id:'q',path:'relative/file.txt'},
+   {type:'import_mind_space_asset',session_id:'s1',query_id:'q',path:'/tmp/a\u0000b.txt'},
+   {type:'import_mind_space_asset',session_id:'s1',query_id:'q',path:'/tmp/a.txt',reference_only:'yes'},
+   {type:'forget_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:'bad'},
+   {type:'propose_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',focus:'x'.repeat(201)},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
 });

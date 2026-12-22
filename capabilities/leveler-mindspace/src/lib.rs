@@ -4,6 +4,8 @@
 //! The crate is an optional capability. It depends only on `leveler-memory`
 //! shared primitives; the generic Runtime and Coding Domain never depend on it.
 
+pub mod asset;
+pub mod asset_import;
 pub mod blob_store;
 pub mod config;
 pub mod error;
@@ -15,6 +17,7 @@ pub mod index;
 pub mod layout;
 pub mod markdown;
 pub mod model;
+pub mod parse;
 pub mod proposal;
 pub mod reconcile;
 pub mod secret;
@@ -23,6 +26,11 @@ pub mod state;
 pub mod user;
 pub mod vault;
 
+pub use asset::{
+    Asset, AssetChunk, AssetForgetOutcome, AssetImport, AssetImportMode, AssetImportOutcome,
+    AssetKind, AssetPreview, AssetSearchHit, AssetSearchResponse, AssetStatus, AssetStorageKind,
+    ParseStatus,
+};
 pub use config::MindSpaceConfig;
 pub use error::{MindSpaceError, MindSpaceResult};
 pub use forget::{ForgetOutcome, ForgetReason, ForgetTarget};
@@ -33,11 +41,8 @@ pub use layout::{
 pub use model::*;
 pub use service::{
     AutoCommitApplied, AutoCommitFailure, AutoCommitReport, MindSpaceService, RebuildReport,
-    SearchOptions, SpaceStatusReport, StatusReport, init_space, rebuild_index_from_state,
-    status,
+    SearchOptions, SpaceStatusReport, StatusReport, init_space, rebuild_index_from_state, status,
 };
-pub use state::{
-    AuditEntry, IssueEvent, IssueKind, IssueStatus, IssueUserAction, KnowledgeIssue,
-};
-pub use user::{UserNoteDraft, UserNoteOutcome};
 pub use state::StateStore;
+pub use state::{AuditEntry, IssueEvent, IssueKind, IssueStatus, IssueUserAction, KnowledgeIssue};
+pub use user::{UserNoteDraft, UserNoteOutcome};

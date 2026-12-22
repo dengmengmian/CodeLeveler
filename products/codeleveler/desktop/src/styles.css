@@ -4726,3 +4726,8 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
   .knowledge-kv { flex-direction: column; gap: 2px; }
   .knowledge-kv-label { flex: none; }
 }
+
+.knowledge-asset-chunk.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.knowledge-asset-image, .knowledge-asset-pdf { border-radius: 8px; border: 1px solid var(--border-subtle, var(--border)); background: var(--bg-layer-1); }
+.knowledge-asset-preview { min-height: 40px; }
+.knowledge-asset-detail .knowledge-evidence { margin-bottom: 8px; }

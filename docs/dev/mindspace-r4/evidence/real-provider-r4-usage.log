@@ -1,0 +1,23 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.50s
+     Running tests/mindspace_assets_real_provider.rs (target/debug/deps/mindspace_assets_real_provider-fe4ebb92a1926fd8)
+
+running 1 test
+REAL_R4_ASSET_ID=ast_01maf2takr6segws2qdeg6drxa
+REAL_R4_PROPOSAL_IDS=["prop_01maf2tdjrswmmgys6e54k921c"]
+REAL_R4_COMMIT prop_01maf2tdjrswmmgys6e54k921c => Applied { proposal: Proposal { schema_version: 1, proposal_id: "prop_01maf2tdjrswmmgys6e54k921c", space_id: "sp_01maf2taakta6wcrn6hhbxc42b", tenant_id: "local", kind: CreateNode, origin: ProposalOrigin { actor: "organizer", operation_id: Some("op_0p5sgae2gb299ak750qbx4kbxv"), session_id: Some("fe4ac546-9d03-4fc4-880c-0d2680bc0e63"), model: Some("deepseek/deepseek-flash") }, risk: RequiresApproval, state: Applied, content_hash: "449816bb263d1d9585465eac8074f6c95e3bd4d3613a5c3da774603c941d8223", base_targets: [BaseTarget { node_id: Some("nd_1b5jbn5tzhr1rqxwk50s5bcrnz"), path: Some("04-Resources/R4真实验收手册摘录.md"), base_revision_id: None, base_content_hash: None }], changes: [WriteNode { node_id: Some("nd_1b5jbn5tzhr1rqxwk50s5bcrnz"), path: "04-Resources/R4真实验收手册摘录.md", content: "---\nmkp_version: 1\nmkp_space: sp_01maf2taakta6wcrn6hhbxc42b\nmkp_node: nd_1b5jbn5tzhr1rqxwk50s5bcrnz\nmkp_type: note\nmkp_title: R4真实验收手册 PDF 摘录\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_0zdnbm0q5t58qrt6g9822m3x11\n- src_2e0zcq3fvk5fhpb2kfg237grdm\nmkp_created: 2026-12-22T14:34:52Z\nmkp_updated: 2026-12-22T14:34:52Z\n---\n# R4真实验收手册 PDF 摘录\n\n## 来源\n\nR4真实验收手册.pdf（asset/ast_01maf2takr6segws2qdeg6drxa）\n\n## 第 1 页 · 部署窗口\n\n部署手册 第一页 部署窗口\nALPHA_R4_PDF\n在\n2026\n年生效\n\n## 第 2 页 · 回滚步骤\n\n回滚手册 第二页 回滚步骤\nBETA_R4_PDF\n与验证\n", base_hash: None }], evidence_observation_ids: ["obs_6dkbz6f3z3cpsz6h6sffxz68v7", "obs_74hpn2mcdcv7k11kna9sk8dnza"], source_ids: ["src_0zdnbm0q5t58qrt6g9822m3x11", "src_2e0zcq3fvk5fhpb2kfg237grdm"], suppression_key: "76d505000d475e0109cffd7573ee22694f7cfa309ef78869cd660312d047ca73", supersedes: None, superseded_by: None, decision: Some(Decision { decision_id: "op_01maf2tdjv0ycpdb6jj0twhgjb", actor_principal: "usr_local", decided_at: "2026-12-22T14:34:52Z", action: Approve, reason: Some("real acceptance"), content_hash: "449816bb263d1d9585465eac8074f6c95e3bd4d3613a5c3da774603c941d8223" }), commit: Some(CommitInfo { attempt: 1, lease_generation: 2, intent_id: "op_01maf2tdjwvcmn78csrskhknr3", applied_at: Some("2026-12-22T14:34:52Z"), conflict: None, revision_ids: ["rev_01maf2tdjw2ks1tkkbye3es25h"] }), created_at: "2026-12-22T14:34:52Z", updated_at: "2026-12-22T14:34:52Z", last_error: None }, revision_id: "rev_01maf2tdjw2ks1tkkbye3es25h" }
+REAL_R4_RECALL_ANSWER=**ALPHA_R4_PDF 出现在第 1 页**。该页标题为「部署窗口」，正文为「部署手册 第一页 部署窗口 / ALPHA_R4_PDF / 在 / 2026 / 年生效」。第 2 页是回滚步骤，包含 BETA_R4_PDF，不含 ALPHA_R4_PDF。
+
+来源引用：
+- 资料文件：`R4真实验收手册.pdf`，asset `ast_01maf2takr6segws2qdeg6drxa`
+- PDF 第 1 页证据：chunk `chk_66qfgqpg8ft6j2cqvk7xra7s32`，source `src_0zdnbm0q5t58qrt6g9822m3x11`（`mindspace/vault/04-Resources/R4真实验收手册摘录.md` 第 21–27 行）
+- 摘录节点：node `nd_1b5jbn5tzhr1rqxwk50s5bcrnz`，revision `rev_01maf2tdjw2ks1tkkbye3es25h`（状态 draft，trust=claimed）
+REAL_R4_USAGE session=proposal_session kind=memory_dream input=3082 output=254 cached=Some(2304) latency_ms=Some(2878)
+REAL_R4_USAGE_TOTAL session=proposal_session calls=1 input=3082 output=254 cached=2304
+REAL_R4_USAGE session=recall_session kind=round input=8439 output=457 cached=Some(1280) latency_ms=Some(3771)
+REAL_R4_USAGE session=recall_session kind=round input=9426 output=368 cached=Some(7936) latency_ms=Some(3369)
+REAL_R4_USAGE_TOTAL session=recall_session calls=2 input=17865 output=825 cached=9216
+test real_provider_asset_proposal_page_grounding_commit_and_recall ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.21s
+

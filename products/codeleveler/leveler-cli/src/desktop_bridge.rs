@@ -336,11 +336,8 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         // pagination value and content length; authorization, state transitions,
         // CAS and filesystem paths stay with the runtime.
         ClientCommand::QueryMindSpace {
-            query_id,
-            space_id,
-            ..
-        } if valid_desktop_query_id(query_id)
-            && valid_mindspace_space(space_id) => {}
+            query_id, space_id, ..
+        } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
         ClientCommand::ListMindSpaceNodes {
             query_id,
             space_id,
@@ -513,8 +510,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && title.chars().count()
                 <= leveler_client_protocol::MINDSPACE_TITLE_MAX_CHARS as usize
             && !content.trim().is_empty()
-            && content.len()
-                <= leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize => {}
+            && content.len() <= leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize => {}
         ClientCommand::UpdateMindSpaceNote {
             query_id,
             space_id,
@@ -527,8 +523,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_mindspace_space(space_id)
             && valid_mindspace_id(node_id)
             && !content.is_empty()
-            && content.len()
-                <= leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize
+            && content.len() <= leveler_client_protocol::MINDSPACE_NOTE_MAX_BYTES as usize
             && valid_mindspace_hash(expected_content_hash)
             && valid_mindspace_id(expected_revision_id) => {}
         ClientCommand::RestoreMindSpaceRevision {
@@ -546,19 +541,13 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_mindspace_hash(expected_content_hash)
             && valid_mindspace_id(expected_revision_id) => {}
         ClientCommand::SetMindSpaceAutoCommit {
-            query_id,
-            space_id,
-            ..
+            query_id, space_id, ..
         } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
         ClientCommand::QueryMindSpaceHealth {
-            query_id,
-            space_id,
-            ..
+            query_id, space_id, ..
         } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
         ClientCommand::PreviewMindSpaceLayoutMigration {
-            query_id,
-            space_id,
-            ..
+            query_id, space_id, ..
         } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
         ClientCommand::ApplyMindSpaceLayoutMigration {
             query_id,
@@ -578,6 +567,90 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_mindspace_space(space_id)
             && valid_mindspace_id(proposal_id)
             && valid_mindspace_hash(expected_content_hash) => {}
+        ClientCommand::ListMindSpaceAssets {
+            query_id,
+            space_id,
+            parse_status,
+            limit,
+            offset,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_filter(parse_status)
+            && limit.is_none_or(|value| (1..=200).contains(&value))
+            && offset.is_none_or(|value| value <= 1_000_000) => {}
+        ClientCommand::ReadMindSpaceAsset {
+            query_id,
+            space_id,
+            asset_id,
+            max_original_bytes,
+            max_chunks,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && max_original_bytes.is_none_or(|value| value <= 8 * 1024 * 1024)
+            && max_chunks.is_none_or(|value| (1..=200).contains(&value)) => {}
+        ClientCommand::SearchMindSpaceAssets {
+            query_id,
+            space_id,
+            query,
+            limit,
+            offset,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && !query.trim().is_empty()
+            && query.chars().count()
+                <= leveler_client_protocol::MINDSPACE_SEARCH_QUERY_MAX_CHARS as usize
+            && limit.is_none_or(|value| (1..=100).contains(&value))
+            && offset.is_none_or(|value| value <= 100_000) => {}
+        ClientCommand::ImportMindSpaceAsset {
+            query_id,
+            space_id,
+            path,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_asset_path(path) => {}
+        ClientCommand::RetryMindSpaceAsset {
+            query_id,
+            space_id,
+            asset_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id) => {}
+        ClientCommand::ExtractMindSpaceAsset {
+            query_id,
+            space_id,
+            asset_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id) => {}
+        ClientCommand::ForgetMindSpaceAsset {
+            query_id,
+            space_id,
+            asset_id,
+            expected_content_hash,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && valid_mindspace_hash(expected_content_hash) => {}
+        ClientCommand::ProposeMindSpaceAsset {
+            query_id,
+            space_id,
+            asset_id,
+            focus,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && focus.as_ref().is_none_or(|value| {
+                value.chars().count() <= 200 && !value.chars().any(char::is_control)
+            }) => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {
@@ -593,9 +666,9 @@ fn valid_desktop_query_id(id: &Option<leveler_core::CommandId>) -> bool {
 fn valid_mindspace_id(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= 128
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
-        })
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 fn valid_mindspace_space(value: &Option<String>) -> bool {
@@ -613,6 +686,16 @@ fn valid_mindspace_reason(value: &Option<String>) -> bool {
     value.as_ref().is_none_or(|value| {
         value.chars().count() <= leveler_client_protocol::MINDSPACE_REASON_MAX_CHARS as usize
     })
+}
+
+fn valid_mindspace_asset_path(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 4096
+        && !trimmed
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
+        && std::path::Path::new(trimmed).is_absolute()
 }
 
 fn valid_mindspace_filter(value: &Option<String>) -> bool {

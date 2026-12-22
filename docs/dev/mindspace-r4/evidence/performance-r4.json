@@ -1,0 +1,237 @@
+{
+  "environment": {
+    "binary": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/target/debug/leveler",
+    "platform": "darwin",
+    "profile": "debug (unoptimized)"
+  },
+  "init": {
+    "elapsed_s": 0.1224,
+    "rss_mb": 31.66,
+    "rc": 0,
+    "out": "{\n  \"schema_version\": 1,\n  \"space_id\": \"sp_01maf24eb0fm21kx287m8ws81h\",\n  \"tenant_id\": \"local\",\n  \"principal_id\": \"usr_local\",\n  \"owner_id\": \"usr_local\",\n  \"project_id\": null,\n  \"name\": \"Perf\",\n  \"kind\": \"personal\",\n  \"vault_path\": \"/private/tmp/r4-perf-nex0w7sp/vault\",\n  \"status\": \"active\",\n  \"default_policy_id\": \"pol_01maf24eb1h58rq585q7m2ks81\",\n  \"created_at\": \"2026-12-22T14:22:52Z\",\n  \"updated_at\": \"2026-12-22T14:22:52Z\"\n}\n",
+    "err": "        0.11 real         0.01 user         0.03 sys\n            33193984  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                1449  page reclaims\n                1198  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                  78  voluntary context switches\n                 809  involuntary context switches\n           303275893  instructions retired\n           150858459  cycles elapsed\n            11911792  peak memory footprint\n"
+  },
+  "imports": {
+    "single_small_pdf": {
+      "elapsed_s": 0.0746,
+      "rss_mb": 36.11,
+      "rc": 0,
+      "parse_status": "parsed",
+      "chunks": 2,
+      "index_synced": true,
+      "size_bytes": 17178,
+      "error": null
+    },
+    "single_docx": {
+      "elapsed_s": 0.0306,
+      "rss_mb": 34.19,
+      "rc": 0,
+      "parse_status": "parsed",
+      "chunks": 6,
+      "index_synced": true,
+      "size_bytes": 1185,
+      "error": null
+    },
+    "single_txt": {
+      "elapsed_s": 0.0301,
+      "rss_mb": 33.48,
+      "rc": 0,
+      "parse_status": "parsed",
+      "chunks": 1,
+      "index_synced": true,
+      "size_bytes": 114,
+      "error": null
+    },
+    "single_image_png": {
+      "elapsed_s": 0.0289,
+      "rss_mb": 32.92,
+      "rc": 0,
+      "parse_status": "metadata_only",
+      "chunks": 0,
+      "index_synced": true,
+      "size_bytes": 157,
+      "error": null
+    },
+    "single_image_jpg": {
+      "elapsed_s": 0.033,
+      "rss_mb": 32.91,
+      "rc": 0,
+      "parse_status": "metadata_only",
+      "chunks": 0,
+      "index_synced": true,
+      "size_bytes": 834,
+      "error": null
+    },
+    "scanned_pdf": {
+      "elapsed_s": 0.0293,
+      "rss_mb": 34.41,
+      "rc": 2,
+      "parse_status": "text_unavailable",
+      "chunks": 0,
+      "index_synced": true,
+      "size_bytes": 938,
+      "error": "no extractable text layer; the PDF may be scanned or image-only (OCR is not enabled)"
+    },
+    "corrupt_pdf": {
+      "elapsed_s": 0.0304,
+      "rss_mb": 33.77,
+      "rc": 2,
+      "parse_status": "failed",
+      "chunks": 0,
+      "index_synced": true,
+      "size_bytes": 49,
+      "error": "PDF is corrupt or unreadable: failed parsing cross reference table"
+    },
+    "multi_page_pdf_20p": {
+      "elapsed_s": 0.1163,
+      "rss_mb": 36.45,
+      "rc": 0,
+      "parse_status": "parsed",
+      "chunks": 20,
+      "index_synced": true,
+      "size_bytes": 33464,
+      "error": null
+    },
+    "large_docx_600p_120rows": {
+      "elapsed_s": 0.0983,
+      "rss_mb": 40.58,
+      "rc": 0,
+      "parse_status": "partial",
+      "chunks": 512,
+      "index_synced": true,
+      "size_bytes": 5302,
+      "error": null
+    },
+    "large_txt_12000lines": {
+      "elapsed_s": 0.3732,
+      "rss_mb": 50.06,
+      "rc": 0,
+      "parse_status": "partial",
+      "chunks": 512,
+      "index_synced": true,
+      "size_bytes": 913780,
+      "error": null
+    },
+    "large_image_1600x1200": {
+      "elapsed_s": 0.0325,
+      "rss_mb": 33.05,
+      "rc": 0,
+      "parse_status": "metadata_only",
+      "chunks": 0,
+      "index_synced": true,
+      "size_bytes": 28286,
+      "error": null
+    }
+  },
+  "dedup_batch_5": {
+    "runs": [
+      {
+        "elapsed_s": 0.0247,
+        "deduplicated": true,
+        "asset_id": "ast_01maf24eheaxbdc33gwrrcrr0j"
+      },
+      {
+        "elapsed_s": 0.0229,
+        "deduplicated": true,
+        "asset_id": "ast_01maf24eheaxbdc33gwrrcrr0j"
+      },
+      {
+        "elapsed_s": 0.023,
+        "deduplicated": true,
+        "asset_id": "ast_01maf24eheaxbdc33gwrrcrr0j"
+      },
+      {
+        "elapsed_s": 0.0229,
+        "deduplicated": true,
+        "asset_id": "ast_01maf24eheaxbdc33gwrrcrr0j"
+      },
+      {
+        "elapsed_s": 0.0227,
+        "deduplicated": true,
+        "asset_id": "ast_01maf24eheaxbdc33gwrrcrr0j"
+      }
+    ],
+    "vault_bytes_before": 1001436,
+    "vault_bytes_after": 1001436,
+    "vault_bytes_added": 0
+  },
+  "disk": {
+    "vault_assets_bytes": 1001287,
+    "vault_asset_files": 11,
+    "state_bytes": 6836224,
+    "state_files": 2,
+    "source_total_bytes": 1001287
+  },
+  "list_status_verify": {
+    "status": {
+      "elapsed_s": 0.0189,
+      "counts": {
+        "assets": 11,
+        "index_asset_rows": 11,
+        "indexed": 11,
+        "parse_failed": 1,
+        "text_unavailable": 1
+      }
+    },
+    "list": {
+      "elapsed_s": 0.0216,
+      "total": 11
+    },
+    "verify_all": {
+      "elapsed_s": 0.0323,
+      "ok": true,
+      "assets": 11
+    }
+  },
+  "search": {
+    "ALPHA_R4_PDF": {
+      "median_s": 0.0192,
+      "hits": 1
+    },
+    "部署窗口": {
+      "median_s": 0.0194,
+      "hits": 1
+    },
+    "GAMMA_R4_DOCX": {
+      "median_s": 0.0186,
+      "hits": 1
+    },
+    "TABLE_TOKEN_119": {
+      "median_s": 0.018,
+      "hits": 0
+    },
+    "MULTI_PAGE_TOKEN_20": {
+      "median_s": 0.0187,
+      "hits": 1
+    },
+    "LARGE_TXT_TOKEN_11000": {
+      "median_s": 0.0304,
+      "hits": 1
+    },
+    "manual-zh.pdf": {
+      "median_s": 0.0182,
+      "hits": 1
+    },
+    "does-not-exist-xyz": {
+      "median_s": 0.018,
+      "hits": 0
+    }
+  },
+  "index_rebuild": {
+    "index_bytes_before": 2818048,
+    "index_bytes_after": 2818048,
+    "search_without_index_rc": 1,
+    "rebuild": {
+      "elapsed_s": 0.2966,
+      "indexed_nodes": 0
+    },
+    "search_after_rebuild": {
+      "elapsed_s": 0.0201,
+      "hits": 1
+    }
+  },
+  "cancellation": {
+    "status": "NOT_EXPOSED",
+    "note": "No cancel command in R4 CLI; interrupted copy is covered by staged/temp recovery tests."
+  }
+}

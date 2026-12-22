@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::asset::MAX_ASSET_BYTES;
 use crate::blob_store::BlobStore;
 use crate::error::{MindSpaceError, MindSpaceResult};
 use crate::ids::new_id;
@@ -465,6 +466,38 @@ fn forget_with_lease(
     if let Some(path) = &resolved.path {
         state.add_suppressed_fingerprint(space_id, "path", path, &tombstone_id, now)?;
     }
+    // A forgotten chunk Source must not remain readable through extracted
+    // document search; remove its derived chunk/index row and suppress its
+    // normalized text. The original asset file is not deleted by source forget.
+    if resolved.kind == "source"
+        && let Some(chunk) = state.get_asset_chunk_by_source(space_id, &resolved.id)?
+    {
+        {
+            let mut candidates: Vec<&str> = chunk
+                .text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            candidates.push(chunk.text.as_str());
+            for candidate in candidates {
+                if let Some(fingerprint) = normalized_text_fingerprint(candidate) {
+                    state.add_suppressed_fingerprint(
+                        space_id,
+                        "normalized_text",
+                        &fingerprint,
+                        &tombstone_id,
+                        now,
+                    )?;
+                }
+            }
+            if let Some(index) = index {
+                let _ = index.remove_asset_chunk(space_id, &chunk.chunk_id);
+            }
+            state.delete_asset_chunk(&chunk.chunk_id)?;
+            state.delete_asset_source_link(space_id, &resolved.id)?;
+        }
+    }
     match resolved.kind.as_str() {
         "node" => {
             state.delete_node(space_id, &resolved.id)?;
@@ -537,6 +570,102 @@ fn complete_tombstone(
         }
         if let Some(index) = index {
             index.remove_node(space_id, &tombstone.target_id)?;
+        }
+    } else if tombstone.target_kind == "asset" {
+        let remove_original = tombstone
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("remove_original"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let storage_kind = tombstone
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("storage_kind"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("managed");
+        if remove_original
+            && storage_kind == "managed"
+            && let Some(path) = tombstone.target_path.as_deref()
+        {
+            let absolute = vault
+                .absolute_for_relative(path)
+                .map_err(|error| MindSpaceError::Forget(error.to_string()))?;
+            match std::fs::symlink_metadata(&absolute) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(MindSpaceError::Io {
+                        path: absolute,
+                        source: error,
+                    });
+                }
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() || !metadata.is_file() {
+                        quarantined = true;
+                        state.insert_quarantine(
+                            space_id,
+                            &tombstone.tombstone_id,
+                            Some(path),
+                            &tombstone.content_hash,
+                            None,
+                            "refusing to unlink a symbolic link or non-regular asset",
+                            now,
+                        )?;
+                    } else {
+                        match leveler_memory::path_safety::read_regular_nofollow(
+                            &absolute,
+                            MAX_ASSET_BYTES,
+                        ) {
+                            Ok(bytes) => {
+                                let observed = crate::exchange::hash_bytes(&bytes);
+                                if observed != tombstone.content_hash {
+                                    quarantined = true;
+                                    state.insert_quarantine(
+                                        space_id,
+                                        &tombstone.tombstone_id,
+                                        Some(path),
+                                        &tombstone.content_hash,
+                                        Some(&observed),
+                                        "asset bytes changed since forget was requested",
+                                        now,
+                                    )?;
+                                } else {
+                                    std::fs::remove_file(&absolute).map_err(|source| {
+                                        MindSpaceError::Io {
+                                            path: absolute.clone(),
+                                            source,
+                                        }
+                                    })?;
+                                    let _ = leveler_memory::path_safety::sync_parent_dir(&absolute);
+                                    files_removed.push(path.to_owned());
+                                }
+                            }
+                            Err(error) => {
+                                quarantined = true;
+                                state.insert_quarantine(
+                                    space_id,
+                                    &tombstone.tombstone_id,
+                                    Some(path),
+                                    &tombstone.content_hash,
+                                    None,
+                                    &format!("failed to verify asset before deletion: {error}"),
+                                    now,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(index) = index {
+            let _ = index.remove_asset(space_id, &tombstone.target_id);
+        }
+        if let Some(detail) = &tombstone.detail
+            && let Some(source_ids) = detail.get("source_ids").and_then(|value| value.as_array())
+        {
+            for source_id in source_ids.iter().filter_map(|value| value.as_str()) {
+                state.remove_source_from_nodes(space_id, source_id, now)?;
+            }
         }
     } else if tombstone.target_kind == "source"
         && let Some(index) = index

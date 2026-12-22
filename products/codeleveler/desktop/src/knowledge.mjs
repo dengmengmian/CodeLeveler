@@ -19,6 +19,7 @@ const QUERY_TIMEOUT_MS = 15000;
 const TABS = [
   ['overview', '总览'],
   ['notes', '笔记'],
+  ['resources', '资料'],
   ['approvals', '审批中心'],
   ['attention', '待处理'],
   ['graph', '知识图谱'],
@@ -154,6 +155,25 @@ export function createKnowledgeSpace(ctx) {
       graphError: null,
       graphType: 'all',
       graphSelected: null,
+      assets: [],
+      assetsTotal: 0,
+      assetsLoaded: false,
+      assetsLoading: false,
+      assetsError: null,
+      assetsQuery: null,
+      assetSearchText: '',
+      assetSearchResults: null,
+      assetSearchQuery: null,
+      assetSearchLoading: false,
+      assetSearchError: null,
+      selectedAssetId: null,
+      assetDetail: null,
+      assetQuery: null,
+      assetLoading: false,
+      assetError: null,
+      assetFocus: null,
+      assetProposalFocus: '',
+      assetProposalPending: null,
       health: null,
       healthQuery: null,
       healthLoading: false,
@@ -461,6 +481,79 @@ export function createKnowledgeSpace(ctx) {
     state.issueQuery = queryId;
   }
 
+  function refreshAssets() {
+    if (!sessionId() || state.assetsQuery) return;
+    state.assetsLoading = true;
+    state.assetsError = null;
+    const queryId = sendQuery(
+      { type: 'list_mind_space_assets', ...spaceField(), limit: 100, offset: 0 },
+      error => {
+        state.assetsQuery = null;
+        state.assetsLoading = false;
+        state.assetsError = error ?? '未收到资料列表（结果未知）';
+      },
+    );
+    state.assetsQuery = queryId;
+  }
+
+  function refreshAssetSearch() {
+    const query = state.assetSearchText.trim();
+    if (!query) {
+      state.assetSearchResults = null;
+      state.assetSearchLoading = false;
+      state.assetSearchError = null;
+      refreshAssets();
+      return;
+    }
+    if (!sessionId() || state.assetSearchQuery) return;
+    state.assetSearchLoading = true;
+    state.assetSearchError = null;
+    const queryId = sendQuery(
+      { type: 'search_mind_space_assets', ...spaceField(), query, limit: 50, offset: 0 },
+      error => {
+        state.assetSearchQuery = null;
+        state.assetSearchLoading = false;
+        state.assetSearchError = error ?? '未收到资料搜索结果（结果未知）';
+      },
+    );
+    state.assetSearchQuery = queryId;
+  }
+
+  function readAsset(assetId, focus = undefined) {
+    if (!sessionId() || !assetId || state.assetQuery) return;
+    if (focus !== undefined) state.assetFocus = focus;
+    state.assetLoading = true;
+    state.assetError = null;
+    const queryId = sendQuery(
+      {
+        type: 'read_mind_space_asset',
+        ...spaceField(),
+        asset_id: assetId,
+        max_original_bytes: 8 * 1024 * 1024,
+        max_chunks: 100,
+      },
+      error => {
+        state.assetQuery = null;
+        state.assetLoading = false;
+        state.assetError = error ?? '未收到资料详情（结果未知）';
+      },
+    );
+    state.assetQuery = queryId;
+  }
+
+  function openAsset(assetId, focus = null) {
+    if (!assetId) return;
+    state.tab = 'resources';
+    state.selectedAssetId = assetId;
+    state.assetDetail = null;
+    state.assetError = null;
+    state.assetFocus = focus;
+    state.assetQuery = null;
+    readAsset(assetId);
+    refreshAssets();
+    if (state.open) repaint(true);
+  }
+
   function refreshGraph() {
     if (!sessionId() || state.graphQuery) return;
     state.graphLoading = true;
@@ -519,6 +612,11 @@ export function createKnowledgeSpace(ctx) {
       case 'notes':
         refreshNodes();
         if (state.selectedNodeId) readNode(state.selectedNodeId);
+        break;
+      case 'resources':
+        if (state.assetSearchText.trim()) refreshAssetSearch();
+        else refreshAssets();
+        if (state.selectedAssetId) readAsset(state.selectedAssetId);
         break;
       case 'approvals':
         refreshProposals();
@@ -598,6 +696,10 @@ export function createKnowledgeSpace(ctx) {
       else if (state.tab === 'attention') refreshIssues();
       else if (state.tab === 'graph') refreshGraph();
       else if (state.tab === 'notes' && !state.editing) refreshNodes();
+      else if (state.tab === 'resources' && !state.assetLoading) {
+        if (state.assetSearchText.trim()) refreshAssetSearch();
+        else refreshAssets();
+      }
     }
   }
 
@@ -841,6 +943,60 @@ export function createKnowledgeSpace(ctx) {
         if (state.selectedProposalId) readProposal(state.selectedProposalId);
         scheduleRepaint();
         break;
+      case 'mind_space_assets_loaded':
+        if (data.query_id !== state.assetsQuery) return true;
+        state.assetsQuery = null;
+        state.assetsLoading = false;
+        state.assetsLoaded = true;
+        if (data.error || !data.page) {
+          state.assetsError = data.error ?? '资料列表不可用';
+        } else {
+          state.assets = data.page.items ?? [];
+          state.assetsTotal = data.page.total ?? state.assets.length;
+          state.assetsError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_asset_loaded':
+        if (data.query_id !== state.assetQuery) return true;
+        state.assetQuery = null;
+        state.assetLoading = false;
+        if (data.error || !data.asset) {
+          state.assetError = data.error ?? '资料详情不可用';
+          state.assetDetail = null;
+        } else {
+          state.assetDetail = data.asset;
+          state.assetError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_asset_search_loaded':
+        if (data.query_id !== state.assetSearchQuery) return true;
+        state.assetSearchQuery = null;
+        state.assetSearchLoading = false;
+        if (data.error || !data.page) {
+          state.assetSearchError = data.error ?? '资料搜索不可用';
+          state.assetSearchResults = null;
+        } else {
+          state.assetSearchResults = data.page.items ?? [];
+          state.assetSearchError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_asset_proposal_finished':
+        if (state.assetProposalPending === data.asset_id) state.assetProposalPending = null;
+        state.banner = {
+          tone: data.result?.ok ? 'success' : 'error',
+          text: data.result?.ok
+            ? `资料知识提案：${data.result.message ?? ''}`
+            : `资料知识提案失败：${data.result?.message ?? '未知错误'}`,
+        };
+        refreshStatus();
+        refreshProposals();
+        refreshAssets();
+        if (state.selectedAssetId === data.asset_id) readAsset(data.asset_id);
+        scheduleRepaint();
+        break;
       default:
         break;
     }
@@ -863,6 +1019,7 @@ export function createKnowledgeSpace(ctx) {
       // A presentation callback must not break state settlement.
     }
     refreshStatus();
+    if (result.asset_id) refreshAssets();
     refreshTab();
     scheduleRepaint(true);
   }
@@ -1058,6 +1215,9 @@ export function createKnowledgeSpace(ctx) {
       case 'notes':
         page.append(renderNotes(status));
         break;
+      case 'resources':
+        page.append(renderResources(status));
+        break;
       case 'approvals':
         page.append(renderApprovals(status));
         break;
@@ -1156,6 +1316,7 @@ export function createKnowledgeSpace(ctx) {
       ['总笔记', counts.nodes ?? 0],
       ['版本', counts.revisions ?? 0],
       ['关系', counts.relations ?? 0],
+      ['资料', counts.assets ?? 0],
       ['待确认提案', counts.proposals_pending ?? 0],
       ['已批准待应用', counts.proposals_approved_awaiting_commit ?? 0],
       ['已应用', counts.proposals_applied ?? 0],
@@ -1271,6 +1432,485 @@ export function createKnowledgeSpace(ctx) {
     }
     wrap.append(shortcuts);
     return wrap;
+  }
+
+  function assetLocationLabel(item) {
+    if (item.page_number != null) return `第 ${item.page_number} 页`;
+    if (item.paragraph_index != null) return `段落 ${item.paragraph_index}`;
+    const locator = item.locator ?? {};
+    if (locator.kind === 'docx_table_row') return `表格 ${locator.table ?? '-'} 行 ${locator.row ?? '-'}`;
+    if (locator.kind === 'text_lines') return `行 ${locator.line_start ?? '-'}-${locator.line_end ?? '-'}`;
+    if (locator.kind === 'docx_heading') return '标题';
+    if (item.chunk_index != null) return `片段 ${item.chunk_index}`;
+    return '';
+  }
+
+  function assetStatusTone(status) {
+    if (['parsed', 'indexed', 'present', 'verified'].includes(status)) return 'success';
+    if (['failed', 'mismatch', 'missing', 'external_changed', 'external_missing', 'unreadable'].includes(status)) return 'error';
+    if (['pending', 'partial', 'metadata_only', 'text_unavailable', 'external_present', 'not_ready'].includes(status)) return 'warning';
+    return 'muted';
+  }
+
+  function focusMatches(focus, chunk) {
+    if (!focus) return false;
+    if (focus.chunk_id && chunk.chunk_id === focus.chunk_id) return true;
+    if (focus.chunk_id) return false;
+    if (focus.page_number != null && chunk.page_number === focus.page_number) return true;
+    if (focus.paragraph_index != null && chunk.paragraph_index === focus.paragraph_index) return true;
+    return false;
+  }
+
+  function renderResources(status) {
+    const wrap = el('div', 'knowledge-notes knowledge-resources');
+    const toolbar = el('div', 'knowledge-toolbar');
+    const search = el('input', 'knowledge-search');
+    search.type = 'search';
+    search.placeholder = '搜索资料文件名或已提取内容…';
+    search.value = state.assetSearchText;
+    search.setAttribute('aria-label', '搜索资料');
+    let searchTimer = null;
+    search.addEventListener('input', () => {
+      state.assetSearchText = search.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        if (state.assetSearchText.trim()) refreshAssetSearch();
+        else {
+          state.assetSearchResults = null;
+          refreshAssets();
+        }
+        repaint(true);
+      }, 300);
+    });
+    toolbar.append(search);
+    if (state.assetSearchText) {
+      const clear = el('button', 'button ghost small', '清除搜索');
+      clear.type = 'button';
+      clear.addEventListener('click', () => {
+        state.assetSearchText = '';
+        state.assetSearchResults = null;
+        refreshAssets();
+        repaint(true);
+      });
+      toolbar.append(clear);
+    }
+    const importButton = el('button', 'button primary small', state.actionPending?.label === '导入资料' ? '导入中…' : '导入资料');
+    importButton.type = 'button';
+    importButton.disabled = !!state.actionPending;
+    importButton.addEventListener('click', () => chooseAndImportAsset(false));
+    toolbar.append(importButton);
+    const referenceButton = el('button', 'button secondary small', '登记外部引用');
+    referenceButton.type = 'button';
+    referenceButton.disabled = !!state.actionPending;
+    referenceButton.addEventListener('click', () => chooseAndImportAsset(true));
+    toolbar.append(referenceButton);
+    const refresh = el('button', 'button secondary small', '刷新');
+    refresh.type = 'button';
+    refresh.addEventListener('click', () => {
+      if (state.assetSearchText.trim()) refreshAssetSearch();
+      else refreshAssets();
+      if (state.selectedAssetId) readAsset(state.selectedAssetId);
+      repaint(true);
+    });
+    toolbar.append(refresh);
+    wrap.append(toolbar);
+    wrap.append(el('p', 'knowledge-muted', `向 ${status.active_space?.name ?? '当前 Space'} 导入受管原件：PDF、PNG/JPEG/WebP、TXT、DOCX。文件写入 Vault 的 04-Resources/Assets/，原始字节与哈希在导入时校验；不会自动上传给模型。`));
+
+    const columns = el('div', 'knowledge-columns');
+    const listPane = el('div', 'knowledge-list-pane');
+    const searching = state.assetSearchText.trim().length > 0;
+    listPane.append(el('div', 'knowledge-pane-title', searching ? '资料搜索结果' : `资料（${state.assetsTotal || state.assets.length}）`));
+    if (state.assetsError) listPane.append(el('div', 'knowledge-error', state.assetsError));
+    if (state.assetSearchError) listPane.append(el('div', 'knowledge-error', state.assetSearchError));
+    if (state.assetsLoading && !searching) listPane.append(el('div', 'knowledge-empty', '正在读取资料列表…'));
+    if (state.assetSearchLoading) listPane.append(el('div', 'knowledge-empty', '正在搜索资料…'));
+    if (searching) {
+      const hits = state.assetSearchResults ?? [];
+      if (!state.assetSearchLoading && !hits.length) listPane.append(el('div', 'knowledge-empty', '没有匹配的资料。'));
+      for (const hit of hits) {
+        const row = el('button', `knowledge-node-row knowledge-asset-row${state.selectedAssetId === hit.asset_id ? ' selected' : ''}`);
+        row.type = 'button';
+        row.dataset.assetId = hit.asset_id;
+        row.append(el('span', 'knowledge-node-title', hit.original_filename));
+        row.append(el('span', 'knowledge-node-path', `${hit.asset_kind} · ${assetLocationLabel(hit) || (hit.match_kind === 'filename' ? '文件名匹配' : '内容匹配')} · ${hit.available ? '原件已验证' : hit.availability}`));
+        row.append(el('span', 'knowledge-node-snippet', hit.snippet));
+        row.addEventListener('click', () => openAsset(hit.asset_id, {
+          chunk_id: hit.chunk_id,
+          page_number: hit.page_number,
+          paragraph_index: hit.paragraph_index,
+        }));
+        listPane.append(row);
+      }
+    } else {
+      if (!state.assetsLoading && !state.assets.length) {
+        listPane.append(el('div', 'knowledge-empty', '尚无资料。点击“导入资料”选择本地 PDF、图片、TXT 或 DOCX。'));
+      }
+      for (const asset of state.assets) {
+        const row = el('button', `knowledge-node-row knowledge-asset-row${state.selectedAssetId === asset.asset_id ? ' selected' : ''}`);
+        row.type = 'button';
+        row.dataset.assetId = asset.asset_id;
+        row.append(el('span', 'knowledge-node-title', asset.original_filename));
+        const meta = el('span', 'knowledge-meta-row');
+        meta.append(
+          badge(asset.parse_status, assetStatusTone(asset.parse_status)),
+          el('span', 'knowledge-node-path', `${asset.asset_kind} · ${Math.round((asset.size_bytes ?? 0) / 1024)} KiB`),
+          asset.available ? badge('原件可用', 'success') : badge(asset.availability || '原件不可用', 'error'),
+        );
+        row.append(meta);
+        if (asset.parse_error) row.append(el('span', 'knowledge-node-snippet', asset.parse_error));
+        else if (asset.related_node_count) row.append(el('span', 'knowledge-node-meta', `关联知识 ${asset.related_node_count} 条 · 片段 ${asset.chunk_count}`));
+        row.addEventListener('click', () => openAsset(asset.asset_id, null));
+        listPane.append(row);
+      }
+    }
+    columns.append(listPane);
+    columns.append(renderAssetDetail());
+    wrap.append(columns);
+    return wrap;
+  }
+
+  async function chooseAndImportAsset(referenceOnly) {
+    if (!sessionId() || state.actionPending) return;
+    let picked = null;
+    try {
+      picked = await window.desktop?.chooseMindspaceAsset?.();
+    } catch (error) {
+      state.banner = { tone: 'error', text: `无法选择文件：${error?.message ?? error}` };
+      repaint(true);
+      return;
+    }
+    if (!picked?.path) return;
+    sendAction(
+      {
+        type: 'import_mind_space_asset',
+        ...spaceField(),
+        path: picked.path,
+        reference_only: !!referenceOnly,
+      },
+      referenceOnly ? '登记外部引用' : '导入资料',
+      result => {
+        if (result.asset_id) {
+          state.selectedAssetId = result.asset_id;
+          state.assetFocus = null;
+          state.assetDetail = null;
+          state.assetQuery = null;
+          readAsset(result.asset_id);
+        }
+        refreshAssets();
+        repaint(true);
+      },
+    );
+    repaint(true);
+  }
+
+  function retryAsset(assetId) {
+    if (!assetId) return;
+    sendAction(
+      { type: 'retry_mind_space_asset', ...spaceField(), asset_id: assetId },
+      '重试解析',
+      result => {
+        refreshAssets();
+        if (assetId) readAsset(assetId);
+        repaint(true);
+      },
+    );
+    repaint(true);
+  }
+
+  function extractAsset(assetId) {
+    if (!assetId) return;
+    sendAction(
+      { type: 'extract_mind_space_asset', ...spaceField(), asset_id: assetId },
+      '授权提取外部资料',
+      result => {
+        refreshAssets();
+        readAsset(assetId);
+        repaint(true);
+      },
+    );
+    repaint(true);
+  }
+
+  function forgetAsset(asset) {
+    if (!asset?.asset_id) return;
+    confirmDialog({
+      title: '遗忘这份资料？',
+      body: `将清理 ${asset.original_filename} 的解析内容、索引与来源引用，并删除托管原件（如存在）。遗忘后相同内容不能再次导入。此操作不可撤销。`,
+      confirm: '遗忘资料',
+      cancel: '取消',
+      danger: true,
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(
+        {
+          type: 'forget_mind_space_asset',
+          ...spaceField(),
+          asset_id: asset.asset_id,
+          expected_content_hash: asset.content_hash,
+          remove_original: true,
+        },
+        '遗忘资料',
+        result => {
+          if (result.ok || result.status === 'applied' || result.status === 'already_applied') {
+            state.selectedAssetId = null;
+            state.assetDetail = null;
+            state.assetFocus = null;
+          }
+          refreshAssets();
+          repaint(true);
+        },
+      );
+    });
+  }
+
+  function proposeAsset(assetId) {
+    if (!assetId || state.assetProposalPending || state.actionPending) return;
+    sendAction(
+      {
+        type: 'propose_mind_space_asset',
+        ...spaceField(),
+        asset_id: assetId,
+        focus: state.assetProposalFocus.trim() || undefined,
+      },
+      '生成资料知识提案',
+      result => {
+        if (result.ok) state.assetProposalPending = assetId;
+        repaint(true);
+      },
+    );
+    repaint(true);
+  }
+
+  function renderAssetDetail() {
+    const pane = el('div', 'knowledge-viewer knowledge-asset-detail');
+    if (state.assetLoading) {
+      pane.append(el('div', 'knowledge-empty', '正在读取资料详情…'));
+      return pane;
+    }
+    if (state.assetError) {
+      pane.append(el('div', 'knowledge-error', state.assetError));
+      return pane;
+    }
+    const detail = state.assetDetail;
+    if (!detail) {
+      pane.append(el('div', 'knowledge-empty', '选择左侧资料查看原件状态、提取内容、相关知识与来源。'));
+      return pane;
+    }
+    const asset = detail.asset;
+    const head = el('div', 'knowledge-viewer-head');
+    const titleWrap = el('div', 'knowledge-viewer-title');
+    titleWrap.append(
+      el('h2', undefined, asset.original_filename),
+      el('div', 'knowledge-node-path', `${asset.asset_kind} · ${asset.mime_type} · ${asset.size_bytes} bytes · ${asset.storage_kind === 'external' ? '外部引用（未复制）' : '托管原件'}`),
+    );
+    const meta = el('div', 'knowledge-meta-row');
+    meta.append(
+      badge(asset.parse_status, assetStatusTone(asset.parse_status)),
+      badge(asset.available ? 'availability: verified' : `availability: ${asset.availability}`, asset.available ? 'success' : 'error'),
+      badge(`index: ${asset.index_state}`, assetStatusTone(asset.index_state)),
+      el('span', 'knowledge-mono', asset.asset_id),
+      el('span', 'knowledge-mono', asset.content_hash),
+    );
+    titleWrap.append(meta);
+    head.append(titleWrap);
+    const actions = el('div', 'knowledge-viewer-actions');
+    const retry = el('button', 'button secondary small', '重试解析');
+    retry.type = 'button';
+    retry.disabled = !!state.actionPending;
+    retry.addEventListener('click', () => retryAsset(asset.asset_id));
+    actions.append(retry);
+    if (asset.storage_kind === 'external' && (asset.parse_status === 'pending' || !asset.available)) {
+      const extract = el('button', 'button secondary small', '授权提取内容');
+      extract.type = 'button';
+      extract.disabled = !!state.actionPending;
+      extract.addEventListener('click', () => extractAsset(asset.asset_id));
+      actions.append(extract);
+    }
+    const forget = el('button', 'button danger small', '遗忘资料');
+    forget.type = 'button';
+    forget.disabled = !!state.actionPending;
+    forget.addEventListener('click', () => forgetAsset(asset));
+    actions.append(forget);
+    head.append(actions);
+    pane.append(head);
+
+    if (asset.parse_error) {
+      pane.append(el('div', 'knowledge-warning', `解析状态：${asset.parse_status} · ${asset.parse_error}`));
+    }
+    if (!asset.available) {
+      pane.append(el('div', 'knowledge-error', `原件当前不可验证（${asset.availability}）。仍可查看已保存的提取内容，但不会显示为有效原件引用。`));
+    }
+    const metadataRows = [
+      ['原始文件名', asset.original_filename],
+      ['显示名', asset.display_name],
+      ['解析器', `${asset.parser_name || '-'} ${asset.parser_version || ''}`],
+      ['片段数', `${asset.chunk_count} · 相关节点 ${asset.related_node_count}`],
+      ['导入/更新时间', `${formatTime(asset.created_at)} · ${formatTime(asset.updated_at)}`],
+    ];
+    if (asset.metadata && typeof asset.metadata === 'object') {
+      if (asset.metadata.width != null) metadataRows.push(['图片尺寸', `${asset.metadata.width} × ${asset.metadata.height}（格式 ${asset.metadata.format ?? '-'}）；未执行 OCR 或视觉理解`]);
+      if (asset.metadata.page_count != null) metadataRows.push(['PDF 页数', String(asset.metadata.page_count)]);
+      if (asset.metadata.tables != null) metadataRows.push(['DOCX 结构', `段落 ${asset.metadata.paragraphs ?? '-'} · 表格 ${asset.metadata.tables ?? '-'}`]);
+      if (asset.metadata.encoding) metadataRows.push(['文本编码', asset.metadata.encoding]);
+    }
+    const infoCard = el('div', 'entry-card knowledge-card');
+    for (const [label, value] of metadataRows) {
+      const row = el('div', 'knowledge-kv');
+      row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+      infoCard.append(row);
+    }
+    pane.append(infoCard);
+
+    // Original preview vs extracted-view evidence
+    const previewSection = el('section', 'knowledge-section knowledge-asset-preview');
+    if (detail.preview_mode === 'original' && detail.original_base64) {
+      previewSection.append(el('h3', undefined, '原件预览'));
+      if (asset.asset_kind === 'image') {
+        const img = el('img', 'knowledge-asset-image');
+        img.src = `data:${detail.original_mime || asset.mime_type};base64,${detail.original_base64}`;
+        img.alt = asset.original_filename;
+        img.style.maxWidth = '100%';
+        img.style.maxHeight = '420px';
+        previewSection.append(img);
+        previewSection.append(el('p', 'knowledge-muted', '以上是原始图片字节预览；未执行 OCR 或视觉模型理解。'));
+      } else if (asset.asset_kind === 'pdf') {
+        const embed = document.createElement('embed');
+        embed.type = 'application/pdf';
+        embed.src = `data:application/pdf;base64,${detail.original_base64}`;
+        embed.className = 'knowledge-asset-pdf';
+        embed.style.width = '100%';
+        embed.style.height = '420px';
+        previewSection.append(embed);
+        previewSection.append(el('p', 'knowledge-muted', '以上是原始 PDF 字节预览；页码定位以“提取内容视图”中的页码为准。'));
+      } else if (asset.asset_kind === 'text') {
+        try {
+          const raw = atob(detail.original_base64);
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+          const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          const pre = el('pre', 'knowledge-raw');
+          pre.textContent = decoded.slice(0, 8000);
+          previewSection.append(pre);
+          if (decoded.length > 8000) previewSection.append(el('p', 'knowledge-muted', '原件文本预览已截断显示。'));
+        } catch {
+          previewSection.append(el('p', 'knowledge-muted', '原件文本无法在客户端解码，请查看下方提取内容视图。'));
+        }
+      }
+    } else if (asset.asset_kind === 'docx') {
+      previewSection.append(el('h3', undefined, '提取内容视图（DOCX）'));
+      previewSection.append(el('p', 'knowledge-muted', '这里显示 DOCX 提取出的段落/标题/表格文本，不还原 Word 原始分页与排版。'));
+    } else if (detail.preview_mode === 'authorization_required') {
+      previewSection.append(el('h3', undefined, '外部引用预览'));
+      previewSection.append(el('p', 'knowledge-muted', '外部引用尚未授权提取内容；点击“授权提取内容”后才会读取并索引外部文件。'));
+    } else if (!detail.chunks?.length) {
+      previewSection.append(el('h3', undefined, '提取内容视图'));
+      previewSection.append(el('p', 'knowledge-muted', asset.parse_status === 'metadata_only' ? '图片仅保存元数据与原件预览，没有文本层。' : '没有可显示的提取文本。'));
+    }
+    if (previewSection.childElementCount) pane.append(previewSection);
+
+    const chunks = detail.chunks ?? [];
+    if (chunks.length) {
+      const section = el('section', 'knowledge-section knowledge-asset-chunks');
+      section.append(el('h3', undefined, asset.asset_kind === 'docx' ? '提取内容视图（DOCX 段落与表格）' : `提取内容视图（${detail.chunks_total} 个片段${detail.chunks_truncated ? '，已截断' : ''}）`));
+      const focus = state.assetFocus;
+      for (const chunk of chunks) {
+        const box = el('div', `knowledge-evidence knowledge-asset-chunk${focusMatches(focus, chunk) ? ' selected' : ''}`);
+        box.dataset.chunkId = chunk.chunk_id;
+        if (chunk.page_number != null) box.dataset.page = String(chunk.page_number);
+        const label = assetLocationLabel(chunk) || `片段 ${chunk.chunk_index}`;
+        const row = el('div', 'knowledge-meta-row');
+        row.append(
+          badge(label, 'accent'),
+          badge(chunk.origin, chunk.origin === 'extracted_text' ? 'success' : 'warning'),
+          el('span', 'knowledge-mono', chunk.chunk_id),
+          el('span', 'knowledge-mono', `source ${chunk.source_id}`),
+        );
+        box.append(row);
+        const pre = el('pre', 'knowledge-raw small');
+        pre.textContent = chunk.text;
+        box.append(pre);
+        if (chunk.text_truncated) box.append(el('p', 'knowledge-muted', '片段文本显示已截断。'));
+        section.append(box);
+      }
+      if (detail.chunks_truncated) section.append(el('p', 'knowledge-muted', `仅显示前 ${chunks.length} / ${detail.chunks_total} 个片段。`));
+      pane.append(section);
+    }
+
+    // Knowledge proposal from asset evidence
+    const proposalCard = el('section', 'knowledge-section knowledge-asset-proposal');
+    proposalCard.append(el('h3', undefined, '根据资料生成知识提案'));
+    const focusInput = el('input', 'knowledge-search');
+    focusInput.type = 'text';
+    focusInput.placeholder = '可选：聚焦主题/关键词（不修改原件，仅限定证据片段）';
+    focusInput.value = state.assetProposalFocus;
+    focusInput.setAttribute('aria-label', '资料提案聚焦主题');
+    focusInput.addEventListener('input', () => { state.assetProposalFocus = focusInput.value; });
+    const propose = el('button', 'button primary small', state.assetProposalPending === asset.asset_id ? '正在生成提案…' : '生成知识提案');
+    propose.type = 'button';
+    propose.disabled = !!state.actionPending || state.assetProposalPending === asset.asset_id || asset.chunk_count === 0;
+    propose.addEventListener('click', () => proposeAsset(asset.asset_id));
+    const proposalRow = el('div', 'knowledge-toolbar');
+    proposalRow.append(focusInput, propose);
+    proposalCard.append(proposalRow);
+    proposalCard.append(el('p', 'knowledge-muted', '仅发送有界提取片段作为证据；模型只能通过 Organizer 产生待审批提案，证据引用由宿主绑定到真实 Source/片段，不会自动提交或修改 Vault。'));
+    pane.append(proposalCard);
+
+    // Related knowledge nodes
+    if (detail.related_nodes?.length) {
+      const section = el('section', 'knowledge-section knowledge-asset-related');
+      section.append(el('h3', undefined, `相关知识节点（${detail.related_nodes.length}）`));
+      for (const item of detail.related_nodes) {
+        const row = el('div', 'knowledge-relation-row');
+        row.append(
+          badge(item.status, toneForStatus(item.status)),
+          el('span', 'knowledge-node-title', item.title || item.path),
+          el('span', 'knowledge-node-path', item.path),
+        );
+        const open = el('button', 'button ghost small', '打开笔记');
+        open.type = 'button';
+        open.addEventListener('click', () => {
+          state.tab = 'notes';
+          state.selectedNodeId = item.node_id;
+          readNode(item.node_id);
+          repaint(true);
+        });
+        row.append(open);
+        section.append(row);
+      }
+      pane.append(section);
+    }
+
+    // Sources and locators (lineage)
+    if (detail.sources?.length) {
+      const section = el('section', 'knowledge-section knowledge-asset-sources');
+      section.append(el('h3', undefined, `来源与定位（${detail.sources.length}${detail.sources.length >= 64 ? '+' : ''}）`));
+      for (const source of detail.sources.slice(0, 24)) {
+        const locator = source.locator ?? {};
+        const loc = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator });
+        const row = el('div', 'knowledge-source-row');
+        row.append(
+          badge(source.evidence_level, source.evidence_level === 'observed' ? 'success' : 'warning'),
+          el('span', 'knowledge-mono', source.source_id),
+          el('span', 'knowledge-muted', `${source.kind} · ${loc || '原件'}${locator.chunk_id ? ` · ${locator.chunk_id}` : ''}`),
+        );
+        section.append(row);
+      }
+      pane.append(section);
+    }
+    return pane;
+  }
+
+  function sourceAssetJump(source) {
+    const assetId = source?.locator?.asset_id;
+    if (!assetId) return null;
+    const button = el('button', 'button ghost small', '打开原件');
+    button.type = 'button';
+    button.addEventListener('click', () => openAsset(assetId, {
+      chunk_id: source.locator.chunk_id,
+      page_number: source.locator.page,
+      paragraph_index: source.locator.paragraph,
+    }));
+    return button;
   }
 
   function renderNotes(status) {
@@ -1552,6 +2192,8 @@ export function createKnowledgeSpace(ctx) {
           el('span', 'knowledge-muted', `${source.kind} · ${source.status} · ${source.source_id} · 捕获 ${formatTime(source.captured_at)}`),
         );
         if (source.verification_note) row.append(el('span', 'knowledge-muted', source.verification_note));
+        const jump = sourceAssetJump(source);
+        if (jump) row.append(jump);
         section.append(row);
       }
       pane.append(section);
@@ -2078,7 +2720,11 @@ export function createKnowledgeSpace(ctx) {
         box.append(pre);
       }
       if (source) {
-        box.append(el('div', 'knowledge-muted', `来源 ${source.source_id} · ${source.kind} · ${source.status} · 捕获 ${formatTime(source.captured_at)}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+        const sourceRow = el('div', 'knowledge-meta-row');
+        sourceRow.append(el('div', 'knowledge-muted', `来源 ${source.source_id} · ${source.kind} · ${source.status} · 捕获 ${formatTime(source.captured_at)}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+        const jump = sourceAssetJump(source);
+        if (jump) sourceRow.append(jump);
+        box.append(sourceRow);
       }
       evidence.append(box);
     }

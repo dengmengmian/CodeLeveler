@@ -1,0 +1,50 @@
+{
+  "corrupt.pdf": {
+    "sha256": "618db3c5dddef1ec2b5ba2d2710fc86e7c4f1f578e61f44a751506ea73f707e6",
+    "size": 49
+  },
+  "diagram.png": {
+    "sha256": "6c78ac2f3d442aebdb3d0524747738edc489371ab9fc9ca5496c0fc817c0e048",
+    "size": 157
+  },
+  "invalid-utf8.txt": {
+    "sha256": "38b373bbf47dc39008f178bf4fe4ac05d1508a948500867b555770809d4ffc14",
+    "size": 5
+  },
+  "manual-en.pdf": {
+    "sha256": "9081c1436fef382c3db86b207ae435db6663a6a7e84132abbe27f04ef5e24b05",
+    "size": 14900
+  },
+  "manual-zh.pdf": {
+    "sha256": "91a15282ffc23114ef28fa946870d9dfc4d8fbe5421e7de604f0acf56fea705e",
+    "size": 17178
+  },
+  "notes-utf16.txt": {
+    "sha256": "a487c90f4d9f4909b47f9de7b73203097e24e2b78594217a9c2faec91f5a400c",
+    "size": 40
+  },
+  "notes-zh.txt": {
+    "sha256": "007c3ab98c02d18941438b22e281fab77b7ef7daeb1fe1a6dd6418d8bae77a29",
+    "size": 114
+  },
+  "photo.jpg": {
+    "sha256": "11b7a4729922d13e33eaeddf4c47eb9dd6aea8530c320601b21e6b84adadd29d",
+    "size": 834
+  },
+  "plan.docx": {
+    "sha256": "1066d0655cbfb5f6c308d124aee65328183a61270dbb15acd5137d652d7ee6dd",
+    "size": 1185
+  },
+  "prompt-injection.txt": {
+    "sha256": "e41fcf090813bf70baddaa7393d1c069ff2dac8e72d3486396fdb9b8c2312933",
+    "size": 144
+  },
+  "scanned.pdf": {
+    "sha256": "44fd96fd40383aa8b033b24142dee471535153d8f0012ce4cbdae0b2d8d1e5de",
+    "size": 938
+  },
+  "synthetic-secret.txt": {
+    "sha256": "0a65b2731ebe128b19fcb026f095b416858e040bcc466bac3f269a4580a29d1b",
+    "size": 85
+  }
+}

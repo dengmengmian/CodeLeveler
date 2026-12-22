@@ -1533,6 +1533,40 @@ pub enum RuntimeEvent {
         proposal_id: String,
         result: Box<crate::UiMindSpaceActionResult>,
     },
+    /// Result of [`crate::ClientCommand::ListMindSpaceAssets`].
+    MindSpaceAssetsLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceAssetPage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ReadMindSpaceAsset`].
+    MindSpaceAssetLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<Box<crate::UiMindSpaceAssetDetail>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::SearchMindSpaceAssets`].
+    MindSpaceAssetSearchLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Box<crate::UiMindSpaceAssetSearchPage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Settled outcome of a background knowledge proposal run over one asset.
+    MindSpaceAssetProposalFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        asset_id: String,
+        result: Box<crate::UiMindSpaceActionResult>,
+    },
 }
 
 /// The current contents and controls of an undelivered input.

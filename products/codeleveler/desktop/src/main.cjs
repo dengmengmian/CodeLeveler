@@ -276,6 +276,7 @@ app.whenReady().then(async()=>{
   });
   handle('desktop:discard-upload',value=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||!Object.hasOwn(value,'sessionId')||!Object.hasOwn(value,'importId'))throw new Error('Invalid upload discard');return attachments.discard(text(value.sessionId,'session'),text(value.importId,'import'));});
   handle('desktop:folder',async()=>{const result=await dialog.showOpenDialog(window,{title:'选择 Workspace 文件夹',properties:['openDirectory']});if(result.canceled)return null;const id=randomUUID();folders.set(id,result.filePaths[0]);return {id,path:result.filePaths[0]};});
+  handle('desktop:mindspace-asset',async()=>{const result=await dialog.showOpenDialog(window,{title:'导入 MindSpace 资料',properties:['openFile'],filters:[{name:'资料',extensions:['pdf','png','jpg','jpeg','webp','txt','docx']}]});if(result.canceled||!result.filePaths[0])return null;const selected=text(result.filePaths[0],'path');return {path:selected,name:path.basename(selected)};});
   handle('desktop:managed-workspace-base',getManagedWorkspaceBase);
   handle('desktop:managed-workspace-choose-base',async()=>{
     const result=await dialog.showOpenDialog(window,{title:'选择会话工作目录的存放位置',properties:['openDirectory','createDirectory']});

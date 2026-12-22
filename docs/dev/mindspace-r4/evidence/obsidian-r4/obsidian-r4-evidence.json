@@ -1,0 +1,39 @@
+{
+  "scope": "real isolated Obsidian process with R4 imported attachments; own --user-data-dir and HOME; disposable Vault",
+  "passed": true,
+  "space_id": "sp_01maf1txz4aat01qn8cr2kz7kg",
+  "imported": {
+    "pdf_asset_id": "ast_01maf1ty036r1smd7wt5jyjec1",
+    "pdf_storage_path": "04-Resources/Assets/ast_01maf1ty036r1smd7wt5jyjec1/manual-zh.pdf",
+    "pdf_content_hash": "e69b9e8f60b0d1d839db7b1b8437d69cd7adb8683788c95e652a236229b3442d",
+    "png_asset_id": "ast_01maf1ty2hr88j37mmfrrcz3yb",
+    "png_storage_path": "04-Resources/Assets/ast_01maf1ty2hr88j37mmfrrcz3yb/diagram.png"
+  },
+  "pdf_sources_before": [
+    "src_4y2xjft24ap21wzftmxg7e10v2",
+    "src_75agewjxwkte21ymtjts407aqt",
+    "src_7mjz28qfeh6335wav3e156jq5y"
+  ],
+  "vault_opened_by_obsidian": true,
+  "obsidian_files": [
+    "04-Resources/Assets/ast_01maf1ty036r1smd7wt5jyjec1/manual-zh.pdf",
+    "04-Resources/Assets/ast_01maf1ty2hr88j37mmfrrcz3yb/diagram.png",
+    "Home.md"
+  ],
+  "attachment_link": {
+    "pdf": "04-Resources/Assets/ast_01maf1ty036r1smd7wt5jyjec1/manual-zh.pdf",
+    "md": "00-Inbox/obsidian-target.md"
+  },
+  "node_move_identity": {
+    "node_id": "nd_01maf1v0ef2b264grmrnzfv6hg",
+    "from": "00-Inbox/obsidian-target.md",
+    "to": "01-Projects/obsidian-target.md"
+  },
+  "asset_move_identity": {
+    "asset_id": "ast_01maf1ty036r1smd7wt5jyjec1",
+    "new_storage_path": "01-Projects/manual-zh.pdf",
+    "sources_preserved": true,
+    "page_grounding": 1
+  },
+  "obsidian_config_untouched": true
+}

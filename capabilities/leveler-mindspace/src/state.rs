@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use leveler_memory::coordination::lease_is_active;
 use leveler_memory::sqlite_journal::JournalMode;
 
+use crate::asset::{
+    Asset, AssetChunk, AssetImport, AssetKind, AssetSourceLink, AssetStatus, AssetStorageKind,
+    ChunkOrigin, ParseStatus,
+};
 use crate::error::{MindSpaceError, MindSpaceResult};
 use crate::model::{
     AccessPolicy, EvidenceLevel, Node, NodeStatus, NodeTrust, Observation, ObservationKind,
@@ -605,6 +609,85 @@ CREATE TABLE IF NOT EXISTS knowledge_issue_events (
     detail_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_issue_events_issue ON knowledge_issue_events(issue_id);
+
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    owner_id TEXT,
+    principal_id TEXT NOT NULL,
+    original_filename TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    asset_kind TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    content_hash TEXT NOT NULL,
+    storage_kind TEXT NOT NULL,
+    storage_path TEXT,
+    source_locator_json TEXT NOT NULL,
+    import_id TEXT,
+    status TEXT NOT NULL,
+    parse_status TEXT NOT NULL,
+    parser_name TEXT,
+    parser_version TEXT,
+    parse_error TEXT,
+    storage_state TEXT NOT NULL,
+    index_state TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    forgotten_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_assets_space_status ON assets(space_id, status);
+CREATE INDEX IF NOT EXISTS idx_assets_space_hash ON assets(space_id, content_hash);
+
+CREATE TABLE IF NOT EXISTS asset_imports (
+    import_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    asset_id TEXT,
+    operation_id TEXT,
+    original_filename TEXT NOT NULL,
+    source_path TEXT,
+    destination_path TEXT,
+    temp_path TEXT,
+    expected_hash TEXT,
+    observed_hash TEXT,
+    size_bytes INTEGER,
+    state TEXT NOT NULL,
+    error TEXT,
+    detail_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_imports_space_state ON asset_imports(space_id, state);
+
+CREATE TABLE IF NOT EXISTS asset_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL,
+    space_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    page_number INTEGER,
+    paragraph_index INTEGER,
+    char_start INTEGER,
+    char_end INTEGER,
+    locator_json TEXT NOT NULL,
+    text TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_chunks_asset ON asset_chunks(space_id, asset_id);
+CREATE INDEX IF NOT EXISTS idx_asset_chunks_source ON asset_chunks(space_id, source_id);
+
+CREATE TABLE IF NOT EXISTS asset_sources (
+    space_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    chunk_id TEXT,
+    role TEXT NOT NULL,
+    PRIMARY KEY(space_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_sources_asset ON asset_sources(space_id, asset_id);
 "#
 }
 
@@ -686,21 +769,19 @@ fn merge_unique_sorted(left: &[String], right: &[String]) -> Vec<String> {
     merged
 }
 
-fn issue_dedup_key(
-    kind: IssueKind,
-    node_id: Option<&str>,
-    observation_ids: &[String],
-) -> String {
+fn issue_dedup_key(kind: IssueKind, node_id: Option<&str>, observation_ids: &[String]) -> String {
     let mut observations = observation_ids.to_vec();
     observations.sort();
     observations.dedup();
-    blake3::hash(format!(
-        "{}\0{}\0{}",
-        kind.as_str(),
-        node_id.unwrap_or(""),
-        observations.join(",")
+    blake3::hash(
+        format!(
+            "{}\0{}\0{}",
+            kind.as_str(),
+            node_id.unwrap_or(""),
+            observations.join(",")
+        )
+        .as_bytes(),
     )
-    .as_bytes())
     .to_hex()
     .to_string()
 }
@@ -2854,14 +2935,15 @@ impl StateStore {
             )
             .optional()?;
         let (issue, created) = if let Some(existing) = existing {
-            let observations =
-                merge_unique_sorted(&existing.observation_ids, observation_ids);
+            let observations = merge_unique_sorted(&existing.observation_ids, observation_ids);
             let sources = merge_unique_sorted(&existing.source_ids, source_ids);
             let evidence_changed = observations != existing.observation_ids;
-            let reopen = matches!(existing.status, IssueStatus::Resolved | IssueStatus::Ignored);
-            let reason_changed = reason.is_some_and(|reason| {
-                existing.reason.as_deref() != Some(reason)
-            });
+            let reopen = matches!(
+                existing.status,
+                IssueStatus::Resolved | IssueStatus::Ignored
+            );
+            let reason_changed =
+                reason.is_some_and(|reason| existing.reason.as_deref() != Some(reason));
             if !evidence_changed
                 && !reopen
                 && !reason_changed
@@ -3127,13 +3209,7 @@ impl StateStore {
         tx.execute(
             "UPDATE knowledge_issues SET status = ?1, revision = ?2, updated_at = ?3, \
              resolved_at = ?4 WHERE issue_id = ?5",
-            params![
-                target.as_str(),
-                revision as i64,
-                now,
-                resolved_at,
-                issue_id
-            ],
+            params![target.as_str(), revision as i64, now, resolved_at, issue_id],
         )?;
         Self::append_issue_event_conn(
             &tx,
@@ -3379,11 +3455,7 @@ impl StateStore {
         now: &str,
     ) -> MindSpaceResult<Vec<KnowledgeIssue>> {
         let mut recovered = Vec::new();
-        for issue in self.list_knowledge_issues(
-            space_id,
-            Some(IssueStatus::Reassessing),
-            None,
-        )? {
+        for issue in self.list_knowledge_issues(space_id, Some(IssueStatus::Reassessing), None)? {
             let tx = self.begin_immediate()?;
             let revision = issue.revision.saturating_add(1);
             tx.execute(
@@ -3466,6 +3538,652 @@ impl StateStore {
             |row| row.get(0),
         )?;
         Ok(count as usize)
+    }
+}
+
+// ---- Assets (R4) ----
+
+fn asset_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Asset> {
+    let source_locator_json: String = row.get(12)?;
+    let metadata_json: String = row.get(21)?;
+    Ok(Asset {
+        schema_version: crate::asset::ASSET_SCHEMA_VERSION,
+        asset_id: row.get(0)?,
+        space_id: row.get(1)?,
+        owner_id: row.get(2)?,
+        principal_id: row.get(3)?,
+        original_filename: row.get(4)?,
+        display_name: row.get(5)?,
+        mime_type: row.get(6)?,
+        asset_kind: parse_enum(row.get(7)?, AssetKind::parse, "asset kind")?,
+        size_bytes: row.get::<_, i64>(8)? as u64,
+        content_hash: row.get(9)?,
+        storage_kind: parse_enum(row.get(10)?, AssetStorageKind::parse, "asset storage kind")?,
+        storage_path: row.get(11)?,
+        source_locator: serde_json::from_str(&source_locator_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("asset source_locator JSON: {error}"))
+        })?,
+        import_id: row.get(13)?,
+        status: parse_enum(row.get(14)?, AssetStatus::parse, "asset status")?,
+        parse_status: parse_enum(row.get(15)?, ParseStatus::parse, "asset parse status")?,
+        parser_name: row.get(16)?,
+        parser_version: row.get(17)?,
+        parse_error: row.get(18)?,
+        storage_state: row.get(19)?,
+        index_state: row.get(20)?,
+        metadata: serde_json::from_str(&metadata_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("asset metadata JSON: {error}"))
+        })?,
+        created_at: row.get(22)?,
+        updated_at: row.get(23)?,
+        forgotten_at: row.get(24)?,
+    })
+}
+
+const ASSET_SELECT: &str = "SELECT asset_id, space_id, owner_id, principal_id, original_filename, \
+    display_name, mime_type, asset_kind, size_bytes, content_hash, storage_kind, storage_path, \
+    source_locator_json, import_id, status, parse_status, parser_name, parser_version, \
+    parse_error, storage_state, index_state, metadata_json, created_at, updated_at, forgotten_at \
+    FROM assets";
+
+fn asset_import_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetImport> {
+    let detail_json: Option<String> = row.get(13)?;
+    Ok(AssetImport {
+        schema_version: crate::asset::ASSET_SCHEMA_VERSION,
+        import_id: row.get(0)?,
+        space_id: row.get(1)?,
+        asset_id: row.get(2)?,
+        operation_id: row.get(3)?,
+        original_filename: row.get(4)?,
+        source_path: row.get(5)?,
+        destination_path: row.get(6)?,
+        temp_path: row.get(7)?,
+        expected_hash: row.get(8)?,
+        observed_hash: row.get(9)?,
+        size_bytes: row.get::<_, Option<i64>>(10)?.map(|value| value as u64),
+        state: row.get(11)?,
+        error: row.get(12)?,
+        detail: match detail_json {
+            Some(text) => Some(serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::InvalidParameterName(format!("asset import detail JSON: {error}"))
+            })?),
+            None => None,
+        },
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
+    })
+}
+
+fn asset_chunk_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetChunk> {
+    let locator_json: String = row.get(8)?;
+    Ok(AssetChunk {
+        schema_version: crate::asset::ASSET_SCHEMA_VERSION,
+        chunk_id: row.get(0)?,
+        asset_id: row.get(1)?,
+        space_id: row.get(2)?,
+        chunk_index: row.get::<_, i64>(3)? as u32,
+        page_number: row.get::<_, Option<i64>>(4)?.map(|value| value as u32),
+        paragraph_index: row.get::<_, Option<i64>>(5)?.map(|value| value as u32),
+        char_start: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
+        char_end: row.get::<_, Option<i64>>(7)?.map(|value| value as u32),
+        locator: serde_json::from_str(&locator_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("asset chunk locator JSON: {error}"))
+        })?,
+        text: row.get(9)?,
+        text_hash: row.get(10)?,
+        origin: parse_enum(row.get(11)?, ChunkOrigin::parse, "chunk origin")?,
+        source_id: row.get(12)?,
+        created_at: row.get(13)?,
+    })
+}
+
+impl StateStore {
+    pub fn insert_asset(&self, asset: &Asset) -> MindSpaceResult<()> {
+        asset.validate()?;
+        let source_locator = to_json(&asset.source_locator)?;
+        let metadata = to_json(&asset.metadata)?;
+        let result = self.conn.execute(
+            "INSERT INTO assets(asset_id, space_id, owner_id, principal_id, original_filename, \
+             display_name, mime_type, asset_kind, size_bytes, content_hash, storage_kind, \
+             storage_path, source_locator_json, import_id, status, parse_status, parser_name, \
+             parser_version, parse_error, storage_state, index_state, metadata_json, created_at, \
+             updated_at, forgotten_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            params![
+                asset.asset_id,
+                asset.space_id,
+                asset.owner_id,
+                asset.principal_id,
+                asset.original_filename,
+                asset.display_name,
+                asset.mime_type,
+                asset.asset_kind.as_str(),
+                asset.size_bytes as i64,
+                asset.content_hash,
+                asset.storage_kind.as_str(),
+                asset.storage_path,
+                source_locator,
+                asset.import_id,
+                asset.status.as_str(),
+                asset.parse_status.as_str(),
+                asset.parser_name,
+                asset.parser_version,
+                asset.parse_error,
+                asset.storage_state,
+                asset.index_state,
+                metadata,
+                asset.created_at,
+                asset.updated_at,
+                asset.forgotten_at,
+            ],
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(MindSpaceError::Conflict(format!(
+                    "asset already exists: {}",
+                    asset.asset_id
+                )))
+            }
+            Err(error) => Err(MindSpaceError::StateDb(error)),
+        }
+    }
+
+    pub fn update_asset(&self, asset: &Asset) -> MindSpaceResult<()> {
+        asset.validate()?;
+        let source_locator = to_json(&asset.source_locator)?;
+        let metadata = to_json(&asset.metadata)?;
+        let changed = self.conn.execute(
+            "UPDATE assets SET owner_id = ?2, principal_id = ?3, original_filename = ?4, \
+             display_name = ?5, mime_type = ?6, asset_kind = ?7, size_bytes = ?8, \
+             content_hash = ?9, storage_kind = ?10, storage_path = ?11, \
+             source_locator_json = ?12, import_id = ?13, status = ?14, parse_status = ?15, \
+             parser_name = ?16, parser_version = ?17, parse_error = ?18, storage_state = ?19, \
+             index_state = ?20, metadata_json = ?21, updated_at = ?22, forgotten_at = ?23 \
+             WHERE space_id = ?24 AND asset_id = ?1",
+            params![
+                asset.asset_id,
+                asset.owner_id,
+                asset.principal_id,
+                asset.original_filename,
+                asset.display_name,
+                asset.mime_type,
+                asset.asset_kind.as_str(),
+                asset.size_bytes as i64,
+                asset.content_hash,
+                asset.storage_kind.as_str(),
+                asset.storage_path,
+                source_locator,
+                asset.import_id,
+                asset.status.as_str(),
+                asset.parse_status.as_str(),
+                asset.parser_name,
+                asset.parser_version,
+                asset.parse_error,
+                asset.storage_state,
+                asset.index_state,
+                metadata,
+                asset.updated_at,
+                asset.forgotten_at,
+                asset.space_id,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(MindSpaceError::NotFound(format!(
+                "asset {}",
+                asset.asset_id
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn get_asset(&self, space_id: &str, asset_id: &str) -> MindSpaceResult<Option<Asset>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{ASSET_SELECT} WHERE space_id = ?1 AND asset_id = ?2"),
+                params![space_id, asset_id],
+                asset_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn find_active_asset_by_hash(
+        &self,
+        space_id: &str,
+        content_hash: &str,
+        storage_kind: AssetStorageKind,
+    ) -> MindSpaceResult<Option<Asset>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "{ASSET_SELECT} WHERE space_id = ?1 AND content_hash = ?2 \
+                     AND storage_kind = ?3 AND status = 'active' ORDER BY created_at, asset_id LIMIT 1"
+                ),
+                params![space_id, content_hash, storage_kind.as_str()],
+                asset_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_assets(
+        &self,
+        space_id: &str,
+        include_forgotten: bool,
+    ) -> MindSpaceResult<Vec<Asset>> {
+        let sql = if include_forgotten {
+            format!("{ASSET_SELECT} WHERE space_id = ?1 ORDER BY created_at, asset_id")
+        } else {
+            format!(
+                "{ASSET_SELECT} WHERE space_id = ?1 AND status = 'active' ORDER BY created_at, asset_id"
+            )
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![space_id], asset_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_assets(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM assets WHERE space_id = ?1 AND status = 'active'",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    pub fn insert_asset_import(&self, import: &AssetImport) -> MindSpaceResult<()> {
+        import.validate()?;
+        self.upsert_asset_import(import)
+    }
+
+    pub fn update_asset_import(&self, import: &AssetImport) -> MindSpaceResult<()> {
+        import.validate()?;
+        self.upsert_asset_import(import)
+    }
+
+    fn upsert_asset_import(&self, import: &AssetImport) -> MindSpaceResult<()> {
+        let detail_json = match &import.detail {
+            Some(detail) => Some(to_json(detail)?),
+            None => None,
+        };
+        self.conn.execute(
+            "INSERT INTO asset_imports(import_id, space_id, asset_id, operation_id, \
+             original_filename, source_path, destination_path, temp_path, expected_hash, \
+             observed_hash, size_bytes, state, error, detail_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+             ON CONFLICT(import_id) DO UPDATE SET asset_id = excluded.asset_id, \
+             operation_id = excluded.operation_id, original_filename = excluded.original_filename, \
+             source_path = excluded.source_path, destination_path = excluded.destination_path, \
+             temp_path = excluded.temp_path, expected_hash = excluded.expected_hash, \
+             observed_hash = excluded.observed_hash, size_bytes = excluded.size_bytes, \
+             state = excluded.state, error = excluded.error, detail_json = excluded.detail_json, \
+             updated_at = excluded.updated_at",
+            params![
+                import.import_id,
+                import.space_id,
+                import.asset_id,
+                import.operation_id,
+                import.original_filename,
+                import.source_path,
+                import.destination_path,
+                import.temp_path,
+                import.expected_hash,
+                import.observed_hash,
+                import.size_bytes.map(|value| value as i64),
+                import.state,
+                import.error,
+                detail_json,
+                import.created_at,
+                import.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_asset_import(
+        &self,
+        space_id: &str,
+        import_id: &str,
+    ) -> MindSpaceResult<Option<AssetImport>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT import_id, space_id, asset_id, operation_id, original_filename, \
+                 source_path, destination_path, temp_path, expected_hash, observed_hash, \
+                 size_bytes, state, error, detail_json, created_at, updated_at \
+                 FROM asset_imports WHERE space_id = ?1 AND import_id = ?2",
+                params![space_id, import_id],
+                asset_import_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_asset_imports(
+        &self,
+        space_id: &str,
+        states: &[&str],
+    ) -> MindSpaceResult<Vec<AssetImport>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT import_id, space_id, asset_id, operation_id, original_filename, \
+             source_path, destination_path, temp_path, expected_hash, observed_hash, \
+             size_bytes, state, error, detail_json, created_at, updated_at \
+             FROM asset_imports WHERE space_id = ?1 ORDER BY created_at, import_id",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id], asset_import_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|import| states.is_empty() || states.contains(&import.state.as_str()))
+            .collect())
+    }
+
+    pub fn list_asset_chunks(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+    ) -> MindSpaceResult<Vec<AssetChunk>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_id, asset_id, space_id, chunk_index, page_number, paragraph_index, \
+             char_start, char_end, locator_json, text, text_hash, origin, source_id, created_at \
+             FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2 ORDER BY chunk_index, chunk_id",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id, asset_id], asset_chunk_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_asset_chunks(&self, space_id: &str, asset_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    pub fn get_asset_chunk_by_source(
+        &self,
+        space_id: &str,
+        source_id: &str,
+    ) -> MindSpaceResult<Option<AssetChunk>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT chunk_id, asset_id, space_id, chunk_index, page_number, paragraph_index, \
+                 char_start, char_end, locator_json, text, text_hash, origin, source_id, created_at \
+                 FROM asset_chunks WHERE space_id = ?1 AND source_id = ?2 LIMIT 1",
+                params![space_id, source_id],
+                asset_chunk_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_asset_source_links(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+    ) -> MindSpaceResult<Vec<AssetSourceLink>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space_id, asset_id, source_id, chunk_id, role FROM asset_sources \
+             WHERE space_id = ?1 AND asset_id = ?2 ORDER BY role, source_id",
+        )?;
+        let rows = stmt
+            .query_map(params![space_id, asset_id], |row| {
+                Ok(AssetSourceLink {
+                    space_id: row.get(0)?,
+                    asset_id: row.get(1)?,
+                    source_id: row.get(2)?,
+                    chunk_id: row.get(3)?,
+                    role: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn find_asset_by_source(
+        &self,
+        space_id: &str,
+        source_id: &str,
+    ) -> MindSpaceResult<Option<Asset>> {
+        let asset_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT asset_id FROM asset_sources WHERE space_id = ?1 AND source_id = ?2 \
+                 UNION SELECT asset_id FROM asset_chunks WHERE space_id = ?1 AND source_id = ?2 \
+                 LIMIT 1",
+                params![space_id, source_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match asset_id {
+            Some(asset_id) => self.get_asset(space_id, &asset_id),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_nodes_referencing_sources(
+        &self,
+        space_id: &str,
+        source_ids: &std::collections::HashSet<String>,
+    ) -> MindSpaceResult<Vec<Node>> {
+        if source_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .list_nodes(space_id, false)?
+            .into_iter()
+            .filter(|node| node.source_ids.iter().any(|id| source_ids.contains(id)))
+            .collect())
+    }
+
+    /// Atomically replace an asset's extracted chunks, source rows and parse
+    /// metadata. Previous sources that are not part of the new result are kept
+    /// as `superseded` provenance instead of being silently deleted.
+    pub fn apply_asset_parse_result(
+        &self,
+        asset: &Asset,
+        chunks: &[AssetChunk],
+        sources: &[Source],
+        links: &[AssetSourceLink],
+        now: &str,
+    ) -> MindSpaceResult<()> {
+        asset.validate()?;
+        let tx = self.begin_immediate()?;
+        let old_sources: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT source_id FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2 \
+                 UNION SELECT source_id FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2",
+            )?;
+            stmt.query_map(params![asset.space_id, asset.asset_id], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        tx.execute(
+            "DELETE FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2",
+            params![asset.space_id, asset.asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2",
+            params![asset.space_id, asset.asset_id],
+        )?;
+        let new_source_ids: std::collections::HashSet<&str> = sources
+            .iter()
+            .map(|source| source.source_id.as_str())
+            .collect();
+        for old_source in &old_sources {
+            if !new_source_ids.contains(old_source.as_str()) {
+                tx.execute(
+                    "UPDATE sources SET status = 'superseded' WHERE space_id = ?1 AND source_id = ?2",
+                    params![asset.space_id, old_source],
+                )?;
+            }
+        }
+        for source in sources {
+            source.validate()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO sources(source_id, space_id, kind, locator_json, content_hash, \
+                 artifact_ref, captured_at, evidence_level, verification_note, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    source.source_id,
+                    source.space_id,
+                    source.kind.as_str(),
+                    to_json(&source.locator)?,
+                    source.content_hash,
+                    source.artifact_ref,
+                    source.captured_at,
+                    source.evidence_level.as_str(),
+                    source.verification_note,
+                    source.status.as_str(),
+                ],
+            )?;
+        }
+        for chunk in chunks {
+            chunk.validate()?;
+            tx.execute(
+                "INSERT INTO asset_chunks(chunk_id, asset_id, space_id, chunk_index, page_number, \
+                 paragraph_index, char_start, char_end, locator_json, text, text_hash, origin, \
+                 source_id, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    chunk.chunk_id,
+                    chunk.asset_id,
+                    chunk.space_id,
+                    chunk.chunk_index as i64,
+                    chunk.page_number.map(i64::from),
+                    chunk.paragraph_index.map(i64::from),
+                    chunk.char_start.map(i64::from),
+                    chunk.char_end.map(i64::from),
+                    to_json(&chunk.locator)?,
+                    chunk.text,
+                    chunk.text_hash,
+                    chunk.origin.as_str(),
+                    chunk.source_id,
+                    chunk.created_at,
+                ],
+            )?;
+        }
+        for link in links {
+            tx.execute(
+                "INSERT OR REPLACE INTO asset_sources(space_id, asset_id, source_id, chunk_id, role) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    link.space_id,
+                    link.asset_id,
+                    link.source_id,
+                    link.chunk_id,
+                    link.role,
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE assets SET parse_status = ?2, parser_name = ?3, parser_version = ?4, \
+             parse_error = ?5, metadata_json = ?6, updated_at = ?7 WHERE space_id = ?8 AND asset_id = ?1",
+            params![
+                asset.asset_id,
+                asset.parse_status.as_str(),
+                asset.parser_name,
+                asset.parser_version,
+                asset.parse_error,
+                to_json(&asset.metadata)?,
+                now,
+                asset.space_id,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_asset_chunk(&self, chunk_id: &str) -> MindSpaceResult<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM asset_chunks WHERE chunk_id = ?1",
+            params![chunk_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_asset_source_link(&self, space_id: &str, source_id: &str) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "DELETE FROM asset_sources WHERE space_id = ?1 AND source_id = ?2",
+            params![space_id, source_id],
+        )?;
+        Ok(())
+    }
+
+    /// Remove all derived chunk/source data for a forgotten asset, mark its
+    /// Source rows forgotten with scrubbed locators, and mark the asset
+    /// forgotten. Callers write the tombstone/suppression fingerprints first.
+    pub fn update_asset_source_artifact_refs(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+        artifact_ref: Option<&str>,
+    ) -> MindSpaceResult<()> {
+        self.conn.execute(
+            "UPDATE sources SET artifact_ref = ?3 WHERE space_id = ?1 AND source_id IN \
+             (SELECT source_id FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2)",
+            params![space_id, asset_id, artifact_ref],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_asset_derived(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+        now: &str,
+    ) -> MindSpaceResult<(usize, Vec<String>)> {
+        let chunk_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+            |row| row.get(0),
+        )?;
+        let mut source_ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT source_id FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2 \
+                 UNION SELECT source_id FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2",
+            )?;
+            stmt.query_map(params![space_id, asset_id], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for source_id in &source_ids {
+            self.conn.execute(
+                "UPDATE sources SET status = 'forgotten', locator_json = ?3, artifact_ref = NULL, \
+                 verification_note = NULL WHERE space_id = ?1 AND source_id = ?2",
+                params![
+                    space_id,
+                    source_id,
+                    to_json(&serde_json::json!({
+                        "forgotten": true,
+                        "asset_id": asset_id,
+                    }))?,
+                ],
+            )?;
+        }
+        self.conn.execute(
+            "DELETE FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+        )?;
+        self.conn.execute(
+            "UPDATE assets SET status = 'forgotten', forgotten_at = ?3, updated_at = ?3, \
+             parse_error = COALESCE(parse_error, 'asset was forgotten'), index_state = 'removed' \
+             WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id, now],
+        )?;
+        Ok((chunk_count as usize, std::mem::take(&mut source_ids)))
     }
 }
 

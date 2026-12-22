@@ -5,20 +5,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use base64::Engine as _;
 use leveler_client_protocol::{
-    UiMindSpaceActionResult, UiMindSpaceActivityView, UiMindSpaceAuditEntry, UiMindSpaceAuthor,
-    UiMindSpaceCounts, UiMindSpaceDiffLine, UiMindSpaceDirectory, UiMindSpaceGraph,
-    UiMindSpaceGraphEdge, UiMindSpaceGraphNode, UiMindSpaceHealth, UiMindSpaceHealthFinding,
-    UiMindSpaceHealthSummary, UiMindSpaceIndexHealth, UiMindSpaceIssue, UiMindSpaceIssuePage,
-    UiMindSpaceIssueSummary, UiMindSpaceMigrationConflict, UiMindSpaceMigrationPlan,
-    UiMindSpaceMigrationRename, UiMindSpaceNodeDetail, UiMindSpaceNodePage,
-    UiMindSpaceNodeSummary, UiMindSpaceObservation, UiMindSpaceProposalBaseTarget,
-    UiMindSpaceProposalCommit, UiMindSpaceProposalDecision, UiMindSpaceProposalDetail,
-    UiMindSpaceProposalEvent, UiMindSpaceProposalPage, UiMindSpaceProposalSummary,
-    UiMindSpaceProposalTarget, UiMindSpaceRelation, UiMindSpaceRevision, UiMindSpaceRevisionDetail,
-    UiMindSpaceSearchHit, UiMindSpaceSearchPage, UiMindSpaceSettingsView, UiMindSpaceSource,
-    UiMindSpaceSpaceSummary, UiMindSpaceStatus, MINDSPACE_CONTENT_MAX_BYTES,
-    MINDSPACE_GRAPH_EDGE_MAX, MINDSPACE_GRAPH_NODE_MAX, MINDSPACE_HEALTH_FINDINGS_MAX,
+    MINDSPACE_CONTENT_MAX_BYTES, MINDSPACE_GRAPH_EDGE_MAX, MINDSPACE_GRAPH_NODE_MAX,
+    MINDSPACE_HEALTH_FINDINGS_MAX, MINDSPACE_NODE_PAGE_MAX, UiMindSpaceActionResult,
+    UiMindSpaceActivityView, UiMindSpaceAssetChunk, UiMindSpaceAssetDetail, UiMindSpaceAssetPage,
+    UiMindSpaceAssetSearchHit, UiMindSpaceAssetSearchPage, UiMindSpaceAssetSummary,
+    UiMindSpaceAuditEntry, UiMindSpaceAuthor, UiMindSpaceCounts, UiMindSpaceDiffLine,
+    UiMindSpaceDirectory, UiMindSpaceGraph, UiMindSpaceGraphEdge, UiMindSpaceGraphNode,
+    UiMindSpaceHealth, UiMindSpaceHealthFinding, UiMindSpaceHealthSummary, UiMindSpaceIndexHealth,
+    UiMindSpaceIssue, UiMindSpaceIssuePage, UiMindSpaceIssueSummary, UiMindSpaceMigrationConflict,
+    UiMindSpaceMigrationPlan, UiMindSpaceMigrationRename, UiMindSpaceNodeDetail,
+    UiMindSpaceNodePage, UiMindSpaceNodeSummary, UiMindSpaceObservation,
+    UiMindSpaceProposalBaseTarget, UiMindSpaceProposalCommit, UiMindSpaceProposalDecision,
+    UiMindSpaceProposalDetail, UiMindSpaceProposalEvent, UiMindSpaceProposalPage,
+    UiMindSpaceProposalSummary, UiMindSpaceProposalTarget, UiMindSpaceRelation,
+    UiMindSpaceRevision, UiMindSpaceRevisionDetail, UiMindSpaceSearchHit, UiMindSpaceSearchPage,
+    UiMindSpaceSettingsView, UiMindSpaceSource, UiMindSpaceSpaceSummary, UiMindSpaceStatus,
 };
 use leveler_mindspace::health::HealthReport;
 use leveler_mindspace::markdown::{parse_document, parse_wikilinks};
@@ -143,15 +146,8 @@ fn issue_kind_str(kind: IssueKind) -> String {
     kind.as_str().to_owned()
 }
 
-fn read_index_health(
-    service: &MindSpaceService,
-    space_id: &str,
-) -> UiMindSpaceIndexHealth {
-    let state_health = service
-        .state()
-        .get_index_health(space_id)
-        .ok()
-        .flatten();
+fn read_index_health(service: &MindSpaceService, space_id: &str) -> UiMindSpaceIndexHealth {
+    let state_health = service.state().get_index_health(space_id).ok().flatten();
     let status = match leveler_mindspace::index::SearchIndex::open_existing(
         &service.config().index_db_path(),
     ) {
@@ -162,17 +158,23 @@ fn read_index_health(
             .unwrap_or_else(|| "unknown".to_owned()),
         Err(error) => format!("not_ready: {error}"),
     };
-    let indexed_nodes = leveler_mindspace::index::SearchIndex::open_existing(
-        &service.config().index_db_path(),
-    )
-    .ok()
-    .and_then(|index| index.node_count(space_id).ok())
-    .map(|count| count as u64);
+    let opened =
+        leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
+            .ok();
+    let indexed_nodes = opened
+        .as_ref()
+        .and_then(|index| index.node_count(space_id).ok())
+        .map(|count| count as u64);
+    let indexed_assets = opened
+        .as_ref()
+        .and_then(|index| index.asset_index_count(space_id).ok())
+        .map(|count| count as u64);
     UiMindSpaceIndexHealth {
         status,
         dirty: state_health.as_ref().is_some_and(|health| health.dirty),
         detail: state_health.and_then(|health| health.detail),
         indexed_nodes,
+        indexed_assets,
     }
 }
 
@@ -205,10 +207,7 @@ fn count_statuses(proposals: &[Proposal]) -> (u64, u64, u64, u64, u64, u64, u64,
     )
 }
 
-fn build_counts(
-    service: &MindSpaceService,
-    space_id: &str,
-) -> Result<UiMindSpaceCounts, String> {
+fn build_counts(service: &MindSpaceService, space_id: &str) -> Result<UiMindSpaceCounts, String> {
     let state = service.state();
     let proposals = state
         .list_proposals(space_id, None)
@@ -267,6 +266,25 @@ fn build_counts(
         issues_reassessing,
         issues_resolved,
         issues_ignored,
+        assets: state
+            .list_assets(space_id, false)
+            .map(|assets| assets.len() as u64)
+            .unwrap_or(0),
+        assets_failed: state
+            .list_assets(space_id, false)
+            .map(|assets| {
+                assets
+                    .iter()
+                    .filter(|asset| {
+                        matches!(
+                            asset.parse_status,
+                            leveler_mindspace::asset::ParseStatus::Failed
+                                | leveler_mindspace::asset::ParseStatus::TextUnavailable
+                        )
+                    })
+                    .count() as u64
+            })
+            .unwrap_or(0),
     })
 }
 
@@ -307,10 +325,7 @@ pub(crate) fn space_allows_read(service: &MindSpaceService, space: &Space) -> bo
     policy.is_some_and(|policy| policy.allows(&space.principal_id, "read", None))
 }
 
-fn build_directories(
-    service: &MindSpaceService,
-    nodes: &[Node],
-) -> Vec<UiMindSpaceDirectory> {
+fn build_directories(service: &MindSpaceService, nodes: &[Node]) -> Vec<UiMindSpaceDirectory> {
     let layout = service.layout();
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut dirs: BTreeSet<String> = BTreeSet::new();
@@ -418,7 +433,11 @@ fn health_summary_light(
     let open_issues = counts.issues_open + counts.issues_deferred + counts.issues_reassessing;
     let ok = findings == 0 && critical_intents == 0;
     UiMindSpaceHealthSummary {
-        status: if ok { "ok".to_owned() } else { "attention".to_owned() },
+        status: if ok {
+            "ok".to_owned()
+        } else {
+            "attention".to_owned()
+        },
         ok,
         findings,
         pending_proposals,
@@ -437,10 +456,9 @@ pub(crate) fn build_status(
     let settings = runtime.settings();
     let backend = route.backend.as_str().to_owned();
     let active_space_id = route.space_id.clone();
-    let output_language =
-        Language::resolve(runtime.config.snapshot().loaded.lang.as_deref())
-            .as_str()
-            .to_owned();
+    let output_language = Language::resolve(runtime.config.snapshot().loaded.lang.as_deref())
+        .as_str()
+        .to_owned();
     let watcher_error = runtime
         .watcher_status
         .lock()
@@ -454,10 +472,7 @@ pub(crate) fn build_status(
         initialized: false,
         reason: route.reason.clone(),
         output_language,
-        vault_layout: runtime
-            .layout_name()
-            .unwrap_or("unknown")
-            .to_owned(),
+        vault_layout: runtime.layout_name().unwrap_or("unknown").to_owned(),
         vault_path: None,
         state_path: None,
         active_space_id: active_space_id.clone(),
@@ -497,14 +512,12 @@ pub(crate) fn build_status(
     status.state_path = Some(service.config().state_path.to_string_lossy().into_owned());
     status.selected_space_id = Some(service.space().space_id.clone());
     status.vault_layout = service.layout().canonical().as_str().to_owned();
-    status.settings.auto_commit_low_auto =
-        service.auto_commit_low_auto_enabled().unwrap_or(false);
+    status.settings.auto_commit_low_auto = service.auto_commit_low_auto_enabled().unwrap_or(false);
     status.counts = build_counts(service, &service.space().space_id).unwrap_or_default();
     if let Ok(spaces) = service.state().list_spaces() {
         for space in &spaces {
             if space_allows_read(service, space)
-                && let Ok(summary) =
-                    build_space_summary(service, space, active_space_id.as_deref())
+                && let Ok(summary) = build_space_summary(service, space, active_space_id.as_deref())
             {
                 status.spaces.push(summary);
             }
@@ -551,7 +564,11 @@ pub(crate) fn build_status(
             .cmp(&left.updated_at)
             .then_with(|| left.path.cmp(&right.path))
     });
-    status.recent_nodes = recent.into_iter().take(8).map(|node| node_summary(&node)).collect();
+    status.recent_nodes = recent
+        .into_iter()
+        .take(8)
+        .map(|node| node_summary(&node))
+        .collect();
     status.auto_commit_history = service
         .state()
         .list_audit_entries(
@@ -843,10 +860,9 @@ pub(crate) fn graph(
             sources: relation.sources.clone(),
         });
     }
-    let index = leveler_mindspace::index::SearchIndex::open_existing(
-        &service.config().index_db_path(),
-    )
-    .map_err(|error| error.to_string())?;
+    let index =
+        leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
+            .map_err(|error| error.to_string())?;
     let wikilinks = index
         .resolved_wikilink_pairs(&space_id, (max_edges * 4).min(4096))
         .map_err(|error| error.to_string())?;
@@ -886,10 +902,7 @@ pub(crate) fn graph(
     })
 }
 
-fn proposal_summary(
-    service: &MindSpaceService,
-    proposal: &Proposal,
-) -> UiMindSpaceProposalSummary {
+fn proposal_summary(service: &MindSpaceService, proposal: &Proposal) -> UiMindSpaceProposalSummary {
     let state = service.state();
     let space_id = &service.space().space_id;
     let mut target_paths = Vec::new();
@@ -943,7 +956,10 @@ fn proposal_summary(
         created_at: proposal.created_at.clone(),
         updated_at: proposal.updated_at.clone(),
         has_conflict: proposal.state == ProposalState::Conflicted
-            || proposal.commit.as_ref().is_some_and(|commit| commit.conflict.is_some()),
+            || proposal
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit.conflict.is_some()),
         last_error: proposal.last_error.clone(),
     }
 }
@@ -955,10 +971,11 @@ pub(crate) fn list_proposals(
     offset: u32,
 ) -> Result<UiMindSpaceProposalPage, String> {
     let space_id = service.space().space_id.clone();
-    let parsed_state = match state_filter.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => Some(
-            ProposalState::parse(value).map_err(|error| error.to_string())?,
-        ),
+    let parsed_state = match state_filter
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(ProposalState::parse(value).map_err(|error| error.to_string())?),
         None => None,
     };
     let mut proposals = service
@@ -1001,10 +1018,7 @@ fn line_diff(base: &str, candidate: &str) -> (Vec<UiMindSpaceDiffLine>, bool) {
     let old: Vec<&str> = base.lines().collect();
     let new: Vec<&str> = candidate.lines().collect();
     let mut prefix = 0usize;
-    while prefix < old.len()
-        && prefix < new.len()
-        && old[prefix] == new[prefix]
-    {
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;
     }
     let mut suffix = 0usize;
@@ -1205,21 +1219,27 @@ pub(crate) fn read_proposal(
         return Err(format!("proposal {proposal_id} not found"));
     }
     let summary = proposal_summary(service, &proposal);
-    let decision = proposal.decision.as_ref().map(|decision| UiMindSpaceProposalDecision {
-        actor_principal: decision.actor_principal.clone(),
-        decided_at: decision.decided_at.clone(),
-        action: decision.action.as_str().to_owned(),
-        reason: decision.reason.clone(),
-        content_hash: decision.content_hash.clone(),
-    });
-    let commit = proposal.commit.as_ref().map(|commit| UiMindSpaceProposalCommit {
-        attempt: commit.attempt,
-        lease_generation: commit.lease_generation,
-        intent_id: commit.intent_id.clone(),
-        applied_at: commit.applied_at.clone(),
-        conflict: commit.conflict.clone(),
-        revision_ids: commit.revision_ids.clone(),
-    });
+    let decision = proposal
+        .decision
+        .as_ref()
+        .map(|decision| UiMindSpaceProposalDecision {
+            actor_principal: decision.actor_principal.clone(),
+            decided_at: decision.decided_at.clone(),
+            action: decision.action.as_str().to_owned(),
+            reason: decision.reason.clone(),
+            content_hash: decision.content_hash.clone(),
+        });
+    let commit = proposal
+        .commit
+        .as_ref()
+        .map(|commit| UiMindSpaceProposalCommit {
+            attempt: commit.attempt,
+            lease_generation: commit.lease_generation,
+            intent_id: commit.intent_id.clone(),
+            applied_at: commit.applied_at.clone(),
+            conflict: commit.conflict.clone(),
+            revision_ids: commit.revision_ids.clone(),
+        });
     let base_targets = proposal
         .base_targets
         .iter()
@@ -1233,10 +1253,7 @@ pub(crate) fn read_proposal(
     let mut evidence = Vec::new();
     let mut source_ids: BTreeSet<String> = proposal.source_ids.iter().cloned().collect();
     for observation_id in proposal.evidence_observation_ids.iter().take(32) {
-        if let Ok(Some(observation)) = service
-            .state()
-            .get_observation(&space_id, observation_id)
-        {
+        if let Ok(Some(observation)) = service.state().get_observation(&space_id, observation_id) {
             if let Some(source_id) = &observation.source_id {
                 source_ids.insert(source_id.clone());
             }
@@ -1289,20 +1306,14 @@ pub(crate) fn read_proposal(
     })
 }
 
-fn issue_summary(
-    service: &MindSpaceService,
-    issue: &KnowledgeIssue,
-) -> UiMindSpaceIssueSummary {
-    let node = issue
-        .node_id
-        .as_deref()
-        .and_then(|node_id| {
-            service
-                .state()
-                .get_node(&service.space().space_id, node_id)
-                .ok()
-                .flatten()
-        });
+fn issue_summary(service: &MindSpaceService, issue: &KnowledgeIssue) -> UiMindSpaceIssueSummary {
+    let node = issue.node_id.as_deref().and_then(|node_id| {
+        service
+            .state()
+            .get_node(&service.space().space_id, node_id)
+            .ok()
+            .flatten()
+    });
     UiMindSpaceIssueSummary {
         issue_id: issue.issue_id.clone(),
         kind: issue_kind_str(issue.kind),
@@ -1328,14 +1339,15 @@ pub(crate) fn list_issues(
     offset: u32,
 ) -> Result<UiMindSpaceIssuePage, String> {
     let space_id = service.space().space_id.clone();
-    let status = match status_filter.map(str::trim).filter(|value| !value.is_empty()) {
+    let status = match status_filter
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(value) => Some(IssueStatus::parse(value).map_err(|error| error.to_string())?),
         None => None,
     };
     let kind = match kind_filter.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => Some(
-            IssueKind::parse(value).map_err(|error| error.to_string())?,
-        ),
+        Some(value) => Some(IssueKind::parse(value).map_err(|error| error.to_string())?),
         None => None,
     };
     let mut issues = service
@@ -1381,10 +1393,7 @@ pub(crate) fn read_issue(
     let mut observations = Vec::new();
     let mut source_ids: BTreeSet<String> = issue.source_ids.iter().cloned().collect();
     for observation_id in issue.observation_ids.iter().take(32) {
-        if let Ok(Some(observation)) = service
-            .state()
-            .get_observation(&space_id, observation_id)
-        {
+        if let Ok(Some(observation)) = service.state().get_observation(&space_id, observation_id) {
             if let Some(source_id) = &observation.source_id {
                 source_ids.insert(source_id.clone());
             }
@@ -1450,6 +1459,278 @@ fn push_finding(
     }
     findings.push(finding);
     true
+}
+
+const MAX_ASSET_SUMMARY_SOURCES: usize = 64;
+const MAX_ASSET_CHUNK_TEXT_CHARS: usize = 4000;
+
+fn asset_summary_from(
+    service: &MindSpaceService,
+    asset: &leveler_mindspace::Asset,
+    related_node_count: Option<u64>,
+) -> UiMindSpaceAssetSummary {
+    let (state_code, available, _) = service.inspect_asset(asset);
+    let space_id = &asset.space_id;
+    let chunk_count = service
+        .state()
+        .count_asset_chunks(space_id, &asset.asset_id)
+        .unwrap_or(0) as u64;
+    let links = service
+        .state()
+        .list_asset_source_links(space_id, &asset.asset_id)
+        .unwrap_or_default();
+    let source_ids: Vec<String> = links
+        .iter()
+        .map(|link| link.source_id.clone())
+        .take(MAX_ASSET_SUMMARY_SOURCES)
+        .collect();
+    let related_node_count = related_node_count.unwrap_or_else(|| {
+        let source_set: std::collections::HashSet<String> =
+            links.iter().map(|link| link.source_id.clone()).collect();
+        service
+            .state()
+            .list_nodes_referencing_sources(space_id, &source_set)
+            .map(|nodes| nodes.len() as u64)
+            .unwrap_or(0)
+    });
+    UiMindSpaceAssetSummary {
+        asset_id: asset.asset_id.clone(),
+        original_filename: asset.original_filename.clone(),
+        display_name: asset.display_name.clone(),
+        asset_kind: asset.asset_kind.as_str().to_owned(),
+        mime_type: asset.mime_type.clone(),
+        size_bytes: asset.size_bytes,
+        content_hash: asset.content_hash.clone(),
+        storage_kind: asset.storage_kind.as_str().to_owned(),
+        parse_status: asset.parse_status.as_str().to_owned(),
+        index_state: asset.index_state.clone(),
+        storage_state: state_code.clone(),
+        available,
+        availability: if available {
+            "verified".to_owned()
+        } else {
+            state_code
+        },
+        parse_error: asset
+            .parse_error
+            .as_ref()
+            .map(|error| bounded_string(error, 600)),
+        parser_name: asset.parser_name.clone(),
+        parser_version: asset.parser_version.clone(),
+        chunk_count,
+        related_node_count,
+        source_ids,
+        created_at: asset.created_at.clone(),
+        updated_at: asset.updated_at.clone(),
+        metadata: if asset.metadata.as_object().is_none_or(|map| map.is_empty()) {
+            None
+        } else {
+            Some(asset.metadata.clone())
+        },
+    }
+}
+
+pub(crate) fn list_assets(
+    service: &MindSpaceService,
+    parse_status: Option<&str>,
+    limit: u16,
+    offset: u32,
+) -> Result<UiMindSpaceAssetPage, String> {
+    let space_id = service.space().space_id.clone();
+    let filter = parse_status
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let all = service
+        .list_assets(false)
+        .map_err(|error| error.to_string())?;
+    let nodes = service
+        .state()
+        .list_nodes(&space_id, false)
+        .map_err(|error| error.to_string())?;
+    let mut filtered: Vec<leveler_mindspace::Asset> = all
+        .into_iter()
+        .filter(|asset| filter.is_none_or(|wanted| asset.parse_status.as_str() == wanted))
+        .collect();
+    let total = filtered.len();
+    let limit = limit.clamp(1, MINDSPACE_NODE_PAGE_MAX) as usize;
+    let offset = offset as usize;
+    let truncated = offset.saturating_add(limit) < total;
+    filtered = filtered.into_iter().skip(offset).take(limit).collect();
+    let mut items = Vec::with_capacity(filtered.len());
+    for asset in filtered {
+        let links = service
+            .state()
+            .list_asset_source_links(&space_id, &asset.asset_id)
+            .unwrap_or_default();
+        let source_set: std::collections::HashSet<String> =
+            links.iter().map(|link| link.source_id.clone()).collect();
+        let related = nodes
+            .iter()
+            .filter(|node| node.source_ids.iter().any(|id| source_set.contains(id)))
+            .count() as u64;
+        items.push(asset_summary_from(service, &asset, Some(related)));
+    }
+    Ok(UiMindSpaceAssetPage {
+        space_id,
+        items,
+        total: total as u64,
+        limit: limit as u32,
+        offset: offset.min(u32::MAX as usize) as u32,
+        truncated,
+    })
+}
+
+pub(crate) fn read_asset(
+    service: &MindSpaceService,
+    asset_id: &str,
+    max_original_bytes: u32,
+    max_chunks: u16,
+) -> Result<UiMindSpaceAssetDetail, String> {
+    let space_id = service.space().space_id.clone();
+    let asset = service
+        .get_asset(asset_id)
+        .map_err(|error| error.to_string())?;
+    if !asset.is_active() {
+        return Err(format!("asset {asset_id} was forgotten"));
+    }
+    let external_authorized = asset.storage_kind != leveler_mindspace::AssetStorageKind::External
+        || asset
+            .metadata
+            .get("extraction_authorized")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    let allow_original = external_authorized
+        && matches!(
+            asset.asset_kind,
+            leveler_mindspace::AssetKind::Pdf
+                | leveler_mindspace::AssetKind::Image
+                | leveler_mindspace::AssetKind::Text
+        )
+        && max_original_bytes > 0;
+    let preview = service
+        .asset_preview(
+            asset_id,
+            if allow_original {
+                usize::try_from(max_original_bytes).unwrap_or(usize::MAX)
+            } else {
+                0
+            },
+            usize::from(max_chunks.clamp(1, MINDSPACE_NODE_PAGE_MAX)),
+        )
+        .map_err(|error| error.to_string())?;
+    let related_nodes: Vec<UiMindSpaceNodeSummary> =
+        preview.related_nodes.iter().map(node_summary).collect();
+    let summary = asset_summary_from(service, &preview.asset, Some(related_nodes.len() as u64));
+    let chunks: Vec<UiMindSpaceAssetChunk> = preview
+        .chunks
+        .into_iter()
+        .map(|chunk| {
+            let (text, truncated) = bounded_text_chars(&chunk.text, MAX_ASSET_CHUNK_TEXT_CHARS);
+            UiMindSpaceAssetChunk {
+                chunk_id: chunk.chunk_id,
+                chunk_index: chunk.chunk_index,
+                page_number: chunk.page_number,
+                paragraph_index: chunk.paragraph_index,
+                source_id: chunk.source_id,
+                origin: chunk.origin.as_str().to_owned(),
+                text_hash: chunk.text_hash,
+                text,
+                text_truncated: truncated,
+                locator: Some(chunk.locator),
+                created_at: chunk.created_at,
+            }
+        })
+        .collect();
+    let links = service
+        .state()
+        .list_asset_source_links(&space_id, &asset.asset_id)
+        .unwrap_or_default();
+    let mut sources = Vec::new();
+    for link in links.iter().take(MAX_ASSET_SUMMARY_SOURCES) {
+        if let Ok(Some(source)) = service.state().get_source(&space_id, &link.source_id) {
+            sources.push(source_view(&source));
+        }
+    }
+    let original_base64 = preview
+        .original_bytes
+        .as_ref()
+        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+    let preview_mode = if original_base64.is_some() {
+        "original".to_owned()
+    } else if !chunks.is_empty() {
+        "extracted_text".to_owned()
+    } else if !preview.available || external_authorized || allow_original {
+        "unavailable".to_owned()
+    } else {
+        "authorization_required".to_owned()
+    };
+    Ok(UiMindSpaceAssetDetail {
+        asset: summary,
+        chunks,
+        chunks_total: service
+            .state()
+            .count_asset_chunks(&space_id, &asset.asset_id)
+            .unwrap_or(0) as u64,
+        chunks_truncated: preview.chunks_truncated,
+        related_nodes,
+        sources,
+        original_base64,
+        original_mime: asset.mime_type.clone(),
+        original_truncated: preview.original_truncated,
+        preview_mode,
+    })
+}
+
+pub(crate) fn search_assets(
+    service: &MindSpaceService,
+    query: &str,
+    limit: u16,
+    offset: u32,
+) -> Result<UiMindSpaceAssetSearchPage, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("asset search query must not be empty".to_owned());
+    }
+    let response = service
+        .search_assets(query, limit as usize, offset as usize)
+        .map_err(|error| error.to_string())?;
+    Ok(UiMindSpaceAssetSearchPage {
+        space_id: response.space_id,
+        query: response.query,
+        items: response
+            .results
+            .into_iter()
+            .map(|hit| UiMindSpaceAssetSearchHit {
+                asset_id: hit.asset_id,
+                original_filename: hit.original_filename,
+                display_name: hit.display_name,
+                asset_kind: hit.asset_kind,
+                content_hash: hit.content_hash,
+                parse_status: hit.parse_status,
+                chunk_id: hit.chunk_id,
+                chunk_index: hit.chunk_index,
+                page_number: hit.page_number,
+                paragraph_index: hit.paragraph_index,
+                source_id: hit.source_id,
+                snippet: bounded_string(&hit.snippet, 600),
+                score: hit.score,
+                match_kind: hit.match_kind,
+                origin: hit.origin,
+                locator: hit.locator,
+                available: hit.available,
+                availability: hit.availability,
+            })
+            .collect(),
+        truncated: response.truncated,
+    })
+}
+
+fn bounded_text_chars(text: &str, max_chars: usize) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_owned(), false);
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    (prefix, true)
 }
 
 pub(crate) fn health_report(
@@ -1659,7 +1940,11 @@ pub(crate) fn health_report(
             &mut findings,
             UiMindSpaceHealthFinding {
                 kind: "index".to_owned(),
-                severity: if report.index.dirty { "warning".to_owned() } else { "error".to_owned() },
+                severity: if report.index.dirty {
+                    "warning".to_owned()
+                } else {
+                    "error".to_owned()
+                },
                 node_id: None,
                 path: None,
                 relation_id: None,
@@ -1670,6 +1955,70 @@ pub(crate) fn health_report(
                     .unwrap_or_else(|| format!("index status {}", report.index.status)),
             },
         );
+    }
+    if let Ok(assets) = service.list_assets(false) {
+        for asset in assets {
+            let (state_code, available, detail) = service.inspect_asset(&asset);
+            if !available {
+                add(
+                    &mut findings,
+                    UiMindSpaceHealthFinding {
+                        kind: if asset.storage_kind == leveler_mindspace::AssetStorageKind::External
+                        {
+                            "asset_external_unavailable".to_owned()
+                        } else if state_code == "mismatch" {
+                            "asset_hash_mismatch".to_owned()
+                        } else {
+                            "asset_missing".to_owned()
+                        },
+                        severity: "error".to_owned(),
+                        node_id: Some(asset.asset_id.clone()),
+                        path: asset.storage_path.clone(),
+                        relation_id: None,
+                        detail: format!(
+                            "{}: {}",
+                            asset.original_filename,
+                            detail.unwrap_or(state_code)
+                        ),
+                    },
+                );
+            }
+            if matches!(
+                asset.parse_status,
+                leveler_mindspace::asset::ParseStatus::Failed
+                    | leveler_mindspace::asset::ParseStatus::TextUnavailable
+            ) {
+                add(
+                    &mut findings,
+                    UiMindSpaceHealthFinding {
+                        kind: "asset_parse_issue".to_owned(),
+                        severity: "warning".to_owned(),
+                        node_id: Some(asset.asset_id.clone()),
+                        path: asset.storage_path.clone(),
+                        relation_id: None,
+                        detail: format!(
+                            "{}: {} ({})",
+                            asset.original_filename,
+                            asset.parse_status.as_str(),
+                            asset.parse_error.unwrap_or_default()
+                        ),
+                    },
+                );
+            }
+            if asset.index_state == "failed" {
+                add(
+                    &mut findings,
+                    UiMindSpaceHealthFinding {
+                        kind: "asset_index".to_owned(),
+                        severity: "warning".to_owned(),
+                        node_id: Some(asset.asset_id.clone()),
+                        path: asset.storage_path.clone(),
+                        relation_id: None,
+                        detail: format!("{}: search index sync failed", asset.original_filename),
+                    },
+                );
+            }
+        }
     }
     if let Some(error) = watcher_last_error.as_ref() {
         add(
@@ -1712,10 +2061,7 @@ pub(crate) fn health_report(
                 .count() as u64
         })
         .unwrap_or(0);
-    let ok = report.status == "ok"
-        && findings
-            .iter()
-            .all(|finding| finding.severity != "error");
+    let ok = report.status == "ok" && findings.iter().all(|finding| finding.severity != "error");
     Ok(UiMindSpaceHealth {
         space_id,
         generated_at: report.generated_at,
@@ -1728,6 +2074,7 @@ pub(crate) fn health_report(
             dirty: report.index.dirty,
             detail: report.index.detail,
             indexed_nodes: report.index.indexed_nodes.map(|count| count as u64),
+            indexed_assets: None,
         },
         findings,
         truncated,
@@ -1737,8 +2084,11 @@ pub(crate) fn health_report(
     })
 }
 
-pub(crate) fn migration_plan(service: &MindSpaceService) -> Result<UiMindSpaceMigrationPlan, String> {
-    let plan = leveler_mindspace::plan_layout_migration(service).map_err(|error| error.to_string())?;
+pub(crate) fn migration_plan(
+    service: &MindSpaceService,
+) -> Result<UiMindSpaceMigrationPlan, String> {
+    let plan =
+        leveler_mindspace::plan_layout_migration(service).map_err(|error| error.to_string())?;
     let mut ui = UiMindSpaceMigrationPlan {
         current_layout: plan.current_layout,
         target_layout: plan.target_layout,

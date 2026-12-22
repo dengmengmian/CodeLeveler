@@ -9,6 +9,7 @@
 //! never touched while MindSpace is the selected backend.
 
 mod access;
+pub(crate) mod asset;
 mod dream;
 mod observation;
 mod organizer;
@@ -1463,8 +1464,7 @@ impl MindSpaceRuntime {
             )
             .map_err(|error| error.to_string())?;
             let outcome = dream::apply_stored_plan(&service, &apply_plan, &now_text)?;
-            let issues_recorded =
-                dream::record_plan_issues(&service, &apply_plan, &now_text)?;
+            let issues_recorded = dream::record_plan_issues(&service, &apply_plan, &now_text)?;
             if issues_recorded > 0 {
                 tracing::info!(
                     issues_recorded,
@@ -1538,11 +1538,9 @@ impl MindSpaceRuntime {
         self.ensure_watcher_task(binding.clone());
         let binding_r3 = binding.clone();
         let r3_recovery = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let service = MindSpaceService::open_existing(
-                &binding_r3.config,
-                Some(&binding_r3.space_id),
-            )
-            .map_err(|error| error.to_string())?;
+            let service =
+                MindSpaceService::open_existing(&binding_r3.config, Some(&binding_r3.space_id))
+                    .map_err(|error| error.to_string())?;
             let now = now_utc_rfc3339();
             let recovered_issues = service
                 .state()
@@ -1565,9 +1563,7 @@ impl MindSpaceRuntime {
             } else {
                 "auto_commit=disabled".to_owned()
             };
-            Ok(format!(
-                "reassessment_recovered={recovered_issues} {auto}"
-            ))
+            Ok(format!("reassessment_recovered={recovered_issues} {auto}"))
         })
         .await;
         match r3_recovery {

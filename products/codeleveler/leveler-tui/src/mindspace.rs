@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use leveler_client_protocol::{
     ClientCommand, CommandId, NotificationLevel, RuntimeEvent, UiMemoryActionResult,
-    UiMindSpaceIssue, UiMindSpaceIssueAction, UiMindSpaceIssueSummary, UiMindSpaceNodeDetail,
-    UiMindSpaceNodeSummary, UiMindSpaceProposalAction, UiMindSpaceProposalDetail,
-    UiMindSpaceProposalSummary, UiMindSpaceRevisionDetail, UiMindSpaceStatus,
+    UiMindSpaceAssetDetail, UiMindSpaceAssetSearchHit, UiMindSpaceAssetSummary, UiMindSpaceIssue,
+    UiMindSpaceIssueAction, UiMindSpaceIssueSummary, UiMindSpaceNodeDetail, UiMindSpaceNodeSummary,
+    UiMindSpaceProposalAction, UiMindSpaceProposalDetail, UiMindSpaceProposalSummary,
+    UiMindSpaceRevisionDetail, UiMindSpaceStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -35,6 +36,7 @@ pub enum MindSpaceTab {
     Notes,
     Proposals,
     Issues,
+    Resources,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,19 @@ pub struct MindSpaceState {
     pub issue_detail_query: Option<CommandId>,
     pub issue_detail_error: Option<String>,
     pub issue_scroll: usize,
+    pub assets: Vec<UiMindSpaceAssetSummary>,
+    pub assets_query: Option<CommandId>,
+    pub assets_error: Option<String>,
+    pub assets_loaded: bool,
+    pub selected_asset: usize,
+    pub asset_search_results: Vec<UiMindSpaceAssetSearchHit>,
+    pub asset_search_query: Option<CommandId>,
+    pub asset_search_for: Option<String>,
+    pub asset_search_error: Option<String>,
+    pub asset_detail: Option<UiMindSpaceAssetDetail>,
+    pub asset_detail_query: Option<CommandId>,
+    pub asset_detail_error: Option<String>,
+    pub asset_scroll: usize,
     pub action_query: Option<CommandId>,
     pub action_label: Option<String>,
     pub action_started: Option<Instant>,
@@ -106,7 +121,9 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                         + old.counts.proposals_approved_awaiting_commit
                         + old.counts.proposals_deferred
                         + old.counts.proposals_conflicted,
-                    old.counts.issues_open + old.counts.issues_deferred + old.counts.issues_reassessing,
+                    old.counts.issues_open
+                        + old.counts.issues_deferred
+                        + old.counts.issues_reassessing,
                 )
             });
             let next = (
@@ -115,7 +132,9 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                     + status.counts.proposals_approved_awaiting_commit
                     + status.counts.proposals_deferred
                     + status.counts.proposals_conflicted,
-                status.counts.issues_open + status.counts.issues_deferred + status.counts.issues_reassessing,
+                status.counts.issues_open
+                    + status.counts.issues_deferred
+                    + status.counts.issues_reassessing,
             );
             if previous.is_some() && previous != Some(next) {
                 state.mindspace.nodes_loaded = false;
@@ -337,6 +356,96 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                 }
             }
         }
+        RuntimeEvent::MindSpaceAssetsLoaded {
+            query_id,
+            page,
+            error,
+        } => {
+            if state.mindspace.assets_query != query_id {
+                return;
+            }
+            state.mindspace.assets_query = None;
+            state.mindspace.assets_loaded = true;
+            match (page, error) {
+                (Some(page), None) => {
+                    state.mindspace.assets = page.items;
+                    state.mindspace.assets_error = None;
+                    if state.mindspace.selected_asset >= state.mindspace.assets.len() {
+                        state.mindspace.selected_asset =
+                            state.mindspace.assets.len().saturating_sub(1);
+                    }
+                }
+                (_, error) => {
+                    state.mindspace.assets_error =
+                        Some(error.unwrap_or_else(|| "assets unavailable".to_owned()));
+                }
+            }
+        }
+        RuntimeEvent::MindSpaceAssetLoaded {
+            query_id,
+            asset,
+            error,
+        } => {
+            if state.mindspace.asset_detail_query != query_id {
+                return;
+            }
+            state.mindspace.asset_detail_query = None;
+            match (asset, error) {
+                (Some(asset), None) => {
+                    state.mindspace.asset_detail = Some(*asset);
+                    state.mindspace.asset_detail_error = None;
+                    state.mindspace.asset_scroll = 0;
+                }
+                (_, error) => {
+                    state.mindspace.asset_detail = None;
+                    state.mindspace.asset_detail_error =
+                        Some(error.unwrap_or_else(|| "asset unavailable".to_owned()));
+                }
+            }
+        }
+        RuntimeEvent::MindSpaceAssetSearchLoaded {
+            query_id,
+            page,
+            error,
+        } => {
+            if state.mindspace.asset_search_query != query_id {
+                return;
+            }
+            state.mindspace.asset_search_query = None;
+            match (page, error) {
+                (Some(page), None) => {
+                    state.mindspace.asset_search_results = page.items;
+                    state.mindspace.asset_search_error = None;
+                    if state.mindspace.selected_asset >= state.mindspace.asset_search_results.len()
+                    {
+                        state.mindspace.selected_asset =
+                            state.mindspace.asset_search_results.len().saturating_sub(1);
+                    }
+                }
+                (_, error) => {
+                    state.mindspace.asset_search_results.clear();
+                    state.mindspace.asset_search_error =
+                        Some(error.unwrap_or_else(|| "asset search failed".to_owned()));
+                }
+            }
+        }
+        RuntimeEvent::MindSpaceAssetProposalFinished {
+            result, asset_id, ..
+        } => {
+            let message = format!(
+                "asset {} · {}",
+                result.action.replace('_', " "),
+                result.message
+            );
+            if result.ok {
+                state.mindspace.notice = Some(message);
+                state.mindspace.error = None;
+            } else {
+                state.mindspace.error = Some(format!("{asset_id}: {}", result.message));
+                state.mindspace.notice = None;
+            }
+            state.mindspace.assets_loaded = false;
+        }
         RuntimeEvent::MindSpaceHealthLoaded {
             query_id, error, ..
         } => {
@@ -367,11 +476,7 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                 state.mindspace.action_label = None;
                 state.mindspace.action_started = None;
             }
-            let message = format!(
-                "{} · {}",
-                action.replace('_', " "),
-                result.message
-            );
+            let message = format!("{} · {}", action.replace('_', " "), result.message);
             if result.ok {
                 state.mindspace.notice = Some(message.clone());
                 state.mindspace.error = None;
@@ -398,6 +503,11 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                     state.mindspace.nodes_loaded = false;
                     state.mindspace.preview = None;
                     state.mindspace.preview_query = None;
+                }
+                if result.asset_id.is_some() || result.action.contains("asset") {
+                    state.mindspace.assets_loaded = false;
+                    state.mindspace.asset_detail = None;
+                    state.mindspace.asset_detail_query = None;
                 }
             }
             if result.ok {
@@ -520,22 +630,31 @@ fn filtered_nodes(state: &AppState) -> Vec<&UiMindSpaceNodeSummary> {
 fn selected_node(state: &AppState) -> Option<&UiMindSpaceNodeSummary> {
     let nodes = filtered_nodes(state);
     nodes
-        .get(state.mindspace.selected_node.min(nodes.len().saturating_sub(1)))
+        .get(
+            state
+                .mindspace
+                .selected_node
+                .min(nodes.len().saturating_sub(1)),
+        )
         .copied()
 }
 
 fn selected_proposal(state: &AppState) -> Option<&UiMindSpaceProposalSummary> {
-    state
-        .mindspace
-        .proposals
-        .get(state.mindspace.selected_proposal.min(state.mindspace.proposals.len().saturating_sub(1)))
+    state.mindspace.proposals.get(
+        state
+            .mindspace
+            .selected_proposal
+            .min(state.mindspace.proposals.len().saturating_sub(1)),
+    )
 }
 
 fn selected_issue(state: &AppState) -> Option<&UiMindSpaceIssueSummary> {
-    state
-        .mindspace
-        .issues
-        .get(state.mindspace.selected_issue.min(state.mindspace.issues.len().saturating_sub(1)))
+    state.mindspace.issues.get(
+        state
+            .mindspace
+            .selected_issue
+            .min(state.mindspace.issues.len().saturating_sub(1)),
+    )
 }
 
 fn send_status_query(state: &mut AppState, now: Instant) -> Effect {
@@ -598,6 +717,100 @@ fn send_issues_query(state: &mut AppState, now: Instant) -> Option<Effect> {
         kind: None,
         limit: Some(200),
         offset: Some(0),
+    }))
+}
+
+fn send_assets_query(state: &mut AppState, now: Instant) -> Option<Effect> {
+    if state.mindspace.assets_query.is_some() {
+        return None;
+    }
+    let query_id = CommandId::generate();
+    state.mindspace.assets_query = Some(query_id.clone());
+    state.mindspace.last_lists_refresh = Some(now);
+    Some(Effect::Send(ClientCommand::ListMindSpaceAssets {
+        session_id: state.session_id.clone(),
+        query_id: Some(query_id),
+        space_id: None,
+        parse_status: None,
+        limit: Some(100),
+        offset: Some(0),
+    }))
+}
+
+fn send_asset_search_query(state: &mut AppState, now: Instant) -> Option<Effect> {
+    let query = state.mindspace.filter.trim().to_owned();
+    if query.is_empty()
+        || query.chars().count() > 200
+        || state.mindspace.asset_search_query.is_some()
+    {
+        return None;
+    }
+    let query_id = CommandId::generate();
+    state.mindspace.asset_search_query = Some(query_id.clone());
+    state.mindspace.asset_search_for = Some(query.clone());
+    state.mindspace.last_lists_refresh = Some(now);
+    Some(Effect::Send(ClientCommand::SearchMindSpaceAssets {
+        session_id: state.session_id.clone(),
+        query_id: Some(query_id),
+        space_id: None,
+        query,
+        limit: Some(50),
+        offset: Some(0),
+    }))
+}
+
+fn selected_asset_id(state: &AppState) -> Option<String> {
+    let filter_active =
+        state.mindspace.tab == MindSpaceTab::Resources && !state.mindspace.filter.trim().is_empty();
+    if filter_active {
+        state
+            .mindspace
+            .asset_search_results
+            .get(
+                state
+                    .mindspace
+                    .selected_asset
+                    .min(state.mindspace.asset_search_results.len().saturating_sub(1)),
+            )
+            .map(|hit| hit.asset_id.clone())
+    } else {
+        state
+            .mindspace
+            .assets
+            .get(
+                state
+                    .mindspace
+                    .selected_asset
+                    .min(state.mindspace.assets.len().saturating_sub(1)),
+            )
+            .map(|asset| asset.asset_id.clone())
+    }
+}
+
+fn request_asset_detail(state: &mut AppState) -> Option<Effect> {
+    if state.mindspace.asset_detail_query.is_some() {
+        return None;
+    }
+    let asset_id = selected_asset_id(state)?;
+    if state
+        .mindspace
+        .asset_detail
+        .as_ref()
+        .is_some_and(|detail| detail.asset.asset_id == asset_id)
+    {
+        return None;
+    }
+    let query_id = CommandId::generate();
+    state.mindspace.asset_detail_query = Some(query_id.clone());
+    state.mindspace.asset_detail = None;
+    state.mindspace.asset_detail_error = None;
+    Some(Effect::Send(ClientCommand::ReadMindSpaceAsset {
+        session_id: state.session_id.clone(),
+        query_id: Some(query_id),
+        space_id: None,
+        asset_id,
+        max_original_bytes: Some(0),
+        max_chunks: Some(50),
     }))
 }
 
@@ -717,6 +930,13 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         if state.mindspace.issues_query.is_none() {
             state.mindspace.issues_loaded = false;
         }
+        if state.mindspace.tab == MindSpaceTab::Resources {
+            if state.mindspace.filter.trim().is_empty() {
+                state.mindspace.assets_loaded = false;
+            } else {
+                state.mindspace.asset_search_for = None;
+            }
+        }
     }
     if !state.mindspace.nodes_loaded
         && let Some(effect) = send_nodes_query(state, now)
@@ -733,6 +953,20 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
     {
         effects.push(effect);
     }
+    if state.mindspace.tab == MindSpaceTab::Resources {
+        if state.mindspace.filter.trim().is_empty() {
+            if !state.mindspace.assets_loaded
+                && let Some(effect) = send_assets_query(state, now)
+            {
+                effects.push(effect);
+            }
+        } else if state.mindspace.asset_search_query.is_none()
+            && state.mindspace.asset_search_for.as_deref() != Some(state.mindspace.filter.trim())
+            && let Some(effect) = send_asset_search_query(state, now)
+        {
+            effects.push(effect);
+        }
+    }
     if state.mindspace.nodes_loaded
         && let Some(effect) = request_preview(state)
     {
@@ -746,6 +980,11 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         }
         Some("issue") if state.mindspace.issues_loaded => {
             if let Some(effect) = request_issue_detail(state) {
+                effects.push(effect);
+            }
+        }
+        Some("asset") => {
+            if let Some(effect) = request_asset_detail(state) {
                 effects.push(effect);
             }
         }
@@ -799,7 +1038,11 @@ fn refresh(state: &mut AppState, now: Instant) -> Vec<Effect> {
     tail_queries(state, now)
 }
 
-fn propose_decision(state: &mut AppState, action: UiMindSpaceProposalAction, label: &str) -> Vec<Effect> {
+fn propose_decision(
+    state: &mut AppState,
+    action: UiMindSpaceProposalAction,
+    label: &str,
+) -> Vec<Effect> {
     let Some(detail) = state.mindspace.proposal_detail.clone() else {
         return Vec::new();
     };
@@ -835,7 +1078,11 @@ fn commit_proposal_action(state: &mut AppState) -> Vec<Effect> {
     })]
 }
 
-fn decide_issue_action(state: &mut AppState, action: UiMindSpaceIssueAction, label: &str) -> Vec<Effect> {
+fn decide_issue_action(
+    state: &mut AppState,
+    action: UiMindSpaceIssueAction,
+    label: &str,
+) -> Vec<Effect> {
     let Some(detail) = state.mindspace.issue_detail.clone() else {
         return Vec::new();
     };
@@ -904,10 +1151,12 @@ fn handle_filter_key(state: &mut AppState, key: &KeyEvent) {
         KeyCode::Backspace => {
             state.mindspace.filter.pop();
             state.mindspace.selected_node = 0;
+            state.mindspace.selected_asset = 0;
         }
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.mindspace.filter.clear();
             state.mindspace.selected_node = 0;
+            state.mindspace.selected_asset = 0;
         }
         KeyCode::Char(character)
             if !key
@@ -916,6 +1165,8 @@ fn handle_filter_key(state: &mut AppState, key: &KeyEvent) {
         {
             state.mindspace.filter.push(character);
             state.mindspace.selected_node = 0;
+            state.mindspace.selected_asset = 0;
+            state.mindspace.asset_search_for = None;
         }
         _ => {}
     }
@@ -935,6 +1186,11 @@ fn switch_tab(state: &mut AppState, tab: MindSpaceTab) {
     if tab == MindSpaceTab::Issues {
         state.mindspace.issues_loaded = false;
     }
+    if tab == MindSpaceTab::Resources {
+        state.mindspace.assets_loaded = false;
+        state.mindspace.asset_search_for = None;
+    }
+    state.mindspace.asset_scroll = 0;
 }
 
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
@@ -987,13 +1243,11 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 return Vec::new();
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                state.mindspace.proposal_scroll =
-                    state.mindspace.proposal_scroll.saturating_sub(1);
+                state.mindspace.proposal_scroll = state.mindspace.proposal_scroll.saturating_sub(1);
                 return Vec::new();
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                state.mindspace.proposal_scroll =
-                    state.mindspace.proposal_scroll.saturating_add(1);
+                state.mindspace.proposal_scroll = state.mindspace.proposal_scroll.saturating_add(1);
                 return Vec::new();
             }
             KeyCode::PageUp => {
@@ -1065,6 +1319,39 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             _ => return Vec::new(),
         }
     }
+    if state.mindspace.detail_kind.as_deref() == Some("asset") {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Left => {
+                state.mindspace.detail_kind = None;
+                state.mindspace.asset_scroll = 0;
+                return Vec::new();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.mindspace.asset_scroll = state.mindspace.asset_scroll.saturating_sub(1);
+                return Vec::new();
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.mindspace.asset_scroll = state.mindspace.asset_scroll.saturating_add(1);
+                return Vec::new();
+            }
+            KeyCode::PageUp => {
+                state.mindspace.asset_scroll =
+                    state.mindspace.asset_scroll.saturating_sub(DETAIL_PAGE);
+                return Vec::new();
+            }
+            KeyCode::PageDown => {
+                state.mindspace.asset_scroll =
+                    state.mindspace.asset_scroll.saturating_add(DETAIL_PAGE);
+                return Vec::new();
+            }
+            KeyCode::Char('r') => {
+                state.mindspace.asset_detail = None;
+                state.mindspace.asset_detail_query = None;
+                return tail_queries(state, Instant::now());
+            }
+            _ => return Vec::new(),
+        }
+    }
     match key.code {
         KeyCode::Esc => {
             crate::memory::close(state);
@@ -1074,7 +1361,8 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             let next = match state.mindspace.tab {
                 MindSpaceTab::Notes => MindSpaceTab::Proposals,
                 MindSpaceTab::Proposals => MindSpaceTab::Issues,
-                MindSpaceTab::Issues => MindSpaceTab::Notes,
+                MindSpaceTab::Issues => MindSpaceTab::Resources,
+                MindSpaceTab::Resources => MindSpaceTab::Notes,
             };
             switch_tab(state, next);
             let mut effects = tail_queries(state, Instant::now());
@@ -1086,6 +1374,15 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 && let Some(effect) = send_issues_query(state, Instant::now())
             {
                 effects.push(effect);
+            } else if next == MindSpaceTab::Resources {
+                let now = Instant::now();
+                if state.mindspace.filter.trim().is_empty() {
+                    if let Some(effect) = send_assets_query(state, now) {
+                        effects.push(effect);
+                    }
+                } else if let Some(effect) = send_asset_search_query(state, now) {
+                    effects.push(effect);
+                }
             }
             effects
         }
@@ -1101,6 +1398,19 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             switch_tab(state, MindSpaceTab::Issues);
             Vec::new()
         }
+        KeyCode::Char('4') => {
+            switch_tab(state, MindSpaceTab::Resources);
+            let mut effects: Vec<Effect> =
+                tail_queries(state, Instant::now()).into_iter().collect();
+            if state.mindspace.filter.trim().is_empty() {
+                if let Some(effect) = send_assets_query(state, Instant::now()) {
+                    effects.push(effect);
+                }
+            } else if let Some(effect) = send_asset_search_query(state, Instant::now()) {
+                effects.push(effect);
+            }
+            effects
+        }
         KeyCode::Up | KeyCode::Char('k') => {
             move_selection(state, -1);
             Vec::new()
@@ -1109,7 +1419,12 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             move_selection(state, 1);
             Vec::new()
         }
-        KeyCode::Char('/') if state.mindspace.tab == MindSpaceTab::Notes => {
+        KeyCode::Char('/')
+            if matches!(
+                state.mindspace.tab,
+                MindSpaceTab::Notes | MindSpaceTab::Resources
+            ) =>
+        {
             state.mindspace.filter_editing = true;
             Vec::new()
         }
@@ -1144,6 +1459,15 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                         return request_issue_detail(state).into_iter().collect();
                     }
                 }
+                MindSpaceTab::Resources => {
+                    if selected_asset_id(state).is_some() {
+                        state.mindspace.detail_kind = Some("asset".to_owned());
+                        state.mindspace.asset_detail = None;
+                        state.mindspace.asset_detail_query = None;
+                        state.mindspace.asset_scroll = 0;
+                        return request_asset_detail(state).into_iter().collect();
+                    }
+                }
             }
             Vec::new()
         }
@@ -1165,6 +1489,7 @@ fn scroll_current(state: &mut AppState, delta: isize) {
         MindSpaceTab::Notes => &mut state.mindspace.preview_scroll,
         MindSpaceTab::Proposals => &mut state.mindspace.proposal_scroll,
         MindSpaceTab::Issues => &mut state.mindspace.issue_scroll,
+        MindSpaceTab::Resources => &mut state.mindspace.asset_scroll,
     };
     *target = if delta < 0 {
         target.saturating_sub(delta.unsigned_abs())
@@ -1178,6 +1503,13 @@ fn list_len(state: &AppState) -> usize {
         MindSpaceTab::Notes => filtered_nodes(state).len(),
         MindSpaceTab::Proposals => state.mindspace.proposals.len(),
         MindSpaceTab::Issues => state.mindspace.issues.len(),
+        MindSpaceTab::Resources => {
+            if state.mindspace.filter.trim().is_empty() {
+                state.mindspace.assets.len()
+            } else {
+                state.mindspace.asset_search_results.len()
+            }
+        }
     }
 }
 
@@ -1186,6 +1518,7 @@ fn selected_index_mut(state: &mut AppState) -> &mut usize {
         MindSpaceTab::Notes => &mut state.mindspace.selected_node,
         MindSpaceTab::Proposals => &mut state.mindspace.selected_proposal,
         MindSpaceTab::Issues => &mut state.mindspace.selected_issue,
+        MindSpaceTab::Resources => &mut state.mindspace.selected_asset,
     }
 }
 
@@ -1210,6 +1543,9 @@ fn move_selection(state: &mut AppState, delta: isize) {
             MindSpaceTab::Issues => {
                 state.mindspace.issue_scroll = 0;
             }
+            MindSpaceTab::Resources => {
+                state.mindspace.asset_scroll = 0;
+            }
         }
     }
 }
@@ -1219,6 +1555,7 @@ pub fn wheel(state: &mut AppState, notches: isize) {
         Some("note") => Some(0),
         Some("proposal") => Some(1),
         Some("issue") => Some(2),
+        Some("asset") => Some(3),
         _ => None,
     };
     if let Some(target) = scroll_target {
@@ -1226,23 +1563,48 @@ pub fn wheel(state: &mut AppState, notches: isize) {
         match target {
             0 => {
                 state.mindspace.preview_scroll = if delta < 0 {
-                    state.mindspace.preview_scroll.saturating_sub(delta.unsigned_abs())
+                    state
+                        .mindspace
+                        .preview_scroll
+                        .saturating_sub(delta.unsigned_abs())
                 } else {
-                    state.mindspace.preview_scroll.saturating_add(delta as usize)
+                    state
+                        .mindspace
+                        .preview_scroll
+                        .saturating_add(delta as usize)
                 };
             }
             1 => {
                 state.mindspace.proposal_scroll = if delta < 0 {
-                    state.mindspace.proposal_scroll.saturating_sub(delta.unsigned_abs())
+                    state
+                        .mindspace
+                        .proposal_scroll
+                        .saturating_sub(delta.unsigned_abs())
                 } else {
-                    state.mindspace.proposal_scroll.saturating_add(delta as usize)
+                    state
+                        .mindspace
+                        .proposal_scroll
+                        .saturating_add(delta as usize)
+                };
+            }
+            2 => {
+                state.mindspace.issue_scroll = if delta < 0 {
+                    state
+                        .mindspace
+                        .issue_scroll
+                        .saturating_sub(delta.unsigned_abs())
+                } else {
+                    state.mindspace.issue_scroll.saturating_add(delta as usize)
                 };
             }
             _ => {
-                state.mindspace.issue_scroll = if delta < 0 {
-                    state.mindspace.issue_scroll.saturating_sub(delta.unsigned_abs())
+                state.mindspace.asset_scroll = if delta < 0 {
+                    state
+                        .mindspace
+                        .asset_scroll
+                        .saturating_sub(delta.unsigned_abs())
                 } else {
-                    state.mindspace.issue_scroll.saturating_add(delta as usize)
+                    state.mindspace.asset_scroll.saturating_add(delta as usize)
                 };
             }
         }
@@ -1274,6 +1636,7 @@ pub fn back(state: &mut AppState) {
         state.mindspace.preview_scroll = 0;
         state.mindspace.proposal_scroll = 0;
         state.mindspace.issue_scroll = 0;
+        state.mindspace.asset_scroll = 0;
         return;
     }
     crate::memory::close(state);
@@ -1301,22 +1664,13 @@ fn modal_rect(area: Rect, fullscreen: bool) -> Rect {
     }
 }
 
-fn push_wrapped(
-    lines: &mut Vec<Line<'static>>,
-    text: &str,
-    style: Style,
-    width: usize,
-) {
+fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, style: Style, width: usize) {
     for row in crate::render::wrap(&crate::render::sanitize_terminal_line(text), width.max(1)) {
         lines.push(Line::from(Span::styled(row, style)));
     }
 }
 
-fn header_lines(
-    state: &AppState,
-    width: usize,
-    text: &MindSpaceText,
-) -> Vec<Line<'static>> {
+fn header_lines(state: &AppState, width: usize, text: &MindSpaceText) -> Vec<Line<'static>> {
     let theme = state.theme.clone();
     let mut lines = Vec::new();
     let Some(status) = state.mindspace.status.as_ref() else {
@@ -1390,6 +1744,7 @@ fn header_lines(
         text.label_open_issues,
         counts.issues_open + counts.issues_deferred + counts.issues_reassessing
     );
+    let counts_line = format!("{} · {} {}", counts_line, text.tab_assets, counts.assets);
     push_wrapped(
         &mut lines,
         &counts_line,
@@ -1450,10 +1805,7 @@ fn header_lines(
     };
     lines.push(Line::from(vec![
         Span::styled(
-            format!(
-                "[1] {}",
-                text.tab_notes
-            ),
+            format!("[1] {}", text.tab_notes),
             tab_style(state.mindspace.tab == MindSpaceTab::Notes),
         ),
         Span::raw("  "),
@@ -1474,6 +1826,11 @@ fn header_lines(
             ),
             tab_style(state.mindspace.tab == MindSpaceTab::Issues),
         ),
+        Span::raw("  "),
+        Span::styled(
+            format!("[4] {} ({})", text.tab_assets, counts.assets),
+            tab_style(state.mindspace.tab == MindSpaceTab::Resources),
+        ),
     ]));
     lines
 }
@@ -1487,10 +1844,12 @@ fn footer_hint(state: &AppState) -> String {
         Some("note") => text.footer_preview.to_owned(),
         Some("proposal") => text.footer_proposal_detail.to_owned(),
         Some("issue") => text.footer_issue_detail.to_owned(),
+        Some("asset") => text.footer_asset_detail.to_owned(),
         _ => match state.mindspace.tab {
             MindSpaceTab::Notes => text.footer_notes.to_owned(),
             MindSpaceTab::Proposals => text.footer_proposals.to_owned(),
             MindSpaceTab::Issues => text.footer_issues.to_owned(),
+            MindSpaceTab::Resources => text.footer_assets.to_owned(),
         },
     }
 }
@@ -1523,9 +1882,7 @@ fn note_list_lines(state: &AppState, width: usize) -> (Vec<Line<'static>>, Vec<(
     let nodes = filtered_nodes(state);
     let mut lines = Vec::new();
     if state.mindspace.filter_editing {
-        let label = text
-            .filter_label
-            .replacen("{}", &state.mindspace.filter, 1);
+        let label = text.filter_label.replacen("{}", &state.mindspace.filter, 1);
         lines.push(Line::from(Span::styled(
             crate::render::truncate_display(&label, width),
             Style::default().fg(theme.accent.primary),
@@ -1536,16 +1893,19 @@ fn note_list_lines(state: &AppState, width: usize) -> (Vec<Line<'static>>, Vec<(
             Style::default().fg(theme.text.muted),
         )));
     } else {
-        let label = text
-            .filter_label
-            .replacen("{}", &state.mindspace.filter, 1);
+        let label = text.filter_label.replacen("{}", &state.mindspace.filter, 1);
         lines.push(Line::from(Span::styled(
             crate::render::truncate_display(&label, width),
             Style::default().fg(theme.text.primary),
         )));
     }
     if let Some(error) = &state.mindspace.nodes_error {
-        push_wrapped(&mut lines, error, Style::default().fg(theme.status.error), width);
+        push_wrapped(
+            &mut lines,
+            error,
+            Style::default().fg(theme.status.error),
+            width,
+        );
         return (lines, Vec::new());
     }
     if !state.mindspace.nodes_loaded {
@@ -1616,7 +1976,12 @@ fn note_preview_lines(state: &AppState, width: usize) -> Vec<Line<'static>> {
         Style::default().fg(theme.border.subtle),
     )));
     if let Some(error) = &state.mindspace.preview_error {
-        push_wrapped(&mut lines, error, Style::default().fg(theme.status.error), width);
+        push_wrapped(
+            &mut lines,
+            error,
+            Style::default().fg(theme.status.error),
+            width,
+        );
         return lines;
     }
     if state.mindspace.preview_loading {
@@ -1649,7 +2014,12 @@ fn note_preview_lines(state: &AppState, width: usize) -> Vec<Line<'static>> {
         preview.node.current_revision_id,
         preview.sources.len()
     );
-    push_wrapped(&mut lines, &meta, Style::default().fg(theme.text.muted), width);
+    push_wrapped(
+        &mut lines,
+        &meta,
+        Style::default().fg(theme.text.muted),
+        width,
+    );
     if preview.content_truncated {
         push_wrapped(
             &mut lines,
@@ -1660,6 +2030,301 @@ fn note_preview_lines(state: &AppState, width: usize) -> Vec<Line<'static>> {
     }
     let doc_lines = crate::markdown::MdDoc::parse(&preview.content).to_lines(width, &theme);
     lines.extend(doc_lines);
+    lines
+}
+
+fn asset_location_label(
+    page: Option<u32>,
+    paragraph: Option<u32>,
+    locator: Option<&serde_json::Value>,
+) -> String {
+    if let Some(page) = page {
+        return format!("page {page}");
+    }
+    if let Some(paragraph) = paragraph {
+        return format!("paragraph {paragraph}");
+    }
+    if let Some(locator) = locator {
+        match locator.get("kind").and_then(serde_json::Value::as_str) {
+            Some("docx_table_row") => {
+                return format!(
+                    "table {} row {}",
+                    locator
+                        .get("table")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0),
+                    locator
+                        .get("row")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                );
+            }
+            Some("text_lines") => {
+                return format!(
+                    "lines {}-{}",
+                    locator
+                        .get("line_start")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1),
+                    locator
+                        .get("line_end")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1)
+                );
+            }
+            _ => {}
+        }
+    }
+    "-".to_owned()
+}
+
+fn asset_summary_lines(state: &AppState, width: usize) -> Vec<Line<'static>> {
+    let theme = state.theme.clone();
+    let mut lines = Vec::new();
+    let Some(asset_id) = selected_asset_id(state) else {
+        push_wrapped(
+            &mut lines,
+            "No asset selected. Import with `leveler mindspace assets import <path>`.",
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        return lines;
+    };
+    if let Some(asset) = state
+        .mindspace
+        .assets
+        .iter()
+        .find(|asset| asset.asset_id == asset_id)
+    {
+        push_wrapped(
+            &mut lines,
+            &format!("{} · {}", asset.original_filename, asset.asset_id),
+            Style::default().fg(theme.text.primary),
+            width,
+        );
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "{} · {} · {} bytes · hash {}",
+                asset.asset_kind, asset.mime_type, asset.size_bytes, asset.content_hash
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "parse {} · index {} · storage {} · chunks {} · related {}",
+                asset.parse_status,
+                asset.index_state,
+                asset.availability,
+                asset.chunk_count,
+                asset.related_node_count
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        if let Some(error) = &asset.parse_error {
+            push_wrapped(
+                &mut lines,
+                &format!("parse error: {error}"),
+                Style::default().fg(theme.status.error),
+                width,
+            );
+        }
+    }
+    if let Some(detail) = &state.mindspace.asset_detail {
+        for chunk in detail.chunks.iter().take(3) {
+            push_wrapped(
+                &mut lines,
+                &format!(
+                    "{} {} · source {}",
+                    asset_location_label(
+                        chunk.page_number,
+                        chunk.paragraph_index,
+                        chunk.locator.as_ref()
+                    ),
+                    chunk.chunk_id,
+                    chunk.source_id
+                ),
+                Style::default().fg(theme.text.muted),
+                width,
+            );
+            push_wrapped(
+                &mut lines,
+                &chunk.text.chars().take(400).collect::<String>(),
+                Style::default().fg(theme.text.primary),
+                width,
+            );
+        }
+        if !detail.related_nodes.is_empty() {
+            push_wrapped(
+                &mut lines,
+                &format!(
+                    "related nodes: {}",
+                    detail
+                        .related_nodes
+                        .iter()
+                        .map(|node| node.title.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Style::default().fg(theme.text.muted),
+                width,
+            );
+        }
+    }
+    lines
+}
+
+fn asset_detail_lines(
+    state: &AppState,
+    detail: &UiMindSpaceAssetDetail,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let theme = state.theme.clone();
+    let asset = &detail.asset;
+    let mut lines = Vec::new();
+    push_wrapped(
+        &mut lines,
+        &format!("{} ({})", asset.original_filename, asset.asset_id),
+        Style::default().fg(theme.text.primary),
+        width,
+    );
+    push_wrapped(
+        &mut lines,
+        &format!(
+            "kind {} · mime {} · size {} bytes · storage {}",
+            asset.asset_kind, asset.mime_type, asset.size_bytes, asset.storage_kind
+        ),
+        Style::default().fg(theme.text.muted),
+        width,
+    );
+    push_wrapped(
+        &mut lines,
+        &format!(
+            "hash {} · parse {} · index {} · availability {} ({})",
+            asset.content_hash,
+            asset.parse_status,
+            asset.index_state,
+            asset.availability,
+            asset.available
+        ),
+        Style::default().fg(theme.text.muted),
+        width,
+    );
+    push_wrapped(
+        &mut lines,
+        &format!(
+            "preview mode {} · chunks {} total / {} shown · original truncated {}",
+            detail.preview_mode,
+            detail.chunks_total,
+            detail.chunks.len(),
+            detail.original_truncated
+        ),
+        Style::default().fg(theme.text.muted),
+        width,
+    );
+    if let Some(error) = &asset.parse_error {
+        push_wrapped(
+            &mut lines,
+            &format!("parse error: {error}"),
+            Style::default().fg(theme.status.error),
+            width,
+        );
+    }
+    for chunk in &detail.chunks {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "── {} · origin {} · chunk {} · source {}",
+                asset_location_label(
+                    chunk.page_number,
+                    chunk.paragraph_index,
+                    chunk.locator.as_ref()
+                ),
+                chunk.origin,
+                chunk.chunk_id,
+                chunk.source_id
+            ),
+            Style::default().fg(theme.accent.primary),
+            width,
+        );
+        push_wrapped(
+            &mut lines,
+            &chunk.text,
+            Style::default().fg(theme.text.primary),
+            width,
+        );
+    }
+    if detail.chunks_truncated {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "… {} of {} chunks shown",
+                detail.chunks.len(),
+                detail.chunks_total
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+    }
+    if !detail.sources.is_empty() {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "sources: {}",
+                detail
+                    .sources
+                    .iter()
+                    .take(16)
+                    .map(|source| format!(
+                        "{} ({}{}, {})",
+                        source.source_id,
+                        source.kind,
+                        source
+                            .locator
+                            .as_ref()
+                            .map(|locator| format!(
+                                " {}",
+                                asset_location_label(
+                                    locator
+                                        .get("page")
+                                        .and_then(|v| v.as_u64())
+                                        .map(|v| v as u32),
+                                    locator
+                                        .get("paragraph")
+                                        .and_then(|v| v.as_u64())
+                                        .map(|v| v as u32),
+                                    Some(locator)
+                                )
+                            ))
+                            .unwrap_or_default(),
+                        source.evidence_level
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+    }
+    if !detail.related_nodes.is_empty() {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "related knowledge: {}",
+                detail
+                    .related_nodes
+                    .iter()
+                    .map(|node| format!("{} [{}]", node.title, node.path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+    }
     lines
 }
 
@@ -1691,10 +2356,7 @@ fn proposal_summary_lines(state: &AppState, width: usize) -> Vec<Line<'static>> 
         (text.label_state, proposal.state.clone()),
         (text.label_risk, proposal.risk.clone()),
         (text.label_kind, proposal.kind.clone()),
-        (
-            text.label_target,
-            proposal.target_paths.join(", "),
-        ),
+        (text.label_target, proposal.target_paths.join(", ")),
         (text.label_hash, proposal.content_hash.clone()),
         (
             text.label_evidence,
@@ -2049,10 +2711,7 @@ fn issue_detail_lines(
                     source.kind,
                     source.evidence_level,
                     source.status,
-                    source
-                        .verification_note
-                        .as_deref()
-                        .unwrap_or("-")
+                    source.verification_note.as_deref().unwrap_or("-")
                 ),
                 Style::default().fg(theme.text.primary),
                 width,
@@ -2062,10 +2721,7 @@ fn issue_detail_lines(
     if !detail.reassessment_proposal_ids.is_empty() {
         push_wrapped(
             &mut lines,
-            &format!(
-                "proposals: {}",
-                detail.reassessment_proposal_ids.join(", ")
-            ),
+            &format!("proposals: {}", detail.reassessment_proposal_ids.join(", ")),
             Style::default().fg(theme.status.warning),
             width,
         );
@@ -2145,9 +2801,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let header = header_lines(state, width, &state.t().mindspace);
     let header_rows = (header.len() as u16).min(inner.height.saturating_sub(3));
     let footer_text = footer_hint(state);
-    let footer_rows = crate::render::wrap(&footer_text, width)
-        .len()
-        .clamp(1, 3) as u16;
+    let footer_rows = crate::render::wrap(&footer_text, width).len().clamp(1, 3) as u16;
     let status_rows = if state.mindspace.error.is_some() || state.mindspace.notice.is_some() {
         1
     } else {
@@ -2169,7 +2823,17 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if let Some(error) = state.mindspace.error.clone() {
         frame.render_widget(
             Paragraph::new(crate::render::truncate_display(
-                &format!("{}: {}", state.t().mindspace.action_failed.split("{}").next().unwrap_or(""), error),
+                &format!(
+                    "{}: {}",
+                    state
+                        .t()
+                        .mindspace
+                        .action_failed
+                        .split("{}")
+                        .next()
+                        .unwrap_or(""),
+                    error
+                ),
                 width,
             ))
             .style(Style::default().fg(theme.status.error)),
@@ -2206,13 +2870,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     match state.mindspace.detail_kind.as_deref() {
         Some("note") => {
             let lines = note_preview_lines(state, width);
-            let scroll = render_scrolled(
-                frame,
-                body,
-                lines,
-                state.mindspace.preview_scroll,
-                state,
-            );
+            let scroll = render_scrolled(frame, body, lines, state.mindspace.preview_scroll, state);
             state.mindspace.preview_scroll = scroll;
             return;
         }
@@ -2239,13 +2897,8 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
                     lines
                 }
             };
-            let scroll = render_scrolled(
-                frame,
-                body,
-                lines,
-                state.mindspace.proposal_scroll,
-                state,
-            );
+            let scroll =
+                render_scrolled(frame, body, lines, state.mindspace.proposal_scroll, state);
             state.mindspace.proposal_scroll = scroll;
             return;
         }
@@ -2272,18 +2925,42 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
                     lines
                 }
             };
-            let scroll =
-                render_scrolled(frame, body, lines, state.mindspace.issue_scroll, state);
+            let scroll = render_scrolled(frame, body, lines, state.mindspace.issue_scroll, state);
             state.mindspace.issue_scroll = scroll;
+            return;
+        }
+        Some("asset") => {
+            let lines = match state.mindspace.asset_detail.clone() {
+                Some(detail) => asset_detail_lines(state, &detail, width),
+                None => {
+                    let mut lines = Vec::new();
+                    if let Some(error) = state.mindspace.asset_detail_error.clone() {
+                        push_wrapped(
+                            &mut lines,
+                            &error,
+                            Style::default().fg(theme.status.error),
+                            width,
+                        );
+                    } else {
+                        push_wrapped(
+                            &mut lines,
+                            state.t().mindspace.detail_loading,
+                            Style::default().fg(theme.text.muted),
+                            width,
+                        );
+                    }
+                    lines
+                }
+            };
+            let scroll = render_scrolled(frame, body, lines, state.mindspace.asset_scroll, state);
+            state.mindspace.asset_scroll = scroll;
             return;
         }
         _ => {}
     }
     // List views.
     let list = match state.mindspace.tab {
-        MindSpaceTab::Notes => {
-            note_list_lines(state, width)
-        }
+        MindSpaceTab::Notes => note_list_lines(state, width),
         MindSpaceTab::Proposals => {
             let mut lines = Vec::new();
             if let Some(error) = &state.mindspace.proposals_error {
@@ -2372,14 +3049,142 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
             }
             (lines, Vec::new())
         }
+        MindSpaceTab::Resources => {
+            let mut lines = Vec::new();
+            let searching = !state.mindspace.filter.trim().is_empty();
+            if state.mindspace.filter_editing {
+                let label =
+                    state
+                        .t()
+                        .mindspace
+                        .filter_label
+                        .replacen("{}", &state.mindspace.filter, 1);
+                lines.push(Line::from(Span::styled(
+                    crate::render::truncate_display(&label, width),
+                    Style::default().fg(theme.accent.primary),
+                )));
+            }
+            if let Some(error) = state
+                .mindspace
+                .asset_search_error
+                .as_ref()
+                .filter(|_| searching)
+                .or(if searching {
+                    None
+                } else {
+                    state.mindspace.assets_error.as_ref()
+                })
+            {
+                push_wrapped(
+                    &mut lines,
+                    error,
+                    Style::default().fg(theme.status.error),
+                    width,
+                );
+            }
+            let loading = if searching {
+                state.mindspace.asset_search_query.is_some()
+            } else {
+                !state.mindspace.assets_loaded
+            };
+            if loading {
+                push_wrapped(
+                    &mut lines,
+                    state.t().mindspace.loading,
+                    Style::default().fg(theme.text.muted),
+                    width,
+                );
+            } else if searching {
+                if state.mindspace.asset_search_results.is_empty() {
+                    push_wrapped(
+                        &mut lines,
+                        "no matching assets",
+                        Style::default().fg(theme.text.muted),
+                        width,
+                    );
+                } else {
+                    for (index, hit) in state.mindspace.asset_search_results.iter().enumerate() {
+                        let location = if let Some(page) = hit.page_number {
+                            format!("p.{page}")
+                        } else if let Some(paragraph) = hit.paragraph_index {
+                            format!("¶{paragraph}")
+                        } else {
+                            hit.match_kind.clone()
+                        };
+                        push_item_line(
+                            &mut lines,
+                            format!(
+                                "{} · {} · {} · {}",
+                                hit.original_filename,
+                                location,
+                                hit.parse_status,
+                                if hit.available {
+                                    "verified"
+                                } else {
+                                    hit.availability.as_str()
+                                }
+                            ),
+                            index == state.mindspace.selected_asset,
+                            &theme,
+                            width,
+                        );
+                        if !hit.snippet.is_empty() {
+                            push_wrapped(
+                                &mut lines,
+                                &format!("  {}", hit.snippet),
+                                Style::default().fg(theme.text.muted),
+                                width,
+                            );
+                        }
+                    }
+                }
+            } else if state.mindspace.assets.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    "no assets imported",
+                    Style::default().fg(theme.text.muted),
+                    width,
+                );
+            } else {
+                for (index, asset) in state.mindspace.assets.iter().enumerate() {
+                    let availability = if asset.available {
+                        "available".to_owned()
+                    } else {
+                        asset.availability.clone()
+                    };
+                    push_item_line(
+                        &mut lines,
+                        format!(
+                            "{} · {} · {} · {} · {}",
+                            asset.original_filename,
+                            asset.asset_kind,
+                            asset.parse_status,
+                            asset.index_state,
+                            availability
+                        ),
+                        index == state.mindspace.selected_asset,
+                        &theme,
+                        width,
+                    );
+                    if let Some(error) = &asset.parse_error {
+                        push_wrapped(
+                            &mut lines,
+                            &format!("  {}", error),
+                            Style::default().fg(theme.status.warning),
+                            width,
+                        );
+                    }
+                }
+            }
+            (lines, Vec::new())
+        }
     };
     let (list_lines, _) = list;
     if body.width < SPLIT_MIN_WIDTH {
         frame.render_widget(Paragraph::new(list_lines), body);
         return;
     }
-    let list_width = (((body.width as f64) * 0.42) as u16)
-        .clamp(20, body.width.saturating_sub(16));
+    let list_width = (((body.width as f64) * 0.42) as u16).clamp(20, body.width.saturating_sub(16));
     let panes = Layout::horizontal([
         Constraint::Length(list_width),
         Constraint::Length(1),
@@ -2390,12 +3195,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(Paragraph::new(list_lines), list_area);
     // Separator.
     let sep_lines: Vec<Line<'static>> = (0..panes[1].height)
-        .map(|_| {
-            Line::from(Span::styled(
-                "│",
-                Style::default().fg(theme.border.subtle),
-            ))
-        })
+        .map(|_| Line::from(Span::styled("│", Style::default().fg(theme.border.subtle))))
         .collect();
     frame.render_widget(Paragraph::new(sep_lines), panes[1]);
     let pane_width = panes[2].width as usize;
@@ -2413,6 +3213,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         MindSpaceTab::Proposals => proposal_summary_lines(state, pane_width),
         MindSpaceTab::Issues => issue_summary_lines(state, pane_width),
+        MindSpaceTab::Resources => asset_summary_lines(state, pane_width),
     };
     frame.render_widget(Paragraph::new(pane_lines), panes[2]);
 }
@@ -2658,7 +3459,10 @@ mod tests {
     fn proposal_detail_keys_send_typed_commands_and_guard_double_actions() {
         let mut state = active_state();
         state.mindspace.tab = MindSpaceTab::Proposals;
-        let effects = handle_key(&mut state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let effects = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
         assert!(effects.iter().any(|effect| matches!(
             effect,
             Effect::Send(ClientCommand::ReadMindSpaceProposal { proposal_id, .. })
@@ -2669,7 +3473,10 @@ mod tests {
         state.mindspace.proposal_detail_query = None;
         state.mindspace.proposal_detail = Some(proposal_detail());
 
-        let effects = handle_key(&mut state, &KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        let effects = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        );
         assert_eq!(effects.len(), 1);
         let Effect::Send(ClientCommand::DecideMindSpaceProposal {
             proposal_id,
@@ -2687,7 +3494,10 @@ mod tests {
         assert!(query_id.is_some());
 
         // A second action while one is pending is refused locally.
-        let second = handle_key(&mut state, &KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let second = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        );
         assert!(second.is_empty());
         assert!(state.mindspace.error.is_some());
 
@@ -2713,7 +3523,10 @@ mod tests {
 
         // Commit is also a typed command bound to the inspected hash.
         state.mindspace.proposal_detail = Some(proposal_detail());
-        let effects = handle_key(&mut state, &KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let effects = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &effects[0],
             Effect::Send(ClientCommand::CommitMindSpaceProposal {
@@ -2732,7 +3545,10 @@ mod tests {
         state.mindspace.issue_detail = Some(issue_detail());
         state.mindspace.detail_kind = Some("issue".to_owned());
 
-        let effects = handle_key(&mut state, &KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        let effects = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        );
         let Effect::Send(ClientCommand::ReassessMindSpaceIssue {
             issue_id,
             issue_revision,
@@ -2767,7 +3583,10 @@ mod tests {
 
         state.mindspace.issue_detail = Some(issue_detail());
         state.mindspace.detail_kind = Some("issue".to_owned());
-        let effects = handle_key(&mut state, &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        let effects = handle_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &effects[0],
             Effect::Send(ClientCommand::DecideMindSpaceIssue {
@@ -2794,7 +3613,14 @@ mod tests {
                 }),
             },
         );
-        assert!(state.mindspace.error.as_deref().unwrap().contains("revision changed"));
+        assert!(
+            state
+                .mindspace
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("revision changed")
+        );
         assert!(state.mindspace.notice.is_none());
         let text = rendered(&mut state, 140, 36);
         assert!(text.contains("revision changed"), "{text}");
@@ -2816,7 +3642,11 @@ mod tests {
             Effect::Send(ClientCommand::QueryMindSpace { query_id, .. }) => query_id.clone(),
             other => panic!("expected status query, got {other:?}"),
         };
-        assert!(effects.iter().any(|effect| matches!(effect, Effect::Send(ClientCommand::QueryMindSpace { .. }))));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Send(ClientCommand::QueryMindSpace { .. })))
+        );
         apply_runtime_event(
             &mut state,
             RuntimeEvent::MindSpaceLoaded {
@@ -2825,9 +3655,18 @@ mod tests {
             },
         );
         let effects = tail_queries(&mut state, now + Duration::from_millis(500));
-        assert!(effects.iter().any(|effect| matches!(effect, Effect::Send(ClientCommand::ListMindSpaceNodes { .. }))));
-        assert!(effects.iter().any(|effect| matches!(effect, Effect::Send(ClientCommand::ListMindSpaceProposals { .. }))));
-        assert!(effects.iter().any(|effect| matches!(effect, Effect::Send(ClientCommand::ListMindSpaceIssues { .. }))));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(ClientCommand::ListMindSpaceNodes { .. })
+        )));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(ClientCommand::ListMindSpaceProposals { .. })
+        )));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(ClientCommand::ListMindSpaceIssues { .. })
+        )));
         let nodes_query = state.mindspace.nodes_query.clone();
         apply_runtime_event(
             &mut state,
@@ -2846,11 +3685,9 @@ mod tests {
         );
         let effects = tail_queries(&mut state, now + Duration::from_millis(600));
         let preview_query = match effects.iter().find_map(|effect| match effect {
-            Effect::Send(ClientCommand::ReadMindSpaceNode { query_id, node_id, .. })
-                if node_id == "nd_1" =>
-            {
-                Some(query_id.clone())
-            }
+            Effect::Send(ClientCommand::ReadMindSpaceNode {
+                query_id, node_id, ..
+            }) if node_id == "nd_1" => Some(query_id.clone()),
             _ => None,
         }) {
             Some(query) => query,
@@ -2875,17 +3712,110 @@ mod tests {
         state.mindspace.action_started = Some(Instant::now() - Duration::from_secs(25));
         let effects = tail_queries(&mut state, Instant::now());
         assert!(state.mindspace.action_timed_out);
-        assert!(state
-            .mindspace
-            .notice
-            .as_deref()
-            .is_some_and(|notice| notice.contains("结果未知")));
+        assert!(
+            state
+                .mindspace
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("结果未知"))
+        );
         assert!(state.mindspace.action_query.is_some());
         assert!(!effects.iter().any(|effect| matches!(
             effect,
             Effect::Send(ClientCommand::DecideMindSpaceProposal { .. })
                 | Effect::Send(ClientCommand::CommitMindSpaceProposal { .. })
         )));
+    }
+
+    #[test]
+    fn resources_tab_renders_assets_search_and_grounded_detail() {
+        let mut state = active_state();
+        state.mindspace.tab = MindSpaceTab::Resources;
+        state.mindspace.assets = vec![leveler_client_protocol::UiMindSpaceAssetSummary {
+            asset_id: "ast_1".to_owned(),
+            original_filename: "manual-zh.pdf".to_owned(),
+            display_name: "manual-zh.pdf".to_owned(),
+            asset_kind: "pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            size_bytes: 1024,
+            content_hash: "a".repeat(64),
+            storage_kind: "managed".to_owned(),
+            parse_status: "parsed".to_owned(),
+            index_state: "indexed".to_owned(),
+            storage_state: "present".to_owned(),
+            available: true,
+            availability: "verified".to_owned(),
+            parse_error: None,
+            parser_name: Some("lopdf-text-layer".to_owned()),
+            parser_version: Some("r4-parser-1".to_owned()),
+            chunk_count: 1,
+            related_node_count: 1,
+            source_ids: vec!["src_1".to_owned()],
+            created_at: "2026-12-22T00:00:00Z".to_owned(),
+            updated_at: "2026-12-22T00:00:00Z".to_owned(),
+            metadata: Some(serde_json::json!({"page_count": 2})),
+        }];
+        state.mindspace.assets_loaded = true;
+        let frame_text = rendered(&mut state, 110, 30);
+        assert!(frame_text.contains("manual-zh.pdf"), "{frame_text}");
+        assert!(frame_text.contains("parsed"), "{frame_text}");
+        assert!(frame_text.contains("[4]"), "{frame_text}");
+
+        state.mindspace.asset_search_results =
+            vec![leveler_client_protocol::UiMindSpaceAssetSearchHit {
+                asset_id: "ast_1".to_owned(),
+                original_filename: "manual-zh.pdf".to_owned(),
+                display_name: "manual-zh.pdf".to_owned(),
+                asset_kind: "pdf".to_owned(),
+                content_hash: "a".repeat(64),
+                parse_status: "parsed".to_owned(),
+                chunk_id: Some("chk_1".to_owned()),
+                chunk_index: Some(0),
+                page_number: Some(1),
+                paragraph_index: None,
+                source_id: Some("src_1".to_owned()),
+                snippet: "ALPHA_R4_PDF 第 1 页".to_owned(),
+                score: 1.0,
+                match_kind: "content".to_owned(),
+                origin: Some("extracted_text".to_owned()),
+                locator: Some(serde_json::json!({"kind": "pdf_page", "page": 1})),
+                available: true,
+                availability: "verified".to_owned(),
+            }];
+        state.mindspace.filter = "ALPHA".to_owned();
+        let frame_text = rendered(&mut state, 110, 30);
+        assert!(frame_text.contains("p.1"), "{frame_text}");
+        assert!(frame_text.contains("ALPHA_R4_PDF"), "{frame_text}");
+
+        state.mindspace.detail_kind = Some("asset".to_owned());
+        state.mindspace.asset_detail = Some(UiMindSpaceAssetDetail {
+            asset: state.mindspace.assets[0].clone(),
+            chunks: vec![leveler_client_protocol::UiMindSpaceAssetChunk {
+                chunk_id: "chk_1".to_owned(),
+                chunk_index: 0,
+                page_number: Some(1),
+                paragraph_index: None,
+                source_id: "src_1".to_owned(),
+                origin: "extracted_text".to_owned(),
+                text_hash: "b".repeat(64),
+                text: "部署窗口 ALPHA_R4_PDF".to_owned(),
+                text_truncated: false,
+                locator: Some(serde_json::json!({"kind": "pdf_page", "page": 1})),
+                created_at: "2026-12-22T00:00:00Z".to_owned(),
+            }],
+            chunks_total: 1,
+            chunks_truncated: false,
+            related_nodes: Vec::new(),
+            sources: Vec::new(),
+            original_base64: None,
+            original_mime: "application/pdf".to_owned(),
+            original_truncated: false,
+            preview_mode: "extracted_text".to_owned(),
+        });
+        let frame_text = rendered(&mut state, 110, 30);
+        assert!(frame_text.contains("page 1"), "{frame_text}");
+        assert!(frame_text.contains("ALPHA_R4_PDF"), "{frame_text}");
+        assert!(frame_text.contains("src_1"), "{frame_text}");
     }
 
     #[test]

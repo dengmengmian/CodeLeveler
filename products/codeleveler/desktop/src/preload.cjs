@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   platform:process.platform,
   listTasks:options=>invoke('desktop:list',options),
   chooseFolder:()=>invoke('desktop:folder'),
+  chooseMindspaceAsset:()=>invoke('desktop:mindspace-asset'),
   getManagedWorkspaceBase:()=>invoke('desktop:managed-workspace-base'),
   chooseManagedWorkspaceBase:()=>invoke('desktop:managed-workspace-choose-base'),
   resetManagedWorkspaceBase:()=>invoke('desktop:managed-workspace-reset-base'),

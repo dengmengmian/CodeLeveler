@@ -1,0 +1,42 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.92s
+     Running tests/mindspace_assets_real_provider.rs (target/debug/deps/mindspace_assets_real_provider-fe4ebb92a1926fd8)
+
+running 1 test
+test real_provider_asset_proposal_page_grounding_commit_and_recall ... REAL_R4_ASSET_ID=ast_01maf0rj3t4ddzkgdc91mf60h9
+REAL_R4_PROPOSAL_IDS=["prop_01maf0rp5bgajharv5gcjs4acq"]
+REAL_R4_COMMIT prop_01maf0rp5bgajharv5gcjs4acq => Applied { proposal: Proposal { schema_version: 1, proposal_id: "prop_01maf0rp5bgajharv5gcjs4acq", space_id: "sp_01maf0rhreb7a589yp2mgfd34s", tenant_id: "local", kind: CreateNode, origin: ProposalOrigin { actor: "organizer", operation_id: Some("op_1k91m9k4nbj27qh66s5zqq3bd2"), session_id: Some("fe1b6803-24a1-4f8d-80d6-434fc367e29f"), model: Some("deepseek/deepseek-flash") }, risk: RequiresApproval, state: Applied, content_hash: "bbc7cc5aca162366c626cc62dab480817308c1c327a69e3de0252d5c0822312d", base_targets: [BaseTarget { node_id: Some("nd_4zqz1sff79c7kr3x1za0qezqkt"), path: Some("04-Resources/R4真实验收手册摘录.md"), base_revision_id: None, base_content_hash: None }], changes: [WriteNode { node_id: Some("nd_4zqz1sff79c7kr3x1za0qezqkt"), path: "04-Resources/R4真实验收手册摘录.md", content: "---\nmkp_version: 1\nmkp_space: sp_01maf0rhreb7a589yp2mgfd34s\nmkp_node: nd_4zqz1sff79c7kr3x1za0qezqkt\nmkp_type: note\nmkp_title: R4真实验收手册（PDF 摘录）\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_2h6axtf02s3x9d7trfsjy0c1d0\n- src_76napxrfdw9gqb7vg88eb3h53w\nmkp_created: 2026-12-22T13:58:58Z\nmkp_updated: 2026-12-22T13:58:58Z\n---\n# R4真实验收手册（PDF 摘录）\n\n来源：R4真实验收手册.pdf（asset 摘录，共 2 页）。\n\n- 第 1 页 · 部署窗口：ALPHA_R4_PDF，在 2026 年生效。\n- 第 2 页 · 回滚步骤：BETA_R4_PDF，与验证。\n\n说明：以上为文档页面摘录，仅记录原文要点，未做进一步解释或验证。\n", base_hash: None }], evidence_observation_ids: ["obs_5ntant4q0sa58s6t573p6nmygs", "obs_7j1d0y6vkvfgcwjvkhj0sm6qwt"], source_ids: ["src_2h6axtf02s3x9d7trfsjy0c1d0", "src_76napxrfdw9gqb7vg88eb3h53w"], suppression_key: "13420da9e5598c7daf0b75df1dadc7020098b0953ca1c4830eb4b603aacf935e", supersedes: None, superseded_by: None, decision: Some(Decision { decision_id: "op_01maf0rp5e2rkmesh45xvgp5yk", actor_principal: "usr_local", decided_at: "2026-12-22T13:58:58Z", action: Approve, reason: Some("real acceptance"), content_hash: "bbc7cc5aca162366c626cc62dab480817308c1c327a69e3de0252d5c0822312d" }), commit: Some(CommitInfo { attempt: 1, lease_generation: 2, intent_id: "op_01maf0rp5ge898amfp13knz0bs", applied_at: Some("2026-12-22T13:58:58Z"), conflict: None, revision_ids: ["rev_01maf0rp5g71n9pfw0z28wcrgx"] }), created_at: "2026-12-22T13:58:58Z", updated_at: "2026-12-22T13:58:58Z", last_error: None }, revision_id: "rev_01maf0rp5g71n9pfw0z28wcrgx" }
+REAL_R4_RECALL_ANSWER=《R4真实验收手册.pdf》中 **ALPHA_R4_PDF 出现在第 1 页**（“部署窗口 ALPHA_R4_PDF 在 2026 年生效”）。
+
+来源引用：
+- 资产：`R4真实验收手册.pdf`（asset_id `ast_01maf0rj3t4ddzkgdc91mf60h9`，kind=pdf，availability=verified）
+- 页面与来源：page=1，source_id `src_2h6axtf02s3x9d7trfsjy0c1d0`，chunk_id `chk_5sh96wwntm70fmw8scq35yk9qs`
+- 知识节点：`04-Resources/R4真实验收手册摘录.md`（node_id `nd_4zqz1sff79c7kr3x1za0qezqkt`，revision_id `rev_01maf0rp5g71n9pfw0z28wcrgx`，trust=claimed，status=draft，内容来自 PDF 摘录）
+
+（注：这是从 PDF 正文提取的摘录内容；另一条 BETA_R4_PDF 记录在第 2 页。）
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.29s
+
+EXIT=0

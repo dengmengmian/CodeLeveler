@@ -148,3 +148,7 @@ leveler-chat-*.md
 # record: keep reports, acceptance scripts and sanitized evidence.
 !/docs/dev/mindspace-r3/
 !/docs/dev/mindspace-r3/**
+
+# MindSpace R4 internal delivery docs and evidence
+!/docs/dev/mindspace-r4/
+!/docs/dev/mindspace-r4/**

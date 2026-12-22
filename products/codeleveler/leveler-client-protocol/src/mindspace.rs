@@ -62,6 +62,10 @@ pub struct UiMindSpaceCounts {
     pub issues_resolved: u64,
     #[serde(default)]
     pub issues_ignored: u64,
+    #[serde(default)]
+    pub assets: u64,
+    #[serde(default)]
+    pub assets_failed: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +156,8 @@ pub struct UiMindSpaceIndexHealth {
     pub detail: Option<String>,
     #[serde(default)]
     pub indexed_nodes: Option<u64>,
+    #[serde(default)]
+    pub indexed_assets: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +246,134 @@ pub struct UiMindSpaceStatus {
     pub auto_commit_history: Vec<UiMindSpaceAuditEntry>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetSummary {
+    pub asset_id: String,
+    pub original_filename: String,
+    pub display_name: String,
+    pub asset_kind: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub content_hash: String,
+    pub storage_kind: String,
+    pub parse_status: String,
+    pub index_state: String,
+    pub storage_state: String,
+    pub available: bool,
+    pub availability: String,
+    #[serde(default)]
+    pub parse_error: Option<String>,
+    #[serde(default)]
+    pub parser_name: Option<String>,
+    #[serde(default)]
+    pub parser_version: Option<String>,
+    pub chunk_count: u64,
+    pub related_node_count: u64,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetChunk {
+    pub chunk_id: String,
+    pub chunk_index: u32,
+    #[serde(default)]
+    pub page_number: Option<u32>,
+    #[serde(default)]
+    pub paragraph_index: Option<u32>,
+    pub source_id: String,
+    pub origin: String,
+    pub text_hash: String,
+    pub text: String,
+    pub text_truncated: bool,
+    #[serde(default)]
+    pub locator: Option<serde_json::Value>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetDetail {
+    pub asset: UiMindSpaceAssetSummary,
+    #[serde(default)]
+    pub chunks: Vec<UiMindSpaceAssetChunk>,
+    pub chunks_total: u64,
+    pub chunks_truncated: bool,
+    #[serde(default)]
+    pub related_nodes: Vec<UiMindSpaceNodeSummary>,
+    #[serde(default)]
+    pub sources: Vec<UiMindSpaceSource>,
+    /// Base64 original bytes when bounded and verified; the UI labels original
+    /// preview separately from extracted text.
+    #[serde(default)]
+    pub original_base64: Option<String>,
+    #[serde(default)]
+    pub original_mime: String,
+    pub original_truncated: bool,
+    /// `original`, `extracted_text`, or `unavailable`.
+    pub preview_mode: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetPage {
+    pub space_id: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceAssetSummary>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetSearchHit {
+    pub asset_id: String,
+    pub original_filename: String,
+    pub display_name: String,
+    pub asset_kind: String,
+    pub content_hash: String,
+    pub parse_status: String,
+    #[serde(default)]
+    pub chunk_id: Option<String>,
+    #[serde(default)]
+    pub chunk_index: Option<u32>,
+    #[serde(default)]
+    pub page_number: Option<u32>,
+    #[serde(default)]
+    pub paragraph_index: Option<u32>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    pub snippet: String,
+    pub score: f64,
+    pub match_kind: String,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub locator: Option<serde_json::Value>,
+    pub available: bool,
+    pub availability: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceAssetSearchPage {
+    pub space_id: String,
+    pub query: String,
+    #[serde(default)]
+    pub items: Vec<UiMindSpaceAssetSearchHit>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -795,6 +929,22 @@ pub struct UiMindSpaceActionResult {
     pub auto_committed: Option<u32>,
     #[serde(default)]
     pub migration: Option<UiMindSpaceMigrationResult>,
+    #[serde(default)]
+    pub asset_id: Option<String>,
+    #[serde(default)]
+    pub asset_status: Option<String>,
+    #[serde(default)]
+    pub asset_parse_status: Option<String>,
+    #[serde(default)]
+    pub asset_available: Option<bool>,
+    #[serde(default)]
+    pub asset_chunks: Option<u64>,
+    #[serde(default)]
+    pub deduplicated: Option<bool>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub proposal_ids: Vec<String>,
 }
 
 /// One issue status decision requested by a person.

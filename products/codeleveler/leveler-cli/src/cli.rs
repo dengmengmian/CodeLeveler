@@ -1020,12 +1020,134 @@ pub enum MindspaceCommand {
         #[command(subcommand)]
         command: MindspaceIssuesCommand,
     },
+    /// Import, inspect, search, retry and forget document/image resources.
+    Assets {
+        #[command(subcommand)]
+        command: MindspaceAssetsCommand,
+    },
     /// Explicitly enable or disable the low-risk Inbox auto-commit policy.
     AutoCommit {
         #[command(flatten)]
         paths: MindspacePaths,
         /// `on` or `off`.
         mode: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceAssetsCommand {
+    /// List active assets in the Space.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Filter by parse status: pending | parsed | metadata_only | text_unavailable | partial | failed.
+        #[arg(long)]
+        parse_status: Option<String>,
+        /// Maximum rows.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Result offset.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one asset, its integrity state, sources and extracted chunks.
+    Show {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Maximum chunks to print.
+        #[arg(long, default_value_t = 10)]
+        chunks: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a user-selected local file into the Space.
+    Import {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Local source file path.
+        path: PathBuf,
+        /// Register an external reference instead of copying bytes into the Vault.
+        #[arg(long)]
+        reference_only: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search filenames and extracted document content.
+    Search {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Query text.
+        query: String,
+        /// Maximum hits.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Result offset.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report asset counts and index state.
+    Status {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Re-parse and re-index an asset from its verified original bytes.
+    Retry {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly authorize and extract content from an external reference.
+    Extract {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget an asset's derived data and managed original (hash-bound).
+    Forget {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Exact content hash inspected before forgetting.
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        content_hash: String,
+        /// Keep the managed original file while removing derived content.
+        #[arg(long)]
+        keep_original: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify an asset original's bytes/hash without modifying it.
+    Verify {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...); omit to verify all active assets.
+        asset_id: Option<String>,
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,

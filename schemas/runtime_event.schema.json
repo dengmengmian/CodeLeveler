@@ -4252,6 +4252,162 @@
           ]
         }
       }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ListMindSpaceAssets`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceAssetPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_assets_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ReadMindSpaceAsset`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "asset": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceAssetDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_asset_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::SearchMindSpaceAssets`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceAssetSearchPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_asset_search_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Settled outcome of a background knowledge proposal run over one asset.",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "result",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/definitions/UiMindSpaceActionResult"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_asset_proposal_finished"
+          ]
+        }
+      }
     }
   ],
   "definitions": {
@@ -10309,6 +10465,162 @@
               ]
             }
           }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ListMindSpaceAssets`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceAssetPage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_assets_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ReadMindSpaceAsset`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "asset": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceAssetDetail"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_asset_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::SearchMindSpaceAssets`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "page": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceAssetSearchPage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_asset_search_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Settled outcome of a background knowledge proposal run over one asset.",
+          "type": "object",
+          "required": [
+            "asset_id",
+            "result",
+            "type"
+          ],
+          "properties": {
+            "asset_id": {
+              "type": "string"
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "$ref": "#/definitions/UiMindSpaceActionResult"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_asset_proposal_finished"
+              ]
+            }
+          }
         }
       ]
     },
@@ -14261,6 +14573,43 @@
             "null"
           ]
         },
+        "asset_available": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "asset_chunks": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "asset_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset_parse_status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset_status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "auto_commit_low_auto": {
           "default": null,
           "type": [
@@ -14302,6 +14651,13 @@
           "default": null,
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "deduplicated": {
+          "default": null,
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -14371,6 +14727,13 @@
             "null"
           ]
         },
+        "proposal_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "proposal_state": {
           "default": null,
           "type": [
@@ -14395,6 +14758,13 @@
         "status": {
           "description": "`applied`, `unchanged`, `conflicted`, `accepted`, `rejected`, `already_applied`, or `failed`.",
           "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -14530,6 +14900,412 @@
         }
       }
     },
+    "UiMindSpaceAssetChunk": {
+      "type": "object",
+      "required": [
+        "chunk_id",
+        "chunk_index",
+        "created_at",
+        "origin",
+        "source_id",
+        "text",
+        "text_hash",
+        "text_truncated"
+      ],
+      "properties": {
+        "chunk_id": {
+          "type": "string"
+        },
+        "chunk_index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "locator": {
+          "default": null
+        },
+        "origin": {
+          "type": "string"
+        },
+        "page_number": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "paragraph_index": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "text_hash": {
+          "type": "string"
+        },
+        "text_truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceAssetDetail": {
+      "type": "object",
+      "required": [
+        "asset",
+        "chunks_total",
+        "chunks_truncated",
+        "original_truncated",
+        "preview_mode"
+      ],
+      "properties": {
+        "asset": {
+          "$ref": "#/definitions/UiMindSpaceAssetSummary"
+        },
+        "chunks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceAssetChunk"
+          }
+        },
+        "chunks_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "chunks_truncated": {
+          "type": "boolean"
+        },
+        "original_base64": {
+          "description": "Base64 original bytes when bounded and verified; the UI labels original preview separately from extracted text.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original_mime": {
+          "default": "",
+          "type": "string"
+        },
+        "original_truncated": {
+          "type": "boolean"
+        },
+        "preview_mode": {
+          "description": "`original`, `extracted_text`, or `unavailable`.",
+          "type": "string"
+        },
+        "related_nodes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceNodeSummary"
+          }
+        },
+        "sources": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceSource"
+          }
+        }
+      }
+    },
+    "UiMindSpaceAssetPage": {
+      "type": "object",
+      "required": [
+        "limit",
+        "offset",
+        "space_id",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceAssetSummary"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceAssetSearchHit": {
+      "type": "object",
+      "required": [
+        "asset_id",
+        "asset_kind",
+        "availability",
+        "available",
+        "content_hash",
+        "display_name",
+        "match_kind",
+        "original_filename",
+        "parse_status",
+        "score",
+        "snippet"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "asset_kind": {
+          "type": "string"
+        },
+        "availability": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "chunk_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chunk_index": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "locator": {
+          "default": null
+        },
+        "match_kind": {
+          "type": "string"
+        },
+        "origin": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original_filename": {
+          "type": "string"
+        },
+        "page_number": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "paragraph_index": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "parse_status": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number",
+          "format": "double"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "source_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceAssetSearchPage": {
+      "type": "object",
+      "required": [
+        "query",
+        "space_id"
+      ],
+      "properties": {
+        "items": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceAssetSearchHit"
+          }
+        },
+        "query": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "truncated": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceAssetSummary": {
+      "type": "object",
+      "required": [
+        "asset_id",
+        "asset_kind",
+        "availability",
+        "available",
+        "chunk_count",
+        "content_hash",
+        "created_at",
+        "display_name",
+        "index_state",
+        "mime_type",
+        "original_filename",
+        "parse_status",
+        "related_node_count",
+        "size_bytes",
+        "storage_kind",
+        "storage_state",
+        "updated_at"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "asset_kind": {
+          "type": "string"
+        },
+        "availability": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "chunk_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "index_state": {
+          "type": "string"
+        },
+        "metadata": {
+          "default": null
+        },
+        "mime_type": {
+          "type": "string"
+        },
+        "original_filename": {
+          "type": "string"
+        },
+        "parse_error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parse_status": {
+          "type": "string"
+        },
+        "parser_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parser_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "related_node_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "size_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "source_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "storage_kind": {
+          "type": "string"
+        },
+        "storage_state": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
     "UiMindSpaceAuditEntry": {
       "type": "object",
       "required": [
@@ -14606,6 +15382,18 @@
     "UiMindSpaceCounts": {
       "type": "object",
       "properties": {
+        "assets": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "assets_failed": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "issues_deferred": {
           "default": 0,
           "type": "integer",
@@ -15054,6 +15842,15 @@
         "dirty": {
           "default": false,
           "type": "boolean"
+        },
+        "indexed_assets": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "indexed_nodes": {
           "default": null,

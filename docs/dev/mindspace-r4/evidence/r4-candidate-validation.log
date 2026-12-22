@@ -1,0 +1,565 @@
+=== R4 candidate validation 2026-12-22T14:27:10Z HEAD=7183ae83053f38d7dc52d8a62a287b3fbaecfbc9 tree=d195dfa7eb885d2b1297c5ffa8aaff6c018476d8 ===
+=== cargo test -p leveler-mindspace ===
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.66s
+     Running unittests src/lib.rs (target/debug/deps/leveler_mindspace-b80cccfd6b4cc967)
+
+running 48 tests
+test config::tests::relative_paths_are_rejected ... ok
+test config::tests::defaults_are_disabled_and_explicit ... ok
+test config::tests::state_path_must_not_be_inside_vault_or_sync_dir ... ok
+test blob_store::tests::remove_reports_missing_as_false ... ok
+test blob_store::tests::deduplicates_and_verifies_hash ... ok
+test ids::tests::deterministic_encoding_orders_by_timestamp ... ok
+test exchange::tests::applies_when_base_matches ... ok
+test exchange::tests::candidate_corruption_is_detected_before_exchange ... ok
+test ids::tests::generated_ids_have_prefix_and_crockford_shape ... ok
+test exchange::tests::new_file_does_not_overwrite_existing ... ok
+test ids::tests::rejects_uppercase_and_forbidden_letters ... ok
+test ids::tests::unknown_prefix_is_rejected ... ok
+test ids::tests::generated_ids_are_unique ... ok
+test blob_store::tests::detects_corruption ... ok
+test exchange::concurrency_tests::concurrent_writers_with_same_base_have_single_winner ... ok
+test exchange::tests::precheck_mismatch_does_not_touch_target ... ok
+test layout::tests::legacy_path_mapping_rewrites_only_top_level_system_dirs ... ok
+test exchange::tests::post_exchange_displacement_restores_user_bytes ... ok
+test layout::tests::detects_path_qualified_links_but_allows_bare_wikilinks ... ok
+test layout::tests::new_empty_root_detects_english ... ok
+test markdown::tests::invalid_yaml_and_unsupported_version_fail_closed ... ok
+test index::tests::corrupt_index_is_reported_not_ready ... ok
+test markdown::tests::parses_minimal_and_unknown_fields ... ok
+test layout::tests::legacy_markers_detect_legacy_and_mixed ... ok
+test markdown::tests::adoption_preserves_existing_frontmatter_and_body_bytes_exactly ... ok
+test markdown::tests::parsing_relations_and_wikilinks ... ok
+test markdown::tests::with_fields_preserves_unknown_fields_and_body ... ok
+test markdown::tests::prepends_frontmatter_without_changing_body_bytes ... ok
+test model::tests::access_policy_defaults_to_owner_only ... ok
+test model::tests::enum_parse_round_trips ... ok
+test model::tests::rejects_traversal_and_non_markdown_paths ... ok
+test secret::tests::allows_ordinary_prose_and_placeholders ... ok
+test secret::tests::detects_high_confidence_credentials ... ok
+test index::tests::status_and_source_filter_are_enforced ... ok
+test index::tests::cjk_and_mixed_search_round_trip_with_space_isolation ... ok
+test state::tests::node_path_and_id_constraints ... ok
+test state::tests::policy_round_trip ... ok
+test vault::tests::legacy_layout_is_preserved_by_init_and_mixed_is_refused ... ok
+test vault::tests::init_creates_layout_and_preserves_existing_home ... ok
+test layout::tests::failed_rename_rolls_back_earlier_renames_without_state_change ... ok
+test vault::tests::new_vault_uses_english_directories_and_no_obsidian_dir ... ok
+test vault::tests::rejects_escaping_and_symlinked_node_paths ... ok
+test vault::tests::scan_ignores_dotdirs_and_symlinks_and_reports_limits ... ok
+test state::tests::scope_lease_fences_generation_and_releases ... ok
+test state::tests::space_round_trip_and_duplicate_rejected ... ok
+test proposal::crash_recovery_tests::external_content_during_intent_becomes_conflicted_without_overwrite ... ok
+test proposal::crash_recovery_tests::exchanged_intent_rolls_forward_on_recovery ... ok
+test proposal::crash_recovery_tests::prepared_intent_before_exchange_aborts_and_retry_succeeds ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/forget_safety.rs (target/debug/deps/forget_safety-21cf7a38f9cf9528)
+
+running 6 tests
+test shared_blob_is_kept_when_still_referenced ... ok
+test tombstone_is_durable_before_unlink_and_recovery_completes_deletion ... ok
+test forget_requires_matching_hash_and_is_idempotent ... ok
+test source_and_revision_forget_have_distinct_semantics ... ok
+test pending_tombstone_with_changed_file_is_quarantined_not_deleted ... ok
+test privacy_forget_purges_revisions_blobs_index_and_blocks_recreation ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/layout_compatibility.rs (target/debug/deps/layout_compatibility-669f7234f0a7a950)
+
+running 5 tests
+test mixed_layout_is_reported_and_init_refuses_dual_layout ... ok
+test new_vault_initializes_english_layout_without_obsidian_dir ... ok
+test pending_proposal_blocks_migration_until_resolved ... ok
+test migration_conflicts_block_apply_without_modifying_files ... ok
+test legacy_layout_is_detected_preserved_and_migrated_without_losing_identity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/obsidian_compat.rs (target/debug/deps/obsidian_compat-f0f295e6969e055a)
+
+running 1 test
+test obsidian_compatible_english_dirs_chinese_and_english_filenames_and_evolution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/performance.rs (target/debug/deps/performance-18af322fbedec5ce)
+
+running 1 test
+test thousand_nodes_reconcile_search_and_rebuild_are_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.47s
+
+     Running tests/proposal_commit.rs (target/debug/deps/proposal_commit-a511f3d3322d40d7)
+
+running 9 tests
+test secret_content_is_rejected_before_any_write ... ok
+test concurrent_approvals_fence_a_single_decision ... ok
+test rejected_proposal_suppresses_same_evidence_until_new_evidence_or_override ... ok
+test invalid_transitions_are_rejected ... ok
+test low_auto_policy_approves_at_creation_and_commits ... ok
+test stale_base_and_external_change_conflict_without_touching_user_bytes ... ok
+test approval_and_application_are_separate_and_commit_is_idempotent ... ok
+test create_node_and_relation_proposals_commit_through_authority ... ok
+test transient_write_failure_keeps_proposal_approved_and_retry_succeeds ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running tests/r3_direct_and_attention.rs (target/debug/deps/r3_direct_and_attention-3bb7a5458827ab7e)
+
+running 6 tests
+test reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart ... ok
+test defer_and_conflict_issues_persist_dedup_and_survive_reopen ... ok
+test low_auto_auto_commit_never_overwrites_a_conflicting_file ... ok
+test user_note_gates_reject_traversal_secrets_and_duplicate_paths ... ok
+test low_auto_auto_commit_is_opt_in_bounded_and_only_for_inbox_inbox_creates ... ok
+test user_can_create_edit_and_restore_markdown_through_the_commit_authority ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/r4_assets.rs (target/debug/deps/r4_assets-8e35d04079115c11)
+
+running 17 tests
+test filename_validation_rejects_unsafe_names ... ok
+test docx_paragraphs_headings_and_tables_are_extracted_without_fake_pages ... ok
+test forgetting_one_chunk_source_removes_only_that_derived_chunk ... ok
+test dedup_keeps_original_name_and_new_bytes_with_same_name_stay_separate ... ok
+test external_reference_registration_extraction_change_and_forget_boundaries ... ok
+test crash_windows_recover_only_verified_bytes_and_report_unverifiable_state ... ok
+test forgetting_a_citing_node_never_deletes_the_shared_asset_original ... ok
+test assets_stay_isolated_between_spaces_sharing_one_state_database ... ok
+test forget_asset_is_tombstone_first_removes_index_and_refuses_reimport ... ok
+test image_formats_are_identified_with_dimensions_and_no_fake_understanding ... ok
+test moved_managed_original_is_relocated_by_hash_with_stable_asset_and_source_identity ... ok
+test managed_import_pdf_chinese_extracts_pages_and_search_grounding ... ok
+test rebuild_index_reincludes_assets_and_missing_index_is_reported ... ok
+test scanned_corrupt_and_unsupported_documents_report_explicit_limits ... ok
+test real_cupsfilter_pdf_fixtures_extract_normalized_chinese_pages ... ok
+test txt_utf8_utf16_and_invalid_encoding_are_explicit ... ok
+test long_documents_are_bounded_and_partially_reported ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/search_and_index.rs (target/debug/deps/search_and_index-976d4155ea26688f)
+
+running 4 tests
+test source_references_are_projected_and_removed_on_rewrite ... ok
+test production_search_handles_cjk_mixed_title_path_and_lifecycle ... ok
+test spaces_are_query_and_relation_isolated_in_shared_state ... ok
+test index_missing_or_corrupt_is_explicitly_not_ready_then_rebuilds ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests/vault_consistency.rs (target/debug/deps/vault_consistency-d185d71af6faffa6)
+
+running 12 tests
+test parse_errors_and_unsupported_versions_stay_untouched ... ok
+test adopts_plain_markdown_and_preserves_body_bytes ... ok
+test path_escape_and_symlink_files_are_rejected_or_ignored ... ok
+test cjk_search_works_after_cross_directory_move ... ok
+test external_rename_and_move_preserve_stable_identity ... ok
+test duplicate_node_id_is_reported_without_rewriting_or_merging ... ok
+test broken_wikilinks_and_dangling_relations_are_reported_untouched ... ok
+test unique_content_match_moves_node_without_mkp_node ... ok
+test preserves_unknown_frontmatter_fields_and_crlf_body ... ok
+test unicode_and_special_character_filenames_round_trip ... ok
+test vault_relocation_preserves_identity_and_revisions ... ok
+test bulk_100_files_add_modify_move_delete ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.26s
+
+   Doc-tests leveler_mindspace
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_MINDSPACE=0
+=== cargo test -p leveler-memory ===
+test sqlite_journal::tests::local_and_error_paths_are_not_network ... ok
+test sqlite_journal::tests::local_magics_classify_as_local ... ok
+test sqlite_journal::tests::mac_classifier_uses_mnt_local_and_name_override ... ok
+test sqlite_journal::tests::mnt_local_matches_libc ... ok
+test sqlite_journal::tests::network_magics_classify_as_network ... ok
+test scope::tests::initialization_creates_complete_scope_and_is_idempotent ... ok
+test maintenance::tests::status_reports_a_dead_owner_lease_as_expired_and_allows_maintenance ... ok
+test sqlite_journal::tests::open_readonly_missing_db_errors_and_creates_nothing ... ok
+test sqlite_journal::tests::network_mode_survives_legacy_wal_flip_back ... ok
+test sqlite_journal::tests::open_applies_mode ... ok
+test sqlite_journal::tests::open_readonly_truncate_rejects_writes ... ok
+test sqlite_journal::tests::sign_extended_magic_still_matches ... ok
+test scope::tests::regeneration_atomically_replaces_existing_manifest ... ok
+test sqlite_journal::tests::windows_unc_classifies ... ok
+test storage::tests::remember_notes_are_normalized_to_markdown ... ok
+test text_utils::tests::test_has_markdown_headers ... ok
+test text_utils::tests::test_is_no_reply ... ok
+test sqlite_journal::tests::open_readonly_wal_rejects_writes ... ok
+test sqlite_journal::tests::open_readonly_truncate_never_opens_legacy_file ... ok
+test sqlite_journal::tests::wal_stamped_db_converts_to_truncate ... ok
+test scope::tests::manifest_accepts_maintenance_schema_without_capture_tables ... ok
+test maintenance::tests::tampered_tombstone_is_quarantined_without_blocking_other_forgets ... ok
+test scope::tests::compact_manifest_lists_titles_then_slugs_then_counts_the_rest ... ok
+test scope::tests::compact_manifest_ranks_read_topics_first_and_keeps_the_tail_alphabetical ... ok
+
+test result: ok. 250 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.78s
+
+     Running tests/namespaces.rs (target/debug/deps/namespaces-d8408d38d4c1ee3b)
+
+running 1 test
+test namespace_isolates_notes_and_resumes_capture_without_a_workspace ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+   Doc-tests leveler_memory
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_MEMORY=0
+=== cargo test -p leveler-app --lib mindspace ===
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 52.45s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-05da075ea75a15e0)
+
+running 21 tests
+test mindspace::dream::tests::assessment_summary_counts_conflicts_and_decisions ... ok
+test mindspace::dream::tests::legacy_r2_persisted_plan_deserializes_without_new_fields ... ok
+test mindspace::observation::tests::accepts_mkp_observation_and_derives_stable_ids ... ok
+test mindspace::organizer::tests::schema_asset_is_valid_and_rejects_risk_and_unknown_fields ... ok
+test mindspace::observation::tests::rejects_wrong_space_and_inconsistent_ordinal_or_format ... ok
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... ignored, real provider evaluation: spends DeepSeek tokens and requires network
+test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... ignored, real provider evaluation smoke: spends a few DeepSeek tokens
+test mindspace::quality::tests::language_gate_enforces_zh_and_en_generated_text_and_ignores_code ... ok
+test mindspace::quality::tests::naming_gate_rejects_illegal_reserved_vague_and_nf_conflicts ... ok
+test mindspace::quality::tests::path_key_casefolds_and_normalizes ... ok
+test mindspace::quality::tests::subject_gate_accepts_proper_names_and_rejects_paths ... ok
+test mindspace::watcher::tests::pending_batch_bounds_paths_and_marks_overflow ... ok
+test mindspace::watcher::tests::pending_batch_skips_dot_directories_and_non_vault_paths ... ok
+test mindspace::watcher::tests::state_consistency_normalizes_event_paths ... ok
+test mindspace::organizer::tests::create_new_generates_host_paths_language_and_risk_policy ... ok
+test mindspace::organizer::tests::mismatched_decision_fields_are_rejected_by_schema_gate ... ok
+test mindspace::organizer::tests::relation_requires_real_nodes_distinct_and_not_duplicate ... ok
+test mindspace::organizer::tests::language_naming_dedup_evidence_and_identity_gates_reject_explicitly ... ok
+test mindspace::organizer::tests::rejected_suppression_applies_before_a_later_plan_can_recreate_it ... ok
+test mindspace::organizer::tests::create_then_update_dedup_and_no_op_stability ... ok
+test mindspace::organizer_eval::deterministic_corpus_gate_evaluation ... ok
+
+test result: ok. 19 passed; 0 failed; 2 ignored; 0 measured; 787 filtered out; finished in 5.62s
+
+EXIT_APP_LIB=0
+=== cargo test -p leveler-app mindspace integration suite ===
+running 28 tests
+test a_conflicting_fact_is_resolved_only_through_claimed_evidence ... ok
+test a_corrupt_memory_database_degrades_the_agent_without_breaking_it ... ok
+test a_dream_provider_failure_keeps_the_observations_pending ... ok
+test a_capture_provider_failure_keeps_the_job_retryable_and_never_breaks_the_turn ... ok
+test a_capture_interrupted_by_restart_is_recovered_from_its_durable_job ... ok
+test a_forked_session_keeps_memory_but_captures_only_its_own_turns ... ok
+test a_non_empty_flush_drains_the_retryable_queue_exactly_once ... ok
+test a_manual_dream_consolidates_captured_observations_into_a_topic ... ok
+test a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn ... ok
+test a_seeded_topic_is_listed_and_readable_by_the_model ... ok
+test a_settled_turn_is_captured_into_a_durable_observation ... ok
+test a_restarted_runtime_resumes_the_capture_cursor_without_recapturing ... ok
+test an_automatic_dream_runs_when_the_oldest_pending_observation_is_old ... ok
+test active_memory_injects_a_stable_index_once_per_turn ... ok
+test concurrent_dreams_consolidate_one_observation_once ... ok
+test an_undrainable_queue_is_reported_instead_of_drained ... ok
+test concurrent_remember_from_two_sessions_keeps_both_notes ... ok
+test an_interrupted_turn_settles_its_capture_range_without_inventing_memory ... ok
+test batch_dream_settles_each_note_with_typed_edits ... ok
+test forget_refuses_changed_evidence_and_a_second_concurrent_forget ... ok
+test explicit_remember_survives_into_a_new_session ... ok
+test forget_is_refused_while_a_dream_holds_the_lease ... ok
+test compaction_does_not_reset_memory_injection_or_capture_progress ... ok
+test parallel_sessions_capture_into_one_store_without_losing_each_other ... ok
+test quitting_releases_the_capture_lease_this_process_owns ... ok
+test normal_quits_do_not_exhaust_the_capture_retry_budget ... ok
+test a_temporary_workspace_keeps_the_automatic_pipeline_off ... ok
+test the_session_toggle_pauses_memory_for_this_session_only ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.33s
+
+     Running tests/mindspace_assets.rs (target/debug/deps/mindspace_assets-da9093a8c667cfbb)
+
+running 4 tests
+test r4_asset_proposal_refuses_credential_like_document_evidence ... ok
+test r4_organizer_rejects_model_supplied_asset_or_source_identity_fields ... ok
+test r4_asset_commands_import_preview_search_and_forget ... ok
+test r4_asset_proposal_uses_host_bound_evidence_and_is_recalled ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.92s
+
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-d7521cc296a1bf9c)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/mindspace_fail_closed.rs (target/debug/deps/mindspace_fail_closed-037e1935a29abefe)
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-0238c8357e08f59c)
+
+running 16 tests
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test r3_space_queries_reject_unknown_and_read_denied_spaces ... ok
+test r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal ... ok
+test r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+
+     Running tests/mindspace_language.rs (target/debug/deps/mindspace_language-9cee8e438367a932)
+
+running 1 test
+test language_snapshot_zh_en_env_override_and_existing_notes_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.43s
+
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-6573ec1cbeba8a76)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+
+     Running tests/mindspace_switch.rs (target/debug/deps/mindspace_switch-d76909f56f026346)
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... FAILED
+
+failures:
+
+---- watcher_reconciles_external_edits_debounces_and_ignores_self_writes stdout ----
+
+thread 'watcher_reconciles_external_edits_debounces_and_ignores_self_writes' panicked at products/codeleveler/leveler-app/tests/mindspace_watcher.rs:164:5:
+external creation triggered reconcile: {"full_scans":1,"last_adopted":0,"last_error":null,"last_external_edits":0,"last_moves":0,"last_reconcile_at":1797949859,"last_reconcile_ms":16,"last_renames":0,"overflow_full_scans":0,"reconciles":1,"running":true,"self_writes_ignored":0,"started_at":1797949859}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    watcher_reconciles_external_edits_debounces_and_ignores_self_writes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+error: test failed, to rerun pass `-p leveler-app --test mindspace_watcher`
+EXIT_APP_TESTS=0
+=== cargo test -p leveler-cli mindspace/memory tests ===
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/capabilities/leveler-mindspace)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-execution)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-storage)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-update)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-tui)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 44.74s
+     Running tests/memory_commands.rs (target/debug/deps/memory_commands-e98a269b3c9a4533)
+
+running 4 tests
+test help_lists_the_memory_subcommands ... ok
+test status_projects_the_configured_rollout ... ok
+test remember_writes_a_note_that_status_lists_and_show_reads ... ok
+test forget_is_bound_to_the_previewed_hash ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s
+
+     Running tests/mindspace_assets_commands.rs (target/debug/deps/mindspace_assets_commands-7e1e26c0582133ab)
+
+running 2 tests
+test assets_help_lists_subcommands_and_external_reference_flow ... ok
+test assets_import_show_search_verify_retry_and_forget_cli_contract ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/mindspace_commands.rs (target/debug/deps/mindspace_commands-78367871de385954)
+
+running 6 tests
+test help_lists_mindspace_subcommands_without_starting_runtime ... ok
+test status_is_disabled_by_default_and_creates_nothing ... ok
+test proposals_and_observations_cli_are_hash_bound_and_commit_through_authority ... ok
+test notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract ... ok
+test init_reconcile_search_graph_health_rebuild_and_forget_end_to_end ... ok
+test migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+EXIT_CLI_TESTS=0
+=== cargo test -p leveler-client-protocol schema ===
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.55s
+     Running tests/schema_export.rs (target/debug/deps/schema_export-43b510d7495f764c)
+
+running 3 tests
+test client_command_schema_is_current ... ok
+test ui_session_snapshot_schema_is_current ... ok
+test runtime_event_schema_is_current ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+EXIT_SCHEMA=0
+=== cargo test -p leveler-tui --lib ===
+test workspace::tests::a_narrow_footer_paints_a_whole_phrase ... ok
+test workspace::tests::a_two_line_schedule_hint_is_not_concatenated ... ok
+test workspace::tests::a_pointer_move_sets_hover_on_the_row_under_it ... ok
+test workspace::tests::a_tab_click_switches_to_that_tab_without_closing_the_page ... ok
+test workspace::tests::a_wide_footer_shows_the_page_keys_and_the_tab_key ... ok
+test workspace::tests::closing_a_page_does_not_stop_a_running_background_task ... ok
+test workspace::tests::each_page_class_gets_its_own_popup ... ok
+test workspace::tests::every_legacy_hint_separator_keeps_its_page_keys ... ok
+test workspace::tests::background_and_plan_open_in_the_shared_host ... ok
+test workspace::tests::hint_rows_keep_back_and_drop_page_keys_first ... ok
+test workspace::tests::memory_stays_its_own_overlay ... ok
+test workspace::tests::closing_a_page_preserves_the_workbench_state ... ok
+test workspace::tests::page_status_reflects_real_state_and_never_invents_a_value ... ok
+test workspace::tests::pages_that_already_use_tab_keep_it ... ok
+test workspace::tests::resize_recomputes_the_card_and_content_rect ... ok
+test workspace::tests::review_is_a_sibling_of_diff_and_not_a_command ... ok
+test workspace::tests::tab_steps_wrap_inside_the_group ... ok
+test workspace::tests::grouped_pages_share_chrome_but_keep_their_content_class ... ok
+test workspace::tests::opening_and_closing_a_page_leaves_the_conversation_pixels_unchanged ... ok
+test workspace::tests::the_host_publishes_close_tabs_and_hover ... ok
+test workspace::tests::the_scrim_erases_every_workbench_glyph ... ok
+test workspace::tests::the_usage_heading_does_not_repeat_the_footer_keys ... ok
+test tool_cell::m1_tests::an_applied_edit_renders_a_right_aligned_line_gutter ... ok
+test run::tests::an_unanswered_submission_is_redelivered_under_its_original_command_id ... ok
+test markdown::tests::full_code_visibility_contract_matrix ... ok
+test reducer::final_nav_tests::page_keys_reach_every_code_line_after_resize ... ok
+test reducer::history_replay_tests::resumed_history_preserves_full_code_visibility_matrix ... ok
+
+test result: ok. 1980 passed; 0 failed; 23 ignored; 0 measured; 0 filtered out; finished in 12.33s
+
+EXIT_TUI_LIB=0
+=== cargo check --workspace --all-targets --locked ===
+    Checking leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+    Checking leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/capabilities/leveler-mindspace)
+    Checking leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-definition-trust)
+    Checking leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-execution)
+    Checking leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-project)
+    Checking leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+    Checking leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-storage)
+    Checking leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-update)
+    Checking leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+    Checking leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+    Checking leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+    Checking leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+    Checking leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+    Checking leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+    Checking leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+    Checking leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+    Checking leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+    Checking leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-tui)
+    Checking leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+    Checking leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 45.93s
+EXIT_WORKSPACE_CHECK=0
+=== ./dev arch ===
+arch: PASS
+packages: 50
+rules: 64
+ratchet entries: 0
+ratcheted exceptions observed: 0
+EXIT_ARCH=0
+=== Desktop build + node tests ===
+✔ footer counts settled model steps without counting tool calls or yielded windows as user rounds (3.74925ms)
+✔ trajectory projects recorded events into turn-aware rows without inventing data (0.234625ms)
+✔ trajectory keeps unavailable usage and timing explicit instead of zero (0.073ms)
+✔ trajectory accepts live token usage without backfilling earlier requests (0.076ms)
+✔ unreported reasoning stays absent and a measured zero stays zero (0.109209ms)
+✔ trajectory search matches recorded text, arguments, and results only (0.159291ms)
+✔ trajectory keeps live progress and replays durable reasons with measured tool evidence (0.222875ms)
+✔ settled history replaces the same live turn while keeping observed progress (0.193667ms)
+✔ timeline uses recorded spans when asked and equal slots otherwise (0.153709ms)
+✔ trajectory turn numbers are one-based and contiguous across the recorded log (0.104459ms)
+✔ ledger window stays anchored at the newest records and reports older pages (0.1025ms)
+✔ terminal input and resize travel exactly once to the runtime (1.035417ms)
+✔ malformed input never reaches the runtime (1.672875ms)
+✔ cancelling one execution is a scoped, single request (0.325666ms)
+✔ a quitting desktop cancels only the interactive executions it admitted (0.719583ms)
+✔ an exited execution is not cancelled again at shutdown (0.31025ms)
+✔ only a leading exclamation mark starts a user shell command (0.387167ms)
+✔ ordinary commands stay on the pipe path (1.802667ms)
+✔ commands that need a terminal are admitted with a PTY (0.139791ms)
+✔ environment assignments and sudo prefixes keep the routed program (0.058209ms)
+✔ user shell events build one durable row and bound the live tail (0.530625ms)
+✔ a late duplicate start never rewrites the settled row (0.067ms)
+✔ the live output tail is capped and marked truncated (0.279584ms)
+✔ snapshot shell rows are preserved and events merge by execution id (0.089084ms)
+✔ workspace files list directories first and read real UTF-8 content (17.373917ms)
+✔ workspace files reject traversal, absolute escapes and external symlinks (7.251208ms)
+✔ workspace files cap large reads and refuse binary content (5.657417ms)
+✔ workspace files read real images as data URLs and reject non-images (4.611458ms)
+✔ a late older index cannot restore superseded workspace grants (0.62475ms)
+✔ recent selection admits only directories from the latest successful Main-owned task index (4.492917ms)
+✔ malformed task index never grants renderer arbitrary filesystem paths (0.182ms)
+✔ task list options are strictly read-only and archived results cannot replace normal workspace grants (0.173459ms)
+ℹ tests 421
+ℹ suites 0
+ℹ pass 421
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 627.984791
+EXIT_DESKTOP=0

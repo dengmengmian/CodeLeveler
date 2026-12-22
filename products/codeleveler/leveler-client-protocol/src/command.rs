@@ -1227,6 +1227,114 @@ pub enum ClientCommand {
         proposal_id: String,
         expected_content_hash: String,
     },
+    /// Paginated list of managed/external knowledge assets. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceAssetsLoaded`].
+    ListMindSpaceAssets {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parse_status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Read one asset's metadata, bounded chunks, related knowledge and
+    /// optionally bounded original bytes for preview. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceAssetLoaded`].
+    ReadMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_original_bytes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_chunks: Option<u16>,
+    },
+    /// Search asset filenames and extracted document chunks. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceAssetSearchLoaded`].
+    SearchMindSpaceAssets {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    /// Import a user-selected file into the Space (managed copy by default, or
+    /// an external reference with `reference_only`). Answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    ImportMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        /// User-selected absolute path from a native picker. The model has no
+        /// tool that emits this command.
+        path: String,
+        #[serde(default)]
+        reference_only: bool,
+    },
+    /// Re-parse and re-index an existing asset from its verified original.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    RetryMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+    },
+    /// Explicitly authorize extraction of one external reference. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    ExtractMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+    },
+    /// Forget an asset's derived data and optionally its managed original.
+    /// `remove_original = None` defaults to true for managed originals.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    ForgetMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        expected_content_hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remove_original: Option<bool>,
+    },
+    /// Ask the Organizer to build knowledge proposals from bounded extracted
+    /// asset evidence. Immediate acceptance is answered by
+    /// [`crate::RuntimeEvent::MindSpaceActionFinished`]; the settled outcome
+    /// arrives later as
+    /// [`crate::RuntimeEvent::MindSpaceAssetProposalFinished`].
+    ProposeMindSpaceAsset {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+    },
 }
 
 /// Commands replacing a user-selected setting require an observed snapshot version.
@@ -1389,6 +1497,14 @@ impl ClientCommand {
             | ClientCommand::PreviewMindSpaceLayoutMigration { session_id, .. }
             | ClientCommand::ApplyMindSpaceLayoutMigration { session_id, .. }
             | ClientCommand::ReassessMindSpaceProposal { session_id, .. }
+            | ClientCommand::ListMindSpaceAssets { session_id, .. }
+            | ClientCommand::ReadMindSpaceAsset { session_id, .. }
+            | ClientCommand::SearchMindSpaceAssets { session_id, .. }
+            | ClientCommand::ImportMindSpaceAsset { session_id, .. }
+            | ClientCommand::RetryMindSpaceAsset { session_id, .. }
+            | ClientCommand::ExtractMindSpaceAsset { session_id, .. }
+            | ClientCommand::ForgetMindSpaceAsset { session_id, .. }
+            | ClientCommand::ProposeMindSpaceAsset { session_id, .. }
             | ClientCommand::QueryContext { session_id, .. } => Some(session_id),
             ClientCommand::QueryGlobalTasks { requester_session_id, .. }
             | ClientCommand::QueryDiagnostics {

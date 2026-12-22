@@ -5,6 +5,7 @@
 //! runtime uses later; they never drive an agent turn or create a Vault before
 //! an explicit `init`.
 
+use leveler_mindspace::asset::AssetImportMode;
 use leveler_mindspace::model::{DecisionAction, ObservationStatus, ProposalState, now_utc_rfc3339};
 use leveler_mindspace::proposal::{CommitOutcome, decide_proposal};
 use leveler_mindspace::state::{IssueKind, IssueStatus, IssueUserAction};
@@ -19,8 +20,8 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::cli::{
-    MindspaceCommand, MindspaceIssuesCommand, MindspaceNodesCommand, MindspaceNotesCommand,
-    MindspacePaths, MindspaceProposalsCommand,
+    MindspaceAssetsCommand, MindspaceCommand, MindspaceIssuesCommand, MindspaceNodesCommand,
+    MindspaceNotesCommand, MindspacePaths, MindspaceProposalsCommand,
 };
 
 fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
@@ -487,6 +488,7 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
                 Ok(std::process::ExitCode::SUCCESS)
             }
         },
+        MindspaceCommand::Assets { command } => cmd_assets(command).await,
         MindspaceCommand::Notes { command } => cmd_notes(command).await,
         MindspaceCommand::Issues { command } => cmd_issues(command).await,
         MindspaceCommand::AutoCommit { paths, mode, json } => {
@@ -614,10 +616,7 @@ fn read_note_body(content: Option<String>, file: Option<PathBuf>) -> anyhow::Res
                 metadata.file_type().is_file(),
                 "content file is not a regular file"
             );
-            anyhow::ensure!(
-                metadata.len() <= 256 * 1024,
-                "content file exceeds 256 KiB"
-            );
+            anyhow::ensure!(metadata.len() <= 256 * 1024, "content file exceeds 256 KiB");
             let bytes = std::fs::read(&path)?;
             String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("content file is not UTF-8"))
         }
@@ -674,7 +673,11 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             let config = build_config(&paths);
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let mut nodes = service.list_nodes(false)?;
-            if let Some(directory) = directory.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            if let Some(directory) = directory
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
                 let prefix = format!("{}/", directory.trim_matches('/'));
                 nodes.retain(|node| node.path.starts_with(&prefix) || node.path == directory);
             }
@@ -852,9 +855,10 @@ async fn cmd_issues(command: MindspaceIssuesCommand) -> anyhow::Result<std::proc
                 .map(IssueKind::parse)
                 .transpose()
                 .map_err(anyhow::Error::msg)?;
-            let issues = service
-                .state()
-                .list_knowledge_issues(&service.space().space_id, status, kind)?;
+            let issues =
+                service
+                    .state()
+                    .list_knowledge_issues(&service.space().space_id, status, kind)?;
             if json {
                 print_json(&issues)?;
             } else if issues.is_empty() {
@@ -924,28 +928,56 @@ async fn cmd_issues(command: MindspaceIssuesCommand) -> anyhow::Result<std::proc
             revision,
             reason,
             json,
-        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Resolve, reason, json),
+        } => decide_issue_cli(
+            paths,
+            &issue,
+            revision,
+            IssueUserAction::Resolve,
+            reason,
+            json,
+        ),
         MindspaceIssuesCommand::Defer {
             paths,
             issue,
             revision,
             reason,
             json,
-        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Defer, reason, json),
+        } => decide_issue_cli(
+            paths,
+            &issue,
+            revision,
+            IssueUserAction::Defer,
+            reason,
+            json,
+        ),
         MindspaceIssuesCommand::Ignore {
             paths,
             issue,
             revision,
             reason,
             json,
-        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Ignore, reason, json),
+        } => decide_issue_cli(
+            paths,
+            &issue,
+            revision,
+            IssueUserAction::Ignore,
+            reason,
+            json,
+        ),
         MindspaceIssuesCommand::Reopen {
             paths,
             issue,
             revision,
             reason,
             json,
-        } => decide_issue_cli(paths, &issue, revision, IssueUserAction::Reopen, reason, json),
+        } => decide_issue_cli(
+            paths,
+            &issue,
+            revision,
+            IssueUserAction::Reopen,
+            reason,
+            json,
+        ),
     }
 }
 
@@ -1027,4 +1059,402 @@ fn decide_cli(
         );
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::process::ExitCode> {
+    match command {
+        MindspaceAssetsCommand::List {
+            paths,
+            parse_status,
+            limit,
+            offset,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let mut assets = service.list_assets(false)?;
+            if let Some(filter) = parse_status.as_deref() {
+                assets.retain(|asset| asset.parse_status.as_str() == filter);
+            }
+            let total = assets.len();
+            let page: Vec<_> = assets.into_iter().skip(offset).take(limit).collect();
+            if json {
+                print_json(&serde_json::json!({
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "items": page,
+                }))?;
+            } else {
+                for asset in &page {
+                    let (state_code, available, _) = service.inspect_asset(asset);
+                    println!(
+                        "{}  {:<16}  {:<7}  {:<10}  {:>10}B  {}  {}  ({})",
+                        asset.asset_id,
+                        asset.parse_status.as_str(),
+                        asset.asset_kind.as_str(),
+                        asset.storage_kind.as_str(),
+                        asset.size_bytes,
+                        asset.content_hash,
+                        asset.original_filename,
+                        if available {
+                            "available"
+                        } else {
+                            state_code.as_str()
+                        }
+                    );
+                }
+                println!("total: {total}  shown: {}  offset: {offset}", page.len());
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Show {
+            paths,
+            asset_id,
+            chunks,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let asset = service.get_asset(&asset_id)?;
+            let (state_code, available, detail) = service.inspect_asset(&asset);
+            let (chunk_items, total_chunks, truncated) =
+                service.asset_chunks(&asset_id, chunks, 0)?;
+            let links = service
+                .state()
+                .list_asset_source_links(&service.space().space_id, &asset_id)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "asset": asset,
+                    "available": available,
+                    "availability": state_code,
+                    "integrity_detail": detail,
+                    "chunks_total": total_chunks,
+                    "chunks_truncated": truncated,
+                    "chunks": chunk_items,
+                    "sources": links,
+                }))?;
+            } else {
+                println!("asset: {}", asset.asset_id);
+                println!("filename: {}", asset.original_filename);
+                println!(
+                    "kind: {}  mime: {}  size: {}",
+                    asset.asset_kind.as_str(),
+                    asset.mime_type,
+                    asset.size_bytes
+                );
+                println!("hash: {}", asset.content_hash);
+                println!(
+                    "storage: {}  path: {}",
+                    asset.storage_kind.as_str(),
+                    asset.storage_path.as_deref().unwrap_or("-")
+                );
+                println!(
+                    "status: {}  parse: {}",
+                    asset.status.as_str(),
+                    asset.parse_status.as_str()
+                );
+                println!(
+                    "index: {}  availability: {} (available={available})",
+                    asset.index_state, state_code
+                );
+                if let Some(error) = &asset.parse_error {
+                    println!("parse error: {error}");
+                }
+                if let Some(detail) = detail {
+                    println!("integrity detail: {detail}");
+                }
+                println!("metadata: {}", asset.metadata);
+                println!(
+                    "sources: {}",
+                    links
+                        .iter()
+                        .map(|link| link.source_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                for chunk in &chunk_items {
+                    let location = chunk
+                        .page_number
+                        .map(|page| format!("page {page}"))
+                        .or_else(|| chunk.paragraph_index.map(|p| format!("paragraph {p}")))
+                        .unwrap_or_else(|| format!("chunk {}", chunk.chunk_index));
+                    println!(
+                        "--- {} [{location}] source={} ---",
+                        chunk.chunk_id, chunk.source_id
+                    );
+                    println!("{}", chunk.text);
+                }
+                if truncated {
+                    println!("... {} of {} chunks shown", chunk_items.len(), total_chunks);
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Import {
+            paths,
+            path,
+            reference_only,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let mode = if reference_only {
+                AssetImportMode::ExternalReference
+            } else {
+                AssetImportMode::Managed
+            };
+            let outcome = service.import_asset_file(&path, mode, &now_utc_rfc3339())?;
+            let (state_code, available, _) = service.inspect_asset(&outcome.asset);
+            if json {
+                print_json(&serde_json::json!({
+                    "outcome": outcome,
+                    "available": available,
+                    "availability": state_code,
+                }))?;
+            } else {
+                println!("asset: {}", outcome.asset.asset_id);
+                println!("filename: {}", outcome.asset.original_filename);
+                println!("hash: {}", outcome.asset.content_hash);
+                println!(
+                    "storage: {} {}",
+                    outcome.asset.storage_kind.as_str(),
+                    outcome
+                        .asset
+                        .storage_path
+                        .as_deref()
+                        .unwrap_or("(external reference)")
+                );
+                println!(
+                    "parse: {}  index: {}  chunks: {}  deduplicated: {}  index_synced: {}",
+                    outcome.asset.parse_status.as_str(),
+                    outcome.asset.index_state,
+                    outcome.chunk_count,
+                    outcome.deduplicated,
+                    outcome.index_synced
+                );
+                if let Some(error) = &outcome.asset.parse_error {
+                    println!("parse error: {error}");
+                }
+                for warning in &outcome.warnings {
+                    println!("warning: {warning}");
+                }
+            }
+            let failed_parse = matches!(
+                outcome.asset.parse_status,
+                leveler_mindspace::ParseStatus::Failed
+                    | leveler_mindspace::ParseStatus::TextUnavailable
+            );
+            Ok(if failed_parse {
+                std::process::ExitCode::from(2)
+            } else {
+                std::process::ExitCode::SUCCESS
+            })
+        }
+        MindspaceAssetsCommand::Search {
+            paths,
+            query,
+            limit,
+            offset,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let response = service.search_assets(&query, limit, offset)?;
+            if json {
+                print_json(&response)?;
+            } else if response.results.is_empty() {
+                println!("no asset results");
+            } else {
+                for hit in &response.results {
+                    let location = hit
+                        .page_number
+                        .map(|page| format!("page {page}"))
+                        .or_else(|| hit.paragraph_index.map(|p| format!("paragraph {p}")))
+                        .unwrap_or_else(|| "-".to_owned());
+                    println!(
+                        "{:.3}  {}  {}  {}  {}  source={}  available={} [{}]",
+                        hit.score,
+                        hit.asset_id,
+                        hit.original_filename,
+                        hit.match_kind,
+                        location,
+                        hit.source_id.as_deref().unwrap_or("-"),
+                        hit.available,
+                        hit.availability
+                    );
+                    println!("  {}", hit.snippet);
+                }
+                if response.truncated {
+                    println!("... more results available");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Status { paths, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let assets = service.list_assets(false)?;
+            let failed = assets
+                .iter()
+                .filter(|asset| asset.parse_status == leveler_mindspace::ParseStatus::Failed)
+                .count();
+            let text_unavailable = assets
+                .iter()
+                .filter(|asset| {
+                    asset.parse_status == leveler_mindspace::ParseStatus::TextUnavailable
+                })
+                .count();
+            let indexed = assets
+                .iter()
+                .filter(|asset| asset.index_state == "indexed")
+                .count();
+            let indexed_assets = leveler_mindspace::index::SearchIndex::open_existing(
+                &service.config().index_db_path(),
+            )
+            .ok()
+            .and_then(|index| index.asset_index_count(&service.space().space_id).ok())
+            .unwrap_or(0);
+            if json {
+                print_json(&serde_json::json!({
+                    "assets": assets.len(),
+                    "parse_failed": failed,
+                    "text_unavailable": text_unavailable,
+                    "indexed": indexed,
+                    "index_asset_rows": indexed_assets,
+                }))?;
+            } else {
+                println!(
+                    "assets: {}  parse_failed: {failed}  text_unavailable: {text_unavailable}  index_state_indexed: {indexed}  index_asset_rows: {indexed_assets}",
+                    assets.len()
+                );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Retry {
+            paths,
+            asset_id,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let asset = service.retry_asset_parse(&asset_id, &now_utc_rfc3339())?;
+            if json {
+                print_json(&asset)?;
+            } else {
+                println!(
+                    "asset: {}  parse: {}  index: {}",
+                    asset.asset_id,
+                    asset.parse_status.as_str(),
+                    asset.index_state
+                );
+                if let Some(error) = &asset.parse_error {
+                    println!("parse error: {error}");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Extract {
+            paths,
+            asset_id,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let asset = service.extract_external_asset(&asset_id, &now_utc_rfc3339())?;
+            if json {
+                print_json(&asset)?;
+            } else {
+                println!(
+                    "asset: {}  parse: {}  index: {}  chunks: {}",
+                    asset.asset_id,
+                    asset.parse_status.as_str(),
+                    asset.index_state,
+                    service
+                        .state()
+                        .count_asset_chunks(&asset.space_id, &asset.asset_id)?
+                );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Forget {
+            paths,
+            asset_id,
+            content_hash,
+            keep_original,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let outcome = service.forget_asset(
+                &asset_id,
+                &content_hash,
+                ForgetReason::UserRequest,
+                !keep_original,
+                &now_utc_rfc3339(),
+            )?;
+            if json {
+                print_json(&outcome)?;
+            } else {
+                println!(
+                    "asset: {}  status: {}  tombstone: {}  chunks_removed: {}  original_removed: {}",
+                    outcome.asset_id,
+                    outcome.status,
+                    outcome.tombstone_id,
+                    outcome.derived_chunks_removed,
+                    outcome.original_removed
+                );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::Verify {
+            paths,
+            asset_id,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let ids: Vec<String> = match asset_id {
+                Some(id) => vec![id],
+                None => service
+                    .list_assets(false)?
+                    .into_iter()
+                    .map(|asset| asset.asset_id)
+                    .collect(),
+            };
+            let now = now_utc_rfc3339();
+            let mut results = Vec::new();
+            let mut all_ok = true;
+            for id in ids {
+                let (asset, available, detail) = service.verify_asset(&id, &now)?;
+                all_ok &= available;
+                results.push(serde_json::json!({
+                    "asset_id": asset.asset_id,
+                    "filename": asset.original_filename,
+                    "storage_state": asset.storage_state,
+                    "available": available,
+                    "detail": detail,
+                }));
+            }
+            if json {
+                print_json(&serde_json::json!({"ok": all_ok, "assets": results}))?;
+            } else {
+                for item in &results {
+                    println!(
+                        "{}  {}  {}  available={}  {}",
+                        item["asset_id"].as_str().unwrap_or("-"),
+                        item["filename"].as_str().unwrap_or("-"),
+                        item["storage_state"].as_str().unwrap_or("-"),
+                        item["available"].as_bool().unwrap_or(false),
+                        item["detail"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            Ok(if all_ok {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::from(2)
+            })
+        }
+    }
 }

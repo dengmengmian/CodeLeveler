@@ -18,6 +18,7 @@ use leveler_memory::sqlite_journal::JournalMode;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
+use crate::asset::{Asset, AssetChunk};
 use crate::error::{MindSpaceError, MindSpaceResult};
 use crate::markdown::Wikilink;
 use crate::model::{Node, NodeStatus, Relation, RelationStatus, RelationType, now_utc_rfc3339};
@@ -98,6 +99,72 @@ CREATE TABLE IF NOT EXISTS index_state (
     status TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS asset_index (
+    asset_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    original_filename TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    asset_kind TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    parse_status TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_index_space ON asset_index(space_id);
+
+CREATE TABLE IF NOT EXISTS asset_chunks_index (
+    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+    chunk_id TEXT UNIQUE NOT NULL,
+    space_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    page_number INTEGER,
+    paragraph_index INTEGER,
+    source_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    token_text TEXT NOT NULL,
+    text_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_chunks_index_space ON asset_chunks_index(space_id, asset_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS asset_chunks_fts USING fts5(text, content='');
+"#
+}
+
+fn asset_schema_sql() -> &'static str {
+    r#"
+CREATE TABLE IF NOT EXISTS asset_index (
+    asset_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    original_filename TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    asset_kind TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    parse_status TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_index_space ON asset_index(space_id);
+
+CREATE TABLE IF NOT EXISTS asset_chunks_index (
+    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+    chunk_id TEXT UNIQUE NOT NULL,
+    space_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    page_number INTEGER,
+    paragraph_index INTEGER,
+    source_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    token_text TEXT NOT NULL,
+    text_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_chunks_index_space ON asset_chunks_index(space_id, asset_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS asset_chunks_fts USING fts5(text, content='');
 "#
 }
 
@@ -125,6 +192,19 @@ pub struct SearchResponse {
     pub query: String,
     pub results: Vec<SearchHit>,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssetChunkSearchRow {
+    pub chunk_id: String,
+    pub asset_id: String,
+    pub chunk_index: i64,
+    pub page_number: Option<u32>,
+    pub paragraph_index: Option<u32>,
+    pub source_id: String,
+    pub text: String,
+    pub text_hash: String,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +331,12 @@ impl SearchIndex {
                     path.display()
                 ))
             })?;
+        conn.execute_batch(asset_schema_sql()).map_err(|error| {
+            MindSpaceError::IndexNotReady(format!(
+                "index asset tables could not be prepared ({error}): {}; run rebuild-index",
+                path.display()
+            ))
+        })?;
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -845,6 +931,190 @@ impl SearchIndex {
         )?;
         Ok(())
     }
+
+    fn delete_asset_index(tx: &Connection, space_id: &str, asset_id: &str) -> MindSpaceResult<()> {
+        let mut rows: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT rowid, token_text FROM asset_chunks_index WHERE space_id = ?1 AND asset_id = ?2",
+            )?;
+            let mapped = stmt.query_map(params![space_id, asset_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in mapped {
+                rows.push(row?);
+            }
+        }
+        for (rowid, token_text) in rows {
+            asset_fts_delete(tx, rowid, &token_text)?;
+        }
+        tx.execute(
+            "DELETE FROM asset_chunks_index WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM asset_index WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+        )?;
+        Ok(())
+    }
+
+    /// Replace one asset's searchable metadata and extracted chunks.
+    pub fn sync_asset(
+        &self,
+        asset: &Asset,
+        chunks: &[AssetChunk],
+        now: &str,
+    ) -> MindSpaceResult<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        Self::delete_asset_index(&tx, &asset.space_id, &asset.asset_id)?;
+        tx.execute(
+            "INSERT INTO asset_index(asset_id, space_id, original_filename, display_name, \
+             mime_type, asset_kind, content_hash, parse_status, size_bytes, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                asset.asset_id,
+                asset.space_id,
+                asset.original_filename,
+                asset.display_name,
+                asset.mime_type,
+                asset.asset_kind.as_str(),
+                asset.content_hash,
+                asset.parse_status.as_str(),
+                asset.size_bytes as i64,
+                now,
+            ],
+        )?;
+        for chunk in chunks {
+            let tokens = tokenize_search_text(&chunk.text).join(" ");
+            tx.execute(
+                "INSERT INTO asset_chunks_index(chunk_id, space_id, asset_id, chunk_index, \
+                 page_number, paragraph_index, source_id, text, token_text, text_hash) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    chunk.chunk_id,
+                    chunk.space_id,
+                    chunk.asset_id,
+                    chunk.chunk_index as i64,
+                    chunk.page_number.map(i64::from),
+                    chunk.paragraph_index.map(i64::from),
+                    chunk.source_id,
+                    chunk.text,
+                    tokens,
+                    chunk.text_hash,
+                ],
+            )?;
+            let rowid = tx.last_insert_rowid();
+            asset_fts_insert(&tx, rowid, &tokens)?;
+        }
+        tx.execute(
+            "INSERT INTO index_state(space_id, status, updated_at) VALUES (?1, 'ready', ?2) \
+             ON CONFLICT(space_id) DO UPDATE SET status = 'ready', updated_at = excluded.updated_at",
+            params![asset.space_id, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_asset_chunk(&self, space_id: &str, chunk_id: &str) -> MindSpaceResult<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT rowid, token_text FROM asset_chunks_index WHERE space_id = ?1 AND chunk_id = ?2",
+                params![space_id, chunk_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((rowid, token_text)) = row {
+            asset_fts_delete(&tx, rowid, &token_text)?;
+            tx.execute(
+                "DELETE FROM asset_chunks_index WHERE space_id = ?1 AND chunk_id = ?2",
+                params![space_id, chunk_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_asset(&self, space_id: &str, asset_id: &str) -> MindSpaceResult<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        Self::delete_asset_index(&tx, space_id, asset_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn search_asset_chunks(
+        &self,
+        space_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> MindSpaceResult<Vec<AssetChunkSearchRow>> {
+        let Some(match_query) = build_fts_match_query(query) else {
+            return Ok(Vec::new());
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = limit.min(500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT c.chunk_id, c.asset_id, c.chunk_index, c.page_number, c.paragraph_index, \
+             c.source_id, c.text, c.text_hash, f.rank \
+             FROM asset_chunks_fts f JOIN asset_chunks_index c ON f.rowid = c.rowid \
+             WHERE asset_chunks_fts MATCH ?1 AND c.space_id = ?2 ORDER BY f.rank LIMIT ?3",
+        )?;
+        let mut rows = stmt.query(params![match_query, space_id, limit])?;
+        let mut results = Vec::new();
+        while let Some(row) = rows.next()? {
+            results.push(AssetChunkSearchRow {
+                chunk_id: row.get(0)?,
+                asset_id: row.get(1)?,
+                chunk_index: row.get(2)?,
+                page_number: row.get::<_, Option<i64>>(3)?.map(|value| value as u32),
+                paragraph_index: row.get::<_, Option<i64>>(4)?.map(|value| value as u32),
+                source_id: row.get(5)?,
+                text: row.get(6)?,
+                text_hash: row.get(7)?,
+                score: -row.get::<_, f64>(8)?,
+            });
+        }
+        Ok(results)
+    }
+
+    pub fn asset_index_count(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM asset_index WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+}
+
+fn asset_fts_insert(conn: &Connection, rowid: i64, tokens: &str) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT INTO asset_chunks_fts(rowid, text) VALUES (?1, ?2)",
+        params![rowid, tokens],
+    )
+    .map_err(|error| MindSpaceError::Index(format!("asset fts insert: {error}")))?;
+    Ok(())
+}
+
+fn asset_fts_delete(conn: &Connection, rowid: i64, tokens: &str) -> MindSpaceResult<()> {
+    conn.execute(
+        "INSERT INTO asset_chunks_fts(asset_chunks_fts, rowid, text) VALUES('delete', ?1, ?2)",
+        params![rowid, tokens],
+    )
+    .map_err(|error| MindSpaceError::Index(format!("asset fts delete: {error}")))?;
+    Ok(())
 }
 
 fn delete_node_chunks(tx: &Connection, space_id: &str, node_id: &str) -> MindSpaceResult<()> {

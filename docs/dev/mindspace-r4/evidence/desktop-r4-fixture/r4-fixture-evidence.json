@@ -1,0 +1,25 @@
+{
+  "scope": "R4 fixture provider, real Electron+bridge+Runtime, isolated HOME/Vault",
+  "space_id": "sp_01maf0p6sd828d84beyad93j4x",
+  "proposal_requests": 1,
+  "passed": true,
+  "session_ready": true,
+  "pdf_import_preview": true,
+  "image_preview": {
+    "width": 64,
+    "height": 48,
+    "complete": true
+  },
+  "docx_extracted_view": true,
+  "asset_search_grounded": true,
+  "proposal_lineage": true,
+  "evidence_jump": true,
+  "commit": {
+    "file": "03-Knowledge/资料部署结论.md",
+    "has_page_claim": true
+  },
+  "related_knowledge": true,
+  "forget": true,
+  "reload_persistence": true,
+  "page_errors": []
+}

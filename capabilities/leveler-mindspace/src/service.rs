@@ -352,8 +352,18 @@ pub fn rebuild_index_from_state(
         .iter()
         .filter(|relation| relation.space_id == space_id)
         .count();
+    let assets = state.list_assets(space_id, false)?;
+    let mut asset_chunks = Vec::with_capacity(assets.len());
+    for asset in &assets {
+        let chunks = state.list_asset_chunks(space_id, &asset.asset_id)?;
+        asset_chunks.push((asset.clone(), chunks));
+    }
+    let asset_count = asset_chunks.len();
     rebuild_index_file(index_path, |index| {
         index.sync_space(space_id, &inputs, &relations)?;
+        for (asset, chunks) in &asset_chunks {
+            index.sync_asset(asset, chunks, now)?;
+        }
         Ok(())
     })?;
     state.set_index_health(space_id, false, None, now)?;
@@ -365,6 +375,7 @@ pub fn rebuild_index_from_state(
         Some(space_id),
         Some(&serde_json::json!({
             "indexed_nodes": inputs.len(),
+            "indexed_assets": asset_count,
             "relations": relation_count,
             "skipped": skipped,
         })),
@@ -493,11 +504,45 @@ impl MindSpaceService {
         &self.blobs
     }
 
-    fn lease_duration(&self) -> Duration {
+    pub(crate) fn lease_duration(&self) -> Duration {
         Duration::from_secs(self.config.commit_lease_secs.max(1) as u64)
     }
 
     pub fn reconcile(&self) -> MindSpaceResult<ReconcileReport> {
+        let mut report = self.reconcile_inner()?;
+        let now = now_utc_rfc3339();
+        match self.recover_asset_imports(&now) {
+            Ok(asset_report) => {
+                for (import_id, error) in asset_report.failed {
+                    report.warnings.push(format!(
+                        "asset import recovery failed for {import_id}: {error}"
+                    ));
+                }
+            }
+            Err(error) => {
+                report
+                    .warnings
+                    .push(format!("asset import recovery could not run: {error}"));
+            }
+        }
+        match self.relocate_missing_assets(&now) {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    count,
+                    "MindSpace relocated moved asset originals by content hash"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                report
+                    .warnings
+                    .push(format!("asset relocation pass failed: {error}"));
+            }
+        }
+        Ok(report)
+    }
+
+    fn reconcile_inner(&self) -> MindSpaceResult<ReconcileReport> {
         let now_unix = chrono::Utc::now().timestamp();
         let now = now_utc_rfc3339();
         let owner = owner_token();
