@@ -1,0 +1,16 @@
+R3-A cleanup verification (2026-12-22)
+canonical_repo=/Users/mengmian/Develop/app/dengmengmian/CodeLeveler
+main_head_before_cleanup_record=4b33a379540cbb62d1717a586fe1dd52b954b8e3
+main_tree_before_cleanup_record=6ea91201a9dd2c5bd66875cd462c5f8d05d71936
+temporary_probe_removed=capabilities/leveler-browser/tests/r3a_probe.rs (not present in commit)
+temp_root_removed=/tmp/r3a-exp, /tmp/r3a-build.log
+worktree_removed=/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r3a
+branch_deleted=browser/r3a-session-profile-design
+worktrees_remaining:
+  /Users/mengmian/Develop/app/dengmengmian/CodeLeveler 4b33a379 [main]
+  /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r0 c78171b7 (detached HEAD)
+experiment_chrome_processes_after_cleanup=0
+experiment_leveler_server_processes_after_cleanup=0
+installed_leveler_version=1.0.30 (712a3e40b852)
+installed_leveler_sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+main_product_source_diff_from_base=empty (git diff --stat 082829c7 4b33a379 -- ':!docs/dev')
