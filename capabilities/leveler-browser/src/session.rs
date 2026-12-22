@@ -2811,6 +2811,11 @@ impl Browser {
             .await
             .map(|(u, _)| u)
             .unwrap_or_default();
+        let before_tabs: HashSet<TabId> = if matches!(act, Act::Click { .. }) {
+            instance.live.lock().await.tabs.keys().cloned().collect()
+        } else {
+            HashSet::new()
+        };
         if let Err(error) = self
             .guarded(instance, lease.backend.act(&tab, &act).await)
             .await
@@ -2822,7 +2827,8 @@ impl Browser {
             return Err(error);
         }
         let new_tab = if matches!(act, Act::Click { .. }) {
-            self.adopt_new_tabs(instance, session, &lease.backend).await
+            self.adopt_new_tabs(instance, session, &tab, &before_tabs, &lease.backend)
+                .await
         } else {
             None
         };
@@ -2987,6 +2993,8 @@ impl Browser {
         &self,
         instance: &Arc<Instance>,
         session: &BrowserSessionId,
+        clicked: &TabId,
+        before_tabs: &HashSet<TabId>,
         backend: &Arc<dyn BrowserBackend>,
     ) -> Option<TabId> {
         let live_tabs = match backend.list_tabs().await {
@@ -3003,11 +3011,23 @@ impl Browser {
         if !Arc::ptr_eq(&live.backend, backend) {
             return None;
         }
-        let inserted = reconcile_tabs(&mut live, &live_tabs);
+        let _ = reconcile_tabs(&mut live, &live_tabs);
+        // Attribute the popup by its structured opener (the tab this click
+        // actually targeted), not by insertion order: concurrent clicks on
+        // different tabs can reconcile both popups in one call, and the other
+        // click's later reconcile then inserts nothing new.
         let mut adopted = None;
-        for tab in inserted {
-            if live.tabs.get(&tab).and_then(|state| state.session.as_ref()) == Some(session) {
-                adopted = Some(tab);
+        for raw in &live_tabs {
+            if before_tabs.contains(&raw.tab) || raw.opener.as_ref() != Some(clicked) {
+                continue;
+            }
+            if live
+                .tabs
+                .get(&raw.tab)
+                .and_then(|state| state.session.as_ref())
+                == Some(session)
+            {
+                adopted = Some(raw.tab.clone());
             }
         }
         adopted
@@ -4430,6 +4450,8 @@ mod tests {
         act_calls: Arc<AtomicU64>,
         fail_commit: Arc<std::sync::atomic::AtomicBool>,
         commit_calls: Arc<AtomicU64>,
+        act_popups: Arc<std::sync::Mutex<Option<Vec<RawTab>>>>,
+        act_barrier: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>>,
     }
 
     impl ScriptedBackend {
@@ -4443,7 +4465,18 @@ mod tests {
                 act_calls: Arc::new(AtomicU64::new(0)),
                 fail_commit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 commit_calls: Arc::new(AtomicU64::new(0)),
+                act_popups: Arc::new(std::sync::Mutex::new(None)),
+                act_barrier: Arc::new(std::sync::Mutex::new(None)),
             })
+        }
+
+        fn add_popups_during_concurrent_act(
+            &self,
+            tabs: Vec<RawTab>,
+            barrier: Arc<tokio::sync::Barrier>,
+        ) {
+            *self.act_popups.lock().unwrap() = Some(tabs);
+            *self.act_barrier.lock().unwrap() = Some(barrier);
         }
 
         fn set_tabs(&self, tabs: Vec<RawTab>) {
@@ -4507,6 +4540,13 @@ mod tests {
         async fn act(&self, _tab: &TabId, _act: &Act<'_>) -> BrowserResult<()> {
             self.act_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(tabs) = self.act_popups.lock().unwrap().take() {
+                *self.tabs.lock().unwrap() = tabs;
+            }
+            let barrier = self.act_barrier.lock().unwrap().clone();
+            if let Some(barrier) = barrier {
+                barrier.wait().await;
+            }
             Ok(())
         }
         async fn screenshot(&self, _tab: &TabId) -> BrowserResult<String> {
@@ -5141,5 +5181,58 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let second = browser.snapshot(&session, None).await.unwrap();
         assert_eq!(second.generation, 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_clicks_return_each_openers_popup() {
+        let browser = test_browser();
+        let backend = ScriptedBackend::new(vec![
+            raw("t1", "http://example.test/one", "One"),
+            raw("t2", "http://example.test/two", "Two"),
+        ]);
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut popups = vec![
+            raw("t1", "http://example.test/one", "One"),
+            raw("t2", "http://example.test/two", "Two"),
+        ];
+        popups.push(RawTab {
+            tab: TabId::new("p1"),
+            url: "http://example.test/popup-one".into(),
+            title: "Popup One".into(),
+            opener: Some(TabId::new("t1")),
+        });
+        popups.push(RawTab {
+            tab: TabId::new("p2"),
+            url: "http://example.test/popup-two".into(),
+            title: "Popup Two".into(),
+            opener: Some(TabId::new("t2")),
+        });
+        backend.add_popups_during_concurrent_act(popups, barrier);
+        install_live(
+            &browser,
+            scripted_live(
+                backend.clone(),
+                0,
+                &[("t1", Some("A"), 0), ("t2", Some("A"), 0)],
+            ),
+        )
+        .await;
+        let session = BrowserSessionId::new("A");
+        let (one, two) = tokio::join!(
+            browser.act(
+                &session,
+                Some(TabId::new("t1")),
+                Act::Click { r#ref: "0e1" }
+            ),
+            browser.act(
+                &session,
+                Some(TabId::new("t2")),
+                Act::Click { r#ref: "0e1" }
+            ),
+        );
+        let one = one.expect("first click");
+        let two = two.expect("second click");
+        assert_eq!(one.new_tab, Some(TabId::new("p1")));
+        assert_eq!(two.new_tab, Some(TabId::new("p2")));
     }
 }
