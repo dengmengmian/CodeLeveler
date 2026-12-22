@@ -1,0 +1,9 @@
+# Captured before fix 21d82a97 (clap parsing test)
+
+$ cargo test -p leveler-cli --bin leveler browser_profile_command_tests
+running 1 test
+cli::browser_profile_command_tests::update_and_legacy_naming_parse --- FAILED
+panicked at products/codeleveler/leveler-cli/src/cli.rs:2811:9:
+Err(ErrorInner { kind: UnknownArgument, ... message: None, ... usage: "leveler browser profiles enable-legacy [OPTIONS] --browser <BROWSER>" })
+# Cause: --project -demo parsed as a flag. Fixed with allow_hyphen_values = true;
+# rerun: 1 passed.

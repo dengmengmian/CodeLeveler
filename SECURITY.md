@@ -487,6 +487,10 @@ authorization:
 - This is session-level logical isolation. It does not defend against another
   process with the same OS user's file-read authority.
 
+### Browser profiles and page automation
+
+Browser automation runs only through the built-in candidate/CDP/WebDriver path. Managed browser environments live under `<home>/browser/` with owner markers, private directory/file permissions (0700/0600), and a real OS exclusive profile lock; the lock is the occupancy authority, not a lock file's existence. A persistent profile is exclusive across CLI processes, Desktop and Agent sessions; a conflicting owner gets `ProfileBusy` and existing browsers are left running. Agents receive only Host-issued environment ids and cannot pass arbitrary profile paths. Legacy project profiles stay in their original directory and are referenced only through explicit opt-in; removing configuration never deletes browser data, while explicit managed-data deletion requires confirmation and never follows symlinks or touches unknown directories. User browser profiles/cookies/passwords are never copied or modified. Model-visible page content is marked as untrusted external data, and effectful actions report pre-dispatch `not_sent` versus post-dispatch `unknown`; unknown non-idempotent page effects are never replayed automatically.
+
 ## Known trade-offs (by design)
 
 These are deliberate boundaries, documented so they are not mistaken for

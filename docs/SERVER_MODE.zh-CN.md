@@ -210,6 +210,7 @@
 - **已知边界**：现有文件写 advisory 锁位于各自 home 的 `run/locks`，不跨 home 协调；两个不同 home 挂载同一可写 workspace 时 home 锁无法防止并发写。外部编排系统必须保证每个可写 workspace 只挂给一个实例；共享 workspace 的另一个实例不受保护，不得标记为隔离通过。
 - 多实例独立运行通过部署更多进程/容器实现；不实现跨实例 session 迁移、服务发现、分布式锁或网关。
 - 非 Full Agent 沙箱遮蔽 `<home>/secrets/`、`<home>/run/sockets/` 等控制面路径；token 必须放 secrets 目录；Provider 凭据通过环境变量 + `api_key_env` 注入。Server 启动时拒绝 `config.toml` 中非空的明文 Provider 或 `[web.search]` `api_key` 且不回显密钥；本地 CLI/TUI 配置行为不变。容器部署见[容器部署](DEPLOYMENT.zh-CN.md)。
+- **浏览器隔离（单租户）**：Server 上每个 Agent 会话首次使用时按需获得独立的临时 Browser 实例和该 Server home 下的临时 Profile，默认不共享页面、Tab 或 Cookie。同一单租户 home 中配置的持久环境通过真实 OS Profile 锁保证独占。HTTP API 不提供 Profile 路径管理，客户端传入路径不能取得本地数据；浏览器工具只接受 Host 颁发的环境 id。不同租户必须使用独立 Server 进程和独立 `LEVELER_HOME`。Server 排空/停止时关闭自有实例；被中断网页动作的未知副作用不会自动重放。
 - 生产 HTTP 明文仅在私网或 TLS 终止入口网关之后使用；SSE 代理需关闭响应缓冲。
 
 ## 10. 定时任务承载（R3 结论：不在容器内常驻派发）

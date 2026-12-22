@@ -1,0 +1,12 @@
+{
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc",
+    "version": "1.0.30 (4f190e137aca)"
+  },
+  "after_create_bytes": 97,
+  "after_login_bytes": 2795305,
+  "after_reuse_process_bytes": 2872501,
+  "login_ok": true,
+  "profile_dir": "prof_5ad377b2a36d"
+}

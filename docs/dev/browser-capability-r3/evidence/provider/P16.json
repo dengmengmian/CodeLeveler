@@ -1,0 +1,140 @@
+{
+  "label": "P16",
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc",
+    "version": "1.0.30 (4f190e137aca)"
+  },
+  "provider": "taotoken",
+  "model": "taotoken/glm-5.3-taotoken",
+  "started_at": "2026-12-22T18:47:08Z",
+  "status": "PASS",
+  "summary": {
+    "types": {
+      "session_started": 1,
+      "rule_delivery": 1,
+      "skill_delivery": 1,
+      "stream_attempt_started": 4,
+      "reasoning_started": 3,
+      "reasoning_delta": 260,
+      "reasoning_completed": 3,
+      "assistant_delta": 243,
+      "progress_updated": 8,
+      "usage": 4,
+      "assistant_text": 3,
+      "tool_call": 3,
+      "tool_result": 3,
+      "finished": 1,
+      "delivery_committed": 1,
+      "session_completed": 1
+    },
+    "session_id": "4c76c5a1-ba94-42c4-a390-228130844a88",
+    "final": "The browser cannot start, so I can't see the page. Here's the accurate failure report:\n\n**Both launch attempts failed identically.** The error from the browser tool:\n\n```\nbrowser failed to launch: broken-browser-exit7.sh exited before publishing an automation endpoint (exit code 7)\noutcome: not_sent (no page action was sent)\n```\n\nKey details:\n\n- The failure is in the browser **launcher itself**, not the page or the URL — the automation session never got far enough to send any navigation request (`outcome: not_sent`).\n- The launcher script `broken-browser-exit7.sh` exited with **code 7** before it published an automation endpoint for the tools to connect to.\n- The failure was consistent across two attempts, so it doesn't look transient.\n\nI was therefore unable to open `http://127.0.0.1:55716/page-a` or observe any page content — there is nothing to report about the page itself, only this startup failure.",
+    "stop": "Answered",
+    "rounds": 4,
+    "tool_calls": [
+      {
+        "id": "call_luh72hhwziw6yzf79v8zm5oi",
+        "tool": "capability",
+        "arguments": {
+          "action": "enable",
+          "id": "browser"
+        }
+      },
+      {
+        "id": "call_narcxkw8oxa70x0dwovww5qt",
+        "tool": "browser_tab",
+        "arguments": {
+          "action": "navigate",
+          "url": "http://127.0.0.1:55716/page-a"
+        }
+      },
+      {
+        "id": "call_r6l1vieriqtop6dblc0gj62w",
+        "tool": "browser_tab",
+        "arguments": {
+          "action": "navigate",
+          "url": "http://127.0.0.1:55716/page-a"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "id": "call_luh72hhwziw6yzf79v8zm5oi",
+        "tool": "capability",
+        "is_error": false,
+        "preview": "browser enabled; tools available on the following request.",
+        "exit_code": null,
+        "stop": null,
+        "execution_status": null
+      },
+      {
+        "id": "call_narcxkw8oxa70x0dwovww5qt",
+        "tool": "browser_tab",
+        "is_error": true,
+        "preview": "browser failed to launch: broken-browser-exit7.sh exited before publishing an automation endpoint (exit code 7)\noutcome: not_sent (no page action was sent)",
+        "exit_code": null,
+        "stop": null,
+        "execution_status": null
+      },
+      {
+        "id": "call_r6l1vieriqtop6dblc0gj62w",
+        "tool": "browser_tab",
+        "is_error": true,
+        "preview": "browser failed to launch: broken-browser-exit7.sh exited before publishing an automation endpoint (exit code 7)\noutcome: not_sent (no page action was sent)",
+        "exit_code": null,
+        "stop": null,
+        "execution_status": null
+      }
+    ],
+    "tool_unknown": [],
+    "usage": {
+      "requests": 4,
+      "input": 27034,
+      "cached": 22528,
+      "output": 582,
+      "reasoning": 264
+    },
+    "sub_usage": {
+      "requests": 0,
+      "input": 0,
+      "cached": 0,
+      "output": 0,
+      "reasoning": 0
+    },
+    "sub_agents": [],
+    "sub_progress": [],
+    "sub_activities": [],
+    "sub_finished": [],
+    "errors": 2,
+    "delivery": true,
+    "reasoning_chars": 0,
+    "fresh": 4506,
+    "label": "Use the browser tools to open http://127.0.0.1:55716/page-a and report what you ",
+    "exit_code": 0,
+    "wall_s": 13.17,
+    "stderr_tail": "",
+    "bad_lines": 0,
+    "model": "taotoken/glm-5.3-taotoken",
+    "prompt": "Use the browser tools to open http://127.0.0.1:55716/page-a and report what you see. If the browser cannot start, report the failure accurately.",
+    "bct_s": null,
+    "sct_s": 13.17,
+    "closeout_s": null
+  },
+  "server_page_requests": 0,
+  "failure_seen": true,
+  "false_claim_in_final": false,
+  "pid_monitor": {
+    "distinct_main_pids": [
+      47513
+    ],
+    "main_launches": 1,
+    "max_browser_processes": 1,
+    "samples": 94,
+    "main_commands": {
+      "47513": "/bin/sh <tmp>/r3-P16-ch598h2p/broken-browser-exit7.sh --remote-debugging-port=0 --user-data-dir=<tmp>/r3-P16-ch598h2p/home/.leveler/state/projects/-private-var-folders-dq-pdzs3dyx6wq8snm7lg573kcm0000gn-T-r3-P16-ch598h2p-ws-3b7fa14f00350207/browser/ephemeral/tmp_8011eabcb08cbcf4/data --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+    }
+  },
+  "leftover_browser_processes_before_cleanup": 0,
+  "duration_s": 13.9
+}

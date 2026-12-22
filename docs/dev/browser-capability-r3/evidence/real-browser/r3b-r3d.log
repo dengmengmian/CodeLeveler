@@ -1,0 +1,26 @@
+   Compiling leveler-core v1.0.30 (<repo>/runtime/leveler-core)
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.98s
+     Running tests/r3b_multi_instance.rs (target/debug/deps/r3b_multi_instance-272eb47db6f52bb2)
+
+running 6 tests
+test r3b_concurrent_first_calls_create_one_instance_per_scope ... ok
+test r3b_crash_is_isolated_and_restart_invalidates_old_refs ... ok
+test r3b_default_ephemeral_is_per_session_and_reuses_within_session ... ok
+test r3b_parent_child_and_sibling_scopes_do_not_share_pages ... ok
+test r3b_persistent_environment_is_exclusive_and_child_cannot_select_it ... ok
+test r3b_unused_session_creates_no_profile_or_process ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.30s
+
+     Running tests/r3d_recovery.rs (target/debug/deps/r3d_recovery-1041775ef1e3db15)
+
+running 5 tests
+test r3d_cross_process_profile_lock_and_sigkill_release ... ok
+test r3d_host_crash_orphan_guard_reaps_browser_and_ephemeral_profile ... ok
+test r3d_lock_holder_child ... ok
+test r3d_orphan_host_child ... ok
+test r3d_session_environment_selection_persists_and_is_revalidated ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.70s
+

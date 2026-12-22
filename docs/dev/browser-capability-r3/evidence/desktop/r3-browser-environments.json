@@ -1,0 +1,23 @@
+{
+  "scope": "real Electron/Runtime/DesktopBridge browser environments R3; isolated test home; test-only SSE provider",
+  "empty_and_default": "default ephemeral visible; empty state rendered",
+  "created": {
+    "id": "prof_2440e0525571",
+    "mode": "headed",
+    "kind": "persistent"
+  },
+  "default_persisted": "prof_2440e0525571",
+  "rename_keeps_id": true,
+  "headed_open_close": "real headed window opened; closed gracefully; marker/data retained",
+  "temporary_mode_roundtrip": true,
+  "delete_data": "second confirmation; data removed; config and marker retained",
+  "remove_config": "config removed; default reset; browser data kept",
+  "legacy": "detected in place; explicitly enabled by reference; original files untouched",
+  "overflow": {
+    "doc": 0,
+    "content": 0,
+    "dialog": 0
+  },
+  "bilingual": "zh + en environment management labels rendered",
+  "passed": true
+}

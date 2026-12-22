@@ -1,0 +1,24 @@
+{
+  "scope": "real Electron + CLI cross-process shared persistent Profile conflict",
+  "profile_id": "prof_ade58d8321f5",
+  "desktop_open": {
+    "pids": [
+      "70922 <workspace>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<tmp>/leveler-desktop-r3-conflict-wKnnIx/home/browser/profiles/prof_ade58d8321f5/data --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+    ],
+    "note": "环境已以无界面模式打开。"
+  },
+  "cli_conflict": {
+    "exit": 75,
+    "stdout": "",
+    "stderr": "browser profile is busy: another browser instance is already using this profile\n"
+  },
+  "after_conflict_pids": [
+    "70922 <workspace>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<tmp>/leveler-desktop-r3-conflict-wKnnIx/home/browser/profiles/prof_ade58d8321f5/data --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+  ],
+  "cli_after_release": {
+    "exit": 0,
+    "stdout": "Opened environment Shared [prof_ade58d8321f5] in headless mode\nHeadless browser opened and closed cleanly; environment data kept.\n",
+    "stderr": ""
+  },
+  "passed": true
+}

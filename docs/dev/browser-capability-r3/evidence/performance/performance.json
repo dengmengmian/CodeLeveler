@@ -1,0 +1,209 @@
+{
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc",
+    "version": "1.0.30 (4f190e137aca)"
+  },
+  "provider": "taotoken",
+  "model": "taotoken/glm-5.3-taotoken",
+  "measurements": {
+    "no_browser_cli_startup_ms": {
+      "n": 10,
+      "median": 8.595,
+      "min": 8.41,
+      "max": 9.33,
+      "samples": [
+        9.03,
+        8.63,
+        8.67,
+        9.33,
+        8.53,
+        8.59,
+        8.5,
+        8.54,
+        8.6,
+        8.41
+      ]
+    },
+    "browser_discovery_list_ms": {
+      "n": 5,
+      "median": 174.87,
+      "min": 170.67,
+      "max": 190.53,
+      "samples": [
+        176.96,
+        174.87,
+        190.53,
+        170.67,
+        172.47
+      ]
+    },
+    "persistent_profile_create_ms": {
+      "n": 3,
+      "median": 97.17,
+      "min": 96.73,
+      "max": 107.13,
+      "samples": [
+        97.17,
+        96.73,
+        107.13
+      ]
+    },
+    "persistent_headless_open_close_ms": {
+      "n": 5,
+      "median": 604.83,
+      "min": 598.87,
+      "max": 624.03,
+      "samples": [
+        611.21,
+        603.72,
+        624.03,
+        604.83,
+        598.87
+      ]
+    },
+    "persistent_headless_disk_bytes_after_cycles": [
+      1385682,
+      1676971,
+      1695459,
+      1714271,
+      1721816
+    ],
+    "temporary_profile_create_ms": {
+      "n": 3,
+      "median": 102.02,
+      "min": 99.21,
+      "max": 104.06,
+      "samples": [
+        104.06,
+        99.21,
+        102.02
+      ]
+    },
+    "temporary_headless_open_close_ms": {
+      "n": 3,
+      "median": 673.11,
+      "min": 665.34,
+      "max": 696.35,
+      "samples": [
+        673.11,
+        665.34,
+        696.35
+      ]
+    },
+    "temporary_profile_data_bytes_after_close": [
+      0,
+      0,
+      0
+    ],
+    "headed_first_process_ready_ms": {
+      "n": 3,
+      "median": 187.728,
+      "min": 185.432,
+      "max": 188.49,
+      "samples": [
+        185.432,
+        187.728,
+        188.49
+      ]
+    },
+    "headed_graceful_close_ms": {
+      "n": 3,
+      "median": 60.509,
+      "min": 48.657,
+      "max": 60.791,
+      "samples": [
+        48.657,
+        60.791,
+        60.509
+      ]
+    },
+    "headed_idle_resources": [
+      {
+        "process_count": 9,
+        "main_process_count": 1,
+        "rss_sum_mb": 921.2,
+        "rss_main_mb": 226.2,
+        "note": "sum of per-process RSS; shared pages may be counted more than once"
+      },
+      {
+        "process_count": 8,
+        "main_process_count": 1,
+        "rss_sum_mb": 923.1,
+        "rss_main_mb": 227.6,
+        "note": "sum of per-process RSS; shared pages may be counted more than once"
+      },
+      {
+        "process_count": 8,
+        "main_process_count": 1,
+        "rss_sum_mb": 954.5,
+        "rss_main_mb": 226.4,
+        "note": "sum of per-process RSS; shared pages may be counted more than once"
+      }
+    ],
+    "headed_profile_disk_bytes": [
+      5902832,
+      10072787,
+      14297248
+    ],
+    "2_concurrent_headed_instances": {
+      "ready_ms": 190.91,
+      "main_pids": 2,
+      "resources": {
+        "process_count": 20,
+        "main_process_count": 2,
+        "rss_sum_mb": 2159.8,
+        "rss_main_mb": 455.5,
+        "note": "sum of per-process RSS; shared pages may be counted more than once"
+      },
+      "concurrent_close_ms": 108.31,
+      "leftover_processes": 0
+    },
+    "3_concurrent_headed_instances": {
+      "ready_ms": 200.16,
+      "main_pids": 3,
+      "resources": {
+        "process_count": 28,
+        "main_process_count": 3,
+        "rss_sum_mb": 3129.2,
+        "rss_main_mb": 678.9,
+        "note": "sum of per-process RSS; shared pages may be counted more than once"
+      },
+      "concurrent_close_ms": 134.26,
+      "leftover_processes": 0
+    },
+    "disk_20_headless_cycles": [
+      {
+        "cycle": 1,
+        "bytes": 22815414
+      },
+      {
+        "cycle": 5,
+        "bytes": 22873634
+      },
+      {
+        "cycle": 10,
+        "bytes": 22952847
+      },
+      {
+        "cycle": 20,
+        "bytes": 23027488
+      }
+    ]
+  },
+  "profiles": [
+    {
+      "id": "prof_bfa2fb48e4c7",
+      "name": "PerfPersist1"
+    },
+    {
+      "id": "prof_b15d33bfafc1",
+      "name": "PerfPersist2"
+    },
+    {
+      "id": "prof_65d358f50a9c",
+      "name": "PerfPersist3"
+    }
+  ],
+  "leftover_browser_processes": 0
+}

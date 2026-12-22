@@ -55,6 +55,7 @@ leveler
 | 从脚本或命令行直接执行任务 | `leveler run "找出失败的测试并修复"` |
 | 打开已有会话 | `leveler resume` |
 | 在终端界面运行带验收条件的目标 | `/goal <任务>` |
+| 使用隔离环境自动化网页 | 内置浏览器工具（默认每个 Agent 会话临时环境）或 `leveler browser profiles` |
 
 ## 权限与隐私
 
