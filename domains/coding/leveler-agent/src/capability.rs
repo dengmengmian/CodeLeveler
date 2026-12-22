@@ -136,10 +136,21 @@ pub fn tool_capability(name: &str) -> Option<CapabilityId> {
 ///
 /// Availability and permission are not here: every turn recomputes them from
 /// its own host facts, so a narrowed profile still gates what this cell holds.
+#[derive(Clone)]
+struct SessionCapabilityBinding {
+    store: Arc<dyn leveler_storage::SessionCapabilityStore>,
+    session: leveler_core::SessionId,
+}
+
 #[derive(Clone, Default)]
 pub struct SharedCapabilityActivation {
     session: Arc<RwLock<BTreeSet<CapabilityId>>>,
     goal: Arc<RwLock<BTreeSet<CapabilityId>>>,
+    /// Durable owner of session-level activations, bound by the product when
+    /// a real session scope exists. Absent in embedded/test cells, which keep
+    /// their process-local behavior.
+    binding: Arc<RwLock<Option<SessionCapabilityBinding>>>,
+    restored: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SharedCapabilityActivation {
@@ -147,7 +158,69 @@ impl SharedCapabilityActivation {
         Self {
             session: Arc::new(RwLock::new(active.into_iter().collect())),
             goal: Arc::new(RwLock::new(BTreeSet::new())),
+            binding: Arc::new(RwLock::new(None)),
+            restored: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Bind this session's activation cell to its durable Session authority.
+    /// The store is only consulted for session-level activations; goal-bound
+    /// activations remain in the goal record.
+    pub fn attach_store(
+        &self,
+        store: Arc<dyn leveler_storage::SessionCapabilityStore>,
+        session: impl Into<String>,
+    ) {
+        let mut slot = self.binding.write().expect("capability lock");
+        if slot.is_none() {
+            *slot = Some(SessionCapabilityBinding {
+                store,
+                session: leveler_core::SessionId::new(session),
+            });
+        }
+    }
+
+    /// Load durable session activations once for this process's cell. Unknown
+    /// or retired ids are skipped; availability and permission are still
+    /// computed fresh by every turn's disclosure and never stored here.
+    pub async fn restore_session_activations(&self) -> Result<(), String> {
+        if self.restored.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let Some(binding) = self.binding.read().expect("capability lock").clone() else {
+            return Ok(());
+        };
+        let saved = binding
+            .store
+            .session_capabilities(&binding.session)
+            .await
+            .map_err(|error| format!("restored capability lookup failed: {error}"))?;
+        let restored: BTreeSet<CapabilityId> = saved
+            .iter()
+            .filter_map(|id| CapabilityId::parse(id).ok())
+            .collect();
+        self.session
+            .write()
+            .expect("capability lock")
+            .extend(restored);
+        self.restored
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn persist_session(&self, id: CapabilityId) -> Result<(), String> {
+        let Some(binding) = self.binding.read().expect("capability lock").clone() else {
+            return Ok(());
+        };
+        binding
+            .store
+            .enable_session_capability(&binding.session, id.as_str(), leveler_core::now())
+            .await
+            .map_err(|error| format!("capability persistence failed: {error}"))
+    }
+
+    fn contains_session(&self, id: CapabilityId) -> bool {
+        self.session.read().expect("capability lock").contains(&id)
     }
 
     fn contains(&self, id: CapabilityId) -> bool {
@@ -333,9 +406,13 @@ impl CapabilityDisclosure {
             }
             // Full removes the permission check, not disclosure. Activate the
             // pack for this session so its tools reach the following requests,
-            // but never write a grant: exposure is not authority, and a resumed
-            // Full session asks again through the same catalog. No goal record
-            // owns this fact, so it joins the session's activations.
+            // but never write a permission grant: exposure is not authority.
+            // The activation itself is a Session fact (persisted so the same
+            // session resumes with its enabled tools); availability and
+            // permission are still recomputed on every request.
+            if !self.active.contains_session(id) {
+                self.active.persist_session(id).await?;
+            }
             return Ok(self.active.insert_session(id));
         }
         self.enable(id).await
@@ -480,7 +557,10 @@ impl CapabilityDisclosure {
         }
         let binding = self.binding.read().expect("capability lock").clone();
         let Some(binding) = binding else {
-            // No goal owns this activation: it is the session's.
+            // No goal owns this activation: it is the session's, and its
+            // durable record lives with the Session so a resumed process sees
+            // the same activated pack on its first request.
+            self.active.persist_session(id).await?;
             self.active.insert_session(id);
             tracing::info!(capability = id.as_str(), event = "capability_enabled");
             return Ok(true);
@@ -858,6 +938,228 @@ mod tests {
             "the goal rebind is not the session's to revoke"
         );
         assert_eq!(session.ids(), vec![CapabilityId::MultiAgent]);
+    }
+}
+
+#[cfg(test)]
+mod session_capability_persistence_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct MemorySessionCapabilities {
+        saved: std::sync::Mutex<BTreeMap<String, Vec<String>>>,
+        fail: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl leveler_storage::SessionCapabilityStore for MemorySessionCapabilities {
+        async fn session_capabilities(
+            &self,
+            session: &leveler_core::SessionId,
+        ) -> Result<Vec<String>, leveler_storage::StorageError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(leveler_storage::StorageError::InvalidData(
+                    "store unavailable".into(),
+                ));
+            }
+            Ok(self
+                .saved
+                .lock()
+                .unwrap()
+                .get(session.as_str())
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        async fn enable_session_capability(
+            &self,
+            session: &leveler_core::SessionId,
+            capability_id: &str,
+            _now: leveler_core::Timestamp,
+        ) -> Result<(), leveler_storage::StorageError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(leveler_storage::StorageError::InvalidData(
+                    "store unavailable".into(),
+                ));
+            }
+            let mut saved = self.saved.lock().unwrap();
+            let entry = saved.entry(session.as_str().to_string()).or_default();
+            if !entry.iter().any(|id| id == capability_id) {
+                entry.push(capability_id.to_string());
+            }
+            Ok(())
+        }
+    }
+
+    fn disclosure(
+        activation: SharedCapabilityActivation,
+        available: Vec<CapabilityId>,
+        permitted: Vec<CapabilityId>,
+    ) -> CapabilityDisclosure {
+        CapabilityDisclosure::for_session(available, permitted, activation)
+    }
+
+    #[tokio::test]
+    async fn session_activation_persists_and_restores_for_the_same_session_only() {
+        let store = Arc::new(MemorySessionCapabilities::default());
+        let cell = SharedCapabilityActivation::default();
+        cell.attach_store(store.clone(), "session-1");
+        cell.restore_session_activations().await.unwrap();
+        let first = disclosure(
+            cell,
+            vec![CapabilityId::Browser],
+            vec![CapabilityId::Browser],
+        );
+        assert!(!first.exposed(CapabilityId::Browser));
+        assert!(first.enable(CapabilityId::Browser).await.unwrap());
+        assert!(first.exposed(CapabilityId::Browser));
+        assert_eq!(
+            store
+                .saved
+                .lock()
+                .unwrap()
+                .get("session-1")
+                .cloned()
+                .unwrap_or_default(),
+            vec!["browser".to_string()]
+        );
+
+        // A new process: a fresh cell over the same session restores it
+        // before the first request, without re-enabling.
+        let restored_cell = SharedCapabilityActivation::default();
+        restored_cell.attach_store(store.clone(), "session-1");
+        restored_cell.restore_session_activations().await.unwrap();
+        let resumed = disclosure(
+            restored_cell,
+            vec![CapabilityId::Browser],
+            vec![CapabilityId::Browser],
+        );
+        assert!(resumed.exposed(CapabilityId::Browser));
+        assert!(resumed.permits_tool("browser_tab"));
+
+        // Another session never inherits it.
+        let other_cell = SharedCapabilityActivation::default();
+        other_cell.attach_store(store, "session-2");
+        other_cell.restore_session_activations().await.unwrap();
+        let other = disclosure(
+            other_cell,
+            vec![CapabilityId::Browser],
+            vec![CapabilityId::Browser],
+        );
+        assert!(!other.exposed(CapabilityId::Browser));
+    }
+
+    #[tokio::test]
+    async fn restored_activation_obeys_current_availability_and_permission() {
+        let store = Arc::new(MemorySessionCapabilities::default());
+        store.saved.lock().unwrap().insert(
+            "session-1".into(),
+            vec![
+                "browser".into(),
+                "multi_agent".into(),
+                "retired_pack".into(),
+                "memory".into(),
+            ],
+        );
+        let cell = SharedCapabilityActivation::default();
+        cell.attach_store(store, "session-1");
+        cell.restore_session_activations().await.unwrap();
+
+        // The retired/unknown ids were ignored; known ids were restored.
+        assert_eq!(
+            cell.ids(),
+            vec![CapabilityId::Browser, CapabilityId::MultiAgent]
+        );
+
+        // Unavailable host fact: no exposure, catalog reports unavailable.
+        let unavailable = disclosure(cell.clone(), vec![], vec![]);
+        assert!(!unavailable.exposed(CapabilityId::Browser));
+        assert!(unavailable.active().is_empty());
+        let catalog = unavailable.catalog();
+        let browser = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == "browser")
+            .unwrap();
+        assert_eq!(browser["available"], false);
+        assert_eq!(browser["exposed"], false);
+
+        // Narrowed permission: activation is kept as intent but not exposed.
+        let unpermitted = disclosure(cell.clone(), vec![CapabilityId::Browser], vec![]);
+        assert!(!unpermitted.exposed(CapabilityId::Browser));
+        assert!(!unpermitted.permits_tool("browser_tab"));
+        assert!(unpermitted.active().is_empty());
+        assert!(
+            unpermitted
+                .enable(CapabilityId::Browser)
+                .await
+                .unwrap_err()
+                .contains("not permitted")
+        );
+
+        // Permission restored later: the remembered activation applies.
+        let allowed = disclosure(
+            cell,
+            vec![CapabilityId::Browser],
+            vec![CapabilityId::Browser],
+        );
+        assert!(allowed.exposed(CapabilityId::Browser));
+    }
+
+    #[tokio::test]
+    async fn failed_activation_persistence_never_exposes_the_pack() {
+        let store = Arc::new(MemorySessionCapabilities::default());
+        store.fail.store(true, Ordering::SeqCst);
+        for unrestricted in [false, true] {
+            let cell = SharedCapabilityActivation::default();
+            cell.attach_store(store.clone(), "session-1");
+            let state = disclosure(
+                cell,
+                vec![CapabilityId::Browser],
+                vec![CapabilityId::Browser],
+            );
+            let error = if unrestricted {
+                state
+                    .enable_with_authority(CapabilityId::Browser, true)
+                    .await
+                    .unwrap_err()
+            } else {
+                state.enable(CapabilityId::Browser).await.unwrap_err()
+            };
+            assert!(error.contains("capability persistence failed"), "{error}");
+            assert!(!state.exposed(CapabilityId::Browser));
+            assert!(state.active().is_empty());
+        }
+        // Restore failure is reported, not silently treated as empty.
+        let cell = SharedCapabilityActivation::default();
+        cell.attach_store(store, "session-1");
+        assert!(
+            cell.restore_session_activations()
+                .await
+                .unwrap_err()
+                .contains("restored capability lookup failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_session_activation_coexists_with_goal_activations() {
+        let store = Arc::new(MemorySessionCapabilities::default());
+        store
+            .saved
+            .lock()
+            .unwrap()
+            .insert("session-1".into(), vec!["browser".into()]);
+        let cell = SharedCapabilityActivation::default();
+        cell.attach_store(store, "session-1");
+        cell.restore_session_activations().await.unwrap();
+        cell.replace_goal([CapabilityId::Skills].into_iter().collect());
+        assert!(cell.contains(CapabilityId::Browser));
+        assert!(cell.contains(CapabilityId::Skills));
+        cell.replace_goal(BTreeSet::new());
+        assert!(cell.contains(CapabilityId::Browser));
+        assert!(!cell.contains(CapabilityId::Skills));
     }
 }
 

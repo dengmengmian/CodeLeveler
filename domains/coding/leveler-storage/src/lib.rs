@@ -119,7 +119,7 @@ pub use session_repo::{
     SessionEdit, SessionEditResult, SessionRecord, SessionRepository, SessionSettingsSnapshot,
 };
 #[cfg(feature = "coding")]
-pub use session_store::{MemorySessionStore, SessionStore};
+pub use session_store::{MemorySessionStore, SessionCapabilityStore, SessionStore};
 #[cfg(feature = "coding")]
 pub use task_creation_store::TaskCreationStore;
 #[cfg(feature = "coding")]

@@ -396,15 +396,87 @@ async fn an_enable_in_a_reopened_session_reaches_the_next_request() {
     );
 }
 
+/// A normal process restart (CLI `run --resume`, new TUI process, daemon
+/// restart): the session's durable activation is restored before the first
+/// request, with NO re-enable call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enabled_capability_survives_a_process_restart_without_reenable() {
+    let f = fixture(vec![
+        // Process 1: enable delegation, then answer.
+        sse(vec![
+            tool_call_frame(
+                "c-enable",
+                "capability",
+                serde_json::json!({"action": "enable", "id": "multi_agent"}),
+            ),
+            finish_frame("tool_calls"),
+        ]),
+        sse(vec![answer_frame("已启用。"), finish_frame("stop")]),
+        // Process 2: one ordinary turn; the assertion reads its request tools.
+        sse(vec![answer_frame("继续。"), finish_frame("stop")]),
+    ])
+    .await;
+
+    submit(&f.app, &f.client, &f.session, "启用委派能力", 1).await;
+    let db = f.app.open_database().await.unwrap();
+    assert_eq!(
+        leveler_storage::SessionRepository::new(&db)
+            .session_capabilities(&f.session)
+            .await
+            .unwrap(),
+        vec!["multi_agent".to_string()],
+        "the enable is a durable Session fact before any resume"
+    );
+    drop(db);
+
+    let reopened = reopen(&f).await;
+    submit(&reopened.0, &reopened.1, &f.session, "继续处理", 2).await;
+
+    let bodies = f.server.request_bodies().await;
+    let first_resumed = bodies
+        .get(2)
+        .expect("the resumed process reached the model");
+    assert!(
+        request_tools(first_resumed).contains(&"spawn_agent".to_string()),
+        "the first request of a resumed session must carry the restored pack: {:?}",
+        request_tools(first_resumed)
+    );
+    let last = bodies.last().expect("resumed turn reached the model");
+    assert!(
+        request_tools(last).contains(&"spawn_agent".to_string()),
+        "the restored activation persists for the resumed turn: {:?}",
+        request_tools(last)
+    );
+}
+
+/// A session that never enabled a pack restores nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_never_enabled_a_pack_does_not_restore_one() {
+    let f = fixture(vec![sse(vec![
+        answer_frame("好的。"),
+        finish_frame("stop"),
+    ])])
+    .await;
+    let reopened = reopen(&f).await;
+    submit(&reopened.0, &reopened.1, &f.session, "你好", 1).await;
+    let bodies = f.server.request_bodies().await;
+    let first = bodies.first().expect("request reached the model");
+    assert!(
+        !request_tools(first).contains(&"spawn_agent".to_string()),
+        "never-enabled session must not inherit an activation: {:?}",
+        request_tools(first)
+    );
+}
+
 /// A killed process (SIGKILL: no graceful shutdown) followed by reopening the
 /// session with `--session`.
 ///
-/// The in-memory activation of the dead process is gone — that is honest, and
-/// the runtime must say so rather than pretend: the first request of the
-/// resumed session carries no `spawn_agent`, and `capability(status)` reports
-/// `exposed: false`. From there the session must behave like any other: an
-/// enable reaches the following request AND the turn after it, so the model is
-/// never told one thing while the provider sees another.
+/// The activation was durably recorded with the Session at enable time, so
+/// the resumed process restores it before its first request even though the
+/// previous process was killed: `spawn_agent` is present and
+/// `capability(status)` reports `exposed: true`. A repeated enable remains
+/// idempotent and later turns keep the pack, so the model is never told one
+/// thing while the provider sees another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_killed_boot_resumes_honestly_and_a_new_enable_still_sticks() {
     let f = fixture(vec![
@@ -495,14 +567,14 @@ async fn a_killed_boot_resumes_honestly_and_a_new_enable_still_sticks() {
         .expect("the resumed session reached the model");
     let first_resumed_request = &bodies[after_kill - 1];
     assert!(
-        !request_tools(first_resumed_request).contains(&"spawn_agent".to_string()),
-        "the killed process's in-memory activation must not survive as a tool: {:?}",
+        request_tools(first_resumed_request).contains(&"spawn_agent".to_string()),
+        "durable session activation must be restored after a killed boot: {:?}",
         request_tools(first_resumed_request)
     );
     assert_eq!(
         exposed_in(&bodies[after_kill], "multi_agent"),
-        Some(false),
-        "the resumed session must report the truth it is acting on"
+        Some(true),
+        "the resumed session must report the durable activation it is acting on"
     );
 
     let reenabled = bodies

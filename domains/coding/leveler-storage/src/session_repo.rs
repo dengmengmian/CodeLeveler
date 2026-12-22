@@ -217,6 +217,37 @@ impl<'a> SessionRepository<'a> {
         Ok(())
     }
 
+    /// Session-level capability activations (not owned by a goal record), in
+    /// deterministic id order. Old rows with no entries read as empty.
+    pub async fn session_capabilities(&self, id: &SessionId) -> Result<Vec<String>, StorageError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT capability_id FROM session_capabilities WHERE session_id = ?1 ORDER BY capability_id",
+        )
+        .bind(id.as_str())
+        .fetch_all(self.db.pool())
+        .await?;
+        Ok(rows)
+    }
+
+    /// Append one session-level capability activation. Idempotent; there is no
+    /// disable protocol, so this table only grows while the session lives.
+    pub async fn enable_session_capability(
+        &self,
+        id: &SessionId,
+        capability_id: &str,
+        now: Timestamp,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_capabilities (session_id, capability_id, created_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(id.as_str())
+        .bind(capability_id)
+        .bind(now.to_rfc3339())
+        .execute(self.db.pool())
+        .await?;
+        Ok(())
+    }
+
     /// List sessions, most recent first. Archived sessions are excluded —
     /// archiving is exactly "hide from the default list".
     pub async fn list(&self) -> Result<Vec<SessionRecord>, StorageError> {

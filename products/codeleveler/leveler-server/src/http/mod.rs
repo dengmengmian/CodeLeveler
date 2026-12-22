@@ -522,19 +522,56 @@ async fn capabilities(
         &context,
         async {
             auth.require(Scope::Read)?;
-            Ok(Json(capabilities_body(&state)).into_response())
+            let browser = state.app.browser_capability_fact().await;
+            Ok(Json(capabilities_body(&state, &browser)).into_response())
         }
         .await,
     )
 }
 
-fn capabilities_body(state: &ServerState) -> Value {
-    let browser = match state.app.browser().resolve(None) {
-        Ok(product) => json!({"available": true, "product": product.as_str()}),
-        Err(error) => {
-            json!({"available": false, "reason": state.sanitize_message(&error.to_string())})
-        }
-    };
+fn browser_capability_json(
+    fact: &leveler_browser::BrowserCapabilityFact,
+    sanitize: impl Fn(&str) -> String,
+) -> Value {
+    let mut browser = json!({
+        "available": fact.tool_available,
+        "installed": fact.installed,
+        "supported_candidate": fact.supported_candidate,
+        "default_available": fact.default_available,
+        "tool_available": fact.tool_available,
+        "candidates": fact.candidates,
+        "live": fact.live,
+        "live_connected": fact.live_connected,
+    });
+    if let Some(product) = fact.default_product {
+        browser["product"] = json!(product.as_str());
+    }
+    if let Some(candidate) = &fact.default_candidate {
+        browser["candidate"] = json!(candidate);
+    }
+    if let Some(reason) = &fact.default_reason {
+        browser["default_reason"] = json!(sanitize(reason));
+    }
+    if let Some(product) = fact.live_product {
+        browser["live_product"] = json!(product.as_str());
+    }
+    if let Some(candidate) = &fact.live_candidate {
+        browser["live_candidate"] = json!(candidate);
+    }
+    if let Some(capabilities) = &fact.live_capabilities {
+        browser["live_capabilities"] = serde_json::to_value(capabilities).unwrap_or(Value::Null);
+    }
+    if let Some(reason) = &fact.reason {
+        browser["reason"] = json!(sanitize(reason));
+    }
+    browser
+}
+
+fn capabilities_body(
+    state: &ServerState,
+    browser_fact: &leveler_browser::BrowserCapabilityFact,
+) -> Value {
+    let browser = browser_capability_json(browser_fact, |message| state.sanitize_message(message));
     let computer_use = if leveler_cua::ComputerUse::platform_supported() {
         json!({"supported": true})
     } else {
@@ -729,5 +766,74 @@ mod tests {
             "/v1/sessions/s1/permission"
         ));
         assert!(blocked_during_drain(&Method::DELETE, "/v1/sessions/s1"));
+    }
+
+    fn browser_fact(
+        supported_candidate: bool,
+        default_available: bool,
+        default_product: Option<leveler_browser::BrowserProduct>,
+        tool_available: bool,
+    ) -> leveler_browser::BrowserCapabilityFact {
+        leveler_browser::BrowserCapabilityFact {
+            installed: true,
+            supported_candidate,
+            default_available,
+            default_product,
+            default_candidate: None,
+            default_reason: None,
+            tool_available,
+            candidates: vec![leveler_browser::BrowserCapabilityCandidate {
+                id: "chrome-for-testing:abc".into(),
+                product: Some(leveler_browser::BrowserProduct::Chrome),
+                name: "Google Chrome for Testing".into(),
+                protocol: "cdp".into(),
+                auto_eligible: true,
+            }],
+            live: false,
+            live_connected: false,
+            live_product: None,
+            live_candidate: None,
+            live_capabilities: None,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn browser_capability_projection_reports_open_and_partial_defaults_accurately() {
+        // Missing configured default with a usable explicit candidate: the
+        // backward-compatible `available` now matches tool availability.
+        let mut fact = browser_fact(true, false, None, true);
+        fact.default_reason = Some("edge is not installed".into());
+        let json = browser_capability_json(&fact, |message| message.to_string());
+        assert_eq!(json["available"], true);
+        assert_eq!(json["tool_available"], true);
+        assert_eq!(json["supported_candidate"], true);
+        assert_eq!(json["default_available"], false);
+        assert!(json.get("product").is_none());
+        assert_eq!(json["default_reason"], "edge is not installed");
+        assert_eq!(json["candidates"][0]["id"], "chrome-for-testing:abc");
+
+        // Open candidate resolved as default: available=true, candidate id
+        // present, no invented built-in product id.
+        let mut open = browser_fact(true, true, None, true);
+        open.default_candidate = Some("open-browser".into());
+        let json = browser_capability_json(&open, |message| message.to_string());
+        assert_eq!(json["available"], true);
+        assert_eq!(json["default_available"], true);
+        assert!(json.get("product").is_none());
+        assert_eq!(json["candidate"], "open-browser");
+
+        // No drivable candidate: available=false with a sanitized reason.
+        let mut none = browser_fact(false, false, None, false);
+        none.installed = false;
+        none.candidates.clear();
+        none.reason = Some("no drivable native browser candidate".into());
+        let json = browser_capability_json(&none, |message| format!("<redacted>{message}"));
+        assert_eq!(json["available"], false);
+        assert_eq!(json["installed"], false);
+        assert_eq!(
+            json["reason"],
+            "<redacted>no drivable native browser candidate"
+        );
     }
 }

@@ -126,7 +126,7 @@
 | `GET /healthz` | 公开 | 进程事件循环存活 |
 | `GET /readyz` | 公开 | 就绪与排空状态 |
 | `GET /v1/info` | read | `api_version`、`server {listen,started_at,draining}`、`runtime`（`RuntimeInfo`）、`limits`；不含 token/home/state 路径 |
-| `GET /v1/capabilities` | read | 从宿主真实观测导出的能力/策略：features、protocol；`full_access_allowed`/`auto_approve` 如实反映部署开关；browser 来自真实 `Browser::resolve(None)`；computer_use 来自平台支持常量；schedule 报告真实 backend 与 `resident_dispatch=false` |
+| `GET /v1/capabilities` | read | 从宿主真实观测导出的能力/策略：features、protocol；`full_access_allowed`/`auto_approve` 如实反映部署开关；`features.browser` 复用与回合工具组合相同的共享 Browser 能力事实（保持 `available`/`product`/`reason` 向后兼容，并新增 `installed`、`supported_candidate`、`default_available`、`default_candidate`、`default_reason`、`tool_available`、`candidates`、`live`、`live_connected`、`live_product`、`live_candidate`、`live_capabilities`）；`available` 等于 `tool_available`（存在受支持候选或已有 live 会话），默认选择失败单独在 `default_available`/`default_reason` 报告；原因经脱敏；computer_use 来自平台支持常量；schedule 报告真实 backend 与 `resident_dispatch=false` |
 | `GET /v1/models` | read | 已配置模型列表 `{models:[{id,provider,model_id,context_window,vision}], default}`；不返回 key/headers/路径 |
 | `GET /v1/workspace` | read | `{root,exists,is_repo,branch,config_fingerprint}`；只读，不切换 workspace |
 

@@ -1547,6 +1547,15 @@ impl Application {
         &self.browser
     }
 
+    /// The shared browser capability projection for diagnostics/API surfaces.
+    /// Uses the current configuration generation and the same Browser facts
+    /// that turn composition reads; never a second availability rule.
+    pub async fn browser_capability_fact(&self) -> leveler_browser::BrowserCapabilityFact {
+        let config = self.config.snapshot().loaded.browser.clone();
+        self.browser.set_configuration(config);
+        self.browser.capability_fact().await
+    }
+
     /// Load all config bundles from the layout's config directory.
     ///
     /// Prefer [`Self::config_snapshot`] in a long-lived process: this reads the
@@ -2860,8 +2869,8 @@ impl Application {
         // effect without rebuilding the runtime; live sessions are preserved.
         self.browser
             .set_configuration(snapshot.loaded.browser.clone());
-        let browser_available =
-            self.browser.has_supported_candidate() || self.browser.has_live_session().await;
+        let browser_fact = self.browser.capability_fact().await;
+        let browser_available = browser_fact.tool_available;
         CapabilityPacks {
             // The symbol tools ask a language server when one is installed and
             // otherwise answer from a scan that needs nothing, so the
@@ -3092,33 +3101,47 @@ impl Application {
         {
             unavailable.insert(CapabilityId::ExternalTools, reason);
         }
+        // A session's activated packs are a durable Session fact: hydrate the
+        // in-process cell once and bind it to this session's storage so an
+        // enable in a new process persists for the next resume. The turn still
+        // recomputes availability and permission below; restored activation is
+        // never treated as authority.
+        let activation = self.capability_activation_for(session_scope);
+        if let Some(scope) = session_scope {
+            let db = self.open_database().await?;
+            activation.attach_store(
+                std::sync::Arc::new(db)
+                    as std::sync::Arc<dyn leveler_storage::SessionCapabilityStore>,
+                scope.to_string(),
+            );
+            activation
+                .restore_session_activations()
+                .await
+                .map_err(AppError::Engine)?;
+        }
         let capabilities = Arc::new(
-            CapabilityDisclosure::for_session(
-                available,
-                permitted,
-                self.capability_activation_for(session_scope),
-            )
-            .with_default_active({
-                // Secret custody is part of the first surface. A credential
-                // can be pasted into the first message of a session; hiding
-                // the only safe placement path behind an enable round trip
-                // would leave the model holding a reference it cannot act on,
-                // and invite it to write the reference as text instead.
-                let mut active = vec![CapabilityId::Secrets];
-                if host_input {
-                    // A human-attached turn gets the structured question tool
-                    // on its FIRST request. `host_interaction` exposes exactly
-                    // that tool (`request_user_input`; `ask_user` is only a
-                    // parser alias), so this is the narrow tool exposure the
-                    // product needs, not a broader pack. Headless runs keep it
-                    // hidden: advertising a channel that can only answer
-                    // "unattended" would be a fake capability.
-                    active.push(CapabilityId::HostInteraction);
-                }
-                active
-            })
-            .map_err(AppError::Engine)?
-            .with_unavailable(unavailable),
+            CapabilityDisclosure::for_session(available, permitted, activation)
+                .with_default_active({
+                    // Secret custody is part of the first surface. A credential
+                    // can be pasted into the first message of a session; hiding
+                    // the only safe placement path behind an enable round trip
+                    // would leave the model holding a reference it cannot act on,
+                    // and invite it to write the reference as text instead.
+                    let mut active = vec![CapabilityId::Secrets];
+                    if host_input {
+                        // A human-attached turn gets the structured question tool
+                        // on its FIRST request. `host_interaction` exposes exactly
+                        // that tool (`request_user_input`; `ask_user` is only a
+                        // parser alias), so this is the narrow tool exposure the
+                        // product needs, not a broader pack. Headless runs keep it
+                        // hidden: advertising a channel that can only answer
+                        // "unattended" would be a fake capability.
+                        active.push(CapabilityId::HostInteraction);
+                    }
+                    active
+                })
+                .map_err(AppError::Engine)?
+                .with_unavailable(unavailable),
         );
         // The global home root (never a cwd-relative `.leveler`, which would
         // read/write user config inside whatever directory we launched from).

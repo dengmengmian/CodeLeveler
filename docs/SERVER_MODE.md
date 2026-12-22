@@ -122,7 +122,7 @@ Known home/workspace/config/state absolute paths in messages are replaced with p
 | `GET /healthz` | public | Event loop liveness |
 | `GET /readyz` | public | Readiness and drain state |
 | `GET /v1/info` | read | `api_version`, `server {listen,started_at,draining}`, `runtime` (`RuntimeInfo`), `limits`; no token/home/state paths |
-| `GET /v1/capabilities` | read | Host-observed features/policy and protocol; `full_access_allowed`/`auto_approve` reflect deployment flags; browser from real `Browser::resolve(None)`; computer_use from platform support; schedule reports real backend and `resident_dispatch=false` |
+| `GET /v1/capabilities` | read | Host-observed features/policy and protocol; `full_access_allowed`/`auto_approve` reflect deployment flags; `features.browser` reuses the shared Browser capability fact used by turn composition (backward-compatible `available`/`product`/`reason` plus additive `installed`, `supported_candidate`, `default_available`, `default_candidate`, `default_reason`, `tool_available`, `candidates`, `live`, `live_connected`, `live_product`, `live_candidate`, `live_capabilities`); `available` is `tool_available` (supported candidate or live session), while a failing default selection is reported separately in `default_available`/`default_reason`; reasons are redacted; computer_use from platform support; schedule reports real backend and `resident_dispatch=false` |
 | `GET /v1/models` | read | `{models:[{id,provider,model_id,context_window,vision}], default}`; no keys/headers/paths |
 | `GET /v1/workspace` | read | `{root,exists,is_repo,branch,config_fingerprint}`; read-only |
 
