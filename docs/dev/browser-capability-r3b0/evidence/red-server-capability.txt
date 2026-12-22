@@ -1,0 +1,11 @@
+test red_default_edge_missing_chrome_available_projection ... 
+thread 'red_default_edge_missing_chrome_available_projection' panicked at products/codeleveler/leveler-server/tests/r3b0_red_capabilities.rs:43:5:
+assertion `left == right` failed: RED: tools are available while default edge is missing; got {"available":false,"reason":"browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]"}
+  left: Bool(false)
+ right: Bool(true)
+test red_open_candidate_default_projection ... 
+thread 'red_open_candidate_default_projection' panicked at products/codeleveler/leveler-server/tests/r3b0_red_capabilities.rs:75:5:
+assertion `left == right` failed
+  left: Null
+ right: Bool(true)
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s

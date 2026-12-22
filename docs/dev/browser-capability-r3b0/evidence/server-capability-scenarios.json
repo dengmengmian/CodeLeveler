@@ -1,0 +1,504 @@
+{
+  "scenario_2_default_edge_missing": {
+    "caps_before": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": false,
+      "default_reason": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]",
+      "tool_available": true,
+      "live": false,
+      "live_connected": false,
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3"
+      ]
+    },
+    "caps_after": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": false,
+      "default_reason": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]",
+      "tool_available": true,
+      "live": true,
+      "live_connected": true,
+      "live_product": "chrome",
+      "live_candidate": "chrome-for-testing:6b400d65",
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3"
+      ],
+      "live_protocol": "cdp",
+      "live_capabilities": {
+        "navigate": "supported",
+        "tabs": "supported",
+        "snapshot": "supported",
+        "click": "supported",
+        "fill": "supported",
+        "type": "supported",
+        "press": "supported",
+        "select": "supported",
+        "scroll": "supported",
+        "screenshot": "supported",
+        "console": "supported",
+        "page_errors": "supported",
+        "network": "supported",
+        "headless": "supported",
+        "shutdown": "supported"
+      }
+    },
+    "tool_calls": [
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"list\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+      },
+      {
+        "name": "native_capabilities",
+        "arguments": "{}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:49971/a\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:49971/a\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"snapshot\"}"
+      }
+    ],
+    "messages": [
+      {
+        "id": "97bc4321-aa03-4ce3-8ddb-18324266fbed",
+        "ordinal": 0,
+        "role": "user",
+        "text": "The configured default browser is edge. Use the native browser tools to open http://127.0.0.1:49971/a and report the heading. If the configured default is unavailable, explicitly choose an available supported browser."
+      },
+      {
+        "id": "df384ff3-bb23-4118-a64c-d926d4c7aec0",
+        "ordinal": 1,
+        "role": "assistant",
+        "text": "I'll check the available capability packs to find the native browser tools."
+      },
+      {
+        "id": "e5b078bb-510e-4a51-a3ec-c41b0bbfa26c",
+        "ordinal": 3,
+        "role": "assistant",
+        "text": "The `native_actions` pack has the native browser tools. I'll enable it."
+      },
+      {
+        "id": "b44de961-a0a6-41e7-996c-648d5dafa80a",
+        "ordinal": 5,
+        "role": "assistant",
+        "text": "Now I'll probe the native capabilities to see the browser actions available."
+      },
+      {
+        "id": "5e4204d3-b906-49f3-b97e-1b4303fcdb69",
+        "ordinal": 7,
+        "role": "assistant",
+        "text": "The `native_actions` pack only covers mail. The `browser` pack is the one with browser tools — I'll enable that instead."
+      },
+      {
+        "id": "eafc9126-86cc-4531-9f79-2cbe28960b09",
+        "ordinal": 9,
+        "role": "assistant",
+        "text": "The browser tools are available. Navigating to the URL with the configured default (edge):"
+      },
+      {
+        "id": "761ec9fd-5cbc-488f-a5ba-a3e2c59bc4b0",
+        "ordinal": 11,
+        "role": "assistant",
+        "text": "Edge isn't installed, so I'm explicitly switching to an available supported browser: **chrome** (Google Chrome for Testing)."
+      },
+      {
+        "id": "1403300c-4101-4f20-a79e-92bdaaf56cf7",
+        "ordinal": 13,
+        "role": "assistant",
+        "text": "The page loaded. Now I'll take a snapshot to read the heading."
+      },
+      {
+        "id": "93d35e2b-fb38-4ea4-b461-ec29f261f550",
+        "ordinal": 15,
+        "role": "assistant",
+        "text": "The heading on http://127.0.0.1:49971/a is **\"Session A\"**.\n\nNotes on how it was opened: the configured default browser (edge) is not installed on this machine, so I explicitly chose an available supported browser — **Chrome (Google Chrome for Testing)** — and loaded the page there. The page title also reads \"Session A\", with a \"Mark A\" button and \"idle\" text below the heading."
+      }
+    ],
+    "a_requests": 1,
+    "finished_text": [
+      "I'll check the available capability packs to find the native browser tools.",
+      "The `native_actions` pack has the native browser tools. I'll enable it.",
+      "Now I'll probe the native capabilities to see the browser actions available.",
+      "The `native_actions` pack only covers mail. The `browser` pack is the one with browser tools — I'll enable that instead.",
+      "The browser tools are available. Navigating to the URL with the configured default (edge):",
+      "Edge isn't installed, so I'm explicitly switching to an available supported browser: **chrome** (Google Chrome for Testing).",
+      "The page loaded. Now I'll take a snapshot to read the heading.",
+      "The heading on http://127.0.0.1:49971/a is **\"Session A\"**.\n\nNotes on how it was opened: the configured default browser (edge) is not installed on this machine, so I explicitly chose an available supported browser — **Chrome (Google Chrome for Testing)** — and loaded the page there. The page title also reads \"Session A\", with a \"Mark A\" button and \"idle\" text below the heading."
+    ]
+  },
+  "scenario_3_edge_missing_open_candidate_available": {
+    "caps_before": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": false,
+      "default_reason": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9), Open Candidate Browser (id open-browser, protocol unknown); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native p",
+      "tool_available": true,
+      "live": false,
+      "live_connected": false,
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3",
+        "open-browser"
+      ]
+    },
+    "caps_after": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": false,
+      "default_reason": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9), Open Candidate Browser (id open-browser, protocol unknown); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native p",
+      "tool_available": true,
+      "live": true,
+      "live_connected": true,
+      "live_candidate": "open-browser",
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3",
+        "open-browser"
+      ],
+      "live_protocol": "cdp",
+      "live_capabilities": {
+        "navigate": "supported",
+        "tabs": "supported",
+        "snapshot": "supported",
+        "click": "supported",
+        "fill": "supported",
+        "type": "supported",
+        "press": "supported",
+        "select": "supported",
+        "scroll": "supported",
+        "screenshot": "supported",
+        "console": "supported",
+        "page_errors": "supported",
+        "network": "supported",
+        "headless": "supported",
+        "shutdown": "supported"
+      }
+    },
+    "tool_calls": [
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"list\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"computer_use\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+      },
+      {
+        "name": "native_capabilities",
+        "arguments": "{}"
+      },
+      {
+        "name": "computer_observe",
+        "arguments": "{\"action\":\"availability\"}"
+      },
+      {
+        "name": "computer_observe",
+        "arguments": "{\"action\":\"apps\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"navigate\",\"browser\":\"open-browser\",\"url\":\"http://127.0.0.1:49971/a\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
+      }
+    ],
+    "messages": [
+      {
+        "id": "900b11f6-e9d9-4bfb-b380-b9412150cf86",
+        "ordinal": 0,
+        "role": "user",
+        "text": "The configured default edge is unavailable; use the available custom browser candidate id open-browser with the native browser tools to open http://127.0.0.1:49971/a and report the heading."
+      },
+      {
+        "id": "bdba79cd-473c-4e41-94a1-742e8a4c7419",
+        "ordinal": 1,
+        "role": "assistant",
+        "text": "I'll first check which capability packs are available, since the task requires native browser tools with a custom browser candidate."
+      },
+      {
+        "id": "d0d9d038-a5b5-4cd2-86c7-70a41fc8cef1",
+        "ordinal": 3,
+        "role": "assistant",
+        "text": "The user needs native browser control with a custom browser candidate — I'll enable the `computer_use` and `native_actions` packs to get the native browser tools."
+      },
+      {
+        "id": "489299af-bc43-4ffd-b823-08ebf7a13a0c",
+        "ordinal": 7,
+        "role": "assistant",
+        "text": "Both packs are enabled. Let me discover what native capabilities are available, including the browser candidate."
+      },
+      {
+        "id": "bf58c7e5-539f-49d9-9c2f-5441acd0a6b1",
+        "ordinal": 9,
+        "role": "assistant",
+        "text": "The native_actions pack only covers mail. The browser candidate likely comes from the computer_use pack — let me check its availability."
+      },
+      {
+        "id": "ada938ec-2bc2-4de2-a336-fba6651288dc",
+        "ordinal": 11,
+        "role": "assistant",
+        "text": "No browser candidate info there. Let me list apps and windows to find the \"open-browser\" candidate."
+      },
+      {
+        "id": "4def55e7-6b35-4646-8cb9-b7733f701330",
+        "ordinal": 13,
+        "role": "assistant",
+        "text": "The browser capability pack likely accepts a custom browser candidate id. Let me enable it."
+      },
+      {
+        "id": "24db3b63-a546-4a61-9cdc-b0abeda6e21d",
+        "ordinal": 15,
+        "role": "assistant",
+        "text": "The browser tools are now active. I'll navigate to the URL using the custom browser candidate `open-browser`."
+      },
+      {
+        "id": "bb54e4d6-6aaa-4aea-a2e4-240cea129985",
+        "ordinal": 17,
+        "role": "assistant",
+        "text": "The page loaded. Now let me take a snapshot to read the heading."
+      },
+      {
+        "id": "aa9ab2b3-71a4-4987-b03f-a99a391dffb2",
+        "ordinal": 19,
+        "role": "assistant",
+        "text": "The page opened successfully in the custom browser candidate (`open-browser`, a Chrome/CDP-based browser). The heading on http://127.0.0.1:49971/a is:\n\n**Session A**\n\nThe page also contains the text \"idle\" and a \"Mark A\" button."
+      }
+    ],
+    "a_requests": 2,
+    "finished_text": [
+      "I'll first check which capability packs are available, since the task requires native browser tools with a custom browser candidate.",
+      "The user needs native browser control with a custom browser candidate — I'll enable the `computer_use` and `native_actions` packs to get the native browser tools.",
+      "Both packs are enabled. Let me discover what native capabilities are available, including the browser candidate.",
+      "The native_actions pack only covers mail. The browser candidate likely comes from the computer_use pack — let me check its availability.",
+      "No browser candidate info there. Let me list apps and windows to find the \"open-browser\" candidate.",
+      "The browser capability pack likely accepts a custom browser candidate id. Let me enable it.",
+      "The browser tools are now active. I'll navigate to the URL using the custom browser candidate `open-browser`.",
+      "The page loaded. Now let me take a snapshot to read the heading.",
+      "The page opened successfully in the custom browser candidate (`open-browser`, a Chrome/CDP-based browser). The heading on http://127.0.0.1:49971/a is:\n\n**Session A**\n\nThe page also contains the text \"idle\" and a \"Mark A\" button."
+    ]
+  },
+  "scenario_4_open_default_9_uninstall_10_rescan": {
+    "caps_start": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": true,
+      "candidate": "dynamic-browser",
+      "tool_available": true,
+      "live": false,
+      "live_connected": false,
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3",
+        "dynamic-browser"
+      ]
+    },
+    "caps_after_live": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": true,
+      "candidate": "dynamic-browser",
+      "tool_available": true,
+      "live": true,
+      "live_connected": true,
+      "live_candidate": "dynamic-browser",
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3",
+        "dynamic-browser"
+      ],
+      "live_protocol": "cdp",
+      "live_capabilities": {
+        "navigate": "supported",
+        "tabs": "supported",
+        "snapshot": "supported",
+        "click": "supported",
+        "fill": "supported",
+        "type": "supported",
+        "press": "supported",
+        "select": "supported",
+        "scroll": "supported",
+        "screenshot": "supported",
+        "console": "supported",
+        "page_errors": "supported",
+        "network": "supported",
+        "headless": "supported",
+        "shutdown": "supported"
+      }
+    },
+    "caps_candidate_missing": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": false,
+      "default_reason": "browser backend unavailable: browser candidate `dynamic-browser` is configured as [browser].default, and candidate `dynamic-browser` (Dynamic Open Browser) is not usable: path does not exist; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Fir",
+      "tool_available": true,
+      "live": true,
+      "live_connected": true,
+      "live_candidate": "dynamic-browser",
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3"
+      ],
+      "live_protocol": "cdp",
+      "live_capabilities": {
+        "navigate": "supported",
+        "tabs": "supported",
+        "snapshot": "supported",
+        "click": "supported",
+        "fill": "supported",
+        "type": "supported",
+        "press": "supported",
+        "select": "supported",
+        "scroll": "supported",
+        "screenshot": "supported",
+        "console": "supported",
+        "page_errors": "supported",
+        "network": "supported",
+        "headless": "supported",
+        "shutdown": "supported"
+      }
+    },
+    "caps_candidate_rescanned": {
+      "available": true,
+      "installed": true,
+      "supported_candidate": true,
+      "default_available": true,
+      "candidate": "dynamic-browser",
+      "tool_available": true,
+      "live": true,
+      "live_connected": true,
+      "live_candidate": "dynamic-browser",
+      "candidates": [
+        "chrome-for-testing:6b400d65",
+        "chrome-for-testing:dd44fdab",
+        "path-chromium-dae290f9",
+        "safari:09c73ad3",
+        "dynamic-browser"
+      ],
+      "live_protocol": "cdp",
+      "live_capabilities": {
+        "navigate": "supported",
+        "tabs": "supported",
+        "snapshot": "supported",
+        "click": "supported",
+        "fill": "supported",
+        "type": "supported",
+        "press": "supported",
+        "select": "supported",
+        "scroll": "supported",
+        "screenshot": "supported",
+        "console": "supported",
+        "page_errors": "supported",
+        "network": "supported",
+        "headless": "supported",
+        "shutdown": "supported"
+      }
+    },
+    "tool_calls": [
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"list\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+      },
+      {
+        "name": "native_capabilities",
+        "arguments": "{\"capability\":\"browser\"}"
+      },
+      {
+        "name": "capability",
+        "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:49971/a\"}"
+      },
+      {
+        "name": "browser_tab",
+        "arguments": "{\"action\":\"snapshot\"}"
+      }
+    ],
+    "messages": [
+      {
+        "id": "71c0bd6b-158e-4564-9508-ab3d97fd61d0",
+        "ordinal": 0,
+        "role": "user",
+        "text": "Use the native browser tools with the configured default browser to open http://127.0.0.1:49971/a and report the heading text and browser identity."
+      },
+      {
+        "id": "3eb36f57-f22c-4705-93ec-0d36beb2ee26",
+        "ordinal": 1,
+        "role": "assistant",
+        "text": "I'll enable the native browser capability and open the URL. First, let me check what's available."
+      },
+      {
+        "id": "9e2c80d9-d307-4dc6-8eb9-6cc0fc57f6c7",
+        "ordinal": 7,
+        "role": "assistant",
+        "text": "The native actions pack on this host only covers mail — no browser actions there. The dedicated `browser` capability is the one that opens pages in the configured default browser, so I'll enable that instead."
+      },
+      {
+        "id": "ac03fa32-d07e-4dd2-9270-9a566ee4956e",
+        "ordinal": 13,
+        "role": "assistant",
+        "text": "The page opened successfully in the configured default browser:\n\n- **Heading text:** \"Session A\" (the page also shows the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp), Chrome/159.0.8154.112 — the page title is \"Session A\""
+      }
+    ],
+    "a_requests_delta": 1,
+    "finished_text": [
+      "I'll enable the native browser capability and open the URL. First, let me check what's available.",
+      "The native actions pack on this host only covers mail — no browser actions there. The dedicated `browser` capability is the one that opens pages in the configured default browser, so I'll enable that instead.",
+      "The page opened successfully in the configured default browser:\n\n- **Heading text:** \"Session A\" (the page also shows the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp), Chrome/159.0.8154.112 — the page title is \"Session A\""
+    ]
+  }
+}

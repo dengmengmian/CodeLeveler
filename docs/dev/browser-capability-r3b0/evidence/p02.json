@@ -1,0 +1,613 @@
+{
+  "groups": [
+    {
+      "group": 0,
+      "session_id": "a9f09838-cd49-4604-a92e-87545a30d865",
+      "resume_session_matches": true,
+      "run1": {
+        "rc": 0,
+        "calls": [
+          "capability",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 9.886884212493896,
+        "usage": [
+          {
+            "cached_input_tokens": 4608,
+            "input_tokens": 5818,
+            "output_tokens": 54,
+            "reasoning_tokens": 22,
+            "type": "usage",
+            "_ts": 1.7166991233825684
+          },
+          {
+            "cached_input_tokens": 4096,
+            "input_tokens": 6818,
+            "output_tokens": 30,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 3.0951459407806396
+          },
+          {
+            "cached_input_tokens": 6528,
+            "input_tokens": 6964,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 4.843444108963013
+          },
+          {
+            "cached_input_tokens": 6720,
+            "input_tokens": 7115,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.012712240219116
+          },
+          {
+            "cached_input_tokens": 6848,
+            "input_tokens": 7252,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.950560092926025
+          },
+          {
+            "cached_input_tokens": 6976,
+            "input_tokens": 7408,
+            "output_tokens": 90,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 9.767241954803467
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:07:21.976661Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[]",
+              "tool_count": "10",
+              "schema_tokens": "2996",
+              "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          },
+          {
+            "line": "2026-12-22T14:07:23.466096Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "model_requested",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "loaded_schema_tokens": "904",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "finished": [
+          "Done. The form at http://127.0.0.1:64219/form is open with the Name field filled.\n\n- **Tab id:** `tab-2`\n- **Field value:** `ada0` (confirmed by the post-fill snapshot showing the textbox with `value=\"ada0\"`)\n\nThe form was not submitted — the \"Save Record\" button was never clicked, and the page status still reads \"idle\"."
+        ]
+      },
+      "run2": {
+        "rc": 0,
+        "calls": [
+          "browser_tab",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_tab",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 10.480441093444824,
+        "usage": [
+          {
+            "cached_input_tokens": 5504,
+            "input_tokens": 7849,
+            "output_tokens": 55,
+            "reasoning_tokens": 24,
+            "type": "usage",
+            "_ts": 1.7483670711517334
+          },
+          {
+            "cached_input_tokens": 7552,
+            "input_tokens": 7924,
+            "output_tokens": 30,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 3.0921268463134766
+          },
+          {
+            "cached_input_tokens": 7680,
+            "input_tokens": 8070,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 4.680697917938232
+          },
+          {
+            "cached_input_tokens": 7808,
+            "input_tokens": 8221,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 5.773091077804565
+          },
+          {
+            "cached_input_tokens": 7936,
+            "input_tokens": 8357,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.697811841964722
+          },
+          {
+            "cached_input_tokens": 8064,
+            "input_tokens": 8514,
+            "output_tokens": 19,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 7.711122751235962
+          },
+          {
+            "cached_input_tokens": 8256,
+            "input_tokens": 8643,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 8.867339849472046
+          },
+          {
+            "cached_input_tokens": 8384,
+            "input_tokens": 8753,
+            "output_tokens": 45,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 10.339464902877808
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:07:31.775226Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_surface": [
+          {
+            "line": "2026-12-22T14:07:31.775226Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_request_tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "first_request_active_capabilities": "[Browser]",
+        "first_request_tool_count": "13",
+        "first_request_browser_tools_visible": true,
+        "capability_enable_call": false,
+        "server_post_ok": true,
+        "confirmation_seen": true,
+        "finished": [
+          "The form was submitted successfully. After clicking Save Record, the page navigated to `/submit` and shows the confirmation:\n\n- **Heading:** \"Saved\"\n- **Confirmation text:** `SAVED name=ada0`"
+        ]
+      }
+    },
+    {
+      "group": 1,
+      "session_id": "6f3323a5-5898-4e27-81e4-ff5f80f2db64",
+      "resume_session_matches": true,
+      "run1": {
+        "rc": 0,
+        "calls": [
+          "capability",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 9.431855916976929,
+        "usage": [
+          {
+            "cached_input_tokens": 4608,
+            "input_tokens": 5818,
+            "output_tokens": 48,
+            "reasoning_tokens": 20,
+            "type": "usage",
+            "_ts": 1.5449957847595215
+          },
+          {
+            "cached_input_tokens": 5504,
+            "input_tokens": 6812,
+            "output_tokens": 30,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 2.622957944869995
+          },
+          {
+            "cached_input_tokens": 6528,
+            "input_tokens": 6958,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 4.241375923156738
+          },
+          {
+            "cached_input_tokens": 6656,
+            "input_tokens": 7109,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 5.415513753890991
+          },
+          {
+            "cached_input_tokens": 6144,
+            "input_tokens": 7246,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 7.3402838706970215
+          },
+          {
+            "cached_input_tokens": 6848,
+            "input_tokens": 7402,
+            "output_tokens": 78,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 9.306118965148926
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:07:42.366083Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[]",
+              "tool_count": "10",
+              "schema_tokens": "2996",
+              "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          },
+          {
+            "line": "2026-12-22T14:07:43.680139Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "model_requested",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "loaded_schema_tokens": "904",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "finished": [
+          "Done. The form at http://127.0.0.1:64219/form is open in tab **tab-2** (title \"R3B0 Form\"), and the Name field now shows the value **ada1**. The form was not submitted — the \"Save Record\" button was not clicked, and the page still reports an \"idle\" state."
+        ]
+      },
+      "run2": {
+        "rc": 0,
+        "calls": [
+          "browser_act",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 11.18083906173706,
+        "usage": [
+          {
+            "cached_input_tokens": 4096,
+            "input_tokens": 7831,
+            "output_tokens": 133,
+            "reasoning_tokens": 89,
+            "type": "usage",
+            "_ts": 2.8120779991149902
+          },
+          {
+            "cached_input_tokens": 7552,
+            "input_tokens": 7984,
+            "output_tokens": 76,
+            "reasoning_tokens": 30,
+            "type": "usage",
+            "_ts": 4.660425901412964
+          },
+          {
+            "cached_input_tokens": 7744,
+            "input_tokens": 8176,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.142183065414429
+          },
+          {
+            "cached_input_tokens": 7936,
+            "input_tokens": 8327,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 7.197844982147217
+          },
+          {
+            "cached_input_tokens": 8064,
+            "input_tokens": 8463,
+            "output_tokens": 19,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 8.618964910507202
+          },
+          {
+            "cached_input_tokens": 8192,
+            "input_tokens": 8592,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 9.538532018661499
+          },
+          {
+            "cached_input_tokens": 8320,
+            "input_tokens": 8702,
+            "output_tokens": 43,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 11.03164792060852
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:07:51.706316Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_surface": [
+          {
+            "line": "2026-12-22T14:07:51.706316Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_request_tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "first_request_active_capabilities": "[Browser]",
+        "first_request_tool_count": "13",
+        "first_request_browser_tools_visible": true,
+        "capability_enable_call": false,
+        "server_post_ok": true,
+        "confirmation_seen": true,
+        "finished": [
+          "The form was submitted successfully in tab **tab-2**. The page navigated to `/submit` with the title \"Saved\" and the confirmation text shown is:\n\n**SAVED name=ada1**"
+        ]
+      }
+    },
+    {
+      "group": 2,
+      "session_id": "b9ea755f-0e5c-4ad1-a483-e3538735cab8",
+      "resume_session_matches": true,
+      "run1": {
+        "rc": 0,
+        "calls": [
+          "capability",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 9.834347009658813,
+        "usage": [
+          {
+            "cached_input_tokens": 4096,
+            "input_tokens": 5821,
+            "output_tokens": 100,
+            "reasoning_tokens": 72,
+            "type": "usage",
+            "_ts": 2.3209550380706787
+          },
+          {
+            "cached_input_tokens": 4096,
+            "input_tokens": 6867,
+            "output_tokens": 30,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 3.583285093307495
+          },
+          {
+            "cached_input_tokens": 6592,
+            "input_tokens": 7013,
+            "output_tokens": 21,
+            "reasoning_tokens": 11,
+            "type": "usage",
+            "_ts": 5.320407152175903
+          },
+          {
+            "cached_input_tokens": 6720,
+            "input_tokens": 7174,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.371747970581055
+          },
+          {
+            "cached_input_tokens": 6912,
+            "input_tokens": 7310,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 7.879909038543701
+          },
+          {
+            "cached_input_tokens": 7040,
+            "input_tokens": 7468,
+            "output_tokens": 63,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 9.712599039077759
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:08:02.996184Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[]",
+              "tool_count": "10",
+              "schema_tokens": "2996",
+              "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          },
+          {
+            "line": "2026-12-22T14:08:05.089319Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "model_requested",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "loaded_schema_tokens": "904",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "finished": [
+          "Done. Tab id is `tab-2`, and the Name field on http://127.0.0.1:64219/form now contains `ada2` (confirmed by the snapshot). The form was not submitted — the Save Record button was never clicked and the page still shows \"idle\"."
+        ]
+      },
+      "run2": {
+        "rc": 0,
+        "calls": [
+          "browser_act",
+          "browser_tab",
+          "browser_tab",
+          "browser_act",
+          "browser_act",
+          "browser_tab"
+        ],
+        "wall_s": 13.64703631401062,
+        "usage": [
+          {
+            "cached_input_tokens": 4096,
+            "input_tokens": 7881,
+            "output_tokens": 98,
+            "reasoning_tokens": 57,
+            "type": "usage",
+            "_ts": 2.560137987136841
+          },
+          {
+            "cached_input_tokens": 7616,
+            "input_tokens": 7999,
+            "output_tokens": 69,
+            "reasoning_tokens": 25,
+            "type": "usage",
+            "_ts": 4.498236179351807
+          },
+          {
+            "cached_input_tokens": 6144,
+            "input_tokens": 8184,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 6.174566268920898
+          },
+          {
+            "cached_input_tokens": 7936,
+            "input_tokens": 8335,
+            "output_tokens": 26,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 8.808810949325562
+          },
+          {
+            "cached_input_tokens": 8064,
+            "input_tokens": 8471,
+            "output_tokens": 19,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 9.926647186279297
+          },
+          {
+            "cached_input_tokens": 8192,
+            "input_tokens": 8600,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 11.727543115615845
+          },
+          {
+            "cached_input_tokens": 8320,
+            "input_tokens": 8710,
+            "output_tokens": 58,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 13.521306276321411
+          }
+        ],
+        "tool_surface": [
+          {
+            "line": "2026-12-22T14:08:12.750489Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_surface": [
+          {
+            "line": "2026-12-22T14:08:12.750489Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "fields": {
+              "event": "tool_surface_changed",
+              "reason": "initial",
+              "active_capabilities": "[Browser]",
+              "tool_count": "13",
+              "schema_tokens": "3900",
+              "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+            }
+          }
+        ],
+        "first_request_tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "first_request_active_capabilities": "[Browser]",
+        "first_request_tool_count": "13",
+        "first_request_browser_tools_visible": true,
+        "capability_enable_call": false,
+        "server_post_ok": true,
+        "confirmation_seen": true,
+        "finished": [
+          "The form was submitted successfully. After filling Name with `ada2` and clicking Save Record (in tab `tab-2`), the page navigated to the confirmation view at `/submit` with title \"Saved\" and the confirmation text:\n\n**SAVED name=ada2**"
+        ]
+      }
+    }
+  ]
+}

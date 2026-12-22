@@ -1,0 +1,189 @@
+{
+  "indexed_db_kept": 20,
+  "local_storage_kept": 20,
+  "persistent_cookie_kept": 20,
+  "rounds": [
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 0,
+      "shutdown_ms": 59,
+      "token": "synthetic-7530-0-1797949371834321000-9315236240852016200"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 1,
+      "shutdown_ms": 73,
+      "token": "synthetic-7530-1-1797949373309077000-8900981094523016497"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 2,
+      "shutdown_ms": 70,
+      "token": "synthetic-7530-2-1797949374758866000-10526100554261175826"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 3,
+      "shutdown_ms": 47,
+      "token": "synthetic-7530-3-1797949376129806000-18072046355286379707"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 4,
+      "shutdown_ms": 57,
+      "token": "synthetic-7530-4-1797949377598416000-14385369808590991436"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 5,
+      "shutdown_ms": 57,
+      "token": "synthetic-7530-5-1797949378982430000-17125909750902158709"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 6,
+      "shutdown_ms": 59,
+      "token": "synthetic-7530-6-1797949380480615000-18357717559112798534"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 7,
+      "shutdown_ms": 59,
+      "token": "synthetic-7530-7-1797949382004953000-10251231242176515215"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 8,
+      "shutdown_ms": 58,
+      "token": "synthetic-7530-8-1797949383455627000-1862924088165090208"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 9,
+      "shutdown_ms": 60,
+      "token": "synthetic-7530-9-1797949384832453000-9981577362862675185"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 10,
+      "shutdown_ms": 46,
+      "token": "synthetic-7530-10-1797949386171635000-10380022913366437602"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 11,
+      "shutdown_ms": 94,
+      "token": "synthetic-7530-11-1797949387639844000-2885979567592057331"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 12,
+      "shutdown_ms": 81,
+      "token": "synthetic-7530-12-1797949389028656000-14505340454085264268"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 13,
+      "shutdown_ms": 47,
+      "token": "synthetic-7530-13-1797949390495924000-16491692370189409453"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 14,
+      "shutdown_ms": 71,
+      "token": "synthetic-7530-14-1797949391853783000-10095227112944855814"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 15,
+      "shutdown_ms": 60,
+      "token": "synthetic-7530-15-1797949393350463000-15439042996332642375"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 16,
+      "shutdown_ms": 84,
+      "token": "synthetic-7530-16-1797949394721724000-7481193826262854384"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 17,
+      "shutdown_ms": 71,
+      "token": "synthetic-7530-17-1797949396214968000-17013217052981202897"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 18,
+      "shutdown_ms": 47,
+      "token": "synthetic-7530-18-1797949397598160000-11948655057180436570"
+    },
+    {
+      "indexed_db_kept": true,
+      "local_storage_kept": true,
+      "persistent_cookie_kept": true,
+      "processes_after_shutdown": 0,
+      "round": 19,
+      "shutdown_ms": 47,
+      "token": "synthetic-7530-19-1797949399026539000-12811114160666948211"
+    }
+  ],
+  "shutdown_ms_avg": 62.35,
+  "shutdown_ms_max": 94
+}

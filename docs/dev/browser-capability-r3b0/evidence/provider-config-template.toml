@@ -1,0 +1,23 @@
+# Sanitized isolated provider config used for real-provider acceptance.
+# The key is read from the environment; no credential value is stored here.
+default_model = "taotoken/glm-5.3-taotoken"
+lang = "en"
+
+[providers.taotoken]
+base_url = "https://taotoken.net/api/v1"
+api_key_env = "TAOTOKEN_API_KEY"
+timeouts = { connect_seconds = 20, request_seconds = 600, idle_stream_seconds = 120 }
+
+[models."glm-5.3-taotoken"]
+provider = "taotoken"
+model_id = "glm-5.3"
+context_window = 1000000
+reliable_context = 786432
+max_output_tokens = 128000
+parallel_tool_calls = false
+max_parallel_tool_calls = 1
+reasoning = true
+reasoning_style = "thinking_flag"
+supported_efforts = ["low", "high", "max"]
+reasoning_effort = "max"
+vision = false

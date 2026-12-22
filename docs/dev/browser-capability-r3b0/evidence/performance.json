@@ -1,0 +1,47 @@
+{
+  "chrome_after_exit": 0,
+  "conflict_samples_ms": [
+    78.772042,
+    85.11279200000001,
+    94.325334
+  ],
+  "discovery_ms_median": 78.79145899999999,
+  "first_navigate_ms_median": 547.715458,
+  "first_navigate_samples_ms": [
+    518.0579170000001,
+    547.715458,
+    558.648583
+  ],
+  "graceful_shutdown_ms_median": 70.004875,
+  "profile_conflict_detect_ms_median": 85.11279200000001,
+  "samples": 3,
+  "shutdown_samples_ms": [
+    59.34925,
+    70.004875,
+    166.505417
+  ],
+  "snapshot_ms_median": 0.7725839999999999,
+  "snapshot_samples_ms": [
+    0.520375,
+    0.57925,
+    0.5928329999999999,
+    0.598584,
+    0.602042,
+    0.66,
+    0.66225,
+    0.7725839999999999,
+    1.112542,
+    1.118792,
+    1.22675,
+    1.492042,
+    1.532667,
+    1.8495,
+    2.9072080000000002
+  ],
+  "window_open_click_ms_median": 30.034792,
+  "window_open_samples_ms": [
+    22.818542,
+    30.034792,
+    32.828167
+  ]
+}

@@ -1,0 +1,4 @@
+thread 'an_enabled_capability_survives_a_process_restart_without_reenable' panicked at products/codeleveler/leveler-app/tests/r3b0_red_resume.rs:429:5:
+the first request of a resumed session must carry the restored pack: ["capability", "command", "edit", "read", "read_project_rules", "request_permissions", "request_user_input", "secret_apply", "secret_generate", "secret_inspect", "update_plan", "write"]
+test an_enabled_capability_survives_a_process_restart_without_reenable ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.63s
