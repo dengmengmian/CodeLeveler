@@ -663,7 +663,7 @@ mod macos {
         bundle_hint: Option<&str>,
         origin: CandidateOrigin,
         trust: CandidateTrust,
-    ) -> OsApplication {
+    ) -> Option<OsApplication> {
         let plist_path = app.join("Contents/Info.plist");
         let meta = read_plist(&plist_path);
         let fallback_name = app
@@ -686,8 +686,17 @@ mod macos {
                 None,
             ),
         };
+        // Skip known non-browser URL handlers before reading code signatures:
+        // signature validation is the expensive part of discovery and these
+        // entries are discarded by the application classifier.
+        if bundle_id
+            .as_deref()
+            .is_some_and(crate::discover::is_known_non_browser_bundle)
+        {
+            return None;
+        }
         let executable = executable_name.map(|name| app.join("Contents/MacOS").join(name));
-        OsApplication {
+        Some(OsApplication {
             bundle_id,
             desktop_id: None,
             display_name,
@@ -700,7 +709,7 @@ mod macos {
             trust,
             launch_block: None,
             signature: signature_of(app),
-        }
+        })
     }
 
     fn standard_app_paths(env: &EnvSnapshot) -> Vec<(PathBuf, CandidateOrigin, CandidateTrust)> {
@@ -782,22 +791,29 @@ mod macos {
         let mut applications = Vec::new();
         let mut seen_paths: BTreeSet<PathBuf> = BTreeSet::new();
         for id in bundle_ids {
+            if crate::discover::is_known_non_browser_bundle(&id) {
+                continue;
+            }
             for path in bundle_urls(&id) {
                 let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                if seen_paths.insert(key) {
-                    applications.push(app_from_path(
+                if seen_paths.insert(key)
+                    && let Some(application) = app_from_path(
                         &path,
                         Some(&id),
                         CandidateOrigin::LaunchServices,
                         CandidateTrust::Registered,
-                    ));
+                    )
+                {
+                    applications.push(application);
                 }
             }
         }
         for (path, origin, trust) in standard_app_paths(env) {
             let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if seen_paths.insert(key) {
-                applications.push(app_from_path(&path, None, origin, trust));
+            if seen_paths.insert(key)
+                && let Some(application) = app_from_path(&path, None, origin, trust)
+            {
+                applications.push(application);
             }
         }
         DiscoveryInput {

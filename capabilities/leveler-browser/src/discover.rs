@@ -521,6 +521,14 @@ const NON_BROWSER_BUNDLE_IDS: &[&str] = &[
     "com.work.pc.doubao.browser",
 ];
 
+/// Known non-browser URL handlers. Native discovery skips their expensive
+/// code-signature inspection before the application classifier filters them.
+pub(crate) fn is_known_non_browser_bundle(bundle_id: &str) -> bool {
+    NON_BROWSER_BUNDLE_IDS
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(bundle_id))
+}
+
 const BROWSER_KEYWORDS: &[&str] = &[
     "browser", "chrome", "chromium", "firefox", "safari", "edge", "brave", "opera", "vivaldi",
     "helium", "arc", "web",
@@ -593,9 +601,7 @@ fn chromium_engine_files(executable: &Path) -> bool {
 
 fn is_non_browser(app: &OsApplication) -> bool {
     if let Some(id) = &app.bundle_id
-        && NON_BROWSER_BUNDLE_IDS
-            .iter()
-            .any(|b| b.eq_ignore_ascii_case(id))
+        && is_known_non_browser_bundle(id)
     {
         return true;
     }
