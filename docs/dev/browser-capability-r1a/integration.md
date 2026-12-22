@@ -32,3 +32,4 @@
 - LOCAL_MAIN_INTEGRATION：PASS。`git merge --ff-only browser/r1a-reliability-safety` 将本地 main 从 `c78171b7` 快进到 `d0aa93ab`；`git merge-base --is-ancestor 27fca3fb... HEAD` 与 `d0aa93ab... HEAD` 均为真。快进未改变产品源码（main 产品 tree 仍为 `9d2c3fe4c16d2992e487ccb4a948ef4a64f974a3`），候选二进制身份保持有效。此后仅新增本报告状态记录文本提交（不改产品源码）。
 - 集成后核验：main 工作树无用户/其他专项未提交改动被覆盖；并行专项无新增 commit 需合并；未 push/tag/release；未修改安装版或 Homebrew symlink。
 - CLEANUP：见本轮最终清理记录（删除本专项 worktree/branch 与 `/tmp` 临时 fixture/profile/Provider 日志；保留本目录脱敏证据）；清理后核对 main 仍包含 R1-A 成果、`/opt/homebrew/bin/leveler` 未变化、无本轮 Chrome/safaridriver 进程与临时服务残留。
+- 清理执行记录：fixture server 停止；`/tmp/r1a-provider`、`/tmp/r1a-final-provider`、`/tmp/r1a-baseline-provider` 与临时 wrapper/日志删除；worktree `CodeLeveler-browser-r1a` 移除；本地分支 `browser/r1a-reliability-safety` 删除；另一专项 worktree 未动；无残留 Chrome/safaridriver/fixture 进程；安装版 SHA-256 未变。详见 `evidence/cleanup.txt`。

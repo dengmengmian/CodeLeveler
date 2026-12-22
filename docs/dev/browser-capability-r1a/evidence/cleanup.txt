@@ -1,0 +1,7 @@
+R1-A cleanup verification (after main integration commit ad9b96d12f409943e700fd7e7ca3b8d689f56e38):
+- main contains product commit 27fca3fb5313539481cce680f7a264fc5114cd69 and docs commit d0aa93abcc13ab79a2b8e3bd2bc4ca5be1062575 (merge-base --is-ancestor YES).
+- fixture server PID 66115 (verified command r1a_fixture_server.py) stopped.
+- /tmp/r1a-provider, /tmp/r1a-final-provider, /tmp/r1a-baseline-provider (temp HOME/config copies, profiles, fixture/server logs, provider logs) removed; temp CFT wrapper dir removed.
+- CodeLeveler-browser-r1a worktree removed after branch merged; local branch browser/r1a-reliability-safety deleted (was d0aa93ab).
+- Other worktree CodeLeveler-mindspace-r0 untouched (c78171b7 detached).
+- no Chrome for Testing/safaridriver or fixture server processes remain; installed /opt/homebrew/bin/leveler still 1.0.30 (712a3e40b852) SHA-256 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12.
