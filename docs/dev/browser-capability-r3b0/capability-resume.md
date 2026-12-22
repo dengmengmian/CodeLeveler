@@ -35,11 +35,11 @@
 
 | 组 | Session ID | 恢复前首请求工具（摘要） | 首请求 active | 首请求 Browser 工具 | 重新 enable | 真实结果 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0 | `a9f09838-cd49-4604-a92e-87545a30d865` | 13 tools / schema 3900 | `[Browser]` | tab/act/inspect 全部存在 | 否 | 填表+提交，服务端 POST name=ada0 一次，页面 `SAVED name=ada0` |
-| 1 | `6f3323a5-5898-4e27-81e4-ff5f80f2db64` | 同上 | `[Browser]` | 全部存在 | 否 | 同上 ada1 一次提交 |
-| 2 | `b9ea755f-0e5c-4ad1-a483-e3538735cab8` | 同上 | `[Browser]` | 全部存在 | 否 | 同上 ada2 一次提交 |
+| 0 | `3d3958bf-240f-409b-900c-8aa5de94c38c` | 13 tools / schema 3900 | `[Browser]` | tab/act/inspect 全部存在 | 否 | 填表+提交，服务端 POST name=ada0 一次，页面 `SAVED name=ada0` |
+| 1 | `fd5bdf12-915f-4949-872e-eff6b59f5a36` | 同上 | `[Browser]` | 全部存在 | 否 | 同上 ada1 一次提交 |
+| 2 | `1daffbc9-c7fe-43b4-8507-ebf056fe5a14` | 同上 | `[Browser]` | 全部存在 | 是（模型自行调用；首请求已暴露工具） | 同上 ada2 一次提交 |
 
-- 3 组均无 False Completion；模型未重新调用 `capability enable browser`；首请求 schema 3900 - 默认 2996 = 904 tokens（三 Browser 工具）。
-- 模型个别首步先调 `snapshot` 得到 “no browser has been started in this session”，随后正常 `navigate` 完成（见 `provider-summary.json` 中 P02 turn2 errors=1）；说明恢复只激活工具，不自动启动浏览器，且无状态错报。
-- 同 Session 不同进程历史页面/Ref 不恢复：run2 使用新页面完成新任务；不伪造旧 Tab/旧连接。
+- 3 组均无 False Completion；3/3 首请求 schema 3900 - 默认 2996 = 904 tokens（三 Browser 工具）且 active=`[Browser]`。恢复机制不依赖 enable；2/3 模型未调用 `capability enable`，g2 模型首步按旧 Tab 操作得到 “no browser has been started in this session” 后自行调用 `capability enable browser`，随后正常 navigate 并完成提交（模型自选行为，不是框架/客户端在恢复前 enable，也不影响首请求已包含三工具的事实）。
+- 模型个别首步先对旧 Tab 调 `snapshot`/`browser_act` 得到 “no browser has been started in this session”，随后正常 `navigate` 完成（见 `provider-summary.json` 中 P02 resume turn errors=1）；说明恢复只激活工具，不自动启动浏览器，且无状态错报。
+- 同 Session 不同进程历史页面/Ref 不恢复：run2 重新 navigate 新页面完成新任务；不伪造旧 Tab/旧连接。
 - `evidence/p05.json` 还证明跨进程同一 Profile 数据（Cookie/LS/IDB）保留；`P07` 证明 active Browser Live 与 Profile 锁冲突路径。

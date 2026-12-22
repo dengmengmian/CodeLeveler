@@ -1,0 +1,15 @@
+captured_at_utc=2026-12-22T14:53:18.198080+00:00
+repository=<repo>
+worktree=<worktree>
+branch=browser/r3b0-reliability-continuity
+main_head=d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9
+main_tree=d51c66682e97a0592976fb629a61716c528ef139
+ancestor_r2_product_e2b6cba1=YES
+ancestor_r3a_design_4b33a379=YES
+ancestor_r3a_integration_96e340fe=YES
+candidate_version=1.0.30 (d4dae8e68e5e)
+candidate_sha256=cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626
+candidate_size=93632224
+installed_version=1.0.30 (712a3e40b852)
+installed_sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+installed_size=89982224

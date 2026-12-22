@@ -18,9 +18,10 @@
 | 真实浏览器 | Chrome for Testing 159.0.8154.112（macOS arm64，`/Applications/Google Chrome for Testing.app`）；Safari 未触碰；本机无 Brave/Edge/Google Chrome 产品 |
 | 真实 Provider | `taotoken/glm-5.3-taotoken`（隔离 `LEVELER_HOME/config.toml` 仅 `api_key_env = "TAOTOKEN_API_KEY"`，不记录/输出值；`evidence/provider-config-template.toml`） |
 | Rust toolchain | `rust-toolchain.toml` 1.90.0（rustfmt/clippy） |
-| R3-B0 产品提交 | `82c2cb2dd82a484c68b03606925220978144cbd9`（Browser + 能力事实修复）见 integration.md |
-| 测试/探针提交 | `65a960d3`（perf/blocked probe）；文档提交见 integration.md |
-| 最终清洁候选构建 | `FINAL_BUILD_PENDING`（见 final-gates.md / integration.md 最终更新） |
+| R3-B0 产品/测试提交 | `82c2cb2d`（Browser 关闭/window.open/归属/snapshot generation/Profile 锁/能力事实）；`0ab6f51d`（Session 激活持久化 + Server 共享能力投射）；`65a960d3`（真实浏览器性能探针与 blocked popup 覆盖）；`f47a0dbc`（snapshot prepare/commit 两阶段 DOM 提交） |
+| 初始文档/证据提交 | `d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9`（tree `d51c66682e97a0592976fb629a61716c528ef139`）；最终文档刷新与清理记录见 integration.md |
+| 最终清洁候选构建 | 从干净源码 `d4dae8e6` 执行 `cargo build --release -p leveler-cli --bin leveler --locked`：`1.0.30 (d4dae8e68e5e)`，SHA-256 `cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626`，size 93632224（见 final-gates.md） |
+| 安装版核对（最终） | `/opt/homebrew/bin/leveler` `1.0.30 (712a3e40b852)`，SHA-256 `7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12`，未替换 |
 
 ## 文档存在性核对
 

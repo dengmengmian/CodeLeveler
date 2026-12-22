@@ -71,83 +71,83 @@
       },
       {
         "name": "browser_tab",
-        "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:49971/a\"}"
+        "arguments": "{\"action\":\"navigate\",\"browser\":\"edge\",\"url\":\"http://127.0.0.1:58567/a\"}"
       },
       {
         "name": "browser_tab",
-        "arguments": "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:49971/a\"}"
+        "arguments": "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:58567/a\"}"
       },
       {
         "name": "browser_tab",
-        "arguments": "{\"action\":\"snapshot\"}"
+        "arguments": "{\"action\":\"snapshot\",\"tab\":\"tab-2\"}"
       }
     ],
     "messages": [
       {
-        "id": "97bc4321-aa03-4ce3-8ddb-18324266fbed",
+        "id": "d3a454b8-185f-4db2-bfb6-d80607009725",
         "ordinal": 0,
         "role": "user",
-        "text": "The configured default browser is edge. Use the native browser tools to open http://127.0.0.1:49971/a and report the heading. If the configured default is unavailable, explicitly choose an available supported browser."
+        "text": "The configured default browser is edge. Use the native browser tools to open http://127.0.0.1:58567/a and report the heading. If the configured default is unavailable, explicitly choose an available supported browser."
       },
       {
-        "id": "df384ff3-bb23-4118-a64c-d926d4c7aec0",
+        "id": "8dc60081-49c1-41c0-ad0e-ce2862f85518",
         "ordinal": 1,
         "role": "assistant",
         "text": "I'll check the available capability packs to find the native browser tools."
       },
       {
-        "id": "e5b078bb-510e-4a51-a3ec-c41b0bbfa26c",
+        "id": "5291c7d7-d5ee-4034-bedb-f8bedbc38e0c",
         "ordinal": 3,
         "role": "assistant",
-        "text": "The `native_actions` pack has the native browser tools. I'll enable it."
+        "text": "The `native_actions` pack is the native browser tooling — enabling it now."
       },
       {
-        "id": "b44de961-a0a6-41e7-996c-648d5dafa80a",
+        "id": "cee5044a-cdc5-433e-a5ac-d08b221f7415",
         "ordinal": 5,
         "role": "assistant",
-        "text": "Now I'll probe the native capabilities to see the browser actions available."
+        "text": "Now let me probe what native browser actions are available and whether Edge is usable."
       },
       {
-        "id": "5e4204d3-b906-49f3-b97e-1b4303fcdb69",
+        "id": "248c02a1-b67e-425e-9b23-c4f0f10ff394",
         "ordinal": 7,
         "role": "assistant",
-        "text": "The `native_actions` pack only covers mail. The `browser` pack is the one with browser tools — I'll enable that instead."
+        "text": "The native_actions pack only exposes mail actions — no browser actions there. The `browser` capability pack is the browser tooling; enabling it to proceed."
       },
       {
-        "id": "eafc9126-86cc-4531-9f79-2cbe28960b09",
+        "id": "9b0ea34b-91eb-462a-bc8a-e30691c46462",
         "ordinal": 9,
         "role": "assistant",
-        "text": "The browser tools are available. Navigating to the URL with the configured default (edge):"
+        "text": "Browser tools are enabled. Opening the page in Edge (the configured default) now."
       },
       {
-        "id": "761ec9fd-5cbc-488f-a5ba-a3e2c59bc4b0",
+        "id": "beb5b2fc-4dbd-4a00-8708-84911395cd3b",
         "ordinal": 11,
         "role": "assistant",
-        "text": "Edge isn't installed, so I'm explicitly switching to an available supported browser: **chrome** (Google Chrome for Testing)."
+        "text": "Edge isn't installed on this machine, so I'm explicitly choosing Chrome for Testing from the supported candidates (Safari, Chrome for Testing, Chromium)."
       },
       {
-        "id": "1403300c-4101-4f20-a79e-92bdaaf56cf7",
+        "id": "90902fcb-222a-4846-a26d-49d7659a1da3",
         "ordinal": 13,
         "role": "assistant",
-        "text": "The page loaded. Now I'll take a snapshot to read the heading."
+        "text": "The page loaded in Chrome. Reading the page snapshot to get the heading."
       },
       {
-        "id": "93d35e2b-fb38-4ea4-b461-ec29f261f550",
+        "id": "d2f7b217-4057-4e72-ae41-fb874a54dae4",
         "ordinal": 15,
         "role": "assistant",
-        "text": "The heading on http://127.0.0.1:49971/a is **\"Session A\"**.\n\nNotes on how it was opened: the configured default browser (edge) is not installed on this machine, so I explicitly chose an available supported browser — **Chrome (Google Chrome for Testing)** — and loaded the page there. The page title also reads \"Session A\", with a \"Mark A\" button and \"idle\" text below the heading."
+        "text": "The heading on http://127.0.0.1:58567/a is **\"Session A\"**.\n\nA note on how it was opened: the configured default browser Edge is not installed on this machine, so per your instruction I explicitly chose **Google Chrome for Testing** (id `chrome-for-testing:6b400d65`) from the available supported candidates (Safari, Chrome for Testing, Chromium). The page title is also \"Session A\", and the page additionally shows the text \"idle\" and a \"Mark A\" button."
       }
     ],
     "a_requests": 1,
     "finished_text": [
       "I'll check the available capability packs to find the native browser tools.",
-      "The `native_actions` pack has the native browser tools. I'll enable it.",
-      "Now I'll probe the native capabilities to see the browser actions available.",
-      "The `native_actions` pack only covers mail. The `browser` pack is the one with browser tools — I'll enable that instead.",
-      "The browser tools are available. Navigating to the URL with the configured default (edge):",
-      "Edge isn't installed, so I'm explicitly switching to an available supported browser: **chrome** (Google Chrome for Testing).",
-      "The page loaded. Now I'll take a snapshot to read the heading.",
-      "The heading on http://127.0.0.1:49971/a is **\"Session A\"**.\n\nNotes on how it was opened: the configured default browser (edge) is not installed on this machine, so I explicitly chose an available supported browser — **Chrome (Google Chrome for Testing)** — and loaded the page there. The page title also reads \"Session A\", with a \"Mark A\" button and \"idle\" text below the heading."
+      "The `native_actions` pack is the native browser tooling — enabling it now.",
+      "Now let me probe what native browser actions are available and whether Edge is usable.",
+      "The native_actions pack only exposes mail actions — no browser actions there. The `browser` capability pack is the browser tooling; enabling it to proceed.",
+      "Browser tools are enabled. Opening the page in Edge (the configured default) now.",
+      "Edge isn't installed on this machine, so I'm explicitly choosing Chrome for Testing from the supported candidates (Safari, Chrome for Testing, Chromium).",
+      "The page loaded in Chrome. Reading the page snapshot to get the heading.",
+      "The heading on http://127.0.0.1:58567/a is **\"Session A\"**.\n\nA note on how it was opened: the configured default browser Edge is not installed on this machine, so per your instruction I explicitly chose **Google Chrome for Testing** (id `chrome-for-testing:6b400d65`) from the available supported candidates (Safari, Chrome for Testing, Chromium). The page title is also \"Session A\", and the page additionally shows the text \"idle\" and a \"Mark A\" button."
     ]
   },
   "scenario_3_edge_missing_open_candidate_available": {
@@ -211,10 +211,6 @@
       },
       {
         "name": "capability",
-        "arguments": "{\"action\":\"enable\",\"id\":\"computer_use\"}"
-      },
-      {
-        "name": "capability",
         "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
       },
       {
@@ -222,20 +218,12 @@
         "arguments": "{}"
       },
       {
-        "name": "computer_observe",
-        "arguments": "{\"action\":\"availability\"}"
-      },
-      {
-        "name": "computer_observe",
-        "arguments": "{\"action\":\"apps\"}"
-      },
-      {
         "name": "capability",
         "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
       },
       {
         "name": "browser_tab",
-        "arguments": "{\"action\":\"navigate\",\"browser\":\"open-browser\",\"url\":\"http://127.0.0.1:49971/a\"}"
+        "arguments": "{\"action\":\"navigate\",\"browser\":\"open-browser\",\"url\":\"http://127.0.0.1:58567/a\"}"
       },
       {
         "name": "browser_tab",
@@ -244,77 +232,63 @@
     ],
     "messages": [
       {
-        "id": "900b11f6-e9d9-4bfb-b380-b9412150cf86",
+        "id": "0a3d7515-9793-4bc4-9407-d7a0cba9aed2",
         "ordinal": 0,
         "role": "user",
-        "text": "The configured default edge is unavailable; use the available custom browser candidate id open-browser with the native browser tools to open http://127.0.0.1:49971/a and report the heading."
+        "text": "The configured default edge is unavailable; use the available custom browser candidate id open-browser with the native browser tools to open http://127.0.0.1:58567/a and report the heading."
       },
       {
-        "id": "bdba79cd-473c-4e41-94a1-742e8a4c7419",
+        "id": "cdf1b3ec-5b58-4cd4-9c35-a41c6d068fd3",
         "ordinal": 1,
         "role": "assistant",
-        "text": "I'll first check which capability packs are available, since the task requires native browser tools with a custom browser candidate."
+        "text": "I'll check the available capability packs to find the browser candidate for opening the URL."
       },
       {
-        "id": "d0d9d038-a5b5-4cd2-86c7-70a41fc8cef1",
+        "id": "f9d2cda3-35b6-4c3e-bf24-30f1248e69a3",
         "ordinal": 3,
         "role": "assistant",
-        "text": "The user needs native browser control with a custom browser candidate — I'll enable the `computer_use` and `native_actions` packs to get the native browser tools."
+        "text": "Enabling the native actions pack, which provides the native browser tools:"
       },
       {
-        "id": "489299af-bc43-4ffd-b823-08ebf7a13a0c",
+        "id": "e1ac6d5c-e11d-497d-8ccf-59925afaa4fc",
+        "ordinal": 5,
+        "role": "assistant",
+        "text": "The pack is enabled. Now probing the native actions to find the custom browser candidate:"
+      },
+      {
+        "id": "0a664bed-8c50-4876-80c3-5a9174bee5fd",
         "ordinal": 7,
         "role": "assistant",
-        "text": "Both packs are enabled. Let me discover what native capabilities are available, including the browser candidate."
+        "text": "The native actions pack only exposes mail capabilities here. The browser pack likely holds the custom browser candidate — enabling it next:"
       },
       {
-        "id": "bf58c7e5-539f-49d9-9c2f-5441acd0a6b1",
+        "id": "17e676a4-2424-4611-a765-b8af1230e4a7",
         "ordinal": 9,
         "role": "assistant",
-        "text": "The native_actions pack only covers mail. The browser candidate likely comes from the computer_use pack — let me check its availability."
+        "text": "Now opening the URL with the custom browser candidate `open-browser`:"
       },
       {
-        "id": "ada938ec-2bc2-4de2-a336-fba6651288dc",
+        "id": "271f4951-3d32-4099-9a04-ab273b7b2e8f",
         "ordinal": 11,
         "role": "assistant",
-        "text": "No browser candidate info there. Let me list apps and windows to find the \"open-browser\" candidate."
+        "text": "The page loaded. Reading the page content to get the heading:"
       },
       {
-        "id": "4def55e7-6b35-4646-8cb9-b7733f701330",
+        "id": "e154d2f0-d6bf-44e6-b7d0-5855e0d3c003",
         "ordinal": 13,
         "role": "assistant",
-        "text": "The browser capability pack likely accepts a custom browser candidate id. Let me enable it."
-      },
-      {
-        "id": "24db3b63-a546-4a61-9cdc-b0abeda6e21d",
-        "ordinal": 15,
-        "role": "assistant",
-        "text": "The browser tools are now active. I'll navigate to the URL using the custom browser candidate `open-browser`."
-      },
-      {
-        "id": "bb54e4d6-6aaa-4aea-a2e4-240cea129985",
-        "ordinal": 17,
-        "role": "assistant",
-        "text": "The page loaded. Now let me take a snapshot to read the heading."
-      },
-      {
-        "id": "aa9ab2b3-71a4-4987-b03f-a99a391dffb2",
-        "ordinal": 19,
-        "role": "assistant",
-        "text": "The page opened successfully in the custom browser candidate (`open-browser`, a Chrome/CDP-based browser). The heading on http://127.0.0.1:49971/a is:\n\n**Session A**\n\nThe page also contains the text \"idle\" and a \"Mark A\" button."
+        "text": "The page opened successfully in the `open-browser` candidate. The heading on http://127.0.0.1:58567/a is **\"Session A\"**."
       }
     ],
     "a_requests": 2,
     "finished_text": [
-      "I'll first check which capability packs are available, since the task requires native browser tools with a custom browser candidate.",
-      "The user needs native browser control with a custom browser candidate — I'll enable the `computer_use` and `native_actions` packs to get the native browser tools.",
-      "Both packs are enabled. Let me discover what native capabilities are available, including the browser candidate.",
-      "The native_actions pack only covers mail. The browser candidate likely comes from the computer_use pack — let me check its availability.",
-      "No browser candidate info there. Let me list apps and windows to find the \"open-browser\" candidate.",
-      "The browser capability pack likely accepts a custom browser candidate id. Let me enable it.",
-      "The browser tools are now active. I'll navigate to the URL using the custom browser candidate `open-browser`.",
-      "The page loaded. Now let me take a snapshot to read the heading.",
-      "The page opened successfully in the custom browser candidate (`open-browser`, a Chrome/CDP-based browser). The heading on http://127.0.0.1:49971/a is:\n\n**Session A**\n\nThe page also contains the text \"idle\" and a \"Mark A\" button."
+      "I'll check the available capability packs to find the browser candidate for opening the URL.",
+      "Enabling the native actions pack, which provides the native browser tools:",
+      "The pack is enabled. Now probing the native actions to find the custom browser candidate:",
+      "The native actions pack only exposes mail capabilities here. The browser pack likely holds the custom browser candidate — enabling it next:",
+      "Now opening the URL with the custom browser candidate `open-browser`:",
+      "The page loaded. Reading the page content to get the heading:",
+      "The page opened successfully in the `open-browser` candidate. The heading on http://127.0.0.1:58567/a is **\"Session A\"**."
     ]
   },
   "scenario_4_open_default_9_uninstall_10_rescan": {
@@ -445,23 +419,11 @@
     "tool_calls": [
       {
         "name": "capability",
-        "arguments": "{\"action\":\"list\"}"
-      },
-      {
-        "name": "capability",
-        "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
-      },
-      {
-        "name": "native_capabilities",
-        "arguments": "{\"capability\":\"browser\"}"
-      },
-      {
-        "name": "capability",
         "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
       },
       {
         "name": "browser_tab",
-        "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:49971/a\"}"
+        "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58567/a\"}"
       },
       {
         "name": "browser_tab",
@@ -470,35 +432,35 @@
     ],
     "messages": [
       {
-        "id": "71c0bd6b-158e-4564-9508-ab3d97fd61d0",
+        "id": "4924fd47-0c75-4aea-9f58-1ae73e986943",
         "ordinal": 0,
         "role": "user",
-        "text": "Use the native browser tools with the configured default browser to open http://127.0.0.1:49971/a and report the heading text and browser identity."
+        "text": "Use the native browser tools with the configured default browser to open http://127.0.0.1:58567/a and report the heading text and browser identity."
       },
       {
-        "id": "3eb36f57-f22c-4705-93ec-0d36beb2ee26",
+        "id": "87cc98aa-7e8f-4607-bf7d-fa839fe31e1d",
         "ordinal": 1,
         "role": "assistant",
-        "text": "I'll enable the native browser capability and open the URL. First, let me check what's available."
+        "text": "I'll enable the browser capability pack first, then open the URL with the native browser tools."
       },
       {
-        "id": "9e2c80d9-d307-4dc6-8eb9-6cc0fc57f6c7",
+        "id": "76f622c5-72fb-4c92-a13c-958989cf673b",
+        "ordinal": 5,
+        "role": "assistant",
+        "text": "The page loaded. Now I'll take a snapshot to read the heading text."
+      },
+      {
+        "id": "20d9d53c-41d4-41c7-a100-088fbb6e329f",
         "ordinal": 7,
         "role": "assistant",
-        "text": "The native actions pack on this host only covers mail — no browser actions there. The dedicated `browser` capability is the one that opens pages in the configured default browser, so I'll enable that instead."
-      },
-      {
-        "id": "ac03fa32-d07e-4dd2-9270-9a566ee4956e",
-        "ordinal": 13,
-        "role": "assistant",
-        "text": "The page opened successfully in the configured default browser:\n\n- **Heading text:** \"Session A\" (the page also shows the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp), Chrome/159.0.8154.112 — the page title is \"Session A\""
+        "text": "Done. Here's what the page at http://127.0.0.1:58567/a shows:\n\n- **Heading:** \"Session A\" (the page also displays the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp) — Chrome/159.0.8154.112"
       }
     ],
     "a_requests_delta": 1,
     "finished_text": [
-      "I'll enable the native browser capability and open the URL. First, let me check what's available.",
-      "The native actions pack on this host only covers mail — no browser actions there. The dedicated `browser` capability is the one that opens pages in the configured default browser, so I'll enable that instead.",
-      "The page opened successfully in the configured default browser:\n\n- **Heading text:** \"Session A\" (the page also shows the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp), Chrome/159.0.8154.112 — the page title is \"Session A\""
+      "I'll enable the browser capability pack first, then open the URL with the native browser tools.",
+      "The page loaded. Now I'll take a snapshot to read the heading text.",
+      "Done. Here's what the page at http://127.0.0.1:58567/a shows:\n\n- **Heading:** \"Session A\" (the page also displays the text \"idle\" and a \"Mark A\" button)\n- **Browser identity:** Dynamic Open Browser (dynamic-browser, cdp) — Chrome/159.0.8154.112"
     ]
   }
 }

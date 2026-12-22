@@ -1,39 +1,39 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s
      Running tests/r3b0_real_browser.rs (<repo>/target/debug/deps/r3b0_real_browser-3a77bd89c8357429)
 
 running 8 tests
-test r3b0_graceful_shutdown_preserves_persistent_data_20_rounds ... EVIDENCE_R3B0_COOKIE round=0 cookie=true ls=true idb=true shutdown_ms=59
-EVIDENCE_R3B0_COOKIE round=1 cookie=true ls=true idb=true shutdown_ms=73
-EVIDENCE_R3B0_COOKIE round=2 cookie=true ls=true idb=true shutdown_ms=70
-EVIDENCE_R3B0_COOKIE round=3 cookie=true ls=true idb=true shutdown_ms=47
-EVIDENCE_R3B0_COOKIE round=4 cookie=true ls=true idb=true shutdown_ms=57
-EVIDENCE_R3B0_COOKIE round=5 cookie=true ls=true idb=true shutdown_ms=57
-EVIDENCE_R3B0_COOKIE round=6 cookie=true ls=true idb=true shutdown_ms=59
-EVIDENCE_R3B0_COOKIE round=7 cookie=true ls=true idb=true shutdown_ms=59
-EVIDENCE_R3B0_COOKIE round=8 cookie=true ls=true idb=true shutdown_ms=58
-EVIDENCE_R3B0_COOKIE round=9 cookie=true ls=true idb=true shutdown_ms=60
-EVIDENCE_R3B0_COOKIE round=10 cookie=true ls=true idb=true shutdown_ms=46
-EVIDENCE_R3B0_COOKIE round=11 cookie=true ls=true idb=true shutdown_ms=94
-EVIDENCE_R3B0_COOKIE round=12 cookie=true ls=true idb=true shutdown_ms=81
+test r3b0_graceful_shutdown_preserves_persistent_data_20_rounds ... EVIDENCE_R3B0_COOKIE round=0 cookie=true ls=true idb=true shutdown_ms=70
+EVIDENCE_R3B0_COOKIE round=1 cookie=true ls=true idb=true shutdown_ms=46
+EVIDENCE_R3B0_COOKIE round=2 cookie=true ls=true idb=true shutdown_ms=60
+EVIDENCE_R3B0_COOKIE round=3 cookie=true ls=true idb=true shutdown_ms=59
+EVIDENCE_R3B0_COOKIE round=4 cookie=true ls=true idb=true shutdown_ms=71
+EVIDENCE_R3B0_COOKIE round=5 cookie=true ls=true idb=true shutdown_ms=59
+EVIDENCE_R3B0_COOKIE round=6 cookie=true ls=true idb=true shutdown_ms=69
+EVIDENCE_R3B0_COOKIE round=7 cookie=true ls=true idb=true shutdown_ms=47
+EVIDENCE_R3B0_COOKIE round=8 cookie=true ls=true idb=true shutdown_ms=57
+EVIDENCE_R3B0_COOKIE round=9 cookie=true ls=true idb=true shutdown_ms=47
+EVIDENCE_R3B0_COOKIE round=10 cookie=true ls=true idb=true shutdown_ms=47
+EVIDENCE_R3B0_COOKIE round=11 cookie=true ls=true idb=true shutdown_ms=47
+EVIDENCE_R3B0_COOKIE round=12 cookie=true ls=true idb=true shutdown_ms=58
 EVIDENCE_R3B0_COOKIE round=13 cookie=true ls=true idb=true shutdown_ms=47
-EVIDENCE_R3B0_COOKIE round=14 cookie=true ls=true idb=true shutdown_ms=71
-EVIDENCE_R3B0_COOKIE round=15 cookie=true ls=true idb=true shutdown_ms=60
-EVIDENCE_R3B0_COOKIE round=16 cookie=true ls=true idb=true shutdown_ms=84
-EVIDENCE_R3B0_COOKIE round=17 cookie=true ls=true idb=true shutdown_ms=71
-EVIDENCE_R3B0_COOKIE round=18 cookie=true ls=true idb=true shutdown_ms=47
+EVIDENCE_R3B0_COOKIE round=14 cookie=true ls=true idb=true shutdown_ms=60
+EVIDENCE_R3B0_COOKIE round=15 cookie=true ls=true idb=true shutdown_ms=46
+EVIDENCE_R3B0_COOKIE round=16 cookie=true ls=true idb=true shutdown_ms=71
+EVIDENCE_R3B0_COOKIE round=17 cookie=true ls=true idb=true shutdown_ms=61
+EVIDENCE_R3B0_COOKIE round=18 cookie=true ls=true idb=true shutdown_ms=58
 EVIDENCE_R3B0_COOKIE round=19 cookie=true ls=true idb=true shutdown_ms=47
-EVIDENCE_R3B0_SHUTDOWN rounds=20 avg_ms=62.4 max_ms=94
+EVIDENCE_R3B0_SHUTDOWN rounds=20 avg_ms=56.4 max_ms=71
 ok
 test r3b0_open_candidate_cdp_path_works ... ok
-test r3b0_performance_probe ... EVIDENCE_R3B0_PERF {"chrome_after_exit":0,"conflict_samples_ms":[78.772042,85.11279200000001,94.325334],"discovery_ms_median":78.79145899999999,"first_navigate_ms_median":547.715458,"first_navigate_samples_ms":[518.0579170000001,547.715458,558.648583],"graceful_shutdown_ms_median":70.004875,"profile_conflict_detect_ms_median":85.11279200000001,"samples":3,"shutdown_samples_ms":[59.34925,70.004875,166.505417],"snapshot_ms_median":0.7725839999999999,"snapshot_samples_ms":[0.520375,0.57925,0.5928329999999999,0.598584,0.602042,0.66,0.66225,0.7725839999999999,1.112542,1.118792,1.22675,1.492042,1.532667,1.8495,2.9072080000000002],"window_open_click_ms_median":30.034792,"window_open_samples_ms":[22.818542,30.034792,32.828167]}
+test r3b0_performance_probe ... EVIDENCE_R3B0_PERF {"chrome_after_exit":0,"conflict_samples_ms":[79.216708,80.932667,81.69716700000001],"discovery_ms_median":77.67975000000001,"first_navigate_ms_median":513.583958,"first_navigate_samples_ms":[491.930042,513.583958,516.704541],"graceful_shutdown_ms_median":157.098916,"profile_conflict_detect_ms_median":80.932667,"samples":3,"shutdown_samples_ms":[131.726958,157.098916,160.895375],"snapshot_ms_median":0.90625,"snapshot_samples_ms":[0.7324999999999999,0.7725,0.7859590000000001,0.798083,0.801792,0.802334,0.881166,0.90625,0.9814579999999999,1.393583,1.39825,1.453541,1.70025,1.8078750000000001,1.996166],"window_open_click_ms_median":26.939083,"window_open_samples_ms":[14.334667000000001,26.939083,36.108666]}
 ok
 test r3b0_popup_ownership_across_sessions ... ok
 test r3b0_same_profile_conflict_preserves_owner ... ok
-test r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean ... EVIDENCE_R3B0_ALREADY_EXITED shutdown_ms=30 remaining=0
+test r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean ... EVIDENCE_R3B0_ALREADY_EXITED shutdown_ms=32 remaining=0
 ok
 test r3b0_snapshot_failure_concurrency_and_navigation ... ok
 test r3b0_window_open_popups_and_observation ... EVIDENCE_R3B0_WINDOW_OPEN rounds=20 max_click_ms=33
 ok
 
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.35s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.23s
 

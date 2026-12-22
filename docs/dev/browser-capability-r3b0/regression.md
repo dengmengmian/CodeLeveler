@@ -4,22 +4,22 @@
 
 | 包/测试 | 结果 |
 | --- | --- |
-| `cargo test -p leveler-browser --lib` | **102 passed, 0 failed**（含新增 shutdown/ProfileBusy/stale-port/opener/snapshot/epoch/capability_fact 测试） |
-| `cargo test -p leveler-browser --tests`（非 ignored） | selection 10、discovery_macos 1、r2_discovery 8、r2_selection 6、acceptance 0 ignored?（全部非忽略测试通过；ignored 为真实浏览器 opt-in） |
+| `cargo test -p leveler-browser --lib` | **103 passed, 0 failed**（含新增 shutdown/ProfileBusy/stale-port/opener/snapshot/commit/epoch/capability_fact 测试） |
+| `cargo test -p leveler-browser --tests`（非 ignored） | selection、discovery_macos、r2_discovery、r2_selection 等非 ignored 测试全部通过；acceptance/r2_real_browser/r3b0_real_browser 真实浏览器用例为 `#[ignore]` 显式 opt-in |
 | 真实 `acceptance -- --ignored`（`LEVELER_BROWSER_ACCEPTANCE=chrome`） | **12 passed**：b1 click、b2 fill/select/submit、b3 navigation/stale、localhost、public internet (example.com)、metadata guard、tabs、screenshot PNG、inspect console/page_errors/network、cancel、kill/disconnect、shutdown process-cleanup（11→0，unrelated 存活） |
 | 真实 `r2_real_browser -- --ignored`（开放候选 neutral wrapper → product=None） | **1 passed**：verification via live session cache reuse、open candidate live identity、real page operations（fill/click/fetch/console/page error/network/screenshot/new tab/stale ref/close） |
-| 真实 `r3b0_real_browser -- --ignored`（8 tests） | **8 passed**：20 轮 Cookie/LS/IDB（平均 62.4ms）、window.open 20 轮 max 33ms + target=_blank/async/multi/self-close/iframe/blocked/observability/cancel、popup ownership、snapshot failure/concurrency/navigation/restart、profile conflict sequential+concurrent、already-exited shutdown、open candidate、performance probe |
+| 真实 `r3b0_real_browser -- --ignored`（8 tests） | **8 passed**：20 轮 Cookie/LS/IDB（平均 56.4ms、最大 71ms）、window.open 20 轮 max 33ms + target=_blank/async/multi/self-close/iframe/blocked/observability/cancel、popup ownership、snapshot failure/concurrency/navigation/restart、profile conflict sequential+concurrent、already-exited shutdown、open candidate、performance probe |
 | `cargo test -p leveler-storage` | **167 passed + 新增 session_capabilities 测试通过**（迁移 0073 升级/旧数据/级联） |
-| `cargo test -p leveler-agent --lib capability` | 既有 capability 测试 + **4 新增持久化测试 PASS** |
+| `cargo test -p leveler-agent --lib capability` | **23 passed**（既有 capability 测试 + 4 新增持久化测试） |
 | `cargo test -p leveler-app --test capability_turn_scope` | **6 passed**（含正常重启恢复、从未启用不恢复；被杀进程样本期望按新持久语义更新为恢复激活） |
 | `cargo test -p leveler-app --test browser_r2_config --test browser_r2_manual` | 4 + 2 passed |
-| `cargo test -p leveler-server --lib --test host_basic` | lib 25 passed（含新增 browser projection 单测）+ host_basic 4 passed |
+| `cargo test -p leveler-server --lib --test host_basic` | lib **24 passed**（含新增 browser projection 单测）+ host_basic **4 passed** |
 | `cargo test -p leveler-tools --test browser_surface` | 3 passed, **1 pre-existing failure**（见下） |
 | `cargo check --workspace --all-features --locked` | PASS（36.6s） |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | PASS（45.9s） |
 | `cargo fmt --all -- --check` | PASS |
 | `cargo run -p xtask -- arch` / `./dev arch` | PASS（packages 50 / rules 64 / ratchet 0） |
-| 确定性 workspace test gate（config.yaml 范围，排除 execution/tools/agent/app/cli） | 结果见 `evidence/workspace-test-gate.txt` 与 final-gates（后台运行，完成记录） |
+| 确定性 workspace test gate（config.yaml 范围，排除 execution/tools/agent/app/cli） | 最终候选 `d4dae8e6`：240 result blocks，**6462 passed / 0 failed / 84 ignored**，358.78s（`evidence/workspace-test-gate.txt`） |
 | 隔离 Server 真实 HTTP/Provider | P01/P04/P08/P09 + `server-capability-scenarios.json` 全部实际通过；`host_basic`/`lib` 通过 |
 
 ## 已知基线失败（与 R3-B0 无关，未修改）

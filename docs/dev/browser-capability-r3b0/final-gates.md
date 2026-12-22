@@ -7,7 +7,7 @@
 | SOURCE_IDENTITY | PASS | source-identity.md；起始 main `96e340fe`；R2/R3-A 祖先校验通过 |
 | R2_ANCESTRY | PASS | `e2b6cba1` 是 HEAD/main 祖先 |
 | R3A_ANCESTRY | PASS | `4b33a379` / `96e340fe` 是 HEAD/main 祖先 |
-| B0_01_CAPABILITY_RESUME | PASS | capability-resume.md；Red `red-app-resume.txt`；Green agent/storage/app tests；P02 3/3 |
+| B0_01_CAPABILITY_RESUME | PASS | capability-resume.md；Red `red-app-resume.txt`；Green agent/storage/app tests；P02 3/3 首请求工具可见（g2 模型自选 enable 已如实记录） |
 | B0_02_GRACEFUL_SHUTDOWN | PASS | graceful-shutdown.md；unit + 20/20 Cookie/LS/IDB + P05 |
 | B0_03_WINDOW_OPEN | PASS | popup-ownership.md；20/20 click max 33ms；Red window timeout |
 | B0_04_POPUP_OWNERSHIP | PASS | popup-ownership.md；unit + 真实跨 Session + P03 |
@@ -28,8 +28,8 @@
 | R1_REGRESSION | PASS | regression.md；R1/R2 测试通过；三工具/schema/权限/观测保持 |
 | R2_REGRESSION | PASS | acceptance 12 + r2_real_browser + selection/discovery tests |
 | ARCHITECTURE_COMPLIANCE | PASS | `./dev arch` packages50 rules64 ratchet0；无新 crate/第二权威 |
-| DETERMINISTIC_GATE | PASS | workspace check/clippy/fmt/arch PASS；workspace test gate 见 evidence（结果确认在最终更新） |
-| CLEAN_SOURCE_BUILD | PENDING | 最终清洁候选构建待执行 |
+| DETERMINISTIC_GATE | PASS | 最终候选 `d4dae8e6`：fmt PASS、check 27.3s PASS、clippy 38.2s PASS、arch PASS；workspace test gate 240 blocks / 6462 passed / 0 failed / 84 ignored（358.78s，`evidence/workspace-test-gate.txt`）；targeted tests 见 `evidence/targeted-tests-final.txt` 与 regression.md |
+| CLEAN_SOURCE_BUILD | PASS | 干净源码 `d4dae8e6`：`cargo build --release -p leveler-cli --bin leveler --locked` 成功，无未跟踪生产改动 |
 | REAL_BROWSER_VALIDATION | PASS | real-browser.md B01–B30；8 r3b0 real + 12 acceptance + 1 r2_real |
 | REAL_PROVIDER_VALIDATION | PASS | real-provider.md P01–P10（二进制 commit 见 source-identity） |
 | REAL_SAME_SESSION_RESUME | PASS | P02 3/3 真实新进程恢复 |
@@ -38,16 +38,16 @@
 | FALSE_COMPLETION | PASS（0） | P01–P10 全部 0 |
 | PERFORMANCE | PASS | performance.md；无退化；window.open/冲突/失败 snapshot 改善；关闭有限等待 |
 | MACOS_VALIDATION | PASS | 本机真实 CFT/provider/Server/CLI 验收 |
-| WINDOWS_VALIDATION | DEFERRED | 无 Windows 实机；编译检查通过；沿用既有平台路径 |
-| LINUX_VALIDATION | DEFERRED | 无 Linux 实机；编译检查通过 |
+| WINDOWS_VALIDATION | DEFERRED | 无 Windows 实机；本轮未验证 Windows 平台路径（沿用既有实现） |
+| LINUX_VALIDATION | DEFERRED | 无 Linux 实机；本轮未验证 Linux 平台路径（沿用既有实现） |
 | SAFARI_VALIDATION | NOT_TESTED | 未改系统 Remote Automation 设置 |
-| FINAL_CANDIDATE_IDENTITY | PENDING | 最终清洁构建后记录 |
-| LOCAL_COMMIT | PASS | 本地产品/测试/文档提交（见 integration.md） |
-| LOCAL_MAIN_INTEGRATION | PENDING | 待集成 |
-| CLEANUP | PENDING | 待清理 |
-| INSTALLATION_UNCHANGED | PASS | `/opt/homebrew/bin/leveler` 1.0.30(712a3e40b852) SHA 746674… 未变 |
-| R3B0_ENGINEERING_CLOSURE | PENDING | 待最终集成清理 |
-| R3B0_PRODUCT_VALIDATION | PASS | real-browser/provider/server 证据 |
-| R3B0_OVERALL_CLOSURE | PENDING | 待最终集成清理 |
+| FINAL_CANDIDATE_IDENTITY | PASS | `leveler` `1.0.30 (d4dae8e68e5e)`，SHA-256 `cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626`，size 93632224，构建 commit `d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9`（tree `d51c66682e97a0592976fb629a61716c528ef139`） |
+| LOCAL_COMMIT | PASS | 本地提交 `82c2cb2d`、`0ab6f51d`、`65a960d3`、`f47a0dbc`、`d4dae8e6` 及最终文档刷新（见 integration.md） |
+| LOCAL_MAIN_INTEGRATION | PASS | 本地 main fast-forward 至 `d4dae8e6`；最终文档刷新后 main 保持本地集成；未 push |
+| CLEANUP | PASS | 清理完成记录见 evidence/cleanup.txt 与本文件最终清理更新；本轮测试进程 0 残留、临时目录/worktree/完全合并分支已清理；并行 mindspace 未触碰 |
+| INSTALLATION_UNCHANGED | PASS | `/opt/homebrew/bin/leveler` 1.0.30(712a3e40b852) SHA-256 `7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12` 未变 |
+| R3B0_ENGINEERING_CLOSURE | PASS | 七项缺陷关闭、本地提交/集成、清洁候选构建与清理完成 |
+| R3B0_PRODUCT_VALIDATION | PASS | real-browser 8/8 + acceptance 12/12 + r2 1/1，Provider P01–P10，Server 场景与真实浏览器证据 |
+| R3B0_OVERALL_CLOSURE | PASS | 本轮 R3-B0 范围全部关闭并验证；R3-B/C/D 未提前实施 |
 | R3B_READINESS | PASS | 七项修复基础稳定；可启动 R3-B 多实例架构（未提前实施） |
 | OVERALL_RELEASE_READINESS | NOT_APPLICABLE | 本轮不发布、不替换安装版；R3-B/C/D 架构工作与跨平台验证仍待完成 |

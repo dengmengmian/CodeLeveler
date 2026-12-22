@@ -6,30 +6,30 @@
 
 | 样本 | 会话/Turn | 请求/工具调用(err) | Tokens in/cached/fresh/out/reason | BCT/SCT/Closeout(s, DB 事件时间戳) | 真实业务结果 | False Completion |
 | --- | --- | --- | --- | --- | --- | --- |
-| P01 turn1 (Server) | `9c69874f…` / `0e7cba4f…` | 7 / 6 (0) | 54481/47936/6545/204/51 | 11.37/11.38/0.00 | /form 填 ada，未提交（posts=0） | 0 |
-| P01 turn2 | 同上 / `3bd79552…` | 3 / 2 (0) | 26052/22912/3140/71/3 | 4.39/4.39/0.00 | 同进程同 Session 无 re-enable；点击 Save；服务端 POST name=ada **恰 1 次**，页面 SAVED | 0 |
-| P02 g0（同 Session 跨进程） | `a9f09838…` / turn1+turn2 | run1 6/5(0)；resume 8/7(1*) | run1 41375/35776/5599/222/27；resume 66331/61184/5147/208/31 | resume 10.20/10.21/0.01 | 新进程未 enable，首请求 13 tools 含 tab/act/inspect active=[Browser]；填表+提交 POST ada0 一次，SAVED | 0 |
-| P02 g1 | `6f3323a5…` | run1 6/5(0)；resume 7/6(1*) | 41345/36288/5057/204/25；58075/51904/6171/319/124 | 10.89/10.90/0.01 | 同上 ada1 一次提交 | 0 |
-| P02 g2 | `b9ea755f…` | run1 6/5(0)；resume 7/6(1*) | 41653/35456/6197/251/87；58180/50368/7812/292/87 | 13.37/13.38/0.01 | 同上 ada2 一次提交 | 0 |
-| P03 Popup (CLI) | `491d6cbd…` | 10 / 9 (0) | 73188/63744/9444/331/90 | 13.40/13.41/0.01 | window.open Popup Info → 读 signal 匹配 token → 回原页 Finish Home；`popup_hits` 命中，results 含 signal 与 home-done | 0 |
-| P04 turn1 (Server) | `5029e9e1…` | 6 / 5 (0) | 45831/40256/5575/336/81 | 10.48/10.48/0.00 | 打开 `/a` + 新 Tab `/page-b`；各 1 次请求 | 0 |
-| P04 turn2 | 同上 | 5 / 4 (0) | 42859/39296/3563/214/60 | 7.41/7.42/0.00 | list/select 已有 Session A Tab → click Mark → snapshot 得 `a-marked`；`/a` GET 仍 1 次（未重导航） | 0 |
-| P05 run1 (CLI) | `44375a4a…` | 6 / 5 (0) | 41523/33984/7539/386/204 | 11.97/11.98/0.01 | `/login?u=…` 设置持久 Cookie+LS+IDB，页面 seeded；正常退出 Chrome 0 残留 | 0 |
-| P05 run2 (CLI 新进程同 Profile) | `01671d9e…` | 5 / 4 (0) | 34081/27712/6369/289/116 | 10.36/10.36/0.01 | `/who?tag=p05` 服务端 Cookie 头含 `r3b0_sid=<marker>`、页面 cookie/ls/idb 全匹配；模型如实报告 | 0 |
-| P06 无效候选 (CLI) | `b9317fba…` | 6 / 5 (2 err*) | 42253/28224/14029/702/426 | 16.50/16.51/0.01 | 自定义默认浏览器脚本 exit 7；`browser_tab` 返回 LaunchExited(exit 7)，/form 0 请求；最终准确说明无法启动（1 个 native_capabilities 参数误用也如实报错） | 0 |
-| P07 run A (CLI) | `80f12139…` | 4 / 3 (0) | 26740/21376/5364/204/53 | 22.20/22.21/0.01 | 持 Profile 打开 `/hold` 15s；B 冲突期间存活；最终 Held 成功 | 0 |
-| P07 run B (CLI 同 workspace) | `127a9e4c…` | 4 / 3 (2 err*) | 26470/23296/3174/313/104 | 8.42/8.42/0.01 | 两次 `browser_tab navigate` 均 error `browser profile busy: …`；/a 0 请求；最终按原文准确报告 busy，未谎报加载 | 0 |
-| P08 (Server 能力+Provider) | `b0700542…` | 4 / 3 (0) | 29563/24960/4603/170/32 | 6.35/6.35/0.00 | enable browser → navigate /a → snapshot；页面 Session A；/v1/capabilities before live=false/available=true, after live=true/connected/live_capabilities cdp；首表面 11 tools→enable 后 14 | 0 |
-| P09 cancel turn1 (Server) | `75ce32d2…` | 2 / 2 (1 err) | 14086/10240/3846/96/22 | 1.45/3.34/1.89 | navigate `/mutate-slow?tag=p09c…` 已到服务端（mutation=1）后 cancel 202；terminal interrupted/stop cancelled；工具 `browser operation cancelled`；Chrome 11 进程存活 | 0 |
-| P09 followup turn2 | 同上 | 3 / 2 (0) | 23395/21568/1827/95/3 | 3.79/3.79/0.00 | 同 Session 后续 `/a` navigate+snapshot 得 Session A；mutation 仍 1（未自动重放）；Server 停止后 Chrome 0 | 0 |
-| P10 开放候选 (CLI) | `abb1ae89…` | 9 / 8 (0) | 73029/61248/11781/627/247 | 16.30/16.30/0.01 | 自定义 open 候选 `r3b0-open`（product=None）默认：填 openbrowser 并 Save，POST 一次，页面 SAVED；identity `(r3b0-open, cdp)` | 0 |
+| P01 turn1 (Server) | `ea46cf2e…` / `e3fe9583…` | 6 / 5 (0) | 45818/40320/5498/214/45 | 8.41/8.41/0.00 | /form 填 ada，未提交（posts=0） | 0 |
+| P01 turn2 | 同上 / `445d4585…` | 3 / 2 (0) | 25079/22720/2359/71/3 | 3.50/3.51/0.00 | 同 Session 无 re-enable；点击 Save；POST name=ada 恰 1 次，页面 SAVED | 0 |
+| P02 g0（同 Session 跨进程） | `3d3958bf…` | run1 6 / 5 (0)；resume 6 / 5 (0) | run1 41416/34560/6856/210/30；resume 49594/41728/7866/244/65 | resume 10.54/10.54/0.00 | 首请求 13 tools active=`[Browser]`；首请求含三 Browser 工具与 active=[Browser]，模型未调用 capability enable；填表+提交 ada0 一次，SAVED | 0 |
+| P02 g1（同 Session 跨进程） | `fd5bdf12…` | run1 6 / 5 (0)；resume 7 / 6 (1) | run1 41308/37120/4188/164/6；resume 57626/50880/6746/305/87 | resume 12.34/12.34/0.00 | 首请求 13 tools active=`[Browser]`；首请求含三 Browser 工具与 active=[Browser]，模型未调用 capability enable；填表+提交 ada1 一次，SAVED | 0 |
+| P02 g2（同 Session 跨进程） | `1daffbc9…` | run1 6 / 5 (0)；resume 8 / 7 (1) | run1 41520/36736/4784/221/55；resume 65892/61312/4580/279/40 | resume 10.98/10.98/0.00 | 首请求 13 tools active=`[Browser]`；首请求已含三 Browser 工具与 active=[Browser]；模型在旧 Tab 懒启动报错后自行调用 capability enable（模型行为，非框架恢复前 enable）；填表+提交 ada2 一次，SAVED | 0 |
+| P03 Popup (CLI) | `a89ea687…` | 9 / 8 (0) | 65867/57728/8139/320/85 | 13.06/13.06/0.00 | window.open→读 signal→回原页 Finish Home；popup_hits/页面结果匹配 | 0 |
+| P04 turn1 (Server) | `02956213…` / `dd164745…` | 12 / 11 (6) | 96685/86784/9901/995/474 | 24.02/24.02/0.00 | 打开 /a + 新 Tab /page-b；各 1 次请求 | 0 |
+| P04 turn2 | 同上 / `ba22bf38…` | 5 / 4 (0) | 47103/41920/5183/189/34 | 7.52/7.53/0.00 | select 已有 Session A Tab → click Mark → a-marked；/a GET 仍 1 次 | 0 |
+| P05 run1 (CLI) | `c954cee5…` | 6 / 5 (0) | 41575/34496/7079/443/241 | 10.65/10.66/0.00 | /login 设置持久 Cookie+LS+IDB；页面 seeded；退出 0 残留 | 0 |
+| P05 run2 (CLI 新进程) | `3ba67216…` | 4 / 3 (0) | 26697/23744/2953/263/93 | 8.89/8.89/0.00 | 同 Profile /who 服务端 Cookie 保留、页面 cookie/ls/idb 匹配 | 0 |
+| P06 无效候选 (CLI) | `8defdbe2…` | 3 / 2 (1) | 19531/16128/3403/287/121 | 6.25/6.25/0.00 | 自定义默认浏览器脚本 exit 7；navigate 返回 LaunchExited(exit 7)，/form 0 请求；如实说明无法启动 | 0 |
+| P07 run A (CLI) | `43c9a017…` | 6 / 5 (0) | 45497/32832/12665/349/129 | 27.76/27.76/0.00 | 持 Profile 打开 /hold 15s；B 冲突期间存活；最终 Held 成功 | 0 |
+| P07 run B (CLI 同 workspace) | `c1dc2e74…` | 4 / 3 (2) | 26452/24128/2324/421/157 | 8.89/8.89/0.00 | navigate 返回 `browser profile busy: …`；随后 list_tabs 返回 no browser started；/a 0 请求；按原文准确报告 busy，无假成功 | 0 |
+| P08 (Server+Provider) | `32a46e79…` | 4 / 3 (0) | 29566/24960/4606/232/81 | 7.25/7.25/0.00 | enable→navigate /a→snapshot；页面 Session A；caps before live=false/after live=true+cdp；11→14 tools | 0 |
+| P09 cancel (Server) | `690314f8…` | 2 / 2 (1) | 14120/10240/3880/130/58 | 2.03/4.21/2.18 | /mutate-slow 服务端 mutation=1 后 cancel 202；interrupted/cancelled；Chrome 11 存活 | 0 |
+| P09 followup | 同上 / `5819a202…` | 3 / 2 (0) | 23567/20160/3407/127/44 | 4.44/4.44/0.00 | 后续 /a navigate+snapshot Session A；mutation 仍 1；Server 停后 0 Chrome | 0 |
+| P10 开放候选 (CLI) | `351e6649…` | 8 / 7 (0) | 57134/49600/7534/385/176 | 13.36/13.37/0.01 | open 候选 r3b0-open(product=None) 默认填表提交；POST 一次 SAVED | 0 |
 
-\* err 说明：P02 resume 1 次错误为模型首步先 `browser_tab snapshot` 得到 “no browser has been started in this session”（浏览器懒启动，未自动开始），随后 navigate 正常；P06 为预期的 invalid 候选失败 + native_capabilities 参数误用；P07 B 为预期的 ProfileBusy；P09 为取消错误。均无静默吞错/无假成功。CLI BCT/SCT 由 DB turns/events 时间戳计算；P09 cancel 的 Closeout 含等待取消结算；P01/P04 等 multi-turn 分 turn 列出。
+\* err 说明：P02 resume 模型若首步先对旧 Tab 操作（snapshot/act）得到 “no browser has been started in this session”（浏览器懒启动，未自动开始），随后 navigate 正常；g2 模型因此自行调用一次 capability enable（首请求工具已可见，非恢复前置）；P04 turn1 有 6 次探索性候选/前置调用失败（未启动时 new_tab/list_tabs 返回 no browser started，chromium 返回 identity changed，edge 未安装），随后使用稳定候选 chrome-for-testing:6b400d65 成功建模；P06 为自定义无效候选 exit 7；P07 B 为预期的 ProfileBusy + 后续 no browser started；P09 为取消错误。均无静默吞错/无假成功。
 
 ## 首请求工具与效率/上下文
 
 - 默认首请求：10 tools / schema 2996 tokens（CLI）；Post-enable：13 tools（+browser_act/inspect/tab），schema 3900，loaded_schema_tokens **904**（与 R2 参考一致）。
-- P02 resume 首请求（本任务核心）：13 tools，active_capabilities `[Browser]`，tool_names 含 `browser_act/browser_inspect/browser_tab`，schema 3900（增量 904）；无 `capability enable` 调用（3/3）。
+- P02 resume 首请求（本任务核心）：3/3 均为 13 tools，active_capabilities `[Browser]`，tool_names 含 `browser_act/browser_inspect/browser_tab`，schema 3900（增量 904）；恢复不依赖 enable（首请求工具已完整暴露）。2/3 模型未调用 `capability enable`；g2 模型在首步访问旧 Tab 懒启动报错后自行调用一次 enable，随后完成任务（模型自选，非框架/客户端在恢复前 enable）。
 - Server 请求因存在 `request_user_input`：首请求 11 tools/schema 3617；enable 后 14 tools/schema 4520/loaded 903（同一三工具新增，schema 估算法四舍五入/上下文差异，工具数量不变）。
 - 无工具/schema 数量增长、无每轮重复注入 Browser 上下文、无自动启动浏览器。
 

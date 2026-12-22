@@ -1,0 +1,725 @@
+===== env -u NODE_OPTIONS cargo test -p leveler-browser --lib
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.57s
+     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)
+
+running 103 tests
+test cdp::tests::a_protocol_error_about_a_missing_node_is_a_stale_ref ... ok
+test cdp::tests::named_keys_carry_a_virtual_key_code ... ok
+test cdp::tests::launch_args_keep_the_driver_owned_profile_off_the_login_keychain ... ok
+test backend::tests::the_snapshot_script_is_the_same_source_for_both_backends ... ok
+test backend::tests::displayed_refs_and_raw_labels_have_one_dom_identity ... ok
+test cdp::tests::a_ref_cannot_break_out_of_the_page_expression ... ok
+test cdp::tests::launch_args_carry_the_profile_and_ask_for_an_ephemeral_port ... ok
+test cdp::tests::select_reports_a_miss_instead_of_claiming_success ... ok
+test cdp::tests::r1a_dropped_cdp_call_removes_pending_entry_and_late_reply_is_ignored ... ok
+test cdp::tests::second_launch_on_held_profile_is_busy_and_never_touches_the_port_file ... ok
+test discover::tests::configured_product_is_used ... ok
+test discover::tests::discovery_never_executes_candidates ... ok
+test discover::tests::different_install_paths_and_channels_are_not_merged ... ok
+test discover::tests::duplicate_sources_for_one_executable_are_deduplicated ... ok
+test discover::tests::invalid_executable_is_reported_as_unavailable_with_reason ... ok
+test discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok
+test discover::tests::localized_display_name_does_not_change_mechanical_identity ... ok
+test discover::tests::missing_configured_product_does_not_silently_use_other_candidate ... ok
+test discover::tests::non_browser_http_handler_is_filtered ... ok
+test discover::tests::new_install_and_removal_are_reflected_by_fresh_discovery_and_fingerprint ... ok
+test discover::tests::os_default_edge_outranks_chrome_only_when_qualified ... ok
+test discover::tests::os_registered_known_browser_is_discovered_and_auto_selectable ... ok
+test discover::tests::path_candidate_is_unverified_and_not_auto_default_but_explicit_config_can_use_it ... ok
+test discover::tests::path_fixture_rejects_non_executable_and_broken_symlink ... ok
+test discover::tests::uninstalled_registered_app_is_reported_invalid_not_selected ... ok
+test discover::tests::unknown_browser_handler_is_visible_but_not_auto_executed ... ok
+test discover::tests::safari_os_default_never_becomes_auto_default ... ok
+test discover::tests::user_desktop_entry_is_unverified_and_not_auto_selected ... ok
+test error::tests::kind_is_stable_and_detail_free ... ok
+test discover::tests::unsupported_browser_is_discovered_but_never_auto_selected ... ok
+test error::tests::only_a_dropped_connection_invalidates_the_session ... ok
+test platform::tests::desktop_entry_parses_exec_quotes_field_codes_and_tryexec ... ok
+test platform::tests::desktop_hidden_nodisplay_and_terminal_are_skipped_by_resolution_contract ... ok
+test platform::tests::desktop_tryexec_missing_and_invalid_executable_are_errors ... ok
+test platform::tests::mimeapps_default_parser_returns_first_https_handler ... ok
+test platform::tests::desktop_exec_rejects_shell_injection_and_relative_paths ... ok
+test platform::tests::windows_command_parser_handles_quotes_spaces_args_env_and_duplicates ... ok
+test platform::tests::windows_command_parser_rejects_invalid_and_shell_wrappers ... ok
+test process::tests::child_environment_is_allowlisted_not_blacklisted ... ok
+test process::tests::diagnostic_excerpt_is_bounded_and_single_line ... ok
+test session::tests::a_ref_from_a_superseded_snapshot_is_stale_before_any_protocol_call ... ok
+test session::tests::a_session_sees_only_its_own_tabs ... ok
+test session::tests::a_tab_the_browser_no_longer_has_disappears ... ok
+test session::tests::another_sessions_tab_is_refused ... ok
+test session::tests::approval_level_authority_cannot_access_foreign_tabs_or_metadata ... ok
+test platform::tests::windows_fixture_registration_dedups_paths_and_reports_invalid_records ... ok
+test session::tests::capability_fact_accepts_an_open_candidate_as_the_resolved_default ... ok
+test session::tests::capability_fact_distinguishes_installed_unsupported_from_missing ... ok
+test session::tests::capability_fact_reports_no_browser_consistently ... ok
+test session::tests::capability_fact_reports_default_and_explicit_candidates_separately ... ok
+test session::tests::disconnected_browser_rejects_old_refs_without_interpreting_them ... ok
+test session::tests::discovery_refresh_preserves_live_session_and_its_product ... ok
+test session::tests::failed_snapshot_commit_keeps_generation_and_old_ref_valid ... ok
+test session::tests::failed_snapshot_keeps_generation_and_previous_ref_valid ... ok
+test session::tests::instance_metadata_endpoints_are_refused ... ok
+test session::tests::live_session_keeps_browser_capability_relevant_when_no_candidate_remains ... ok
+test session::tests::navigation_invalidates_refs_and_later_snapshot_commits_after_it ... ok
+test session::tests::only_http_urls_are_navigated_to ... ok
+test session::tests::only_the_focused_tab_is_active ... ok
+test session::tests::opener_evidence_not_clicker_assigns_popup_ownership ... ok
+test session::tests::ordinary_navigation_targets_are_allowed ... ok
+test session::tests::other_sessions_delayed_popup_is_not_adopted_by_clicker ... ok
+test session::tests::own_popup_is_adopted_into_clicking_session ... ok
+test session::tests::probe_core_failure_returns_a_typed_error_not_a_verified_outcome ... ok
+test session::tests::probe_negotiates_partial_capabilities_without_failing_the_whole_browser ... ok
+test session::tests::product_switch_refuses_when_another_session_owns_tabs ... ok
+test session::tests::restarted_browser_instance_cannot_revive_old_refs ... ok
+test session::tests::shutdown_is_idempotent_and_clears_live_state ... ok
+test session::tests::status_reports_disconnected_when_backend_is_no_longer_live ... ok
+test session::tests::truncation_is_reported_never_silent ... ok
+test session::tests::unavailable_switch_target_does_not_shut_down_existing_browser ... ok
+test session::tests::unrestricted_call_accesses_foreign_tabs_without_transferring_ownership ... ok
+test session::tests::unsupported_negotiated_capability_is_refused_before_protocol_call ... ok
+test types::tests::a_product_is_not_its_protocol ... ok
+test types::tests::parse_round_trips_and_refuses_unknown ... ok
+test types::tests::snapshot_round_trips_and_omits_empty ... ok
+test verify::tests::cached_success_is_reused_but_not_after_fingerprint_change ... ok
+test verify::tests::capability_contract_marks_webdriver_inspection_unsupported ... ok
+test verify::tests::concurrent_failure_is_coalesced_and_later_sequential_retry_is_allowed ... ok
+test verify::tests::late_result_from_older_attempt_cannot_overwrite_newer_state ... ok
+test verify::tests::refresh_drops_stale_and_uninstalled_states ... ok
+test verify::tests::unverified_capability_marks_capabilities_partial ... ok
+test webdriver::tests::a_ref_cannot_break_out_of_the_attribute_selector ... ok
+test webdriver::tests::free_port_is_never_the_same_twice_in_a_row ... ok
+test webdriver::tests::named_keys_map_into_the_webdriver_key_block ... ok
+test webdriver::tests::protocol_error_codes_become_typed_failures ... ok
+test cdp::tests::r1a_cdp_timeout_and_disconnect_release_all_waiters ... ok
+test session::tests::concurrent_snapshots_on_one_tab_are_serialized ... ok
+test cdp::tests::r1a_failed_launch_returns_fast_with_exit_reason ... ok
+test cdp::tests::r1a_dropping_process_kills_the_owned_group_without_async_shutdown ... ok
+test cdp::tests::r1a_launch_timeout_is_distinct_and_reap_is_idempotent ... ok
+test cdp::tests::stale_port_file_is_not_read_as_this_launchs_endpoint ... ok
+test cdp::tests::r1a_launch_scrubs_environment_and_keeps_minimal_host_env ... ok
+test cdp::tests::r1a_cancelled_launch_reaps_process_tree_and_preserves_unrelated ... ok
+test webdriver::tests::r1a_cancelled_driver_launch_reaps_descendants_and_preserves_unrelated ... ok
+test cdp::tests::r1a_handshake_failure_reaps_the_owned_process ... ok
+test cdp::tests::r1a_failed_launch_reaps_descendants ... ok
+test cdp::tests::graceful_shutdown_waits_for_natural_exit_and_flush ... ok
+test cdp::tests::r1a_version_only_program_fails_fast_and_is_not_verified ... ok
+test cdp::tests::failed_launch_releases_the_profile_lock ... ok
+test cdp::tests::process_singleton_exit_is_reported_as_profile_busy ... ok
+test cdp::tests::graceful_shutdown_escalates_when_browser_refuses_to_exit ... ok
+test webdriver::tests::r1a_driver_exit_returns_fast_and_scrubs_environment ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+
+===== env -u NODE_OPTIONS cargo test -p leveler-browser --tests
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.82s
+     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)
+
+running 103 tests
+test backend::tests::displayed_refs_and_raw_labels_have_one_dom_identity ... ok
+test backend::tests::the_snapshot_script_is_the_same_source_for_both_backends ... ok
+test cdp::tests::a_protocol_error_about_a_missing_node_is_a_stale_ref ... ok
+test cdp::tests::a_ref_cannot_break_out_of_the_page_expression ... ok
+test cdp::tests::named_keys_carry_a_virtual_key_code ... ok
+test cdp::tests::launch_args_keep_the_driver_owned_profile_off_the_login_keychain ... ok
+test cdp::tests::launch_args_carry_the_profile_and_ask_for_an_ephemeral_port ... ok
+test cdp::tests::select_reports_a_miss_instead_of_claiming_success ... ok
+test cdp::tests::r1a_dropped_cdp_call_removes_pending_entry_and_late_reply_is_ignored ... ok
+test discover::tests::configured_product_is_used ... ok
+test cdp::tests::second_launch_on_held_profile_is_busy_and_never_touches_the_port_file ... ok
+test discover::tests::discovery_never_executes_candidates ... ok
+test discover::tests::different_install_paths_and_channels_are_not_merged ... ok
+test discover::tests::duplicate_sources_for_one_executable_are_deduplicated ... ok
+test discover::tests::invalid_executable_is_reported_as_unavailable_with_reason ... ok
+test discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok
+test discover::tests::localized_display_name_does_not_change_mechanical_identity ... ok
+test discover::tests::missing_configured_product_does_not_silently_use_other_candidate ... ok
+test discover::tests::non_browser_http_handler_is_filtered ... ok
+test discover::tests::new_install_and_removal_are_reflected_by_fresh_discovery_and_fingerprint ... ok
+test discover::tests::os_default_edge_outranks_chrome_only_when_qualified ... ok
+test discover::tests::os_registered_known_browser_is_discovered_and_auto_selectable ... ok
+test discover::tests::path_candidate_is_unverified_and_not_auto_default_but_explicit_config_can_use_it ... ok
+test discover::tests::path_fixture_rejects_non_executable_and_broken_symlink ... ok
+test discover::tests::uninstalled_registered_app_is_reported_invalid_not_selected ... ok
+test discover::tests::safari_os_default_never_becomes_auto_default ... ok
+test discover::tests::unknown_browser_handler_is_visible_but_not_auto_executed ... ok
+test discover::tests::unsupported_browser_is_discovered_but_never_auto_selected ... ok
+test error::tests::kind_is_stable_and_detail_free ... ok
+test discover::tests::user_desktop_entry_is_unverified_and_not_auto_selected ... ok
+test error::tests::only_a_dropped_connection_invalidates_the_session ... ok
+test platform::tests::desktop_entry_parses_exec_quotes_field_codes_and_tryexec ... ok
+test platform::tests::desktop_hidden_nodisplay_and_terminal_are_skipped_by_resolution_contract ... ok
+test platform::tests::desktop_tryexec_missing_and_invalid_executable_are_errors ... ok
+test platform::tests::mimeapps_default_parser_returns_first_https_handler ... ok
+test platform::tests::windows_command_parser_handles_quotes_spaces_args_env_and_duplicates ... ok
+test platform::tests::desktop_exec_rejects_shell_injection_and_relative_paths ... ok
+test platform::tests::windows_command_parser_rejects_invalid_and_shell_wrappers ... ok
+test process::tests::child_environment_is_allowlisted_not_blacklisted ... ok
+test process::tests::diagnostic_excerpt_is_bounded_and_single_line ... ok
+test session::tests::a_ref_from_a_superseded_snapshot_is_stale_before_any_protocol_call ... ok
+test session::tests::a_session_sees_only_its_own_tabs ... ok
+test session::tests::a_tab_the_browser_no_longer_has_disappears ... ok
+test session::tests::another_sessions_tab_is_refused ... ok
+test session::tests::approval_level_authority_cannot_access_foreign_tabs_or_metadata ... ok
+test platform::tests::windows_fixture_registration_dedups_paths_and_reports_invalid_records ... ok
+test session::tests::capability_fact_accepts_an_open_candidate_as_the_resolved_default ... ok
+test session::tests::capability_fact_distinguishes_installed_unsupported_from_missing ... ok
+test session::tests::capability_fact_reports_no_browser_consistently ... ok
+test session::tests::capability_fact_reports_default_and_explicit_candidates_separately ... ok
+test session::tests::disconnected_browser_rejects_old_refs_without_interpreting_them ... ok
+test session::tests::discovery_refresh_preserves_live_session_and_its_product ... ok
+test session::tests::failed_snapshot_commit_keeps_generation_and_old_ref_valid ... ok
+test session::tests::failed_snapshot_keeps_generation_and_previous_ref_valid ... ok
+test session::tests::instance_metadata_endpoints_are_refused ... ok
+test session::tests::live_session_keeps_browser_capability_relevant_when_no_candidate_remains ... ok
+test session::tests::navigation_invalidates_refs_and_later_snapshot_commits_after_it ... ok
+test session::tests::only_http_urls_are_navigated_to ... ok
+test session::tests::only_the_focused_tab_is_active ... ok
+test session::tests::opener_evidence_not_clicker_assigns_popup_ownership ... ok
+test session::tests::ordinary_navigation_targets_are_allowed ... ok
+test session::tests::other_sessions_delayed_popup_is_not_adopted_by_clicker ... ok
+test session::tests::own_popup_is_adopted_into_clicking_session ... ok
+test session::tests::probe_core_failure_returns_a_typed_error_not_a_verified_outcome ... ok
+test session::tests::probe_negotiates_partial_capabilities_without_failing_the_whole_browser ... ok
+test session::tests::product_switch_refuses_when_another_session_owns_tabs ... ok
+test session::tests::restarted_browser_instance_cannot_revive_old_refs ... ok
+test session::tests::shutdown_is_idempotent_and_clears_live_state ... ok
+test session::tests::status_reports_disconnected_when_backend_is_no_longer_live ... ok
+test session::tests::truncation_is_reported_never_silent ... ok
+test session::tests::unavailable_switch_target_does_not_shut_down_existing_browser ... ok
+test session::tests::unrestricted_call_accesses_foreign_tabs_without_transferring_ownership ... ok
+test session::tests::unsupported_negotiated_capability_is_refused_before_protocol_call ... ok
+test types::tests::a_product_is_not_its_protocol ... ok
+test types::tests::parse_round_trips_and_refuses_unknown ... ok
+test types::tests::snapshot_round_trips_and_omits_empty ... ok
+test verify::tests::cached_success_is_reused_but_not_after_fingerprint_change ... ok
+test verify::tests::capability_contract_marks_webdriver_inspection_unsupported ... ok
+test verify::tests::concurrent_failure_is_coalesced_and_later_sequential_retry_is_allowed ... ok
+test verify::tests::late_result_from_older_attempt_cannot_overwrite_newer_state ... ok
+test verify::tests::refresh_drops_stale_and_uninstalled_states ... ok
+test verify::tests::unverified_capability_marks_capabilities_partial ... ok
+test webdriver::tests::a_ref_cannot_break_out_of_the_attribute_selector ... ok
+test webdriver::tests::free_port_is_never_the_same_twice_in_a_row ... ok
+test webdriver::tests::named_keys_map_into_the_webdriver_key_block ... ok
+test webdriver::tests::protocol_error_codes_become_typed_failures ... ok
+test cdp::tests::r1a_cdp_timeout_and_disconnect_release_all_waiters ... ok
+test session::tests::concurrent_snapshots_on_one_tab_are_serialized ... ok
+test cdp::tests::r1a_failed_launch_returns_fast_with_exit_reason ... ok
+test cdp::tests::r1a_version_only_program_fails_fast_and_is_not_verified ... ok
+test cdp::tests::process_singleton_exit_is_reported_as_profile_busy ... ok
+test cdp::tests::failed_launch_releases_the_profile_lock ... ok
+test cdp::tests::r1a_dropping_process_kills_the_owned_group_without_async_shutdown ... ok
+test cdp::tests::r1a_launch_timeout_is_distinct_and_reap_is_idempotent ... ok
+test cdp::tests::stale_port_file_is_not_read_as_this_launchs_endpoint ... ok
+test cdp::tests::r1a_launch_scrubs_environment_and_keeps_minimal_host_env ... ok
+test webdriver::tests::r1a_driver_exit_returns_fast_and_scrubs_environment ... ok
+test cdp::tests::r1a_cancelled_launch_reaps_process_tree_and_preserves_unrelated ... ok
+test webdriver::tests::r1a_cancelled_driver_launch_reaps_descendants_and_preserves_unrelated ... ok
+test cdp::tests::graceful_shutdown_escalates_when_browser_refuses_to_exit ... ok
+test cdp::tests::r1a_handshake_failure_reaps_the_owned_process ... ok
+test cdp::tests::r1a_failed_launch_reaps_descendants ... ok
+test cdp::tests::graceful_shutdown_waits_for_natural_exit_and_flush ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+     Running tests/acceptance.rs (target/debug/deps/acceptance-b68f8b7e5ff0b2aa)
+
+running 13 tests
+test b1_click_changes_the_page ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test b2_fill_and_submit_a_form ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test b3_state_survives_navigation ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test cancelling_an_operation_ends_it_without_ending_the_session ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test inspect_reports_what_the_backend_can_actually_see ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test killing_the_browser_is_reported_as_a_disconnect ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test localhost_is_reachable ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test metadata_navigation_guard_blocks_literal_click_and_redirect ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test screenshot_returns_a_png ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test shutdown_leaves_no_process_behind ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test tabs_open_list_and_close ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test the_public_internet_is_reachable ... ignored, real browser acceptance; run explicitly with LEVELER_BROWSER_ACCEPTANCE
+test only_processes_carrying_the_owned_profile_are_selected ... ok
+
+test result: ok. 1 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/discovery_macos.rs (target/debug/deps/discovery_macos-87f7ca9a9a8eecaa)
+
+running 1 test
+test macos_launch_services_real_discovery_is_read_only_and_layered ... ignored, real macOS Launch Services discovery acceptance; set LEVELER_BROWSER_DISCOVERY_ACCEPTANCE=1
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/r2_discovery.rs (target/debug/deps/r2_discovery-2fb55876cd6df94b)
+
+running 8 tests
+test chrome_for_testing_adhoc_registered_still_auto_selects ... ok
+test unknown_protocol_browser_stays_unsupported ... ok
+test generic_chromium_family_browser_is_a_candidate_and_auto_selectable ... ok
+test known_chrome_with_foreign_signer_is_not_auto_eligible ... ok
+test invalid_signature_is_visible_but_not_auto_eligible ... ok
+test same_name_program_does_not_become_chrome_or_gain_auto_trust ... ok
+test candidate_identity_fingerprint_tracks_program_replacement ... ok
+test chromium_engine_layout_metadata_hints_open_candidate_without_brand_names ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/r2_real_browser.rs (target/debug/deps/r2_real_browser-d68dbe26d88f6d0d)
+
+running 1 test
+test real_open_candidate_verification_real_use_and_page_operations ... ignored, real browser acceptance; set LEVELER_R2_BROWSER_ACCEPTANCE=1
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/r2_selection.rs (target/debug/deps/r2_selection-1a5a761b43da0ede)
+
+running 6 tests
+test duplicate_manual_entry_aliases_auto_discovered_candidate_without_duplicate_row ... ok
+test multiple_installs_of_the_same_product_are_kept_and_exactly_selectable ... ok
+test hot_configuration_changes_apply_without_rebuilding_the_handle ... ok
+test manual_browser_is_a_unified_candidate_and_selected_by_id_not_path ... ok
+test cancelled_verification_cleans_process_and_isolated_profile ... ok
+test failed_protocol_launch_is_classified_and_identity_change_invalidates_state ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+
+     Running tests/r3b0_real_browser.rs (target/debug/deps/r3b0_real_browser-3a77bd89c8357429)
+
+running 8 tests
+test r3b0_graceful_shutdown_preserves_persistent_data_20_rounds ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_open_candidate_cdp_path_works ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_performance_probe ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_popup_ownership_across_sessions ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_same_profile_conflict_preserves_owner ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_snapshot_failure_concurrency_and_navigation ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+test r3b0_window_open_popups_and_observation ... ignored, real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome
+
+test result: ok. 0 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/selection.rs (target/debug/deps/selection-86e1b1683f6a6a2d)
+
+running 10 tests
+test edge_and_chrome_are_never_each_other ... ok
+test path_fixture_rejects_non_executable_and_broken_symlink_and_never_auto_defaults ... ok
+test refresh_discovers_new_path_candidate_and_live_selection_is_not_reset ... ok
+test discovery_never_executes_candidate_programs ... ok
+test configured_absent_product_is_an_error_not_another_browser_and_explicit_still_works ... ok
+test explicit_beats_configured_beats_automation_default ... ok
+test explicit_unavailable_product_is_a_structured_error_not_a_substitution ... ok
+test registered_app_installed_later_becomes_available_on_refresh ... ok
+test unsupported_and_unknown_candidates_are_visible_but_never_auto_selected ... ok
+test nothing_configured_uses_qualified_os_default_or_reports_explicit_absence ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+===== env -u NODE_OPTIONS cargo test -p leveler-storage
+   Compiling leveler-coding-core v1.0.30 (<repo>/domains/coding/leveler-coding-core)
+   Compiling leveler-storage v1.0.30 (<repo>/domains/coding/leveler-storage)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.65s
+     Running unittests src/lib.rs (target/debug/deps/leveler_storage-0e68f0ddde8095bf)
+
+running 167 tests
+test coding_terminal::tests::injected_commit_failure_leaves_no_partial_state ... ok
+test coding_terminal::tests::memory_owned_interruption_projects_only_the_latest_running_session ... ok
+test coding_terminal::tests::memory_store_honors_the_contract ... ok
+test coding_terminal::tests::memory_owned_terminal_commits_or_rejects_goal_projection_as_one_fact ... ok
+test command_receipt_repo::tests::terminal_mark_requires_dispatching_status ... ok
+test context_epoch_repo::tests::a_checkpoint_reads_both_positions_and_refuses_unavailable_storage ... ok
+test command_receipt_repo::tests::a_reclaimed_receipt_names_the_boot_that_reclaimed_it ... ok
+test command_receipt_repo::tests::reused_command_id_with_different_identity_is_a_conflict ... ok
+test coding_terminal::tests::sqlite_store_honors_the_contract ... ok
+test database::tests::a_storage_failure_names_its_operation_and_separates_environment_faults ... ok
+test command_receipt_repo::tests::an_unresolvable_receipt_is_terminal ... ok
+test command_receipt_repo::tests::first_dispatches_then_completed_re_delivery_is_a_duplicate ... ok
+test command_receipt_repo::tests::a_dispatching_receipt_names_the_boot_that_admitted_it ... ok
+test command_receipt_repo::tests::concurrent_failed_redeliveries_have_one_dispatch_winner ... ok
+test command_receipt_repo::tests::a_completed_receipt_never_becomes_unresolvable ... ok
+test context_epoch_repo::tests::a_cut_replaces_appends_and_invalidates_together ... ok
+test command_receipt_repo::tests::crash_mid_dispatch_is_uncertain_not_silently_done ... ok
+test command_receipt_repo::tests::completed_status_survives_a_restart ... ok
+test command_receipt_repo::tests::a_legacy_dispatching_receipt_has_no_known_boot ... ok
+test command_receipt_repo::tests::failed_dispatch_is_retryable_not_swallowed ... ok
+test context_epoch_repo::tests::a_committed_cut_survives_reopen ... ok
+test context_epoch_repo::tests::a_failed_cut_rolls_the_whole_transition_back ... ok
+test database::tests::legacy_rows_read_migration_defaults ... ok
+test context_epoch_repo::tests::the_legacy_sequence_left_a_mixed_epoch_behind ... ok
+test context_epoch_repo::tests::a_running_wal_row_protects_the_conversation_before_turn_started ... ok
+test database::tests::migrations_apply_on_in_memory_db ... ok
+test database::tests::append_input_migrations_reject_a_binary_missing_an_applied_version ... ok
+test database::tests::migration_0017_leaves_legacy_tasks_unowned ... ok
+test database::tests::a_pre_management_pending_row_survives_the_steer_columns ... ok
+test database::tests::migration_0025_leaves_existing_rows_without_a_boot ... ok
+test database::tests::migration_0045_pins_historical_sessions_to_their_stored_model ... ok
+test database::tests::migration_0016_backfills_tasks_for_legacy_sessions ... ok
+test database::tests::migration_0036_maps_legacy_profiles ... ok
+test database::tests::migration_0048_keeps_legacy_sessions_and_admits_no_model_free_turn ... ok
+test database::tests::bounded_compaction_reclaims_only_free_pages_in_new_stores ... ok
+test database::tests::new_connection_preserves_the_mode_of_an_existing_database ... ok
+test database::tests::optional_workspace_migration_preserves_old_children ... ok
+test database::tests::peek_repository_reads_latest_row_without_migrating ... ok
+test goal_checkpoint_store::tests::memory_store_honors_the_contract ... ok
+test database::tests::reconnecting_a_file_db_keeps_data_and_remigrates_idempotently ... ok
+test foreign_session_repo::tests::an_origin_round_trips_with_its_exact_source ... ok
+test database::tests::the_session_database_is_owner_only ... ok
+test foreign_session_repo::tests::deleting_the_session_deletes_its_origin ... ok
+test goal_store::tests::an_unknown_state_is_refused_not_defaulted ... ok
+test database::tests::retirement_removes_memory_state_and_preserves_session_history ... ok
+test database::tests::requirement_cwd_migration_upgrades_an_existing_goal_without_rewriting_it ... ok
+test goal_store::tests::memory_open_is_fenced_by_owner_epoch ... ok
+test goal_store::tests::memory_store_honors_the_contract ... ok
+test goal_store::tests::memory_store_hosts_many_goals_per_task ... ok
+test goal_store::tests::memory_store_persists_a_command_working_directory ... ok
+test goal_store::tests::memory_store_persists_an_effect_requirement ... ok
+test goal_store::tests::memory_store_persists_goal_scope ... ok
+test goal_store::tests::memory_store_persists_structured_intent ... ok
+test goal_store::tests::memory_store_persists_structured_requirements ... ok
+test database::tests::released_retirement_migration_reopens_without_rewriting_history_or_checksum ... ok
+test database::tests::terminal_epoch_index_preserves_pre_index_history ... ok
+test goal_checkpoint_store::tests::a_future_schema_version_is_refused_not_guessed ... ok
+test goal_checkpoint_store::tests::a_malformed_payload_is_skipped_for_latest ... ok
+test goal_checkpoint_store::tests::a_checkpoint_is_readable_after_reconnecting ... ok
+test goal_checkpoint_store::tests::checkpoints_cascade_with_their_goal ... ok
+test database::tests::retirement_compatibility_still_rejects_unknown_migration_checksums ... ok
+test goal_checkpoint_store::tests::concurrent_duplicates_collapse_to_one ... ok
+test goal_checkpoint_store::tests::sqlite_store_honors_the_contract ... ok
+test goal_store::tests::goals_cascade_with_their_task ... ok
+test goal_store::tests::an_amendment_cannot_cross_goal_ownership ... ok
+test goal_store::tests::a_goal_is_readable_after_reconnecting ... ok
+test goal_store::tests::sqlite_open_is_fenced_by_owner_epoch ... ok
+test goal_store::tests::sqlite_goal_writes_redact_a_bare_key_handoff ... ok
+test goal_store::tests::sqlite_store_honors_the_contract ... ok
+test goal_store::tests::sqlite_store_hosts_many_goals_per_task ... ok
+test goal_store::tests::capability_enable_rejects_a_goal_owned_by_another_task ... ok
+test goal_store::tests::sqlite_store_persists_goal_scope ... ok
+test goal_store::tests::sqlite_store_persists_a_command_working_directory ... ok
+test goal_store::tests::sqlite_store_persists_an_effect_requirement ... ok
+test goal_store::tests::sqlite_store_persists_structured_intent ... ok
+test goal_store::tests::an_amendment_waits_for_a_concurrent_writer_instead_of_failing ... ok
+test goal_store::tests::sqlite_store_persists_structured_requirements ... ok
+test message_repo::tests::artifact_cleanup_sees_references_in_archived_messages_events_and_turns ... ok
+test message_repo::tests::media_reference_payloads_cover_transcript_turn_and_event_sources ... ok
+test resource_grant_store::tests::database_failure_rolls_back_entire_binding_set ... ok
+test message_repo::tests::only_review_settlement_notices_are_selected ... ok
+test resource_grant_store::management_tests::grants_are_listed_and_revoked_by_handle ... ok
+test resource_grant_store::tests::identity_changes_and_unknown_versions_fail_closed ... ok
+test session_facts::tests::read_only_directory_reads_a_pre_session_axes_store_with_documented_defaults ... ok
+test resource_grant_store::tests::memory_adapter_matches_sqlite_and_invalid_batch_is_atomic ... ok
+test resource_grant_store::tests::once_partial_and_capability_do_not_widen ... ok
+test session_facts::tests::read_only_directory_reads_a_pre_owner_boot_store_without_migrating_it ... ok
+test review_facts::tests::goals_are_read_from_their_own_task_and_checkpoints_from_the_session ... ok
+test review_facts::tests::another_sessions_goals_are_not_returned ... ok
+test review_repo::tests::a_review_is_durable_and_settles_once ... ok
+test resource_grant_store::tests::session_restart_and_project_isolation ... ok
+test review_repo::tests::a_review_written_before_the_verdict_column_still_reads ... ok
+test review_repo::tests::reviews_are_scoped_to_their_session_newest_first ... ok
+test session_facts::tests::directory_reads_only_lifecycle_turn_evidence ... ok
+test session_facts::tests::long_history_directory_read_has_bounded_query_work ... ok
+test session_media_repo::tests::an_admitted_picture_survives_draft_pruning ... ok
+test session_media_repo::tests::deleting_a_session_removes_its_ownership_rows ... ok
+test session_facts::tests::terminal_coverage_does_not_include_later_unannounced_turns ... ok
+test session_media_repo::tests::ownership_is_per_session_and_idempotent ... ok
+test session_facts::tests::read_only_directory_keeps_archived_and_optional_workspace_facts ... ok
+test session_recap_repo::tests::a_review_does_not_persist_a_bare_key_handoff ... ok
+test session_media_repo::tests::a_pruned_draft_stops_being_owned ... ok
+test session_recap_repo::tests::a_turn_has_at_most_one_review ... ok
+test session_recap_repo::tests::reviews_are_scoped_to_their_session_and_ordered ... ok
+test session_repo::tests::a_derived_title_never_overwrites_a_rename ... ok
+test session_repo::tests::a_goal_declaration_does_not_persist_a_bare_key_handoff ... ok
+test session_repo::tests::a_goal_declaration_is_atomic_with_the_axis_and_cleared_by_axis_changes ... ok
+test session_facts::tests::exclusive_locked_source_is_a_read_error_not_an_empty_directory ... ok
+test session_repo::tests::session_record_new_stamps_defaults ... ok
+test database::tests::append_input_migrations_upgrade_old_stores_without_losing_history ... ok
+test session_repo::tests::archived_sessions_leave_the_default_list_and_can_return ... ok
+test session_repo::tests::an_absent_only_declaration_never_overwrites_a_newer_one ... ok
+test session_store::tests::memory_store_honors_the_contract ... ok
+test session_store::tests::memory_update_status_lands_on_the_row ... ok
+test session_repo::tests::a_session_goal_does_not_persist_a_bare_key_handoff ... ok
+test session_repo::tests::legacy_metadata_event_without_from_to_remains_readable ... ok
+test session_repo::tests::execution_config_and_outcome_roundtrip ... ok
+test session_repo::tests::deleting_a_session_clears_its_secret_registry ... ok
+test session_repo::tests::create_list_get_delete_roundtrip ... ok
+test session_repo::tests::known_string_values_decode_and_unknown_is_corruption ... ok
+test session_repo::tests::concurrent_replacements_compare_and_advance_the_log_atomically ... ok
+test session_repo::tests::permission_edit_from_observed_snapshot_survives_answer_events ... ok
+test session_repo::tests::no_workspace_roundtrips_and_deletes_without_becoming_a_path ... ok
+test session_repo::tests::product_axes_persist_and_default ... ok
+test session_repo::tests::same_value_metadata_edit_records_from_and_to ... ok
+test session_repo::tests::update_goal_overwrites_title_without_touching_updated_at ... ok
+test session_repo::tests::renaming_a_session_changes_only_its_display_title ... ok
+test session_repo::tests::update_status_mutates_status_state_and_timestamp ... ok
+test session_store::tests::session_capability_store_persists_idempotently_and_cascades ... ok
+test task_creation_store::tests::configured_session_and_task_commit_together ... ok
+test session_store::tests::sqlite_store_honors_the_contract ... ok
+test task_creation_store::tests::creation_identity_cannot_reuse_regular_command_receipt ... ok
+test session_repo::tests::settings_and_log_version_share_one_read_snapshot ... ok
+test task_creation_store::tests::identified_creation_replays_conflicts_and_preserves_profile ... ok
+test task_creation_store::tests::a_created_session_goal_does_not_persist_a_bare_key_handoff ... ok
+test task_creation_store::tests::identified_receipt_failure_rolls_back_entire_aggregate ... ok
+test task_creation_store::tests::concurrent_identified_creation_has_one_winner ... ok
+test terminal_repo::tests::runtime_terminal_requires_the_current_boot ... ok
+test terminal_repo::tests::runtime_terminal_uses_one_outcome_for_event_and_projection ... ok
+test task_creation_store::tests::task_insert_failure_rolls_back_the_session ... ok
+test terminal_repo::tests::runtime_turn_completion_cannot_override_a_durable_cancellation ... ok
+test terminal_repo::tests::a_final_goal_terminal_ends_the_session_goal_route ... ok
+test terminal_repo::tests::runtime_turn_interruption_keeps_the_task_open_for_recovery ... ok
+test terminal_repo::tests::a_pending_declaration_survives_an_ending_goal_terminal ... ok
+test terminal_repo::tests::a_route_may_end_while_its_goal_still_owes_work ... ok
+test terminal_repo::tests::concurrent_cancel_and_complete_have_one_terminal_winner ... ok
+test terminal_repo::tests::concurrent_recovery_and_owner_takeover_preserve_the_new_running_turn ... ok
+test turn_store::tests::memory_pending_cancel_recovers_after_turn_terminal ... ok
+test turn_store::tests::memory_recovery_without_event_authority_fails_explicitly ... ok
+test turn_store::tests::memory_store_honors_the_contract ... ok
+test terminal_repo::tests::goal_from_another_task_rolls_back_task_terminal ... ok
+test terminal_repo::tests::interrupted_latest_owned_turn_updates_only_a_running_session ... ok
+test terminal_repo::tests::goal_projection_failure_rolls_back_task_terminal ... ok
+test terminal_repo::tests::old_owner_recovery_cannot_interrupt_a_new_owner_session ... ok
+test terminal_repo::tests::old_boot_cannot_cancel_after_new_epoch_takes_over ... ok
+test terminal_repo::tests::owned_task_terminal_can_record_a_window_without_settling_the_goal ... ok
+test terminal_repo::tests::owned_task_terminal_commits_goal_projection_atomically ... ok
+test terminal_repo::tests::sqlite_full_does_not_create_a_partial_terminal_fact ... ok
+test terminal_repo::tests::terminal_event_redacts_json_secrets ... ok
+test terminal_repo::tests::task_projection_failure_rolls_back_terminal_event ... ok
+test terminal_repo::tests::turn_projection_failure_rolls_back_terminal_event ... ok
+test turn_repo::tests::memory_capture_admission_sticks_and_does_not_upgrade ... ok
+test turn_store::tests::an_owned_turn_records_its_boot_from_start_through_its_terminal ... ok
+test turn_store::tests::sqlite_store_honors_the_contract ... ok
+test terminal_repo::tests::durable_cancel_and_completion_arbitrate_under_one_writer ... ok
+test turn_store::tests::sqlite_pending_cancel_recovers_after_turn_terminal ... ok
+test terminal_repo::tests::sqlite_busy_does_not_create_a_partial_terminal_fact ... ok
+
+test result: ok. 167 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.12s
+
+     Running tests/epoch_cut_crash.rs (target/debug/deps/epoch_cut_crash-d84a9be32790c8a6)
+
+running 5 tests
+test epoch_cut_child ... ok
+test resume_child ... ok
+
+running 1 test
+
+running 1 test
+
+running 1 test
+
+running 1 test
+test c1_sigkill_before_the_cut_leaves_the_original_transcript ... ok
+RESUME_DBG read state={"epoch":1,"session":"0bfca88c-f17c-4591-a6a5-b7df0032bcea","task":"0bfca88c-f17c-4591-a6a5-b7df0032bcea","turns":["9608bf12-9e94-4916-919b-8819dd650d49","564a608a-1c60-4a3c-a14a-1ee15aa7cfbf"]}
+test c3_sigkill_after_the_cut_does_not_reproject_consumed_inputs ... ok
+
+running 1 test
+RESUME_DBG read state={"epoch":2,"session":"0bfca88c-f17c-4591-a6a5-b7df0032bcea","task":"0bfca88c-f17c-4591-a6a5-b7df0032bcea","turns":["9608bf12-9e94-4916-919b-8819dd650d49","564a608a-1c60-4a3c-a14a-1ee15aa7cfbf"]}
+test resume_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+test c5_sigkill_during_resume_then_a_second_resume_is_idempotent ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/fencing_contract.rs (target/debug/deps/fencing_contract-4090d724ac4f35a8)
+
+running 4 tests
+test memory_fenced_writes_honor_the_contract ... ok
+test a_headless_continuation_is_repaired_once_after_an_epoch_cut ... ok
+test a_consumed_input_is_not_reprojected_after_an_epoch_cut ... ok
+test sqlite_fenced_writes_honor_the_contract ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/operation_ledger.rs (target/debug/deps/operation_ledger-455919bfd87fdd52)
+
+running 10 tests
+test operation_crash_worker ... ignored, subprocess fixture; reached only by the crash matrix
+
+running 1 test
+test runtime_opens_with_an_operation_ledger ... ok
+test duplicate_preparation_and_dispatch_have_one_winner ... ok
+test cancellation_and_owner_checks_gate_new_dispatch_without_erasing_authority_evidence ... ok
+test database_write_failure_does_not_grant_dispatch ... ok
+test takeover_recovers_all_prior_dispatches_and_rejects_late_settlement ... ok
+test ledger_write_failure_rolls_back_the_turn_terminal_and_projection ... ok
+test turn_terminal_closes_its_ledger_and_rejects_late_authority_evidence ... ok
+
+running 1 test
+
+running 1 test
+test coding_and_runtime_share_the_operation_ledger_with_a_standalone_result_binding ... ok
+
+running 1 test
+
+running 1 test
+test real_process_crash_matrix_preserves_effect_counts_and_never_redispatches ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/permission_contract_migration.rs (target/debug/deps/permission_contract_migration-fed7a7a11a0dab56)
+
+running 3 tests
+test upgrading_v1_rows_preserves_mode_and_stamps_v1 ... ok
+test a_new_row_written_through_the_engine_is_v2 ... ok
+test switching_the_tier_never_adopts_v2 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+   Doc-tests leveler_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+===== env -u NODE_OPTIONS cargo test -p leveler-agent --lib capability
+   Compiling leveler-coding-core v1.0.30 (<repo>/domains/coding/leveler-coding-core)
+   Compiling leveler-model v1.0.30 (<repo>/runtime/leveler-model)
+   Compiling cursor-overlay v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling leveler-runtime-storage v1.0.30 (<repo>/runtime/leveler-runtime-storage)
+   Compiling leveler-os-helper v1.0.30 (<repo>/domains/coding/leveler-os-helper)
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+   Compiling leveler-test-support v1.0.30 (<repo>/tools/leveler-test-support)
+   Compiling leveler-definition-trust v1.0.30 (<repo>/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (<repo>/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (<repo>/domains/coding/leveler-project)
+   Compiling leveler-lsp v1.0.30 (<repo>/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (<repo>/domains/coding/leveler-skills)
+   Compiling platform-macos v0.78.0 (<repo>/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling leveler-context v1.0.30 (<repo>/runtime/leveler-context)
+   Compiling leveler-agent-core v1.0.30 (<repo>/runtime/leveler-agent-core)
+   Compiling leveler-protocol v1.0.30 (<repo>/runtime/leveler-protocol)
+   Compiling leveler-coding-context v1.0.30 (<repo>/domains/coding/leveler-coding-context)
+   Compiling leveler-provider v1.0.30 (<repo>/runtime/leveler-provider)
+   Compiling leveler-engine-core v1.0.30 (<repo>/runtime/leveler-engine-core)
+   Compiling leveler-storage v1.0.30 (<repo>/domains/coding/leveler-storage)
+   Compiling leveler-native v1.0.30 (<repo>/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (<repo>/domains/coding/leveler-engine)
+   Compiling cua-driver-sdk v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (<repo>/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (<repo>/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (<repo>/domains/coding/leveler-agent)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.83s
+     Running unittests src/lib.rs (target/debug/deps/leveler_agent-89a7612e46240dbf)
+
+running 23 tests
+test capability::native_capability_tests::every_native_tool_belongs_to_native_actions ... ok
+test capability::tests::a_new_goal_replaces_the_goals_packs_and_keeps_the_sessions_own ... ok
+test capability::review_surface_tests::a_review_seat_sees_its_investigation_packs_without_an_enable ... ok
+test capability::on_demand_pack_tests::schedule_and_secrets_are_on_demand_packs ... ok
+test capability::tests::full_capability_authority_activates_exposure_without_persisting_a_grant ... ok
+test capability::tests::a_default_capability_needs_no_enable_round_trip_and_is_not_a_grant ... ok
+test capability::tests::availability_and_permission_both_gate_enable ... ok
+test capability::tests::enabled_pack_exposes_only_its_tools_and_is_idempotent ... ok
+test capability::tests::a_default_capability_cannot_be_permitted_or_available_by_itself ... ok
+test injected_tools::unavailable_tool_tests::a_capability_tool_names_the_pack_and_the_enable_action ... ok
+test injected_tools::unavailable_tool_tests::an_unknown_tool_is_not_given_capability_guidance ... ok
+test injected_tools::unavailable_tool_tests::a_lifecycle_tool_never_sends_the_model_to_a_capability_pack ... ok
+test capability::session_capability_persistence_tests::restored_session_activation_coexists_with_goal_activations ... ok
+test capability::tests::child_loads_share_goal_truth_but_keep_role_capability_bounds ... ok
+test capability::session_capability_persistence_tests::session_activation_persists_and_restores_for_the_same_session_only ... ok
+test capability::session_capability_persistence_tests::restored_activation_obeys_current_availability_and_permission ... ok
+test capability::tests::a_session_activation_outlives_the_disclosure_of_one_turn ... ok
+test capability::session_capability_persistence_tests::failed_activation_persistence_never_exposes_the_pack ... ok
+test capability::tests::delegation_does_not_expose_authoring_and_catalog_is_small ... ok
+test capability::tests::legacy_goal_activation_skips_only_the_retired_pack ... ok
+test executor::host::authorize_tests::resource_full_capability_matrix_bypasses_poisoned_store_and_approval ... ok
+test executor::ownership_authority_tests::role_prompts_state_capability_boundaries_only ... ok
+test executor::ownership_authority_tests::git_effects_decide_the_verdict_and_the_metadata_capability_together ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 764 filtered out; finished in 0.03s
+
+===== env -u NODE_OPTIONS cargo test -p leveler-app --test capability_turn_scope
+   Compiling cua-driver-core v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-execution v1.0.30 (<repo>/domains/coding/leveler-execution)
+   Compiling leveler-coding-context v1.0.30 (<repo>/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (<repo>/domains/coding/leveler-skills)
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+   Compiling leveler-storage v1.0.30 (<repo>/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (<repo>/domains/coding/leveler-lsp)
+   Compiling leveler-client-protocol v1.0.30 (<repo>/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-native v1.0.30 (<repo>/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (<repo>/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (<repo>/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (<repo>/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (<repo>/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (<repo>/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (<repo>/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (<repo>/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (<repo>/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (<repo>/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.94s
+     Running tests/capability_turn_scope.rs (target/debug/deps/capability_turn_scope-0602de82a2779f48)
+
+running 6 tests
+test a_session_that_never_enabled_a_pack_does_not_restore_one ... ok
+test an_enabled_capability_survives_the_turn_boundary ... ok
+test the_status_the_model_reads_never_contradicts_the_tool_list ... ok
+test an_enabled_capability_survives_a_process_restart_without_reenable ... ok
+test an_enable_in_a_reopened_session_reaches_the_next_request ... ok
+test a_killed_boot_resumes_honestly_and_a_new_enable_still_sticks ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+===== env -u NODE_OPTIONS cargo test -p leveler-server --lib --test host_basic
+   Compiling leveler-coding-core v1.0.30 (<repo>/domains/coding/leveler-coding-core)
+   Compiling cua-driver-core v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+   Compiling leveler-definition-trust v1.0.30 (<repo>/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (<repo>/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (<repo>/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (<repo>/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (<repo>/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (<repo>/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (<repo>/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (<repo>/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (<repo>/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (<repo>/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (<repo>/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (<repo>/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (<repo>/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (<repo>/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (<repo>/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (<repo>/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (<repo>/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (<repo>/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (<repo>/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (<repo>/products/codeleveler/leveler-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.96s
+     Running unittests src/lib.rs (target/debug/deps/leveler_server-5e0329dfda005a18)
+
+running 24 tests
+test auth::tests::scope_hierarchy_is_read_write_admin ... ok
+test config::tests::rejects_bad_listen_and_grace_and_missing_token_file ... ok
+test http::tests::drain_admission_allows_existing_interaction_and_blocks_new_work ... ok
+test bootstrap::tests::provider_key_preflight_names_the_variable_and_accepts_keyless_or_configured ... ok
+test config::tests::listen_precedence_default_env_then_cli ... ok
+test policy::tests::allowed_session_commands_pass_with_write_scope ... ok
+test policy::tests::approval_policy_is_interactive_unless_deployment_enables_auto ... ok
+test http::tests::browser_capability_projection_reports_open_and_partial_defaults_accurately ... ok
+test auth::tests::parses_tokens_and_reports_the_highest_scope ... ok
+test auth::tests::rejects_structurally_invalid_token_files ... ok
+test policy::tests::full_access_is_denied_by_default_and_allowed_only_by_deployment_switch ... ok
+test policy::tests::persistent_approval_and_trust_require_admin ... ok
+test policy::tests::privileged_and_forbidden_commands_are_never_exposed ... ok
+test policy::tests::set_permission_profile_honours_full_access_policy ... ok
+test state::tests::readiness_requires_listener_ownership_settled_recovery_and_no_drain ... ok
+test config::tests::explicit_home_is_required_absolute_and_created ... ok
+test state::tests::redaction_replaces_longest_paths_and_hides_storage_errors ... ok
+test lock::tests::lock_file_and_run_directory_are_private ... ok
+test lock::tests::second_acquisition_fails_and_drop_releases_the_lock ... ok
+test bootstrap::tests::untrusted_project_cannot_widen_default_to_full_access ... ok
+test config::tests::workspace_must_exist_and_must_not_overlap_home ... ok
+test bootstrap::tests::resolve_defaults_enforces_the_deployment_full_access_switch ... ok
+test auth::tests::load_enforces_location_permissions_owner_and_symlinks ... ok
+test bootstrap::tests::absent_or_legacy_project_config_defaults_to_assisted_v2_or_v1 ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/host_basic.rs (target/debug/deps/host_basic-b7c7633a7614096c)
+
+running 4 tests
+test home_lock_rejects_shared_home_across_workspaces ... ok
+test ready_file_has_no_token_and_second_instance_on_same_home_is_refused ... ok
+test drain_refuses_new_work_but_keeps_status_reads_available ... ok
+test health_and_ready_are_public_and_discovery_requires_a_token ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s

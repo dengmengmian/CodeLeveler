@@ -2,7 +2,7 @@
   "groups": [
     {
       "group": 0,
-      "session_id": "a9f09838-cd49-4604-a92e-87545a30d865",
+      "session_id": "3d3958bf-240f-409b-900c-8aa5de94c38c",
       "resume_session_matches": true,
       "run1": {
         "rc": 0,
@@ -13,60 +13,60 @@
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 9.886884212493896,
+        "wall_s": 11.70797610282898,
         "usage": [
           {
-            "cached_input_tokens": 4608,
-            "input_tokens": 5818,
-            "output_tokens": 54,
-            "reasoning_tokens": 22,
+            "cached_input_tokens": 4096,
+            "input_tokens": 5821,
+            "output_tokens": 58,
+            "reasoning_tokens": 25,
             "type": "usage",
-            "_ts": 1.7166991233825684
+            "_ts": 2.5254621505737305
           },
           {
             "cached_input_tokens": 4096,
-            "input_tokens": 6818,
+            "input_tokens": 6826,
             "output_tokens": 30,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 3.0951459407806396
+            "_ts": 4.322411060333252
           },
           {
             "cached_input_tokens": 6528,
-            "input_tokens": 6964,
+            "input_tokens": 6971,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 4.843444108963013
+            "_ts": 6.138826131820679
           },
           {
             "cached_input_tokens": 6720,
-            "input_tokens": 7115,
+            "input_tokens": 7123,
             "output_tokens": 26,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 6.012712240219116
+            "_ts": 7.669724941253662
           },
           {
-            "cached_input_tokens": 6848,
-            "input_tokens": 7252,
+            "cached_input_tokens": 6144,
+            "input_tokens": 7259,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 6.950560092926025
+            "_ts": 9.807990074157715
           },
           {
             "cached_input_tokens": 6976,
-            "input_tokens": 7408,
-            "output_tokens": 90,
+            "input_tokens": 7416,
+            "output_tokens": 74,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 9.767241954803467
+            "_ts": 11.60460615158081
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:07:21.976661Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:45:38.311453Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -77,7 +77,7 @@
             }
           },
           {
-            "line": "2026-12-22T14:07:23.466096Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:45:40.581162Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "model_requested",
@@ -90,7 +90,7 @@
           }
         ],
         "finished": [
-          "Done. The form at http://127.0.0.1:64219/form is open with the Name field filled.\n\n- **Tab id:** `tab-2`\n- **Field value:** `ada0` (confirmed by the post-fill snapshot showing the textbox with `value=\"ada0\"`)\n\nThe form was not submitted — the \"Save Record\" button was never clicked, and the page status still reads \"idle\"."
+          "Done — the form at http://127.0.0.1:57644/form is open with the Name field filled, and I did not submit it.\n\n- **Tab id:** `tab-2`\n- **Field value:** `ada0` (confirmed in a follow-up snapshot: `textbox \"Name\" [value=\"ada0\"]`)"
         ]
       },
       "run2": {
@@ -98,82 +98,64 @@
         "calls": [
           "browser_tab",
           "browser_tab",
-          "browser_tab",
           "browser_act",
-          "browser_tab",
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 10.480441093444824,
+        "wall_s": 10.792423963546753,
         "usage": [
           {
-            "cached_input_tokens": 5504,
-            "input_tokens": 7849,
-            "output_tokens": 55,
-            "reasoning_tokens": 24,
+            "cached_input_tokens": 4096,
+            "input_tokens": 7839,
+            "output_tokens": 116,
+            "reasoning_tokens": 60,
             "type": "usage",
-            "_ts": 1.7483670711517334
+            "_ts": 2.620333194732666
           },
           {
             "cached_input_tokens": 7552,
-            "input_tokens": 7924,
-            "output_tokens": 30,
-            "reasoning_tokens": 1,
-            "type": "usage",
-            "_ts": 3.0921268463134766
-          },
-          {
-            "cached_input_tokens": 7680,
-            "input_tokens": 8070,
+            "input_tokens": 8075,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 4.680697917938232
+            "_ts": 4.699632883071899
           },
           {
             "cached_input_tokens": 7808,
-            "input_tokens": 8221,
+            "input_tokens": 8226,
             "output_tokens": 26,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 5.773091077804565
+            "_ts": 6.8902060985565186
           },
           {
             "cached_input_tokens": 7936,
-            "input_tokens": 8357,
-            "output_tokens": 11,
-            "reasoning_tokens": 1,
-            "type": "usage",
-            "_ts": 6.697811841964722
-          },
-          {
-            "cached_input_tokens": 8064,
-            "input_tokens": 8514,
+            "input_tokens": 8362,
             "output_tokens": 19,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 7.711122751235962
+            "_ts": 7.856189012527466
           },
           {
-            "cached_input_tokens": 8256,
-            "input_tokens": 8643,
+            "cached_input_tokens": 6144,
+            "input_tokens": 8491,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 8.867339849472046
+            "_ts": 8.90621018409729
           },
           {
-            "cached_input_tokens": 8384,
-            "input_tokens": 8753,
-            "output_tokens": 45,
+            "cached_input_tokens": 8192,
+            "input_tokens": 8601,
+            "output_tokens": 61,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 10.339464902877808
+            "_ts": 10.677347898483276
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:07:31.775226Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:45:49.904240Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -186,7 +168,7 @@
         ],
         "first_surface": [
           {
-            "line": "2026-12-22T14:07:31.775226Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:45:49.904240Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -201,17 +183,18 @@
         "first_request_active_capabilities": "[Browser]",
         "first_request_tool_count": "13",
         "first_request_browser_tools_visible": true,
+        "model_capability_enable_calls": [],
         "capability_enable_call": false,
         "server_post_ok": true,
         "confirmation_seen": true,
         "finished": [
-          "The form was submitted successfully. After clicking Save Record, the page navigated to `/submit` and shows the confirmation:\n\n- **Heading:** \"Saved\"\n- **Confirmation text:** `SAVED name=ada0`"
+          "The form was submitted successfully.\n\n- Filled the Name field with `ada0` and clicked **Save Record** on tab `tab-2`.\n- The page navigated to `/submit` (title: \"Saved\"), and the confirmation text shown is: **SAVED name=ada0**"
         ]
       }
     },
     {
       "group": 1,
-      "session_id": "6f3323a5-5898-4e27-81e4-ff5f80f2db64",
+      "session_id": "fd5bdf12-915f-4949-872e-eff6b59f5a36",
       "resume_session_matches": true,
       "run1": {
         "rc": 0,
@@ -222,60 +205,60 @@
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 9.431855916976929,
+        "wall_s": 8.787545204162598,
         "usage": [
           {
             "cached_input_tokens": 4608,
-            "input_tokens": 5818,
-            "output_tokens": 48,
-            "reasoning_tokens": 20,
+            "input_tokens": 5821,
+            "output_tokens": 37,
+            "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 1.5449957847595215
+            "_ts": 1.3678500652313232
           },
           {
             "cached_input_tokens": 5504,
-            "input_tokens": 6812,
+            "input_tokens": 6804,
             "output_tokens": 30,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 2.622957944869995
+            "_ts": 2.5923280715942383
           },
           {
             "cached_input_tokens": 6528,
-            "input_tokens": 6958,
+            "input_tokens": 6950,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 4.241375923156738
+            "_ts": 4.39005708694458
           },
           {
             "cached_input_tokens": 6656,
-            "input_tokens": 7109,
+            "input_tokens": 7101,
             "output_tokens": 26,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 5.415513753890991
-          },
-          {
-            "cached_input_tokens": 6144,
-            "input_tokens": 7246,
-            "output_tokens": 11,
-            "reasoning_tokens": 1,
-            "type": "usage",
-            "_ts": 7.3402838706970215
+            "_ts": 5.465670347213745
           },
           {
             "cached_input_tokens": 6848,
-            "input_tokens": 7402,
-            "output_tokens": 78,
+            "input_tokens": 7238,
+            "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 9.306118965148926
+            "_ts": 6.461680173873901
+          },
+          {
+            "cached_input_tokens": 6976,
+            "input_tokens": 7394,
+            "output_tokens": 49,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 8.685248136520386
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:07:42.366083Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:00.816896Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -286,7 +269,7 @@
             }
           },
           {
-            "line": "2026-12-22T14:07:43.680139Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:01.939657Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "model_requested",
@@ -299,81 +282,81 @@
           }
         ],
         "finished": [
-          "Done. The form at http://127.0.0.1:64219/form is open in tab **tab-2** (title \"R3B0 Form\"), and the Name field now shows the value **ada1**. The form was not submitted — the \"Save Record\" button was not clicked, and the page still reports an \"idle\" state."
+          "Done — the form was not submitted.\n\n- **Tab id:** `tab-2`\n- **Name field value:** `ada1` (verified in the page snapshot; the form still shows \"idle\" state, no submission occurred)"
         ]
       },
       "run2": {
         "rc": 0,
         "calls": [
-          "browser_act",
+          "browser_tab",
           "browser_tab",
           "browser_tab",
           "browser_act",
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 11.18083906173706,
+        "wall_s": 12.597923994064331,
         "usage": [
           {
-            "cached_input_tokens": 4096,
-            "input_tokens": 7831,
-            "output_tokens": 133,
-            "reasoning_tokens": 89,
+            "cached_input_tokens": 5504,
+            "input_tokens": 7794,
+            "output_tokens": 104,
+            "reasoning_tokens": 61,
             "type": "usage",
-            "_ts": 2.8120779991149902
+            "_ts": 2.5361928939819336
           },
           {
             "cached_input_tokens": 7552,
-            "input_tokens": 7984,
-            "output_tokens": 76,
-            "reasoning_tokens": 30,
+            "input_tokens": 7918,
+            "output_tokens": 74,
+            "reasoning_tokens": 21,
             "type": "usage",
-            "_ts": 4.660425901412964
+            "_ts": 4.122168064117432
           },
           {
-            "cached_input_tokens": 7744,
-            "input_tokens": 8176,
-            "output_tokens": 11,
+            "cached_input_tokens": 7616,
+            "input_tokens": 8108,
+            "output_tokens": 10,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 6.142183065414429
+            "_ts": 5.8000078201293945
           },
           {
-            "cached_input_tokens": 7936,
-            "input_tokens": 8327,
+            "cached_input_tokens": 7808,
+            "input_tokens": 8259,
             "output_tokens": 26,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 7.197844982147217
+            "_ts": 7.22352409362793
           },
           {
-            "cached_input_tokens": 8064,
-            "input_tokens": 8463,
+            "cached_input_tokens": 6144,
+            "input_tokens": 8395,
             "output_tokens": 19,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 8.618964910507202
+            "_ts": 9.428364992141724
           },
           {
-            "cached_input_tokens": 8192,
-            "input_tokens": 8592,
+            "cached_input_tokens": 8000,
+            "input_tokens": 8521,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 9.538532018661499
+            "_ts": 10.375481128692627
           },
           {
-            "cached_input_tokens": 8320,
-            "input_tokens": 8702,
-            "output_tokens": 43,
+            "cached_input_tokens": 8256,
+            "input_tokens": 8631,
+            "output_tokens": 61,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 11.03164792060852
+            "_ts": 12.48041296005249
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:07:51.706316Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:09.501817Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -386,7 +369,7 @@
         ],
         "first_surface": [
           {
-            "line": "2026-12-22T14:07:51.706316Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:09.501817Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -401,17 +384,18 @@
         "first_request_active_capabilities": "[Browser]",
         "first_request_tool_count": "13",
         "first_request_browser_tools_visible": true,
+        "model_capability_enable_calls": [],
         "capability_enable_call": false,
         "server_post_ok": true,
         "confirmation_seen": true,
         "finished": [
-          "The form was submitted successfully in tab **tab-2**. The page navigated to `/submit` with the title \"Saved\" and the confirmation text shown is:\n\n**SAVED name=ada1**"
+          "The form was submitted successfully.\n\n- **Confirmation text on the page:** `SAVED name=ada1`\n- The page navigated to `http://127.0.0.1:57644/submit` with the heading \"Saved\" (tab id: `tab-2`)."
         ]
       }
     },
     {
       "group": 2,
-      "session_id": "b9ea755f-0e5c-4ad1-a483-e3538735cab8",
+      "session_id": "1daffbc9-c7fe-43b4-8507-ebf056fe5a14",
       "resume_session_matches": true,
       "run1": {
         "rc": 0,
@@ -422,60 +406,60 @@
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 9.834347009658813,
+        "wall_s": 13.2190101146698,
         "usage": [
           {
             "cached_input_tokens": 4096,
-            "input_tokens": 5821,
-            "output_tokens": 100,
-            "reasoning_tokens": 72,
+            "input_tokens": 5818,
+            "output_tokens": 82,
+            "reasoning_tokens": 50,
             "type": "usage",
-            "_ts": 2.3209550380706787
+            "_ts": 2.258803129196167
           },
           {
-            "cached_input_tokens": 4096,
-            "input_tokens": 6867,
+            "cached_input_tokens": 5504,
+            "input_tokens": 6846,
             "output_tokens": 30,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 3.583285093307495
+            "_ts": 3.4476511478424072
           },
           {
             "cached_input_tokens": 6592,
-            "input_tokens": 7013,
-            "output_tokens": 21,
-            "reasoning_tokens": 11,
-            "type": "usage",
-            "_ts": 5.320407152175903
-          },
-          {
-            "cached_input_tokens": 6720,
-            "input_tokens": 7174,
-            "output_tokens": 26,
-            "reasoning_tokens": 1,
-            "type": "usage",
-            "_ts": 6.371747970581055
-          },
-          {
-            "cached_input_tokens": 6912,
-            "input_tokens": 7310,
+            "input_tokens": 6992,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 7.879909038543701
+            "_ts": 4.924253940582275
           },
           {
-            "cached_input_tokens": 7040,
-            "input_tokens": 7468,
-            "output_tokens": 63,
+            "cached_input_tokens": 6720,
+            "input_tokens": 7144,
+            "output_tokens": 28,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 9.712599039077759
+            "_ts": 10.049993991851807
+          },
+          {
+            "cached_input_tokens": 6848,
+            "input_tokens": 7282,
+            "output_tokens": 11,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 11.202784061431885
+          },
+          {
+            "cached_input_tokens": 6976,
+            "input_tokens": 7438,
+            "output_tokens": 59,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 13.08296823501587
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:08:02.996184Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:22.204659Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -486,7 +470,7 @@
             }
           },
           {
-            "line": "2026-12-22T14:08:05.089319Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:24.240482Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "model_requested",
@@ -499,81 +483,90 @@
           }
         ],
         "finished": [
-          "Done. Tab id is `tab-2`, and the Name field on http://127.0.0.1:64219/form now contains `ada2` (confirmed by the snapshot). The form was not submitted — the Save Record button was never clicked and the page still shows \"idle\"."
+          "Done. The form is open in tab `tab-2` at http://127.0.0.1:57644/form, and the Name field now shows the value `ada2`. I did not submit the form — no click on \"Save Record\" was made."
         ]
       },
       "run2": {
         "rc": 0,
         "calls": [
           "browser_act",
+          "capability",
           "browser_tab",
           "browser_tab",
           "browser_act",
           "browser_act",
           "browser_tab"
         ],
-        "wall_s": 13.64703631401062,
+        "wall_s": 11.273308038711548,
         "usage": [
           {
-            "cached_input_tokens": 4096,
-            "input_tokens": 7881,
-            "output_tokens": 98,
-            "reasoning_tokens": 57,
+            "cached_input_tokens": 5952,
+            "input_tokens": 7847,
+            "output_tokens": 68,
+            "reasoning_tokens": 20,
             "type": "usage",
-            "_ts": 2.560137987136841
+            "_ts": 1.9567270278930664
           },
           {
-            "cached_input_tokens": 7616,
-            "input_tokens": 7999,
-            "output_tokens": 69,
-            "reasoning_tokens": 25,
+            "cached_input_tokens": 7552,
+            "input_tokens": 7936,
+            "output_tokens": 46,
+            "reasoning_tokens": 14,
             "type": "usage",
-            "_ts": 4.498236179351807
+            "_ts": 3.5858869552612305
           },
           {
-            "cached_input_tokens": 6144,
-            "input_tokens": 8184,
+            "cached_input_tokens": 7680,
+            "input_tokens": 7997,
+            "output_tokens": 30,
+            "reasoning_tokens": 1,
+            "type": "usage",
+            "_ts": 4.653199911117554
+          },
+          {
+            "cached_input_tokens": 7744,
+            "input_tokens": 8143,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 6.174566268920898
+            "_ts": 6.17692494392395
           },
           {
-            "cached_input_tokens": 7936,
-            "input_tokens": 8335,
-            "output_tokens": 26,
+            "cached_input_tokens": 7872,
+            "input_tokens": 8294,
+            "output_tokens": 28,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 8.808810949325562
+            "_ts": 7.413973093032837
           },
           {
-            "cached_input_tokens": 8064,
-            "input_tokens": 8471,
-            "output_tokens": 19,
+            "cached_input_tokens": 8000,
+            "input_tokens": 8432,
+            "output_tokens": 21,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 9.926647186279297
+            "_ts": 8.548017024993896
           },
           {
             "cached_input_tokens": 8192,
-            "input_tokens": 8600,
+            "input_tokens": 8566,
             "output_tokens": 11,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 11.727543115615845
+            "_ts": 9.460121870040894
           },
           {
             "cached_input_tokens": 8320,
-            "input_tokens": 8710,
-            "output_tokens": 58,
+            "input_tokens": 8677,
+            "output_tokens": 64,
             "reasoning_tokens": 1,
             "type": "usage",
-            "_ts": 13.521306276321411
+            "_ts": 11.121793031692505
           }
         ],
         "tool_surface": [
           {
-            "line": "2026-12-22T14:08:12.750489Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:35.334012Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -586,7 +579,7 @@
         ],
         "first_surface": [
           {
-            "line": "2026-12-22T14:08:12.750489Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+            "line": "2026-12-22T14:46:35.334012Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
             "fields": {
               "event": "tool_surface_changed",
               "reason": "initial",
@@ -601,11 +594,17 @@
         "first_request_active_capabilities": "[Browser]",
         "first_request_tool_count": "13",
         "first_request_browser_tools_visible": true,
-        "capability_enable_call": false,
+        "model_capability_enable_calls": [
+          {
+            "action": "enable",
+            "id": "browser"
+          }
+        ],
+        "capability_enable_call": true,
         "server_post_ok": true,
         "confirmation_seen": true,
         "finished": [
-          "The form was submitted successfully. After filling Name with `ada2` and clicking Save Record (in tab `tab-2`), the page navigated to the confirmation view at `/submit` with title \"Saved\" and the confirmation text:\n\n**SAVED name=ada2**"
+          "Done. In tab `tab-2` I filled the Name field with `ada2` and clicked Save Record. The page navigated to the \"Saved\" confirmation (title: *Saved*, heading: *Saved*) and the confirmation text shown on the page is:\n\n**SAVED name=ada2**"
         ]
       }
     }

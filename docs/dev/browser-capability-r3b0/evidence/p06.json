@@ -2,104 +2,50 @@
   "rc": 0,
   "calls": [
     {
-      "arguments": "{\"action\":\"list\"}",
-      "id": "call_bdux2x1qb64vxkwgety68kwb",
-      "tool": "capability",
-      "type": "tool_call",
-      "_ts": 2.044215202331543
-    },
-    {
-      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}",
-      "id": "call_mh27gc6bpmy0aec2xd0wu2kd",
-      "tool": "capability",
-      "type": "tool_call",
-      "_ts": 3.983236074447632
-    },
-    {
-      "arguments": "{\"capability\":\"browser\"}",
-      "id": "call_1kuszoi424hirbs2uvs5ctjn",
-      "tool": "native_capabilities",
-      "type": "tool_call",
-      "_ts": 6.20344614982605
-    },
-    {
       "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}",
-      "id": "call_yzols9jcirftyybysmwx70bh",
+      "id": "call_5ig6rcgut5si7z4kfwsvk2uk",
       "tool": "capability",
       "type": "tool_call",
-      "_ts": 9.586150884628296
+      "_ts": 2.0903420448303223
     },
     {
-      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:65468/form\"}",
-      "id": "call_m0e25famtgettvvb8u1e5krc",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58240/form\"}",
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
       "tool": "browser_tab",
       "type": "tool_call",
-      "_ts": 10.816598176956177
+      "_ts": 3.1553142070770264
     }
   ],
   "results": [
     {
       "execution_status": null,
       "exit_code": null,
-      "id": "call_bdux2x1qb64vxkwgety68kwb",
-      "is_error": false,
-      "preview": "[{\"available\":true,\"description\":\"Browse/interact with pages\",\"exposed\":false,\"id\":\"browser\",\"permitted\":true},{\"available\":true,\"description\":\"Observe/control the desktop\",\"exposed\":false,\"id\":\"computer_use\",\"permitted\":true},{\"available\":true,\"description\":\"Use installed apps deterministically\",\"exposed\":false,\"id\":\"native_actions\",\"permitted\":true},{\"available\":true,\"description\":\"Delegate work\",\"exposed\":false,\"id\":\"multi_agent\",\"permitted\":true},{\"available\":true,\"description\":\"Load instructions\",\"exposed\":false,\"id\":\"skills\",\"permitted\":true},{\"available\":true,\"description\":\"Symbols/references/diagnostics\",\"exposed\":false,\"id\":\"code_intelligence\",\"permitted\":true},{\"available\":true,\"description\":\"Fetch/search web\",\"exposed\":false,\"id\":\"web\",\"permitted\":true},{\"available\":false,\"description\":\"Inspect images\",\"exposed\":false,\"id\":\"media\",\"permitted\":true},{\"available\":true,\"description\":\"Manage agents/skills\",\"exposed\":false,\"id\":\"authoring\",\"permitted\":true},{\"available\":true,\"description\":\"Ask the user\",\"exposed\":false,\"id\":\"host_interaction\",\"permitted\":true},{\"available\":false,\"description\":\"Connected MCP tools\",\"exposed\":false,\"id\":\"external_tools\",\"permitted\":true},{\"available\":true,\"description\":\"Manage scheduled automation\",\"exposed\":false,\"id\":\"schedule\",\"permitted\":true},{\"available\":true,\"description\":\"Configure credentials\",\"exposed\":true,\"id\":\"secrets\",\"permitted\":true}]",
-      "stop": null,
-      "tool": "capability",
-      "type": "tool_result",
-      "_ts": 2.046063184738159
-    },
-    {
-      "execution_status": null,
-      "exit_code": null,
-      "id": "call_mh27gc6bpmy0aec2xd0wu2kd",
-      "is_error": false,
-      "preview": "native_actions enabled; tools available on the following request.",
-      "stop": null,
-      "tool": "capability",
-      "type": "tool_result",
-      "_ts": 3.9880058765411377
-    },
-    {
-      "execution_status": null,
-      "exit_code": null,
-      "id": "call_1kuszoi424hirbs2uvs5ctjn",
-      "is_error": true,
-      "preview": "tool error: invalid arguments for `native_capabilities`: unknown capability \"browser\"; this host reported [\"mail\"]",
-      "stop": null,
-      "tool": "native_capabilities",
-      "type": "tool_result",
-      "_ts": 7.100309133529663
-    },
-    {
-      "execution_status": null,
-      "exit_code": null,
-      "id": "call_yzols9jcirftyybysmwx70bh",
+      "id": "call_5ig6rcgut5si7z4kfwsvk2uk",
       "is_error": false,
       "preview": "browser enabled; tools available on the following request.",
       "stop": null,
       "tool": "capability",
       "type": "tool_result",
-      "_ts": 9.590468168258667
+      "_ts": 2.091855049133301
     },
     {
       "execution_status": null,
       "exit_code": null,
-      "id": "call_m0e25famtgettvvb8u1e5krc",
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
       "is_error": true,
       "preview": "browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)",
       "stop": null,
       "tool": "browser_tab",
       "type": "tool_result",
-      "_ts": 11.379359006881714
+      "_ts": 3.394308090209961
     }
   ],
   "finished": [
-    "The browser could not start, so the page never loaded.\n\n**Failure details:**\n- I enabled the native browser tools and asked them to open `http://127.0.0.1:65468/form` using the configured default browser (no browser switch attempted).\n- The launch failed before any page was requested: the configured browser executable (`not-a-browser.sh`) exited with **exit code 7** before publishing an automation endpoint.\n- Because the automation endpoint never came up, no navigation to the URL occurred — there is no page load result to report, success or failure.\n\nIn short: the environment's configured default browser binary is broken/not a real browser, and the page load could not be attempted."
+    "The page could not be loaded because the browser failed to start. The launch attempt returned:\n\n> `browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)`\n\nSo the default browser's automation launcher (`not-a-browser.sh`) exited with code 7 before it could expose an automation endpoint, and no connection to `http://127.0.0.1:58240/form` was ever made. I did not switch to another browser, per your instruction."
   ],
   "tool_surface": [
     {
-      "line": "2026-12-22T14:12:27.973682Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+      "line": "2026-12-22T14:48:01.623614Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
       "fields": {
         "event": "tool_surface_changed",
         "reason": "initial",
@@ -110,27 +56,15 @@
       }
     },
     {
-      "line": "2026-12-22T14:12:31.724575Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[NativeActions] tool_count=13 schema_tokens=3619 loaded_schema_tokens=623 tool_names=[\"capability\", \"command\", \"edit\", \"native_action\", \"native_capabilities\", \"native_verify\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+      "line": "2026-12-22T14:48:03.406741Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
       "fields": {
         "event": "tool_surface_changed",
         "reason": "model_requested",
-        "active_capabilities": "[NativeActions]",
+        "active_capabilities": "[Browser]",
         "tool_count": "13",
-        "schema_tokens": "3619",
-        "loaded_schema_tokens": "623",
-        "tool_names": "[\"capability\", \"command\", \"edit\", \"native_action\", \"native_capabilities\", \"native_verify\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
-      }
-    },
-    {
-      "line": "2026-12-22T14:12:37.327967Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser, NativeActions] tool_count=16 schema_tokens=4523 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"native_action\", \"native_capabilities\", \"native_verify\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
-      "fields": {
-        "event": "tool_surface_changed",
-        "reason": "model_requested",
-        "active_capabilities": "[Browser, NativeActions]",
-        "tool_count": "16",
-        "schema_tokens": "4523",
+        "schema_tokens": "3900",
         "loaded_schema_tokens": "904",
-        "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"native_action\", \"native_capabilities\", \"native_verify\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+        "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
       }
     }
   ],
@@ -139,24 +73,13 @@
     {
       "execution_status": null,
       "exit_code": null,
-      "id": "call_1kuszoi424hirbs2uvs5ctjn",
-      "is_error": true,
-      "preview": "tool error: invalid arguments for `native_capabilities`: unknown capability \"browser\"; this host reported [\"mail\"]",
-      "stop": null,
-      "tool": "native_capabilities",
-      "type": "tool_result",
-      "_ts": 7.100309133529663
-    },
-    {
-      "execution_status": null,
-      "exit_code": null,
-      "id": "call_m0e25famtgettvvb8u1e5krc",
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
       "is_error": true,
       "preview": "browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)",
       "stop": null,
       "tool": "browser_tab",
       "type": "tool_result",
-      "_ts": 11.379359006881714
+      "_ts": 3.394308090209961
     }
   ],
   "mentions_failure": true

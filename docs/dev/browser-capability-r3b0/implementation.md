@@ -5,6 +5,8 @@
 1. `Fix browser shutdown, window.open, popup ownership and snapshot generations`：`leveler-browser`（B0-02/03/04/05/07）+ 共享 capability fact 类型/方法 + 真实浏览器测试。
 2. `Persist session capability activations and reuse the browser capability fact`：`leveler-storage` migration/API、`leveler-agent` activation cell、`leveler-app` 恢复与共享 API、`leveler-server` 投影、相关文档与测试。
 3. `Add R3-B0 real-browser performance probe and blocked-popup coverage`：测试补充（无生产逻辑变化）。
+4. `Commit snapshot DOM markers only after generation validation`：B0-05 两阶段 prepare/commit 收尾，确保超时/取消/失败 prepare 不写旧 DOM 标记（`snapshot.js`、`backend.rs`、`cdp.rs`、`webdriver.rs`、`session.rs` 及测试）。
+5. `Add R3-B0 reliability continuity implementation reports and evidence`：首版文档与脱敏证据；最终文档刷新见 integration.md。
 
 ## 修改文件
 
@@ -15,7 +17,7 @@
 | `capabilities/leveler-browser/src/backend.rs` | `RawTab.opener` |
 | `capabilities/leveler-browser/src/cdp.rs` | ProfileLock；baseline 端口检测；ProcessSingleton→ProfileBusy；优雅关闭；移除 browser-level autoAttach；explicit attach + focus emulation；openerId/closed-target；list/close 归属信息；测试 |
 | `capabilities/leveler-browser/src/session.rs` | TabState owner Option、opener reconcile、unowned；TabLease 每 Tab 串行；snapshot 成功提交；generation epoch；capability_fact；测试 |
-| `capabilities/leveler-browser/src/js/snapshot.js` | 先计算后写 DOM 属性 |
+| `capabilities/leveler-browser/src/js/snapshot.js` | prepare 阶段仅计算并写 pending，不触碰 DOM 属性；commit 脚本验证 generation/元素连接后原子写/清 `data-leveler-ref` |
 | `capabilities/leveler-browser/src/types.rs`, `lib.rs` | `BrowserCapabilityFact`/Candidate 类型导出 |
 | `capabilities/leveler-browser/src/webdriver.rs` | `RawTab.opener: None`（WebDriver 无 opener 事件，不猜测） |
 | `domains/coding/leveler-storage/migrations/0073_session_capabilities.sql` | Session 级能力激活表（FK 级联） |
