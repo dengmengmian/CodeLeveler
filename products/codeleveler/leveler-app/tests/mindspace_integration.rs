@@ -29,6 +29,8 @@ fn install_config() {
         std::fs::write(
             dir.path().join("config.toml"),
             r#"
+lang = "en"
+
 [assist]
 prompt_suggestions = false
 away_summary = false
@@ -137,7 +139,7 @@ fn dream_response(proposals: serde_json::Value) -> MockResponse {
                         "type": "function",
                         "function": {
                             "name": "record_mindspace_proposals",
-                            "arguments": serde_json::json!({"proposals": proposals}).to_string()
+                            "arguments": serde_json::json!({"items": proposals}).to_string()
                         }
                     }]
                 },
@@ -397,9 +399,10 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "create_node",
-            "path": "00-收件箱/fixture-verification.md",
+            "decision": "create_new",
+            "category": "inbox",
             "title": "Fixture verification",
+            "filename": "fixture-verification",
             "node_type": "note",
             "content": "The fixture verifies with cargo test.",
             "evidence": [evidence_path]
@@ -440,7 +443,7 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
     assert_eq!(proposal.risk, ProposalRisk::LowAuto);
     assert!(
         !harness
-            .vault_file("00-收件箱/fixture-verification.md")
+            .vault_file("00-Inbox/fixture-verification.md")
             .exists(),
         "Dream must never write the Vault directly"
     );
@@ -455,7 +458,7 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
     };
     assert_eq!(applied.state, ProposalState::Applied);
     assert!(!revision_id.is_empty());
-    let vault_path = harness.vault_file("00-收件箱/fixture-verification.md");
+    let vault_path = harness.vault_file("00-Inbox/fixture-verification.md");
     let vault_text = std::fs::read_to_string(&vault_path).unwrap();
     assert!(
         vault_text.contains("The fixture verifies with cargo test."),
@@ -503,7 +506,7 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
     );
     let brief = bodies.last().unwrap();
     assert!(
-        brief.contains("00-收件箱/fixture-verification.md"),
+        brief.contains("00-Inbox/fixture-verification.md"),
         "{brief}"
     );
     assert!(
@@ -531,9 +534,10 @@ async fn high_risk_proposal_requires_approval_and_human_edit_conflicts() {
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "create_node",
-            "path": "topics/design.md",
+            "decision": "create_new",
+            "category": "knowledge",
             "title": "Design",
+            "filename": "design",
             "content": "The design uses SQLite for durable state.",
             "evidence": [evidence_path]
         }])))
@@ -554,12 +558,12 @@ async fn high_risk_proposal_requires_approval_and_human_edit_conflicts() {
         .expect("proposal");
     assert_eq!(proposal.risk, ProposalRisk::RequiresApproval);
     assert_eq!(proposal.state, ProposalState::Pending);
-    assert!(!harness.vault_file("topics/design.md").exists());
+    assert!(!harness.vault_file("03-Knowledge/design.md").exists());
     assert!(
         service.commit_proposal(&proposal.proposal_id).is_err(),
         "pending proposal must not commit"
     );
-    assert!(!harness.vault_file("topics/design.md").exists());
+    assert!(!harness.vault_file("03-Knowledge/design.md").exists());
 
     // Approve, then simulate a human editing the target path before commit
     // using a second approved proposal targeting an existing node.
@@ -579,7 +583,7 @@ async fn high_risk_proposal_requires_approval_and_human_edit_conflicts() {
     else {
         panic!("approved proposal applies");
     };
-    let path = harness.vault_file("topics/design.md");
+    let path = harness.vault_file("03-Knowledge/design.md");
     let before = std::fs::read_to_string(&path).unwrap();
     assert!(before.contains("SQLite"));
 
@@ -597,7 +601,7 @@ async fn high_risk_proposal_requires_approval_and_human_edit_conflicts() {
     );
     let node = service
         .state()
-        .get_node_by_path(&space_id, "topics/design.md")
+        .get_node_by_path(&space_id, "03-Knowledge/design.md")
         .unwrap()
         .unwrap();
     let human_hash =
@@ -618,9 +622,10 @@ async fn forgotten_content_is_not_resurrected_by_later_capture_or_proposal() {
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "create_node",
-            "path": "00-收件箱/forgotten.md",
+            "decision": "create_new",
+            "category": "inbox",
             "title": "Forgotten fixture",
+            "filename": "forgotten",
             "content": statement,
             "evidence": [evidence_path]
         }])))
@@ -642,7 +647,7 @@ async fn forgotten_content_is_not_resurrected_by_later_capture_or_proposal() {
     service.commit_proposal(&proposal.proposal_id).unwrap();
     let node = service
         .state()
-        .get_node_by_path(&space_id, "00-收件箱/forgotten.md")
+        .get_node_by_path(&space_id, "00-Inbox/forgotten.md")
         .unwrap()
         .unwrap();
     let forgotten = service
@@ -656,7 +661,7 @@ async fn forgotten_content_is_not_resurrected_by_later_capture_or_proposal() {
         )
         .unwrap();
     assert_eq!(forgotten.status, "completed");
-    assert!(!harness.vault_file("00-收件箱/forgotten.md").exists());
+    assert!(!harness.vault_file("00-Inbox/forgotten.md").exists());
     let observations_before = service
         .state()
         .list_observations(&space_id, None)
@@ -735,7 +740,7 @@ async fn forgotten_content_is_not_resurrected_by_later_capture_or_proposal() {
     assert!(
         service
             .state()
-            .get_node_by_path(&space_id, "00-收件箱/forgotten.md")
+            .get_node_by_path(&space_id, "00-Inbox/forgotten.md")
             .unwrap()
             .is_none()
     );
@@ -754,9 +759,10 @@ async fn approved_update_proposal_conflicts_with_human_edit_without_overwriting(
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "create_node",
-            "path": "00-收件箱/design.md",
+            "decision": "create_new",
+            "category": "inbox",
             "title": "Design",
+            "filename": "design",
             "content": statement,
             "evidence": [evidence1]
         }])))
@@ -778,7 +784,7 @@ async fn approved_update_proposal_conflicts_with_human_edit_without_overwriting(
     service.commit_proposal(&first.proposal_id).unwrap();
     let node = service
         .state()
-        .get_node_by_path(&space_id, "00-收件箱/design.md")
+        .get_node_by_path(&space_id, "00-Inbox/design.md")
         .unwrap()
         .unwrap();
 
@@ -793,7 +799,7 @@ async fn approved_update_proposal_conflicts_with_human_edit_without_overwriting(
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "update_node",
+            "decision": "update_existing",
             "node_id": node.node_id,
             "old_text": "The design uses SQLite for durable state.",
             "new_text": "The design uses PostgreSQL for durable state.",
@@ -845,7 +851,7 @@ async fn approved_update_proposal_conflicts_with_human_edit_without_overwriting(
     assert_eq!(approved.state, ProposalState::Approved);
 
     // A human edits the Vault file between approval and commit.
-    let path = harness.vault_file("00-收件箱/design.md");
+    let path = harness.vault_file("00-Inbox/design.md");
     let original = std::fs::read_to_string(&path).unwrap();
     let human = format!("{original}\n<!-- human edit -->\nHuman note: keep SQLite.\n");
     std::fs::write(&path, &human).unwrap();
@@ -872,6 +878,83 @@ async fn approved_update_proposal_conflicts_with_human_edit_without_overwriting(
         .unwrap()
         .unwrap();
     assert_eq!(unchanged.current_revision_id, node.current_revision_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes() {
+    let harness = harness(vec![]).await;
+    let service = harness.service();
+    let space_id = service.space().space_id.clone();
+    let existing_path = harness.vault_file("03-Knowledge/active-decision.md");
+    std::fs::create_dir_all(existing_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &existing_path,
+        "# Active decision\n\nThe timeout is fifteen minutes.\n",
+    )
+    .unwrap();
+    service.reconcile().unwrap();
+    let existing = service.get_node("03-Knowledge/active-decision.md").unwrap();
+    let before = std::fs::read(&existing_path).unwrap();
+
+    let evidence = harness.observation_capture_path(&harness.session);
+    harness.server.push(text_response("noted")).await;
+    harness
+        .server
+        .push(capture_response(observation(
+            "New evidence says the timeout changed to five minutes.",
+        )))
+        .await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([
+            {
+                "decision": "conflict",
+                "node_id": existing.node_id,
+                "reason": "contradicts the recorded timeout",
+                "evidence": [evidence]
+            },
+            {
+                "decision": "no_op",
+                "reason": "no durable addition",
+                "evidence": [evidence]
+            },
+            {
+                "decision": "defer",
+                "reason": "classification uncertain",
+                "evidence": [evidence]
+            }
+        ])))
+        .await;
+    harness
+        .submit(&harness.session, "what changed about the timeout?")
+        .await;
+    let activity = harness.wait_for_dream(&harness.session).await;
+    assert_eq!(
+        activity["last_plan_decisions"]["conflict_node_ids"][0], existing.node_id,
+        "{activity}"
+    );
+    assert_eq!(activity["last_plan_decisions"]["no_op"], 1, "{activity}");
+    assert_eq!(activity["last_plan_decisions"]["deferred"], 1, "{activity}");
+    assert!(
+        service
+            .state()
+            .list_proposals(&space_id, None)
+            .unwrap()
+            .is_empty(),
+        "no_op/defer/conflict must not create proposals"
+    );
+    assert_eq!(
+        std::fs::read(&existing_path).unwrap(),
+        before,
+        "conflict must leave the existing human file untouched"
+    );
+    let observations = service.state().list_observations(&space_id, None).unwrap();
+    assert!(
+        observations
+            .iter()
+            .all(|obs| obs.status == ObservationStatus::Archived),
+        "assessment-only observations settle as archived: {observations:?}"
+    );
 }
 
 fn seed_committed_mkp_capture(
@@ -941,9 +1024,10 @@ async fn restart_recovery_imports_committed_capture_and_dreams_durable_inbox() {
     harness
         .server
         .push(dream_response(serde_json::json!([{
-            "op": "create_node",
-            "path": "00-收件箱/recovered-fact.md",
+            "decision": "create_new",
+            "category": "inbox",
             "title": "Recovered fact",
+            "filename": "recovered-fact",
             "content": statement,
             "evidence": [evidence]
         }])))

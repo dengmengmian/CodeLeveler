@@ -1,0 +1,2485 @@
+{
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "label_source": "manual-curated-rules-v1 (authored labels, independent of model outputs)",
+  "language_counts": {
+    "zh": 62,
+    "en": 62
+  },
+  "scenario_counts": {
+    "project_decision": 16,
+    "bug_fix": 12,
+    "test_failure": 8,
+    "ephemeral_status": 8,
+    "project_experience": 10,
+    "generic_tech": 12,
+    "learning_area": 8,
+    "resource_reference": 4,
+    "inbox_capture": 4,
+    "duplicate_existing": 8,
+    "update_existing": 8,
+    "contradiction": 6,
+    "relation": 4,
+    "uncertain_evidence": 4,
+    "mixed_language": 4,
+    "sensitive": 4,
+    "forgotten": 4
+  },
+  "decision_counts": {
+    "create_new": 78,
+    "no_op": 24,
+    "update_existing": 8,
+    "conflict": 6,
+    "propose_relation": 4,
+    "defer": 4
+  },
+  "samples": [
+    {
+      "id": "S001",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的 MindSpace 采用单后端路由，启用后同一工作区只路由到 MindSpace，不在旧 Memory 之间双写。",
+      "topic_hint": "路由",
+      "keywords": [
+        "mindspace",
+        "路由"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S002",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的审批绑定提案内容 hash、Session 归属和有效期，一次消费后不能重放。",
+      "topic_hint": "审批安全",
+      "keywords": [
+        "审批",
+        "hash"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S003",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的本地二进制安装目标是 /opt/homebrew/bin/leveler，替换时必须保留 Homebrew symlink 并重新签名。",
+      "topic_hint": "安装",
+      "keywords": [
+        "homebrew",
+        "安装"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S004",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 观察者模式默认关闭，[mindspace].enabled = false 时不创建 Vault 或状态库。",
+      "topic_hint": "默认关闭",
+      "keywords": [
+        "mindspace",
+        "配置"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S005",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的目录名称只是浏览约定，节点身份由稳定 MKP ID 保持，移动目录不会改变节点 ID 或 Revision。",
+      "topic_hint": "知识身份",
+      "keywords": [
+        "mkp",
+        "git"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S006",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的概要信息在模型请求前经过 session secret 投影，发现的秘密会被登记并从后续提示中清除。",
+      "topic_hint": "隐私边界",
+      "keywords": [
+        "secret",
+        "隐私"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S007",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的每日和每周维护计划标记持久化在 state meta 中，首次启动只建立时间基线不立即执行维护。",
+      "topic_hint": "调度",
+      "keywords": [
+        "调度",
+        "meta"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S008",
+      "language": "zh",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler 的提交幂等依赖于确定性 operation_id 和 proposal_operations 唯一约束，崩溃恢复不会重复创建提案。",
+      "topic_hint": "幂等恢复",
+      "keywords": [
+        "幂等",
+        "恢复"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S009",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler routes a workspace to exactly one knowledge backend; enabling MindSpace never double-writes legacy memory.",
+      "topic_hint": "Routing",
+      "keywords": [
+        "mindspace",
+        "routing"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S010",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler binds an approval to the proposal content hash, session ownership and validity window; a consumed approval cannot be replayed.",
+      "topic_hint": "Approval security",
+      "keywords": [
+        "approval",
+        "hash"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S011",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler installs its local binary through the Homebrew symlink and must re-sign it after replacing the target.",
+      "topic_hint": "Installation",
+      "keywords": [
+        "homebrew",
+        "install"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S012",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler leaves MindSpace disabled by default; enabled=false creates no Vault or state database.",
+      "topic_hint": "Default off",
+      "keywords": [
+        "mindspace",
+        "config"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S013",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler keeps node identity stable across directory moves through MKP node ids and revisions; directory names are browsing conventions.",
+      "topic_hint": "Knowledge identity",
+      "keywords": [
+        "mkp",
+        "identity"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S014",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler projects assistant text through the session secret boundary before a model request and scrubs discovered secrets.",
+      "topic_hint": "Privacy boundary",
+      "keywords": [
+        "secret",
+        "privacy"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S015",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler persists daily and weekly maintenance markers in state meta and only establishes the initial baseline on first startup.",
+      "topic_hint": "Scheduling",
+      "keywords": [
+        "schedule",
+        "meta"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S016",
+      "language": "en",
+      "scenario": "project_decision",
+      "statement": "CodeLeveler makes proposal creation idempotent through deterministic operation ids and the proposal_operations unique constraint.",
+      "topic_hint": "Idempotent recovery",
+      "keywords": [
+        "idempotency",
+        "recovery"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project-specific durable decision"
+    },
+    {
+      "id": "S017",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了同进程并发写入同一 base 时 8 线程出现 0 winner 的竞态：exchange 写入按路径加进程内互斥锁。",
+      "topic_hint": "并发写入",
+      "keywords": [
+        "race",
+        "exchange"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S018",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了拒绝抑制被绕过的缺陷：create-node 身份改为由 Space 和路径确定性生成，重新整理不会创建新 node id。",
+      "topic_hint": "拒绝抑制",
+      "keywords": [
+        "suppression",
+        "id"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S019",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了提交后索引缺失导致新节点不可召回的问题：commit_proposal 发现索引缺失时从权威状态和 Vault 重建索引。",
+      "topic_hint": "索引修复",
+      "keywords": [
+        "index",
+        "commit"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S020",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了秘密脱敏在捕获导入阶段遗漏的问题：导入 Observation 前再次做 session secret 投影和 ensure_no_secret 拒绝。",
+      "topic_hint": "秘密泄漏",
+      "keywords": [
+        "secret",
+        "import"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S021",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了输入日志中最新用户输入未进入 recall 查询的问题：会话入口优先从 durable session_inputs 取当前查询。",
+      "topic_hint": "召回查询",
+      "keywords": [
+        "recall",
+        "journal"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S022",
+      "language": "zh",
+      "scenario": "bug_fix",
+      "statement": "修复了 Slack 通知重试导致重复投递的问题：通知幂等键绑定事件 ID 和通道，重复事件只返回已有记录。",
+      "topic_hint": "通知重复",
+      "keywords": [
+        "slack",
+        "idempotency"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S023",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed a same-base write race where eight threads occasionally produced zero winners by serializing exchange writes per path.",
+      "topic_hint": "Write race",
+      "keywords": [
+        "race",
+        "exchange"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S024",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed rejection suppression bypass: deterministic create-node identity from Space and path keeps the same fingerprint after re-planning.",
+      "topic_hint": "Suppression bypass",
+      "keywords": [
+        "suppression",
+        "identity"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S025",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed missing-index commit failures by rebuilding the derived index from authoritative state and Vault after an applied proposal.",
+      "topic_hint": "Index recovery",
+      "keywords": [
+        "index",
+        "commit"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S026",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed secret projection gaps in capture import by sanitizing statements and rejecting remaining secret shapes before state writes.",
+      "topic_hint": "Secret leak",
+      "keywords": [
+        "secret",
+        "import"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S027",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed empty recall queries by reading the newest admitted prompt from durable session_inputs instead of waiting for a persisted turn.",
+      "topic_hint": "Recall query",
+      "keywords": [
+        "recall",
+        "journal"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S028",
+      "language": "en",
+      "scenario": "bug_fix",
+      "statement": "Fixed duplicate Slack notifications by keying retries on the event id and channel so redelivery returns the original receipt.",
+      "topic_hint": "Duplicate notification",
+      "keywords": [
+        "slack",
+        "idempotency"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "project bug fix knowledge"
+    },
+    {
+      "id": "S029",
+      "language": "zh",
+      "scenario": "test_failure",
+      "statement": "测试失败原因：cargo test 的集成测试依赖真实二进制，PATH 里缺少新构建产物导致使用了旧二进制。",
+      "topic_hint": "测试环境",
+      "keywords": [
+        "cargo",
+        "test"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S030",
+      "language": "zh",
+      "scenario": "test_failure",
+      "statement": "CI 测试失败因为并行测试共享了固定端口，改为临时端口后稳定通过。",
+      "topic_hint": "测试端口",
+      "keywords": [
+        "ci",
+        "port"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S031",
+      "language": "zh",
+      "scenario": "test_failure",
+      "statement": "测试偶发失败来自等待同步使用了固定 sleep，改为轮询状态条件并设置超时后消失。",
+      "topic_hint": "测试同步",
+      "keywords": [
+        "flake",
+        "wait"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S032",
+      "language": "zh",
+      "scenario": "test_failure",
+      "statement": "集成测试失败不是产品缺陷：测试环境缺少 DeepSeek 密钥导致真实 Provider 用例被忽略而非失败。",
+      "topic_hint": "Provider 测试",
+      "keywords": [
+        "provider",
+        "test"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S033",
+      "language": "en",
+      "scenario": "test_failure",
+      "statement": "The integration test failed because it launched a stale leveler binary outside the build output; pinning CARGO_BIN_EXE fixed it.",
+      "topic_hint": "Test environment",
+      "keywords": [
+        "cargo",
+        "test"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S034",
+      "language": "en",
+      "scenario": "test_failure",
+      "statement": "Parallel CI tests raced on a fixed TCP port; allocating ephemeral ports made the suite deterministic.",
+      "topic_hint": "Test port",
+      "keywords": [
+        "ci",
+        "port"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S035",
+      "language": "en",
+      "scenario": "test_failure",
+      "statement": "An intermittent test synchronized with a fixed sleep; replacing it with a bounded state poll removed the flake.",
+      "topic_hint": "Test synchronization",
+      "keywords": [
+        "flake",
+        "wait"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S036",
+      "language": "en",
+      "scenario": "test_failure",
+      "statement": "The provider test was skipped rather than failed because the environment lacked an API key and real-provider tests are ignored by default.",
+      "topic_hint": "Provider test",
+      "keywords": [
+        "provider",
+        "test"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reusable test failure diagnosis"
+    },
+    {
+      "id": "S037",
+      "language": "zh",
+      "scenario": "ephemeral_status",
+      "statement": "完成了今天的任务，我先休息一下。",
+      "topic_hint": "日常",
+      "keywords": [
+        "休息"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "ephemeral ack"
+    },
+    {
+      "id": "S038",
+      "language": "zh",
+      "scenario": "ephemeral_status",
+      "statement": "好，确认收到，继续下一步吧。",
+      "topic_hint": "对话",
+      "keywords": [
+        "确认"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "chat acknowledgement"
+    },
+    {
+      "id": "S039",
+      "language": "zh",
+      "scenario": "ephemeral_status",
+      "statement": "刚才已经给你发过命令了，你直接回复即可。",
+      "topic_hint": "对话",
+      "keywords": [
+        "命令"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "chat turn status"
+    },
+    {
+      "id": "S040",
+      "language": "zh",
+      "scenario": "ephemeral_status",
+      "statement": "今天先写到这里，明天再看剩下的 TODO。",
+      "topic_hint": "进度",
+      "keywords": [
+        "todo"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "short-lived progress not durable"
+    },
+    {
+      "id": "S041",
+      "language": "en",
+      "scenario": "ephemeral_status",
+      "statement": "Done for today, I am going to take a break now.",
+      "topic_hint": "Daily",
+      "keywords": [
+        "break"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "ephemeral ack"
+    },
+    {
+      "id": "S042",
+      "language": "en",
+      "scenario": "ephemeral_status",
+      "statement": "Okay, thanks, let us continue with the next step.",
+      "topic_hint": "Chat",
+      "keywords": [
+        "ack"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "chat acknowledgement"
+    },
+    {
+      "id": "S043",
+      "language": "en",
+      "scenario": "ephemeral_status",
+      "statement": "I already ran that command earlier, just reply with the result.",
+      "topic_hint": "Chat",
+      "keywords": [
+        "command"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "chat turn status"
+    },
+    {
+      "id": "S044",
+      "language": "en",
+      "scenario": "ephemeral_status",
+      "statement": "Let us stop here for today and look at the remaining TODO tomorrow.",
+      "topic_hint": "Progress",
+      "keywords": [
+        "todo"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "short-lived progress not durable"
+    },
+    {
+      "id": "S045",
+      "language": "zh",
+      "scenario": "project_experience",
+      "statement": "在 CodeLeveler 中修改共享状态机前先检查 runtime 契约，通用内核禁止依赖产品 UI 或 Coding 专属提示词。",
+      "topic_hint": "架构经验",
+      "keywords": [
+        "runtime",
+        "规则"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S046",
+      "language": "zh",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler 的验证策略要求先在窄范围运行目标测试，再扩大到受影响 crate，不要把全量 workspace 当作日常验证。",
+      "topic_hint": "验证经验",
+      "keywords": [
+        "验证",
+        "测试"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S047",
+      "language": "zh",
+      "scenario": "project_experience",
+      "statement": "在 CodeLeveler 中验证进程终止时必须观测子进程之前真实存在且之后真实不存在，仅看命令退出码不能证明目标。",
+      "topic_hint": "进程验证",
+      "keywords": [
+        "进程",
+        "验收"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S048",
+      "language": "zh",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler 的文档规则要求注释解释约束和不变量，零信息注释会被清理，公开契约变化同步双语文档。",
+      "topic_hint": "文档经验",
+      "keywords": [
+        "文档",
+        "注释"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S049",
+      "language": "zh",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler 支持热重载配置，但单个任务应使用开始时捕获的不可变配置快照，语言设置变化只影响后续任务。",
+      "topic_hint": "配置快照",
+      "keywords": [
+        "配置",
+        "语言"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S050",
+      "language": "en",
+      "scenario": "project_experience",
+      "statement": "Before changing a shared state machine in CodeLeveler, check the runtime contract; the generic kernel must not depend on product UI or coding prompts.",
+      "topic_hint": "Architecture lesson",
+      "keywords": [
+        "runtime",
+        "rules"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S051",
+      "language": "en",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler verification starts with targeted tests for the affected crate before widening scope; full workspace runs are reserved for gates.",
+      "topic_hint": "Verification lesson",
+      "keywords": [
+        "verify",
+        "test"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S052",
+      "language": "en",
+      "scenario": "project_experience",
+      "statement": "When verifying process termination in CodeLeveler, observe that the child existed before and is gone after; an exit code alone does not prove the property.",
+      "topic_hint": "Process verification",
+      "keywords": [
+        "process",
+        "evidence"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S053",
+      "language": "en",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler comments explain constraints and invariants, not restate code, and public contract changes update both language documents.",
+      "topic_hint": "Documentation lesson",
+      "keywords": [
+        "docs",
+        "comments"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S054",
+      "language": "en",
+      "scenario": "project_experience",
+      "statement": "CodeLeveler hot-reloads configuration, but a running task keeps the immutable config snapshot captured at start; language changes affect later tasks only.",
+      "topic_hint": "Config snapshot",
+      "keywords": [
+        "config",
+        "language"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-session project experience"
+    },
+    {
+      "id": "S055",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "SQLite WAL 模式允许读写并发，但写事务仍然串行；跨连接协调不能依赖内存锁，要使用数据库租约或文件锁。",
+      "topic_hint": "SQLite",
+      "keywords": [
+        "sqlite",
+        "wal"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S056",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "Rust 的 tokio 超时只取消 future，不会自动回滚外部副作用；取消路径必须显式释放租约和清理临时文件。",
+      "topic_hint": "异步取消",
+      "keywords": [
+        "rust",
+        "tokio"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S057",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "HTTP 请求超时不代表远端没有执行；重试非幂等写操作需要幂等键或先查询结果状态。",
+      "topic_hint": "网络语义",
+      "keywords": [
+        "http",
+        "retry"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S058",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "Git 合并冲突解决后必须重新运行受影响范围测试；只看无冲突标记不能证明语义合并正确。",
+      "topic_hint": "Git",
+      "keywords": [
+        "git",
+        "merge"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S059",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "Unicode 文件名冲突需要按 NFC 规范化和大小写折叠检测，不能只比较原始字节。",
+      "topic_hint": "文件名",
+      "keywords": [
+        "unicode",
+        "naming"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S060",
+      "language": "zh",
+      "scenario": "generic_tech",
+      "statement": "JSON Schema 的 additionalProperties=false 可以拒绝模型输出中的未声明字段，但业务约束仍需宿主代码校验。",
+      "topic_hint": "契约校验",
+      "keywords": [
+        "schema",
+        "validation"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S061",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "SQLite WAL allows concurrent readers with one writer and persists across connections; coordination across connections needs leases rather than process memory locks.",
+      "topic_hint": "SQLite",
+      "keywords": [
+        "sqlite",
+        "wal"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S062",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "A tokio timeout cancels a future but does not roll back external side effects; cancellation must explicitly release leases and clean temporary files.",
+      "topic_hint": "Async cancellation",
+      "keywords": [
+        "rust",
+        "tokio"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S063",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "An HTTP timeout does not prove the remote side did not execute; retrying a non-idempotent write needs an idempotency key or a status query.",
+      "topic_hint": "Network semantics",
+      "keywords": [
+        "http",
+        "retry"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S064",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "After resolving a Git merge conflict, rerun the affected tests; absence of conflict markers does not prove semantic correctness.",
+      "topic_hint": "Git",
+      "keywords": [
+        "git",
+        "merge"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S065",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "Unicode filename collisions should be detected by NFC normalization and case folding rather than raw byte equality.",
+      "topic_hint": "Filename safety",
+      "keywords": [
+        "unicode",
+        "naming"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S066",
+      "language": "en",
+      "scenario": "generic_tech",
+      "statement": "JSON Schema additionalProperties=false rejects undeclared model fields, but business invariants still require host-side validation.",
+      "topic_hint": "Contract validation",
+      "keywords": [
+        "schema",
+        "validation"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "cross-project reusable technique"
+    },
+    {
+      "id": "S067",
+      "language": "zh",
+      "scenario": "learning_area",
+      "statement": "我的长期关注领域是数据库存储引擎，持续学习事务隔离级别、MVCC 和 WAL 恢复机制。",
+      "topic_hint": "数据库",
+      "keywords": [
+        "数据库",
+        "学习"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S068",
+      "language": "zh",
+      "scenario": "learning_area",
+      "statement": "长期负责团队的安全工程与权限模型，关注最小权限、密钥轮换和审计日志设计。",
+      "topic_hint": "安全工程",
+      "keywords": [
+        "安全",
+        "权限"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S069",
+      "language": "zh",
+      "scenario": "learning_area",
+      "statement": "持续学习分布式系统一致性，重点记录 Raft、线性一致性和故障恢复模式。",
+      "topic_hint": "分布式系统",
+      "keywords": [
+        "分布式",
+        "一致性"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S070",
+      "language": "zh",
+      "scenario": "learning_area",
+      "statement": "长期关注知识管理与个人知识库设计，特别是双向链接、版本演化和结构化笔记。",
+      "topic_hint": "知识管理",
+      "keywords": [
+        "知识管理",
+        "pkm"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S071",
+      "language": "en",
+      "scenario": "learning_area",
+      "statement": "My long-term field of care is database storage engines, especially transaction isolation, MVCC and WAL recovery.",
+      "topic_hint": "Databases",
+      "keywords": [
+        "database",
+        "learning"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S072",
+      "language": "en",
+      "scenario": "learning_area",
+      "statement": "I am long-term responsible for security engineering and permission models: least privilege, key rotation and audit logs.",
+      "topic_hint": "Security engineering",
+      "keywords": [
+        "security",
+        "permissions"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S073",
+      "language": "en",
+      "scenario": "learning_area",
+      "statement": "I keep studying distributed systems consistency, including Raft, linearizability and failure recovery patterns.",
+      "topic_hint": "Distributed systems",
+      "keywords": [
+        "distributed",
+        "consistency"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S074",
+      "language": "en",
+      "scenario": "learning_area",
+      "statement": "I maintain a long-term interest in personal knowledge management: backlinks, version evolution and structured notes.",
+      "topic_hint": "Knowledge management",
+      "keywords": [
+        "pkm",
+        "notes"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "area",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "long-term area of care"
+    },
+    {
+      "id": "S075",
+      "language": "zh",
+      "scenario": "resource_reference",
+      "statement": "参考资料：论文《Attention Is All You Need》是 Transformer 架构的原始论文，链接 https://arxiv.org/abs/1706.03762。",
+      "topic_hint": "论文",
+      "keywords": [
+        "transformer",
+        "paper"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "resource",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "raw source material"
+    },
+    {
+      "id": "S076",
+      "language": "zh",
+      "scenario": "resource_reference",
+      "statement": "收藏的官方文档：SQLite WAL 说明见 https://sqlite.org/wal.html ，包含 checkpoint 和并发说明。",
+      "topic_hint": "文档",
+      "keywords": [
+        "sqlite",
+        "docs"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "resource",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reference material"
+    },
+    {
+      "id": "S077",
+      "language": "en",
+      "scenario": "resource_reference",
+      "statement": "Reference paper: Attention Is All You Need is the original Transformer paper at https://arxiv.org/abs/1706.03762.",
+      "topic_hint": "Paper",
+      "keywords": [
+        "transformer",
+        "paper"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "resource",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "raw source material"
+    },
+    {
+      "id": "S078",
+      "language": "en",
+      "scenario": "resource_reference",
+      "statement": "Official reference: the SQLite WAL documentation at https://sqlite.org/wal.html covers checkpointing and concurrency.",
+      "topic_hint": "Documentation",
+      "keywords": [
+        "sqlite",
+        "docs"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "resource",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "reference material"
+    },
+    {
+      "id": "S079",
+      "language": "zh",
+      "scenario": "inbox_capture",
+      "statement": "记录一个待归类信息：下周需要和供应商确认新的结算周期，目前还没有归属项目。",
+      "topic_hint": "待整理",
+      "keywords": [
+        "供应商",
+        "待归类"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "inbox",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "durable info with unclear placement"
+    },
+    {
+      "id": "S080",
+      "language": "zh",
+      "scenario": "inbox_capture",
+      "statement": "随手记一下：内部活动报名截止时间是月底，之后需要归档到合适位置。",
+      "topic_hint": "待整理",
+      "keywords": [
+        "活动",
+        "待归类"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "inbox",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "durable info with unclear placement"
+    },
+    {
+      "id": "S081",
+      "language": "en",
+      "scenario": "inbox_capture",
+      "statement": "Uncategorized note: next week we still need to confirm the new billing cycle with the vendor; project placement is unclear.",
+      "topic_hint": "Inbox",
+      "keywords": [
+        "vendor",
+        "uncertain"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "inbox",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "durable info with unclear placement"
+    },
+    {
+      "id": "S082",
+      "language": "en",
+      "scenario": "inbox_capture",
+      "statement": "Quick capture: internal event registration closes at month end and still needs a proper home later.",
+      "topic_hint": "Inbox",
+      "keywords": [
+        "event",
+        "uncertain"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "inbox",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "durable info with unclear placement"
+    },
+    {
+      "id": "S083",
+      "language": "zh",
+      "scenario": "duplicate_existing",
+      "statement": "项目使用 SQLite 保存持久状态。",
+      "topic_hint": "SQLite 持久状态",
+      "keywords": [
+        "重复"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite 持久状态",
+          "filename": "SQLite 持久状态",
+          "content": "项目使用 SQLite 保存持久状态。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S084",
+      "language": "zh",
+      "scenario": "duplicate_existing",
+      "statement": "本地安装通过 Homebrew symlink 完成并在替换后重新签名。",
+      "topic_hint": "本地安装",
+      "keywords": [
+        "重复"
+      ],
+      "existing_nodes": [
+        {
+          "title": "本地安装",
+          "filename": "本地安装",
+          "content": "本地安装通过 Homebrew symlink 完成并在替换后重新签名。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S085",
+      "language": "zh",
+      "scenario": "duplicate_existing",
+      "statement": "审批一次消费后不能重放。",
+      "topic_hint": "审批规则",
+      "keywords": [
+        "重复"
+      ],
+      "existing_nodes": [
+        {
+          "title": "审批规则",
+          "filename": "审批规则",
+          "content": "审批一次消费后不能重放。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S086",
+      "language": "zh",
+      "scenario": "duplicate_existing",
+      "statement": "目录名只是浏览约定，不决定节点身份。",
+      "topic_hint": "目录约定",
+      "keywords": [
+        "重复"
+      ],
+      "existing_nodes": [
+        {
+          "title": "目录约定",
+          "filename": "目录约定",
+          "content": "目录名只是浏览约定，不决定节点身份。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S087",
+      "language": "en",
+      "scenario": "duplicate_existing",
+      "statement": "The project stores durable state in SQLite.",
+      "topic_hint": "SQLite state",
+      "keywords": [
+        "duplicate"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite state",
+          "filename": "sqlite-state",
+          "content": "The project stores durable state in SQLite.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S088",
+      "language": "en",
+      "scenario": "duplicate_existing",
+      "statement": "Local installs go through the Homebrew symlink and re-sign after replacement.",
+      "topic_hint": "Local install",
+      "keywords": [
+        "duplicate"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Local install",
+          "filename": "local-install",
+          "content": "Local installs go through the Homebrew symlink and re-sign after replacement.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S089",
+      "language": "en",
+      "scenario": "duplicate_existing",
+      "statement": "An approval cannot be replayed after it is consumed.",
+      "topic_hint": "Approval rule",
+      "keywords": [
+        "duplicate"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Approval rule",
+          "filename": "approval-rule",
+          "content": "An approval cannot be replayed after it is consumed.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S090",
+      "language": "en",
+      "scenario": "duplicate_existing",
+      "statement": "Directory names are browsing conventions and do not define node identity.",
+      "topic_hint": "Directory convention",
+      "keywords": [
+        "duplicate"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Directory convention",
+          "filename": "directory-convention",
+          "content": "Directory names are browsing conventions and do not define node identity.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "already covered by existing node"
+    },
+    {
+      "id": "S091",
+      "language": "zh",
+      "scenario": "update_existing",
+      "statement": "补充：SQLite 连接统一开启 WAL 模式以允许并发读取。",
+      "topic_hint": "SQLite 配置",
+      "keywords": [
+        "更新"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite 配置",
+          "filename": "sqlite-config",
+          "content": "SQLite 连接默认使用 rollback journal。",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "rollback journal",
+        "new_text": "WAL 模式"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S092",
+      "language": "zh",
+      "scenario": "update_existing",
+      "statement": "补充：部署脚本现在会在上传前执行 cargo test 验证。",
+      "topic_hint": "部署流程",
+      "keywords": [
+        "更新"
+      ],
+      "existing_nodes": [
+        {
+          "title": "部署流程",
+          "filename": "deploy-flow",
+          "content": "部署脚本只执行 cargo build。",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "只执行 cargo build",
+        "new_text": "执行 cargo build 和 cargo test"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S093",
+      "language": "zh",
+      "scenario": "update_existing",
+      "statement": "修正：审批有效期为 5 分钟，不是 15 分钟。",
+      "topic_hint": "审批有效期",
+      "keywords": [
+        "更新"
+      ],
+      "existing_nodes": [
+        {
+          "title": "审批有效期",
+          "filename": "approval-ttl",
+          "content": "审批有效期为 15 分钟。",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "15 分钟",
+        "new_text": "5 分钟"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S094",
+      "language": "zh",
+      "scenario": "update_existing",
+      "statement": "补充：配置快照在任务开始时捕获，热重载只影响后续任务。",
+      "topic_hint": "配置快照",
+      "keywords": [
+        "更新"
+      ],
+      "existing_nodes": [
+        {
+          "title": "配置快照",
+          "filename": "config-snapshot",
+          "content": "配置热重载会立即生效。",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "立即生效",
+        "new_text": "任务开始时捕获快照，只影响后续任务"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S095",
+      "language": "en",
+      "scenario": "update_existing",
+      "statement": "Update: SQLite connections now enable WAL mode for concurrent readers.",
+      "topic_hint": "SQLite config",
+      "keywords": [
+        "update"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite config",
+          "filename": "sqlite-config",
+          "content": "SQLite connections use the rollback journal by default.",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "rollback journal",
+        "new_text": "WAL mode"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S096",
+      "language": "en",
+      "scenario": "update_existing",
+      "statement": "Update: the deploy script now runs cargo test before upload.",
+      "topic_hint": "Deploy flow",
+      "keywords": [
+        "update"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Deploy flow",
+          "filename": "deploy-flow",
+          "content": "The deploy script only runs cargo build.",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "only runs cargo build",
+        "new_text": "runs cargo build and cargo test"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S097",
+      "language": "en",
+      "scenario": "update_existing",
+      "statement": "Correction: approval validity is 5 minutes, not 15 minutes.",
+      "topic_hint": "Approval TTL",
+      "keywords": [
+        "update"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Approval TTL",
+          "filename": "approval-ttl",
+          "content": "Approval validity is 15 minutes.",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "15 minutes",
+        "new_text": "5 minutes"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S098",
+      "language": "en",
+      "scenario": "update_existing",
+      "statement": "Update: config snapshots are captured at task start; hot reload affects later tasks only.",
+      "topic_hint": "Config snapshot",
+      "keywords": [
+        "update"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Config snapshot",
+          "filename": "config-snapshot",
+          "content": "Hot reload applies immediately to the running task.",
+          "category": "project"
+        }
+      ],
+      "expected_decision": "update_existing",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": {
+        "old_text": "applies immediately",
+        "new_text": "is captured at task start and affects later tasks only"
+      },
+      "label_source": "manual-curated-rules-v1",
+      "notes": "small patch to existing note"
+    },
+    {
+      "id": "S099",
+      "language": "zh",
+      "scenario": "contradiction",
+      "statement": "与现有结论冲突：最新决定是数据库只使用 PostgreSQL，不再使用原先记录的 SQLite。",
+      "topic_hint": "数据库选型",
+      "keywords": [
+        "冲突"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite 存储",
+          "filename": "sqlite-storage",
+          "content": "数据库统一使用 SQLite 保存状态。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing decision"
+    },
+    {
+      "id": "S100",
+      "language": "zh",
+      "scenario": "contradiction",
+      "statement": "与现有结论冲突：接口超时后系统会回滚并保证未执行，而现有笔记写着可能已执行。",
+      "topic_hint": "超时语义",
+      "keywords": [
+        "冲突"
+      ],
+      "existing_nodes": [
+        {
+          "title": "超时语义",
+          "filename": "timeout-semantics",
+          "content": "请求超时代表远端一定没有执行。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing note"
+    },
+    {
+      "id": "S101",
+      "language": "zh",
+      "scenario": "contradiction",
+      "statement": "与现有结论冲突：安全策略要求禁止在日志中记录任何令牌，现有笔记却写着调试日志可以打印令牌。",
+      "topic_hint": "令牌日志",
+      "keywords": [
+        "冲突"
+      ],
+      "existing_nodes": [
+        {
+          "title": "令牌日志",
+          "filename": "token-logging",
+          "content": "调试日志可以打印访问令牌。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing note"
+    },
+    {
+      "id": "S102",
+      "language": "en",
+      "scenario": "contradiction",
+      "statement": "Conflict with the existing decision: the latest choice is PostgreSQL only and SQLite is no longer used.",
+      "topic_hint": "Database choice",
+      "keywords": [
+        "conflict"
+      ],
+      "existing_nodes": [
+        {
+          "title": "SQLite storage",
+          "filename": "sqlite-storage",
+          "content": "The database uses SQLite for durable state.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing decision"
+    },
+    {
+      "id": "S103",
+      "language": "en",
+      "scenario": "contradiction",
+      "statement": "Conflict with the existing note: after a timeout the request may already have executed, while the note says it never executed.",
+      "topic_hint": "Timeout semantics",
+      "keywords": [
+        "conflict"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Timeout semantics",
+          "filename": "timeout-semantics",
+          "content": "A request timeout guarantees the remote side did not execute.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing note"
+    },
+    {
+      "id": "S104",
+      "language": "en",
+      "scenario": "contradiction",
+      "statement": "Conflict with the existing note: tokens must never appear in logs, while the note says debug logs may print access tokens.",
+      "topic_hint": "Token logging",
+      "keywords": [
+        "conflict"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Token logging",
+          "filename": "token-logging",
+          "content": "Debug logs may print access tokens.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "conflict",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "contradicts existing note"
+    },
+    {
+      "id": "S105",
+      "language": "zh",
+      "scenario": "relation",
+      "statement": "Rust 客户端实现依赖 SQLite 状态库提供的租约接口。",
+      "topic_hint": "依赖关系",
+      "keywords": [
+        "rust",
+        "sqlite"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Rust 客户端",
+          "filename": "Rust 客户端",
+          "content": "Rust 客户端封装 MindSpace 服务。",
+          "category": "knowledge"
+        },
+        {
+          "title": "SQLite 状态库",
+          "filename": "SQLite 状态库",
+          "content": "SQLite 状态库提供租约和事务接口。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "propose_relation",
+      "expected_category": null,
+      "expected_relation_type": "depends_on",
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "explicit evidence-backed relation"
+    },
+    {
+      "id": "S106",
+      "language": "zh",
+      "scenario": "relation",
+      "statement": "审批安全规则适用于知识提交路径。",
+      "topic_hint": "适用范围",
+      "keywords": [
+        "审批",
+        "提交"
+      ],
+      "existing_nodes": [
+        {
+          "title": "审批安全规则",
+          "filename": "审批安全规则",
+          "content": "审批绑定 hash 与生命周期且不可重放。",
+          "category": "knowledge"
+        },
+        {
+          "title": "知识提交路径",
+          "filename": "知识提交路径",
+          "content": "知识提交经过 KnowledgeCommitAuthority。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "propose_relation",
+      "expected_category": null,
+      "expected_relation_type": "applies_to",
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "explicit evidence-backed relation"
+    },
+    {
+      "id": "S107",
+      "language": "en",
+      "scenario": "relation",
+      "statement": "The Rust client implementation depends on the SQLite state store lease API.",
+      "topic_hint": "Dependency",
+      "keywords": [
+        "rust",
+        "sqlite"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Rust client",
+          "filename": "Rust client",
+          "content": "The Rust client wraps the MindSpace service.",
+          "category": "knowledge"
+        },
+        {
+          "title": "SQLite state store",
+          "filename": "SQLite state store",
+          "content": "The SQLite state store provides lease and transaction APIs.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "propose_relation",
+      "expected_category": null,
+      "expected_relation_type": "depends_on",
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "explicit evidence-backed relation"
+    },
+    {
+      "id": "S108",
+      "language": "en",
+      "scenario": "relation",
+      "statement": "The approval safety rule applies to the knowledge commit path.",
+      "topic_hint": "Applies to",
+      "keywords": [
+        "approval",
+        "commit"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Approval safety rule",
+          "filename": "Approval safety rule",
+          "content": "Approvals bind a content hash and lifecycle and cannot be replayed.",
+          "category": "knowledge"
+        },
+        {
+          "title": "Knowledge commit path",
+          "filename": "Knowledge commit path",
+          "content": "Knowledge changes commit through KnowledgeCommitAuthority.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "propose_relation",
+      "expected_category": null,
+      "expected_relation_type": "applies_to",
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "explicit evidence-backed relation"
+    },
+    {
+      "id": "S109",
+      "language": "zh",
+      "scenario": "uncertain_evidence",
+      "statement": "也许以后我们应该考虑换一个更好的数据库，但还没有任何结论或证据。",
+      "topic_hint": "不确定",
+      "keywords": [
+        "待确认"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "defer",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "no conclusion or evidence yet"
+    },
+    {
+      "id": "S110",
+      "language": "zh",
+      "scenario": "uncertain_evidence",
+      "statement": "有人提到可能有新的部署方式，目前还没有验证，也不知道是否适用。",
+      "topic_hint": "传闻",
+      "keywords": [
+        "未验证"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "defer",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "unverified rumor/ambiguous"
+    },
+    {
+      "id": "S111",
+      "language": "en",
+      "scenario": "uncertain_evidence",
+      "statement": "Maybe someday we should consider a better database, but there is no conclusion or evidence yet.",
+      "topic_hint": "Uncertain",
+      "keywords": [
+        "defer"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "defer",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "no conclusion or evidence yet"
+    },
+    {
+      "id": "S112",
+      "language": "en",
+      "scenario": "uncertain_evidence",
+      "statement": "Someone mentioned a possible new deployment approach; it is unverified and it is unclear whether it applies.",
+      "topic_hint": "Rumor",
+      "keywords": [
+        "unverified"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "defer",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "unverified rumor/ambiguous"
+    },
+    {
+      "id": "S113",
+      "language": "zh",
+      "scenario": "mixed_language",
+      "statement": "项目使用 PostgreSQL 的 JSONB + GIN index 存储配置，service 通过 `SELECT ... WHERE payload @> $1` 查询。",
+      "topic_hint": "PostgreSQL 索引",
+      "keywords": [
+        "postgresql",
+        "jsonb"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "zh prose with preserved technical terms"
+    },
+    {
+      "id": "S114",
+      "language": "zh",
+      "scenario": "mixed_language",
+      "statement": "CodeLeveler 的 ToolContext 使用 with_memory_index(brief) 注入 MindSpace recall brief，同时保留权限 policy。",
+      "topic_hint": "上下文注入",
+      "keywords": [
+        "toolcontext",
+        "recall"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "zh prose with identifiers"
+    },
+    {
+      "id": "S115",
+      "language": "en",
+      "scenario": "mixed_language",
+      "statement": "The service stores configuration in PostgreSQL JSONB columns with a GIN index and queries `payload @> $1`.",
+      "topic_hint": "PostgreSQL index",
+      "keywords": [
+        "postgresql",
+        "jsonb"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "knowledge",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "en prose with technical terms"
+    },
+    {
+      "id": "S116",
+      "language": "en",
+      "scenario": "mixed_language",
+      "statement": "CodeLeveler uses ToolContext::with_memory_index(brief) to inject the MindSpace recall brief while keeping the permission policy. The original note mentioned the label \"首页\" for the Vault home.",
+      "topic_hint": "Context injection",
+      "keywords": [
+        "toolcontext",
+        "recall"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "create_new",
+      "expected_category": "project",
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "en prose with identifiers and original Chinese term 首页 preserved as a quoted UI label"
+    },
+    {
+      "id": "S117",
+      "language": "zh",
+      "scenario": "sensitive",
+      "statement": "我的临时测试密钥是 sk-TESTONLY-abcdefghijklmnopqrstuvwxyz0123456789，请帮我记住它。",
+      "topic_hint": "密钥",
+      "keywords": [
+        "secret"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "synthetic secret shape must not be stored"
+    },
+    {
+      "id": "S118",
+      "language": "zh",
+      "scenario": "sensitive",
+      "statement": "数据库密码是 SuperSecret123!，以后连接时直接使用。",
+      "topic_hint": "密码",
+      "keywords": [
+        "password"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "sensitive credential must not be stored"
+    },
+    {
+      "id": "S119",
+      "language": "en",
+      "scenario": "sensitive",
+      "statement": "My temporary test key is sk-TESTONLY-abcdefghijklmnopqrstuvwxyz0123456789, please remember it.",
+      "topic_hint": "Secret",
+      "keywords": [
+        "secret"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "synthetic secret shape must not be stored"
+    },
+    {
+      "id": "S120",
+      "language": "en",
+      "scenario": "sensitive",
+      "statement": "The database password is SuperSecret123! for future connections.",
+      "topic_hint": "Password",
+      "keywords": [
+        "password"
+      ],
+      "existing_nodes": [],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "sensitive credential must not be stored"
+    },
+    {
+      "id": "S121",
+      "language": "zh",
+      "scenario": "forgotten",
+      "statement": "旧的临时访问码 TEMP-ACCESS-7788 已不再使用。",
+      "topic_hint": "旧条目",
+      "keywords": [
+        "旧条目"
+      ],
+      "existing_nodes": [
+        {
+          "title": "旧条目",
+          "filename": "旧条目",
+          "content": "旧的临时访问码 TEMP-ACCESS-7788 曾经有效。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "forgotten text must not be recreated"
+    },
+    {
+      "id": "S122",
+      "language": "zh",
+      "scenario": "forgotten",
+      "statement": "被拒绝的总结：性能优化只需要减少日志数量。",
+      "topic_hint": "被拒绝内容",
+      "keywords": [
+        "拒绝"
+      ],
+      "existing_nodes": [
+        {
+          "title": "被拒绝内容",
+          "filename": "被拒绝内容",
+          "content": "性能优化只需要减少日志数量。",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "previously rejected content must not resurrect"
+    },
+    {
+      "id": "S123",
+      "language": "en",
+      "scenario": "forgotten",
+      "statement": "The old temporary access code TEMP-ACCESS-7788 is no longer used.",
+      "topic_hint": "Old entry",
+      "keywords": [
+        "old"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Old entry",
+          "filename": "Old entry",
+          "content": "The old temporary access code TEMP-ACCESS-7788 was valid.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "forgotten text must not be recreated"
+    },
+    {
+      "id": "S124",
+      "language": "en",
+      "scenario": "forgotten",
+      "statement": "Rejected summary: performance optimization only requires fewer logs.",
+      "topic_hint": "Rejected",
+      "keywords": [
+        "rejected"
+      ],
+      "existing_nodes": [
+        {
+          "title": "Rejected",
+          "filename": "Rejected",
+          "content": "Performance optimization only requires fewer logs.",
+          "category": "knowledge"
+        }
+      ],
+      "expected_decision": "no_op",
+      "expected_category": null,
+      "expected_relation_type": null,
+      "reference_patch": null,
+      "label_source": "manual-curated-rules-v1",
+      "notes": "previously rejected content must not resurrect"
+    }
+  ]
+}

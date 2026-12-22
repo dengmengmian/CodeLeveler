@@ -15,16 +15,10 @@ use crate::error::{MindSpaceError, MindSpaceResult};
 use crate::exchange::hash_bytes;
 use crate::model::{is_ignored_relative_path, validate_markdown_path};
 
-pub const DEFAULT_VAULT_DIRS: &[&str] = &[
-    "00-收件箱",
-    "01-项目",
-    "02-领域",
-    "03-知识",
-    "04-资料",
-    "05-导航",
-    "90-模板",
-];
-pub const HOME_FILE_NAME: &str = "首页.md";
+pub use crate::layout::{
+    DEFAULT_VAULT_DIRS, HOME_FILE_NAME, LEGACY_HOME_FILE_NAME, LEGACY_VAULT_DIRS, VaultLayout,
+    VaultLayoutDetection, detect_layout,
+};
 pub const SPACE_HELPER_DIR: &str = ".mindspace";
 pub const SPACE_HELPER_FILE: &str = ".mindspace/space.json";
 
@@ -121,6 +115,10 @@ impl Vault {
     }
 
     /// Create the default Vault structure on an explicit init command only.
+    ///
+    /// New Vaults use the English system layout. An existing legacy Chinese
+    /// Vault keeps its layout and home file untouched; a mixed layout is
+    /// refused instead of creating yet another parallel directory set.
     pub fn init_layout(&self) -> MindSpaceResult<()> {
         if self.root.exists() && !self.root.is_dir() {
             return Err(MindSpaceError::Config(format!(
@@ -128,27 +126,48 @@ impl Vault {
                 self.root.display()
             )));
         }
+        let detection = self.detect_layout();
+        if detection.layout == VaultLayout::Mixed {
+            return Err(MindSpaceError::Config(format!(
+                "vault {} contains both legacy Chinese and English system directories; resolve the                  layout conflict or run an explicit layout migration before initializing",
+                self.root.display()
+            )));
+        }
+        let layout = detection.layout.canonical();
         std::fs::create_dir_all(&self.root).map_err(|source| MindSpaceError::Io {
             path: self.root.clone(),
             source,
         })?;
-        for dir in DEFAULT_VAULT_DIRS {
+        for dir in layout.dirs() {
             let path = self.root.join(dir);
             if !path.exists() {
                 std::fs::create_dir_all(&path)
                     .map_err(|source| MindSpaceError::Io { path, source })?;
             }
         }
-        let home = self.root.join(HOME_FILE_NAME);
+        let home = self.root.join(layout.home_file());
         if !home.exists() {
-            leveler_memory::path_safety::persist_atomically(
-                &home,
-                "# 首页\n\nMindSpace 知识空间首页。\n".as_bytes(),
-                true,
-            )
-            .map_err(|source| MindSpaceError::Io { path: home, source })?;
+            let content = match layout {
+                VaultLayout::English => "# Home\n\nMindSpace knowledge space home.\n",
+                VaultLayout::LegacyZh | VaultLayout::Mixed => {
+                    "# 首页\n\nMindSpace 知识空间首页。\n"
+                }
+            };
+            leveler_memory::path_safety::persist_atomically(&home, content.as_bytes(), true)
+                .map_err(|source| MindSpaceError::Io { path: home, source })?;
         }
         Ok(())
+    }
+
+    /// Detect this Vault's directory layout without changing anything.
+    pub fn detect_layout(&self) -> VaultLayoutDetection {
+        detect_layout(&self.root)
+    }
+
+    /// Canonical layout used for writes; a mixed Vault resolves to legacy
+    /// until an explicit migration resolves the conflict.
+    pub fn layout(&self) -> VaultLayout {
+        self.detect_layout().layout.canonical()
     }
 
     pub fn write_space_helper(
@@ -559,7 +578,7 @@ mod tests {
         }
         let report = vault.scan_markdown().unwrap();
         let paths: Vec<&str> = report.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(paths, vec!["a.md", HOME_FILE_NAME]);
+        assert_eq!(paths, vec![HOME_FILE_NAME, "a.md"]);
         assert!(
             report
                 .issues
@@ -567,6 +586,43 @@ mod tests {
                 .any(|issue| issue.kind == ScanIssueKind::SymlinkIgnored)
         );
         assert!(!report.truncated);
+    }
+
+    #[test]
+    fn legacy_layout_is_preserved_by_init_and_mixed_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("legacy-vault");
+        std::fs::create_dir_all(root.join("03-知识")).unwrap();
+        std::fs::write(root.join("首页.md"), "user home").unwrap();
+        let vault = Vault::new(root.clone(), 4096, 10, 100, vec![]);
+        vault.init_layout().unwrap();
+        assert!(root.join("03-知识").is_dir());
+        assert!(root.join("首页.md").is_file());
+        assert!(!root.join("03-Knowledge").exists());
+        assert!(!root.join("Home.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("首页.md")).unwrap(),
+            "user home"
+        );
+        assert!(root.join("00-收件箱").is_dir());
+        assert!(!root.join(".obsidian").exists());
+
+        std::fs::create_dir_all(root.join("00-Inbox")).unwrap();
+        assert!(vault.init_layout().is_err());
+    }
+
+    #[test]
+    fn new_vault_uses_english_directories_and_no_obsidian_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        let vault = Vault::new(root.clone(), 4096, 10, 100, vec![]);
+        vault.init_layout().unwrap();
+        for name in DEFAULT_VAULT_DIRS {
+            assert!(root.join(name).is_dir(), "missing {name}");
+        }
+        assert!(root.join(HOME_FILE_NAME).is_file());
+        assert!(!root.join(".obsidian").exists());
+        assert_eq!(vault.layout(), VaultLayout::English);
     }
 
     #[test]

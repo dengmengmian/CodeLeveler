@@ -22,6 +22,8 @@ fn install_config() {
         std::fs::write(
             dir.path().join("config.toml"),
             r#"
+lang = "en"
+
 [assist]
 prompt_suggestions = false
 away_summary = false
@@ -93,10 +95,11 @@ fn capture_response(statement: &str) -> MockResponse {
 }
 
 fn dream_response(evidence: String) -> MockResponse {
-    let arguments = serde_json::json!({"proposals": [{
-        "op": "create_node",
-        "path": "00-收件箱/idle-scheduled.md",
+    let arguments = serde_json::json!({"items": [{
+        "decision": "create_new",
+        "category": "inbox",
         "title": "Idle scheduled knowledge",
+        "filename": "idle-scheduled",
         "content": "The idle scheduler consolidates pending observations.",
         "evidence": [evidence]
     }]});

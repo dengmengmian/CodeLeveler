@@ -11,7 +11,12 @@
 mod access;
 mod dream;
 mod observation;
+mod organizer;
+#[cfg(test)]
+mod organizer_eval;
+mod quality;
 mod recall;
+mod watcher;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -36,6 +41,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::config_manager::ConfigManager;
+use crate::language::Language;
 use crate::memory::MemoryRuntime;
 
 pub(crate) use observation::ImportOutcome;
@@ -120,6 +126,7 @@ pub(crate) struct MindSpaceActivity {
     pub last_dream_at: Option<i64>,
     pub last_proposal_ids: Vec<String>,
     pub last_imported_observations: usize,
+    pub last_plan_decisions: Option<serde_json::Value>,
 }
 
 impl MindSpaceActivity {
@@ -143,6 +150,9 @@ impl MindSpaceActivity {
         if update.last_imported_observations > 0 {
             self.last_imported_observations = update.last_imported_observations;
         }
+        if update.last_plan_decisions.is_some() {
+            self.last_plan_decisions = update.last_plan_decisions;
+        }
     }
 }
 
@@ -159,6 +169,9 @@ pub(crate) struct MindSpaceRuntime {
     dream_worker: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_started: Arc<AtomicBool>,
+    watcher_started: Arc<AtomicBool>,
+    watcher_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
+    watcher_status: Arc<Mutex<watcher::WatcherStatus>>,
     activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
     last_activity_at: Arc<Mutex<i64>>,
     process_started: leveler_core::Timestamp,
@@ -183,6 +196,9 @@ impl MindSpaceRuntime {
             dream_worker: Arc::new(tokio::sync::Mutex::new(None)),
             scheduler_token: Arc::new(tokio::sync::Mutex::new(None)),
             scheduler_started: Arc::new(AtomicBool::new(false)),
+            watcher_started: Arc::new(AtomicBool::new(false)),
+            watcher_token: Arc::new(tokio::sync::Mutex::new(None)),
+            watcher_status: Arc::new(Mutex::new(watcher::WatcherStatus::default())),
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
             process_started: leveler_core::now(),
@@ -195,6 +211,15 @@ impl MindSpaceRuntime {
 
     pub(crate) fn enabled(&self) -> bool {
         self.settings().enabled
+    }
+
+    pub(crate) fn layout_name(&self) -> Option<&'static str> {
+        self.resolve_binding().ok().flatten().map(|binding| {
+            leveler_mindspace::detect_layout(&binding.config.vault_path)
+                .layout
+                .canonical()
+                .as_str()
+        })
     }
 
     fn workspace_key(&self) -> String {
@@ -430,6 +455,50 @@ impl MindSpaceRuntime {
             && let Some(token) = slot.take()
         {
             token.cancel();
+        }
+        if let Ok(mut slot) = self.watcher_token.try_lock()
+            && let Some(token) = slot.take()
+        {
+            token.cancel();
+        }
+    }
+
+    pub(crate) fn watcher_status_arc(&self) -> Arc<Mutex<watcher::WatcherStatus>> {
+        self.watcher_status.clone()
+    }
+
+    pub(crate) fn finish_watcher(&self) {
+        self.watcher_started.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn ensure_watcher_task(&self, binding: ResolvedBinding) {
+        if !self.settings().enabled || self.watcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let runtime = self.clone();
+        let token = CancellationToken::new();
+        let watcher_token = self.watcher_token.clone();
+        tokio::spawn(async move {
+            {
+                let mut slot = watcher_token.lock().await;
+                *slot = Some(token.clone());
+            }
+            watcher::run_watcher(runtime.clone(), binding, token).await;
+            let mut slot = watcher_token.lock().await;
+            if slot.as_ref().is_some_and(|current| current.is_cancelled()) {
+                *slot = None;
+            }
+        });
+    }
+
+    pub(crate) async fn stop_watcher(&self) {
+        if let Some(token) = self.watcher_token.lock().await.take() {
+            token.cancel();
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.watcher_started.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -974,7 +1043,7 @@ impl MindSpaceRuntime {
                 .execute_dream(&binding, &db, &session_id, &model, &cancel, reason)
                 .await;
             match outcome {
-                Ok(Some((ids, observations))) => {
+                Ok(Some((ids, observations, decisions))) => {
                     runtime.record_activity(
                         session_id.as_str(),
                         MindSpaceActivity {
@@ -983,6 +1052,7 @@ impl MindSpaceRuntime {
                             last_dream_at: Some(leveler_core::now().timestamp()),
                             last_proposal_ids: ids,
                             last_imported_observations: observations,
+                            last_plan_decisions: Some(decisions),
                             ..Default::default()
                         },
                     );
@@ -1013,7 +1083,7 @@ impl MindSpaceRuntime {
         model: &ModelRef,
         cancel: &CancellationToken,
         _reason: &'static str,
-    ) -> Result<Option<(Vec<String>, usize)>, String> {
+    ) -> Result<Option<(Vec<String>, usize, serde_json::Value)>, String> {
         let binding = binding.clone();
         let scope = session_id.as_str().to_owned();
         self.record_activity(
@@ -1078,10 +1148,13 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<String>, usize), String> {
+    ) -> Result<(Vec<String>, usize, serde_json::Value), String> {
         if cancel.is_cancelled() {
             return Err("MindSpace Dream cancelled".to_owned());
         }
+        // Immutable task language snapshot: config changes during this task
+        // affect later tasks only.
+        let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
         // Repair commit -> import crash window before reading claimed files.
         let binding_import = binding.clone();
         match tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import))
@@ -1180,9 +1253,15 @@ impl MindSpaceRuntime {
             if claimed.is_empty() {
                 (
                     dream::StoredPlan {
-                        schema_version: 1,
+                        schema_version: 2,
                         operation_id: lease.operation_id.clone(),
+                        prompt_version: Some(organizer::ORGANIZER_PROMPT_VERSION.to_owned()),
+                        evolution_prompt_version: Some(
+                            organizer::EVOLUTION_PROMPT_VERSION.to_owned(),
+                        ),
+                        language: Some(language.as_str().to_owned()),
                         proposals: Vec::new(),
+                        assessments: Vec::new(),
                     },
                     false,
                 )
@@ -1196,7 +1275,12 @@ impl MindSpaceRuntime {
                         Some(&binding_payload.space_id),
                     )
                     .map_err(|error| error.to_string())?;
-                    dream::build_plan_payload(&service, &session_for_payload, &claimed_payload)
+                    organizer::build_payload(
+                        &service,
+                        &session_for_payload,
+                        &claimed_payload,
+                        language,
+                    )
                 })
                 .await
                 .map_err(|error| format!("MindSpace Dream payload task failed: {error}"))??;
@@ -1215,13 +1299,14 @@ impl MindSpaceRuntime {
                         Some(&normalize_binding.space_id),
                     )
                     .map_err(|error| error.to_string())?;
-                    dream::normalize_plan(
+                    organizer::normalize_plan(
                         &service,
                         &operation_id,
                         &normalize_session,
                         &normalize_model,
                         raw,
                         &normalize_claimed,
+                        language,
                         &now_text,
                     )
                 })
@@ -1306,10 +1391,12 @@ impl MindSpaceRuntime {
             .map_err(|error| error.to_string())?;
             let outcome = dream::apply_stored_plan(&service, &apply_plan, &now_text)?;
             let cited: BTreeSet<String> = dream::cited_ids(&apply_plan);
+            let assessment_cited: BTreeSet<String> = dream::assessment_cited_ids(&apply_plan);
             dream::settle_observations(
                 &service,
                 &apply_claimed,
                 &cited,
+                &assessment_cited,
                 &apply_operation_id,
                 outcome.proposal_ids.is_empty(),
             )?;
@@ -1317,12 +1404,13 @@ impl MindSpaceRuntime {
             let completed = apply_store
                 .complete_external_plan(&apply_lease_complete, now)
                 .map_err(|error| error.to_string())?;
-            Ok::<_, String>((outcome, completed.observation_count))
+            let summary = dream::plan_summary(&apply_plan);
+            Ok::<_, String>((outcome, completed.observation_count, summary))
         })
         .await
         .map_err(|error| format!("MindSpace Dream apply task failed: {error}"))??;
         let _ = (session_id, now);
-        Ok((settled.0.proposal_ids, settled.1))
+        Ok((settled.0.proposal_ids, settled.1, settled.2))
     }
 
     /// Startup/restart compensation. Scans claimable capture jobs and resumes
@@ -1337,6 +1425,7 @@ impl MindSpaceRuntime {
             }
         };
         self.spawn_scheduler();
+        self.ensure_watcher_task(binding.clone());
         let binding_import = binding.clone();
         let imported =
             tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import)).await;
@@ -1695,7 +1784,14 @@ impl crate::Application {
             "reason": route.reason,
             "space_id": route.space_id,
             "mindspace_enabled": self.mindspace.enabled(),
+            "output_language": self.knowledge_output_language(),
+            "vault_layout": self.mindspace.layout_name(),
         })
+    }
+
+    /// Effective generated-content language snapshot for new MindSpace work.
+    pub fn knowledge_output_language(&self) -> &'static str {
+        Language::resolve(self.config.snapshot().loaded.lang.as_deref()).as_str()
     }
 
     /// Content-free activity for a session's MindSpace workers.
@@ -1716,5 +1812,35 @@ impl crate::Application {
             .run_scheduled_tick(now_unix)
             .await
             .map(|actions| actions.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Start the bounded Vault watcher for the active MindSpace backend.
+    /// Idempotent; production startup calls it from recovery as well.
+    pub async fn start_mindspace_watcher(&self) -> Result<bool, String> {
+        let binding = self
+            .mindspace
+            .resolve_binding()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "MindSpace is disabled".to_owned())?;
+        let already = self.mindspace.watcher_started.load(Ordering::SeqCst);
+        self.mindspace.ensure_watcher_task(binding);
+        Ok(!already)
+    }
+
+    /// Stop the watcher task and wait briefly for it to exit.
+    pub async fn stop_mindspace_watcher(&self) {
+        self.mindspace.stop_watcher().await;
+    }
+
+    /// Content-free watcher diagnostics for hosts/tests.
+    pub fn mindspace_watcher_json(&self) -> serde_json::Value {
+        serde_json::to_value(
+            self.mindspace
+                .watcher_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .unwrap_or_else(|_| serde_json::json!({}))
     }
 }

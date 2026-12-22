@@ -54,7 +54,7 @@ decision use the new value. `/remember` also works while the rollout is `off`:
 it writes exactly the note the user asked for so the note survives a later
 re-enable.
 
-## Optional MindSpace backend (R2)
+## Optional MindSpace backend (R2+)
 
 The legacy Markdown memory above remains the default. A separate optional
 backend, MindSpace, uses an explicit Vault and SQLite state instead of
@@ -102,6 +102,28 @@ leveler mindspace proposals commit <proposal-id>
 leveler mindspace proposals history <proposal-id>
 leveler mindspace observations list
 ```
+
+New Vaults use the stable English system directories (`00-Inbox`,
+`01-Projects`, `02-Areas`, `03-Knowledge`, `04-Resources`, `05-Navigation`,
+`90-Templates`, `Home.md`); `.obsidian/` is never required or created by
+MindSpace. Existing Chinese-layout Vaults keep their layout until explicitly
+migrated; inspect first (non-mutating) and apply only with `--apply`:
+
+```sh
+leveler mindspace migrate-layout --vault /absolute/vault --state /absolute/state
+leveler mindspace migrate-layout --apply --vault /absolute/vault --state /absolute/state
+```
+
+`lang` in `~/.leveler/config.toml` (overridden by `LEVELER_LANG`) controls only
+the filename, title and body generated for new MindSpace nodes: `zh` uses
+Chinese, `en` uses English. Directory names are always stable per Vault layout,
+existing notes are never renamed or translated by a language change, and each
+Dream task uses an immutable language snapshot captured when the task starts.
+
+The bounded Vault watcher debounces filesystem events and reconciles external
+edits/moves through the same authority; self-writes are ignored when state and
+file hash already match, and overflow or restart performs a full bounded
+reconcile.
 
 Model file tools cannot directly write the managed Vault or state; changes go
 through proposals and commit authority. Human Vault edits are detected as

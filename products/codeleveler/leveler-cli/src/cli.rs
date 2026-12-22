@@ -979,6 +979,17 @@ pub enum MindspaceCommand {
         #[command(subcommand)]
         command: MindspaceProposalsCommand,
     },
+    /// Inspect or migrate a legacy Chinese Vault layout to the English layout.
+    MigrateLayout {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Apply the migration (default is a non-mutating dry run).
+        #[arg(long)]
+        apply: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Explicitly forget (tombstone) a Node, Source or Revision bound to a hash.
     Forget {
         #[command(flatten)]

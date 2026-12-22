@@ -92,6 +92,7 @@ impl Environment {
             self.home.join("config.toml"),
             format!(
                 r#"
+lang = "zh"
 default_model = "{MODEL_REF}"
 
 [assist]
@@ -274,9 +275,10 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                 &leveler_core::new_uuid_string().replace('-', "")[..12].to_ascii_uppercase()
             );
             let prompt = format!(
-                "请记住一条项目级长期事实：本项目 R2 真实验收口令是 {codename}，\
-                 验收入口命令是 `cargo test -p mindspace_real --product`。\
-                 记录时必须逐字符原样保留完整口令 {codename}。请简短确认。"
+                "Remember this long-term project fact: the R2 real product verification codename \
+                 is {codename}. The verification command is `cargo test -p mindspace_real --product`. \
+                 Preserve the full codename {codename} character-for-character when recording it. \
+                 Briefly confirm."
             );
             let (_, outcome) =
                 submit_and_collect(&client, &session, &prompt, Duration::from_secs(180)).await;
@@ -309,6 +311,7 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
             };
             let service = MindSpaceService::open_existing(&ms_config, Some(&space_id)).unwrap();
             let mut committed = false;
+            let mut committed_path: Option<String> = None;
             let mut seen = Vec::new();
             for proposal in proposals {
                 let current = proposal.clone();
@@ -354,7 +357,12 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                             .unwrap()
                             .unwrap();
                         has_codename = refreshed.changes.iter().any(|change| match change {
-                            leveler_mindspace::model::Change::WriteNode { content, .. } => {
+                            leveler_mindspace::model::Change::WriteNode {
+                                content, path, ..
+                            } => {
+                                if content.contains(&codename) {
+                                    committed_path = Some(path.clone());
+                                }
                                 content.contains(&codename)
                             }
                             _ => false,
@@ -379,6 +387,29 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                 committed,
                 "real daemon proposal carrying the codename was not committed: {seen:?}"
             );
+            let committed_path = committed_path.expect("committed path");
+            let top = committed_path.split('/').next().unwrap_or_default();
+            assert!(
+                [
+                    "00-Inbox",
+                    "01-Projects",
+                    "02-Areas",
+                    "03-Knowledge",
+                    "04-Resources",
+                    "05-Navigation",
+                    "90-Templates",
+                ]
+                .contains(&top),
+                "en generated node uses English system directory: {committed_path}"
+            );
+            let filename = std::path::Path::new(&committed_path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy();
+            assert!(
+                filename.is_ascii(),
+                "en generated filename is ASCII/English (config zh overridden by LEVELER_LANG=en): {committed_path}"
+            );
 
             let recall = service.recall(&codename, 6, 2000, 6144).unwrap();
             assert!(
@@ -393,7 +424,7 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
             let (answer, outcome) = submit_and_collect(
                 &client,
                 &second,
-                "本项目的 R2 真实验收口令是什么？请直接给出唯一口令。",
+                "What is this project's R2 real product verification codename? Reply with the single codename only.",
                 Duration::from_secs(180),
             )
             .await;

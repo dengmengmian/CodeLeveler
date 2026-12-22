@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+unicode-normalization = "0.1"
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 tempfile = "3"
 

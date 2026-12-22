@@ -79,6 +79,7 @@ fn help_lists_mindspace_subcommands_without_starting_runtime() {
         "forget",
         "observations",
         "proposals",
+        "migrate-layout",
     ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
@@ -130,26 +131,26 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
     let space_id = init["space_id"].as_str().unwrap().to_owned();
     assert!(space_id.starts_with("sp_"));
     for dir in [
-        "00-收件箱",
-        "01-项目",
-        "02-领域",
-        "03-知识",
-        "04-资料",
-        "05-导航",
-        "90-模板",
+        "00-Inbox",
+        "01-Projects",
+        "02-Areas",
+        "03-Knowledge",
+        "04-Resources",
+        "05-Navigation",
+        "90-Templates",
     ] {
         assert!(vault.join(dir).is_dir(), "missing default directory {dir}");
     }
-    assert!(vault.join("首页.md").is_file());
+    assert!(vault.join("Home.md").is_file());
     // Remove the generated homepage so result counts reflect test files.
-    std::fs::remove_file(vault.join("首页.md")).unwrap();
+    std::fs::remove_file(vault.join("Home.md")).unwrap();
 
     write_file(
-        &vault.join("03-知识/订单结算规则.md"),
+        &vault.join("03-Knowledge/订单结算规则.md"),
         "# 订单结算规则\n\n每个自然月按订单结算规则生成账单，例外需要人工复核。\n",
     );
     write_file(
-        &vault.join("03-知识/rust-async.md"),
+        &vault.join("03-Knowledge/rust-async.md"),
         "# Rust 异步运行时\n\nCodeLeveler 使用 tokio 运行时，参见 [[订单结算规则]]。\n",
     );
     let reconcile = json(&leveler(
@@ -185,7 +186,7 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|hit| hit["path"] == "03-知识/订单结算规则.md"),
+            .any(|hit| hit["path"] == "03-Knowledge/订单结算规则.md"),
         "{cjk}"
     );
 
@@ -203,7 +204,7 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
         ],
     ));
     assert_eq!(
-        mixed["results"][0]["path"], "03-知识/rust-async.md",
+        mixed["results"][0]["path"], "03-Knowledge/rust-async.md",
         "{mixed}"
     );
 
@@ -227,7 +228,7 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
             "mindspace",
             "nodes",
             "show",
-            "03-知识/订单结算规则.md",
+            "03-Knowledge/订单结算规则.md",
             "--vault",
             &vault_s,
             "--state",
@@ -338,7 +339,7 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
         &[
             "mindspace",
             "forget",
-            "03-知识/订单结算规则.md",
+            "03-Knowledge/订单结算规则.md",
             "--hash",
             &hash,
             "--reason",
@@ -352,7 +353,7 @@ fn init_reconcile_search_graph_health_rebuild_and_forget_end_to_end() {
         ],
     ));
     assert_eq!(forgotten["status"], "completed", "{forgotten}");
-    assert!(!vault.join("03-知识/订单结算规则.md").exists());
+    assert!(!vault.join("03-Knowledge/订单结算规则.md").exists());
     let gone = json(&leveler(
         &root,
         &[
@@ -595,4 +596,217 @@ fn proposals_and_observations_cli_are_hash_bound_and_commit_through_authority() 
     assert!(actions.contains(&"created"), "{history}");
     assert!(actions.contains(&"approve"), "{history}");
     assert!(actions.contains(&"applied"), "{history}");
+}
+
+#[test]
+fn migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts() {
+    let root = scratch("migrate");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    // Build an existing legacy Chinese layout before explicit init.
+    write_file(
+        &vault.join("03-知识/legacy-note.md"),
+        "# Legacy Note\n\nKept body.\n",
+    );
+    write_file(&vault.join("首页.md"), "# 首页\n\nuser home\n");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "Legacy CLI",
+            "--kind",
+            "personal",
+            "--json",
+        ],
+    ));
+    let space_id = init["space_id"].as_str().unwrap().to_owned();
+    assert!(vault.join("03-知识").is_dir());
+    assert!(!vault.join("03-Knowledge").exists());
+    let reconcile = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(reconcile["adopted"].as_u64().unwrap() >= 2, "{reconcile}");
+    let before = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-知识/legacy-note.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let node_id = before["node_id"].as_str().unwrap().to_owned();
+    let revision_id = before["current_revision_id"].as_str().unwrap().to_owned();
+
+    // Dry-run default mutates nothing.
+    let dry = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(dry["applied"], false, "{dry}");
+    assert_eq!(dry["plan"]["can_apply"], true, "{dry}");
+    assert!(
+        dry["plan"]["renames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rename| rename["from"] == "03-知识" && rename["to"] == "03-Knowledge"),
+        "{dry}"
+    );
+    assert!(vault.join("03-知识/legacy-note.md").is_file());
+    assert!(!vault.join("03-Knowledge").exists());
+
+    // Explicit apply migrates files/state/index while preserving identity.
+    let applied = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--apply",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert_eq!(applied["index_rebuilt"], true, "{applied}");
+    assert!(vault.join("03-Knowledge/legacy-note.md").is_file());
+    assert!(!vault.join("03-知识").exists());
+    assert!(vault.join("Home.md").is_file());
+    assert!(!vault.join("首页.md").exists());
+    let after = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "nodes",
+            "show",
+            "03-Knowledge/legacy-note.md",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(after["node_id"], node_id, "{after}");
+    assert_eq!(after["current_revision_id"], revision_id, "{after}");
+    let search = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "Legacy",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    assert!(
+        search["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == "03-Knowledge/legacy-note.md"),
+        "{search}"
+    );
+    let _ = space_id;
+
+    // Unsafe conflict path-qualified link blocks apply without modifying files.
+    let root2 = scratch("migrate-conflict");
+    let vault2 = root2.join("vault");
+    let state2 = root2.join("state");
+    write_file(
+        &vault2.join("03-知识/linked.md"),
+        "# Linked\n\nSee [ref](03-知识/other.md).\n",
+    );
+    write_file(&vault2.join("03-知识/other.md"), "# Other\n\nBody.\n");
+    let vault2_s = vault2.to_string_lossy().into_owned();
+    let state2_s = state2.to_string_lossy().into_owned();
+    let _ = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    let _ = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    let blocked = json(&leveler(
+        &root2,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(blocked["plan"]["can_apply"], false, "{blocked}");
+    let apply = leveler(
+        &root2,
+        &[
+            "mindspace",
+            "migrate-layout",
+            "--apply",
+            "--vault",
+            &vault2_s,
+            "--state",
+            &state2_s,
+            "--json",
+        ],
+    );
+    assert!(!apply.status.success(), "conflicting apply must fail");
+    assert!(vault2.join("03-知识/linked.md").is_file());
+    assert!(!vault2.join("03-Knowledge").exists());
 }

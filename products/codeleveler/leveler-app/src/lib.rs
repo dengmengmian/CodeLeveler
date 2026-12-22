@@ -34,6 +34,7 @@ pub mod global_task_index;
 pub mod goal_discovery;
 mod goal_recap;
 mod interactive;
+pub mod language;
 mod live_view;
 mod managed_workspace;
 pub use managed_workspace::verify_managed_workspace;

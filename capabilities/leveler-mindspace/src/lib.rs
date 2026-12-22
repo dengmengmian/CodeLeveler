@@ -12,6 +12,7 @@ pub mod forget;
 pub mod health;
 pub mod ids;
 pub mod index;
+pub mod layout;
 pub mod markdown;
 pub mod model;
 pub mod proposal;
@@ -24,6 +25,10 @@ pub mod vault;
 pub use config::MindSpaceConfig;
 pub use error::{MindSpaceError, MindSpaceResult};
 pub use forget::{ForgetOutcome, ForgetReason, ForgetTarget};
+pub use layout::{
+    LayoutConflict, LayoutMigrationOutcome, LayoutMigrationPlan, LayoutRename, VaultLayout,
+    VaultLayoutDetection, VaultSystemDir, detect_layout, migrate_layout, plan_layout_migration,
+};
 pub use model::*;
 pub use service::{
     MindSpaceService, RebuildReport, SearchOptions, SpaceStatusReport, StatusReport, init_space,

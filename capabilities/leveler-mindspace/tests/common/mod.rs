@@ -21,7 +21,7 @@ pub fn fixture() -> Fixture {
     let space = init_space(&config, "Test Space", SpaceKind::Personal).unwrap();
     // Keep counts deterministic for tests that create their own files; the
     // default homepage is verified by the CLI/layout tests.
-    let home = config.vault_path.join("首页.md");
+    let home = config.vault_path.join("Home.md");
     if home.exists() {
         std::fs::remove_file(home).unwrap();
     }

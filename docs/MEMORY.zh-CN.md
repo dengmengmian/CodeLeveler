@@ -84,7 +84,7 @@ job_retention_days = 14
 
 配置文件更新后，程序会自动重读，也可以输入 `/reload` 立即重读。记忆页和后续的提取、整理任务会使用新设置。即使设为 `off`，也可以用 `/remember` 手动写一条笔记，等再次开启时读取。
 
-## 可选 MindSpace 后端（R2）
+## 可选 MindSpace 后端（R2+）
 
 上面的旧 Markdown 记忆仍是默认后端。MindSpace 是独立的可选后端，使用显式
 Vault 与 SQLite 状态，不复用 `~/.leveler/memory`。它**默认关闭**，在显式初始化
@@ -128,6 +128,24 @@ leveler mindspace proposals commit <提案 id>
 leveler mindspace proposals history <提案 id>
 leveler mindspace observations list
 ```
+
+新建 Vault 使用稳定的英文系统目录（`00-Inbox`、`01-Projects`、`02-Areas`、
+`03-Knowledge`、`04-Resources`、`05-Navigation`、`90-Templates`、`Home.md`）；
+`.obsidian/` 不是必需目录，也不会由 MindSpace 自动创建。已有中文布局 Vault 会保持
+原布局，直到用户显式迁移；默认只做只读预检，确认后使用 `--apply`：
+
+```sh
+leveler mindspace migrate-layout --vault /绝对路径/vault --state /绝对路径/state
+leveler mindspace migrate-layout --apply --vault /绝对路径/vault --state /绝对路径/state
+```
+
+`~/.leveler/config.toml` 的 `lang`（可被 `LEVELER_LANG` 覆盖）只控制新建 MindSpace
+节点生成的文件名、标题和正文：`zh` 使用中文，`en` 使用英文。目录名按 Vault 布局保持
+稳定；语言切换不会重命名或自动翻译已有笔记；每个 Dream 任务在开始时捕获不可变的语言
+快照。
+
+有界 Vault watcher 对文件系统事件去抖，并通过同一权威路径对账外部编辑和移动；状态与
+文件 hash 已一致的自身写入事件会被忽略，事件溢出或重启时执行一次有界全量对账。
 
 模型文件工具不能直接写受管 Vault 或状态，改动必须走提案与提交权威；人工修改
 Vault 会被识别为冲突并保留用户字节。Full 权限下的 shell 命令仍由正常 OS

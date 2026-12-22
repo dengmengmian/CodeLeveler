@@ -65,6 +65,7 @@ pub struct StatusReport {
     pub enabled: bool,
     pub vault_path: String,
     pub state_path: String,
+    pub layout: String,
     pub index_status: String,
     pub spaces: Vec<SpaceStatusReport>,
 }
@@ -139,6 +140,11 @@ fn build_vault(config: &MindSpaceConfig) -> Vault {
 /// Read-only status report. Never creates the Vault, state or index.
 pub fn status(config: &MindSpaceConfig) -> MindSpaceResult<StatusReport> {
     config.validate()?;
+    let layout = crate::layout::detect_layout(&config.vault_path)
+        .layout
+        .canonical()
+        .as_str()
+        .to_owned();
     let state_path = config.state_db_path();
     if !state_path.is_file() {
         return Ok(StatusReport {
@@ -146,6 +152,7 @@ pub fn status(config: &MindSpaceConfig) -> MindSpaceResult<StatusReport> {
             enabled: config.enabled,
             vault_path: config.vault_path.to_string_lossy().into_owned(),
             state_path: config.state_path.to_string_lossy().into_owned(),
+            layout,
             index_status: "not_initialized".to_owned(),
             spaces: Vec::new(),
         });
@@ -188,6 +195,7 @@ pub fn status(config: &MindSpaceConfig) -> MindSpaceResult<StatusReport> {
         enabled: config.enabled,
         vault_path: config.vault_path.to_string_lossy().into_owned(),
         state_path: config.state_path.to_string_lossy().into_owned(),
+        layout,
         index_status,
         spaces,
     })
@@ -450,6 +458,11 @@ impl MindSpaceService {
 
     pub fn vault(&self) -> &Vault {
         &self.vault
+    }
+
+    /// Canonical layout of the Vault used for every write path.
+    pub fn layout(&self) -> crate::layout::VaultLayout {
+        self.vault.layout()
     }
 
     pub fn blobs(&self) -> &BlobStore {

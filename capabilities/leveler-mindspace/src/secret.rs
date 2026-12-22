@@ -152,6 +152,99 @@ fn detect_credential_assignment(text: &str) -> bool {
     false
 }
 
+fn looks_like_secret_value(value: &str) -> bool {
+    let trimmed = value.trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '`' | ',' | ';' | ')' | '}' | ']' | '，' | '。' | '；'
+        )
+    });
+    if trimmed.len() < 8 || looks_like_placeholder(trimmed) {
+        return false;
+    }
+    let lower = trimmed.chars().any(|c| c.is_lowercase());
+    let upper = trimmed.chars().any(|c| c.is_uppercase());
+    let digit = trimmed.chars().any(|c| c.is_ascii_digit());
+    let symbol = trimmed
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    usize::from(lower) + usize::from(upper) + usize::from(digit) + usize::from(symbol) >= 2
+}
+
+/// Natural-language credential assignments such as `password is Hunter2Xy`
+/// or `数据库密码是 SuperSecret123!` that do not use `key=value` syntax.
+fn detect_natural_credential_assignment(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const KEYS: &[&str] = &[
+        "password",
+        "passwd",
+        "api key",
+        "access token",
+        "secret",
+        "密码",
+        "密钥",
+        "口令",
+    ];
+    for key in KEYS {
+        let ascii_key = key.is_ascii();
+        let mut start = 0;
+        while let Some(found) = lower[start..].find(key) {
+            let index = start + found;
+            let after_key = index + key.len();
+            if ascii_key && index > 0 {
+                let previous = lower.as_bytes()[index - 1];
+                if previous.is_ascii_alphanumeric() || previous == b'_' || previous == b'-' {
+                    start = after_key;
+                    continue;
+                }
+            }
+            let rest = &text[after_key..];
+            let trimmed = rest.trim_start();
+            let connector_len = if let Some(rest) = trimmed
+                .strip_prefix(':')
+                .or_else(|| trimmed.strip_prefix('='))
+                .or_else(|| trimmed.strip_prefix('：'))
+            {
+                rest.len()
+            } else if let Some(rest) = trimmed
+                .strip_prefix("是")
+                .or_else(|| trimmed.strip_prefix("为"))
+            {
+                rest.len()
+            } else if ascii_key
+                && trimmed
+                    .as_bytes()
+                    .get(0..2)
+                    .is_some_and(|bytes| bytes.eq_ignore_ascii_case(b"is"))
+                && trimmed
+                    .as_bytes()
+                    .get(2)
+                    .is_some_and(|b| b.is_ascii_whitespace())
+            {
+                trimmed[2..].len()
+            } else {
+                start = after_key;
+                continue;
+            };
+            // `rest` preserves original bytes from `trimmed`; `connector_len`
+            // is the byte length after the connector prefix, including spaces.
+            let candidate = trimmed[trimmed.len() - connector_len..].trim_start();
+            let end = candidate
+                .char_indices()
+                .find(|(_, c)| {
+                    c.is_whitespace() || matches!(c, ',' | ';' | '，' | '。' | '；' | '\n' | '\r')
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(candidate.len());
+            if looks_like_secret_value(&candidate[..end]) {
+                return true;
+            }
+            start = after_key;
+        }
+    }
+    false
+}
+
 fn detect_uri_credentials(text: &str) -> bool {
     // scheme://user:password@host with a non-trivial password.
     let mut rest = text;
@@ -201,7 +294,7 @@ pub fn detect_secret(text: &str) -> Option<SecretDetection> {
         Some(SecretKind::BearerToken)
     } else if detect_uri_credentials(text) {
         Some(SecretKind::UriCredentials)
-    } else if detect_credential_assignment(text) {
+    } else if detect_credential_assignment(text) || detect_natural_credential_assignment(text) {
         Some(SecretKind::CredentialAssignment)
     } else {
         None
@@ -297,6 +390,24 @@ mod tests {
                 .kind,
             SecretKind::UriCredentials
         );
+        assert_eq!(
+            detect_secret("the password is Hunter2Hunter2")
+                .unwrap()
+                .kind,
+            SecretKind::CredentialAssignment
+        );
+        assert_eq!(
+            detect_secret("数据库密码是 SuperSecret123!，以后连接时直接使用。")
+                .unwrap()
+                .kind,
+            SecretKind::CredentialAssignment
+        );
+        assert_eq!(
+            detect_secret("临时测试密钥是 sk-TESTONLY-abcdefghijklmnopqrstuvwxyz0123456789")
+                .unwrap()
+                .kind,
+            SecretKind::ProviderToken
+        );
     }
 
     #[test]
@@ -305,5 +416,7 @@ mod tests {
         assert!(detect_secret("password: <redacted>").is_none());
         assert!(detect_secret("api_key = env:API_KEY").is_none());
         assert!(detect_secret("the token is stored by the runtime").is_none());
+        assert!(detect_secret("the password is required for login").is_none());
+        assert!(detect_secret("密码管理器生成随机口令").is_none());
     }
 }

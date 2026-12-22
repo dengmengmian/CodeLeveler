@@ -25,6 +25,7 @@ fn write_config(home: &std::path::Path) {
     std::fs::write(
         home.join("config.toml"),
         r#"
+lang = "zh"
 default_model = "deepseek/deepseek-flash"
 
 [assist]
@@ -214,6 +215,7 @@ async fn real_provider_capture_dream_proposal_commit_and_cross_session_recall() 
     // Approve any pending high-risk proposal the model chose, then commit the
     // proposal whose new node carries the codename.
     let mut committed_node_text = None;
+    let mut committed_path = None;
     for proposal in &proposals {
         let mut current = proposal.clone();
         if current.state == ProposalState::Pending {
@@ -253,6 +255,7 @@ async fn real_provider_capture_dream_proposal_commit_and_cross_session_recall() 
                 let text =
                     std::fs::read_to_string(root.path().join("mindspace/vault").join(&node.path))
                         .unwrap();
+                committed_path = Some(node.path.clone());
                 committed_node_text = Some(text);
                 break;
             }
@@ -262,6 +265,29 @@ async fn real_provider_capture_dream_proposal_commit_and_cross_session_recall() 
         "real Dream did not produce a committable node carrying the fresh fact; see proposals",
     );
     assert!(committed.contains(&codename), "{committed}");
+    let committed_path = committed_path.expect("committed node path");
+    let top = committed_path.split('/').next().unwrap_or_default();
+    assert!(
+        [
+            "00-Inbox",
+            "01-Projects",
+            "02-Areas",
+            "03-Knowledge",
+            "04-Resources",
+            "05-Navigation",
+            "90-Templates",
+        ]
+        .contains(&top),
+        "zh generated node uses English system directory: {committed_path}"
+    );
+    let stem = std::path::Path::new(&committed_path)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        stem.chars().any(|c| matches!(c, '\u{4E00}'..='\u{9FFF}')),
+        "zh generated filename contains Chinese characters: {committed_path}"
+    );
 
     // The derived recall query returns the committed node and Source.
     let recall = service.recall(&codename, 6, 2000, 6144).unwrap();

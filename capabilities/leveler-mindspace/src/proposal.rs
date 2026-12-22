@@ -2146,7 +2146,7 @@ mod crash_recovery_tests {
         let dir = tempfile::tempdir().unwrap();
         let config = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
         let space = init_space(&config, "Crash", crate::model::SpaceKind::Personal).unwrap();
-        let home = config.vault_path.join("首页.md");
+        let home = config.vault_path.join("Home.md");
         if home.exists() {
             std::fs::remove_file(home).unwrap();
         }

@@ -807,6 +807,54 @@ impl StateStore {
         Ok(())
     }
 
+    /// Rewrite node paths whose first path segment matches a migrated
+    /// top-level directory mapping. Used only by the explicit, preflighted
+    /// layout migration; node IDs, revisions and relations are untouched.
+    pub fn rename_top_level_paths(
+        &self,
+        space_id: &str,
+        mappings: &[(String, String)],
+        changed_at: &str,
+    ) -> MindSpaceResult<usize> {
+        if mappings.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.begin_immediate()?;
+        let mut updated = 0usize;
+        for (old, new) in mappings {
+            let old_slash = format!("{old}/");
+            let affected = {
+                let mut stmt = tx.prepare(
+                    "SELECT node_id, path FROM nodes WHERE space_id = ?1 AND \
+                     (path = ?2 OR substr(path, 1, length(?3)) = ?3)",
+                )?;
+                stmt.query_map(params![space_id, old, old_slash], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            for (node_id, path) in affected {
+                let next = if path == *old {
+                    new.clone()
+                } else {
+                    format!("{new}{}", &path[old.len()..])
+                };
+                tx.execute(
+                    "UPDATE nodes SET path = ?1 WHERE space_id = ?2 AND node_id = ?3",
+                    params![next, space_id, node_id],
+                )?;
+                tx.execute(
+                    "INSERT INTO path_history(space_id, node_id, old_path, new_path, changed_at, reason) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'layout_migration')",
+                    params![space_id, node_id, path, next, changed_at],
+                )?;
+                updated += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
     pub fn get_node(&self, space_id: &str, node_id: &str) -> MindSpaceResult<Option<Node>> {
         Ok(self
             .conn

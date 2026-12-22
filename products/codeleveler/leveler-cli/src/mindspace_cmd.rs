@@ -63,8 +63,8 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
                 print_json(&status)?;
             } else {
                 println!(
-                    "initialized: {}  enabled: {}  index: {}",
-                    status.initialized, status.enabled, status.index_status
+                    "initialized: {}  enabled: {}  index: {}  layout: {}",
+                    status.initialized, status.enabled, status.index_status, status.layout
                 );
                 println!("vault: {}", status.vault_path);
                 println!("state: {}", status.state_path);
@@ -481,6 +481,40 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
                 Ok(std::process::ExitCode::SUCCESS)
             }
         },
+        MindspaceCommand::MigrateLayout { paths, apply, json } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let outcome = leveler_mindspace::layout::migrate_layout(&service, apply)?;
+            if json {
+                print_json(&outcome)?;
+            } else {
+                let plan = &outcome.plan;
+                println!(
+                    "layout: {} -> {}  dry-run: {}  applied: {}  renames: {}  conflicts: {}  nodes updated: {}  index rebuilt: {}",
+                    plan.current_layout,
+                    plan.target_layout,
+                    !apply,
+                    outcome.applied,
+                    plan.renames.len(),
+                    plan.conflicts.len(),
+                    outcome.nodes_updated,
+                    outcome.index_rebuilt
+                );
+                for rename in &plan.renames {
+                    println!("rename {} -> {}", rename.from, rename.to);
+                }
+                for conflict in &plan.conflicts {
+                    println!(
+                        "conflict {} [{}]: {}",
+                        conflict.path, conflict.kind, conflict.detail
+                    );
+                }
+                for warning in &plan.warnings {
+                    println!("warning: {warning}");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         MindspaceCommand::Forget {
             paths,
             target,
