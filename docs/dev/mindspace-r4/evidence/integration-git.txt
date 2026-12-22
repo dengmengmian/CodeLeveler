@@ -1,0 +1,13 @@
+R4 integration git identity 2026-12-22T14:50:49Z
+remote_origin=https://github.com/dengmengmian/CodeLeveler.git
+main_head=350d4cc5d11b5334061e696e6fe4da4fe1e52c97
+main_tree=a28d376d616bcb8c8bf837407134bb234c9ce6ea
+code_commit=350d4cc5d11b5334061e696e6fe4da4fe1e52c97
+code_commit_tree=a28d376d616bcb8c8bf837407134bb234c9ce6ea
+base_main=7183ae83053f38d7dc52d8a62a287b3fbaecfbc9
+base_tree=d195dfa7eb885d2b1297c5ffa8aaff6c018476d8
+r3_ancestor=yes
+main_worktree_clean=yes
+r3_release_diff_docs_only=0 non-docs changes
+push_tag_release=not_performed
+homebrew_binary=/opt/homebrew/bin/leveler unchanged, not replaced

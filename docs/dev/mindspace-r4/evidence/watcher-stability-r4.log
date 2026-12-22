@@ -1,0 +1,135 @@
+=== RUN 1 ===
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.94s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.38s
+
+RUN_=0
+=== RUN 2 ===
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-core)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-local-transport)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/domains/coding/leveler-agent)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-schedule)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.78s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.42s
+
+RUN_=0
+=== RUN 3 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+RUN_=0
+=== RUN 4 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+
+RUN_=0
+=== RUN 5 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+RUN_=0
+=== RUN 6 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+RUN_=0
+=== RUN 7 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+
+RUN_=0
+=== RUN 8 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+RUN_=0
+=== RUN 9 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+
+RUN_=0
+=== RUN 10 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-9a648fb31575afe8)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+
+RUN_=0
+WATCHER_STABLE=10/10

@@ -1,0 +1,180 @@
+[PASS] boot paints real frame
+[PASS] /memory opens Knowledge Space
+[PASS] status shows TUI R4 Space
+[PASS] status counts assets
+[PASS] resources tab lists parsed pdf
+[PASS] resources tab lists parsed text
+[PASS] resources tab lists scanned failure status
+--- resources list ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r4tui-wgfkjg6a/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+         │空间 TUI R4 Space (sp_01maf3j5j8hpnwvknytqnq463p) · 后端 mindspace · 布局 english · 语言 zh         │
+         │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 3                                  │
+         │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+         │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (3)                                                │
+         │› manual-zh.pdf · pdf · parsed · indexed ·│manual-zh.pdf · ast_01maf3j5k48sn8x1v3tgtvwhty           │
+         │  notes-zh.txt · text · parsed · indexed ·│pdf · application/pdf · 17178 bytes · hash               │
+         │  scanned.pdf · pdf · text_unavailable · i│e69b9e8f60b0d1d839db7b1b8437d69cd7adb8683788c95e652a23622│
+         │  no extractable text layer; the PDF may b│9b3442d                                                  │
+         │                                          │parse parsed · index indexed · storage verified · chunks │
+         │                                          │2 · related 0                                            │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │          
+[PASS] asset detail loads page grounding
+[PASS] asset detail shows source lineage
+--- asset detail ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r4tui-wgfkjg6a/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+         │空间 TUI R4 Space (sp_01maf3j5j8hpnwvknytqnq463p) · 后端 mindspace · 布局 english · 语言 zh         │
+         │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 3                                  │
+         │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+         │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (3)                                                │
+         │manual-zh.pdf (ast_01maf3j5k48sn8x1v3tgtvwhty)                                                      │
+         │kind pdf · mime application/pdf · size 17178 bytes · storage managed                                │
+         │hash e69b9e8f60b0d1d839db7b1b8437d69cd7adb8683788c95e652a236229b3442d · parse parsed · index indexed│
+         │· availability verified (true)                                                                      │
+         │preview mode extracted_text · chunks 2 total / 2 shown · original truncated true                    │
+         │── page 1 · origin extracted_text · chunk chk_3p9g6gt5dac2rnfxv6x81fpzvt · source                   │
+         │src_1hzrfys9x9befh5z4rhamvy5mx                                                                      │
+         │部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效                                                │
+         │── page 2 · origin extracted_text · chunk chk_158jstaxsmd98ra82wh1vhbdnb · source                   │
+         │src_63dcz4nt6hsw31y4zpbap4gehc                                                                      │
+         │回滚手册 第二页 回滚步骤 BETA_R4_PDF 与验证                                                         │
+         │sources: src_6p6y2nh8854k8dkagm0qqbw41e (pdf_page -, observed), src_1hzrfys9x9befh5z4rhamvy5mx      │
+         │(pdf_page page 1, observed), src_63dcz4nt6hsw31y4zpbap4gehc (pdf_page page 2, observed)             │
+         │                                                                                                    │
+         │                                                                                                    │
+         │                                       
+[PASS] asset search returns grounded page hit
+--- asset search ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r4tui-wgfkjg6a/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ┌ 知识空间 · MindSpace 模式 ─────────────────────────────────────────────────────────────────────────┐
+         │空间 TUI R4 Space (sp_01maf3j5j8hpnwvknytqnq463p) · 后端 mindspace · 布局 english · 语言 zh         │
+         │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 3                                  │
+         │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                       │
+         │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (3)                                                │
+         │› manual-zh.pdf · p.1 · parsed · verified │manual-zh.pdf · ast_01maf3j5k48sn8x1v3tgtvwhty           │
+         │  部署手册 第一页 部署窗口 ALPHA_R4_PDF 在│pdf · application/pdf · 17178 bytes · hash               │
+         │                                          │e69b9e8f60b0d1d839db7b1b8437d69cd7adb8683788c95e652a23622│
+         │                                          │9b3442d                                                  │
+         │                                          │parse parsed · index indexed · storage verified · chunks │
+         │                                          │2 · related 0                                            │
+         │                                          │page 1 chk_3p9g6gt5dac2rnfxv6x81fpzvt · source           │
+         │                                          │src_1hzrfys9x9befh5z4rhamvy5mx                           │
+         │                                          │部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效     │
+         │                                          │page 2 chk_158jstaxsmd98ra82wh1vhbdnb · source           │
+         │                                          │src_63dcz4nt6hsw31y4zpbap4gehc                           │
+         │                                          │回滚手册 第二页 回滚步骤 BETA_R4_PDF 与验证              │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │                                                         │
+         │                                          │        
+[PASS] Esc closes Knowledge Space
+--- final screen ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r4tui-wgfkjg6a/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+
+
+                 ╭────────────────────────────────────────────────────────────────────────────────────╮
+                 │  􎻮􎻮􎻮􎻮􎻮   CodeLeveler  v1.0.30                                                      │
+                 │  􎻮􎻮􎻮􎻮􎻮   让每个模型发挥最大能力                                                    │
+                 │                                                                                    │
+                 │          准备就绪，描述你的目标即可开始                                            │
+                 │                                                                                    │
+                 │  ────────────────────────────────────────────────────────────────────────────────  │
+                 │  试试 /goal                                    › 历史会话                   Alt+1  │
+                 │  围绕一个目标，让执行与验收可追溯。            › 查看帮助                   Alt+2  │
+                 │                                                › 选择模型                   Alt+3  │
+                 ╰────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ › 输入消息，/ 查看命令                                                                                           │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────── m · full · chat ─╯
+  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                                                     22:48
+
+{
+  "passed": true,
+  "checks": [
+    {
+      "name": "boot paints real frame",
+      "ok": true
+    },
+    {
+      "name": "/memory opens Knowledge Space",
+      "ok": true
+    },
+    {
+      "name": "status shows TUI R4 Space",
+      "ok": true
+    },
+    {
+      "name": "status counts assets",
+      "ok": true
+    },
+    {
+      "name": "resources tab lists parsed pdf",
+      "ok": true
+    },
+    {
+      "name": "resources tab lists parsed text",
+      "ok": true
+    },
+    {
+      "name": "resources tab lists scanned failure status",
+      "ok": true
+    },
+    {
+      "name": "asset detail loads page grounding",
+      "ok": true
+    },
+    {
+      "name": "asset detail shows source lineage",
+      "ok": true
+    },
+    {
+      "name": "asset search returns grounded page hit",
+      "ok": true
+    },
+    {
+      "name": "Esc closes Knowledge Space",
+      "ok": true
+    }
+  ]
+}

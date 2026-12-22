@@ -1,13 +1,13 @@
 # MindSpace R4 · Document & Multimodal Knowledge Management
 
-状态：R4 实施与验收记录（专项分支 `mindspace-r4`，专项 worktree `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4`，基线本地 `main` = `7183ae83`，完整继承 R0–R3）。本目录为交付文档与真实证据；最终主线集成信息见 [report.md](report.md)。
+状态：R4 已实现、验收并合入本地 `main`（代码提交 `350d4cc5d11b5334061e696e6fe4da4fe1e52c97`，tree `a28d376d616bcb8c8bf837407134bb234c9ce6ea`；基线 `7183ae83`，完整继承 R0–R3；收尾文档/证据更新见 `report.md` 与最终 git HEAD）。
 
 ## 1. 结论先行
 
 - 在既有 MindSpace（MKP V1、Vault、Revision、Proposal/Commit Authority、Forget、CJK FTS5、Capture/Dream/Organizer、Desktop 知识空间、TUI/CLI）之上新增真实资料资产管理链路：
   - 托管原件哈希校验导入（PDF/PNG/JPEG/WebP/TXT/DOCX）、同内容去重、外部引用登记（不复制）、原子发布、Intent 崩溃恢复。
   - 文本层 PDF（含中文真实嵌入字体 + ToUnicode）、DOCX（标题/段落/表格）、TXT（UTF-8/UTF-16 BOM/非法编码显式失败）、图片头识别与元数据；复杂 OCR 与视觉模型理解未实现，明确披露。
-  - 单一 `index.sqlite` 内新增 `asset_chunks_fts` 与共享 CJK 分词；文件名与内容检索合并、可用性验证、页码/段落/表格/行号定位；CSR/Recall 将资料片段作为不可信数据注入并有界引用。
+  - 单一 `index.sqlite` 内新增 `asset_chunks_fts` 与共享 CJK 分词；文件名与内容检索合并、可用性验证、页码/段落/表格/行号定位；Recall 将资料片段作为不可信数据注入并有界引用。
   - 基于真实提取片段经既有 Organizer/Dream 生成知识 Proposal，宿主绑定真实 Source/Chunk/Asset 身份（模型不可自造 asset/page/source ID），审批/提交仍走唯一 `KnowledgeCommitAuthority`。
   - Desktop「知识空间 → 资料」完成导入、列表、原件/提取预览、搜索、提案、证据跳转、关联知识、遗忘、重载持久化；CLI `leveler mindspace assets ...` 与 TUI `/memory` 资料 tab 同步接入。
   - Forget：tombstone 先写、内容寻址原件删除校验、索引/派生清理、内容哈希与文本指纹抑制、重复导入拒绝复活；删除 Node/Source/Asset/外部引用边界明确；FullAccess Shell 保持既有行为（用户既有决策）。

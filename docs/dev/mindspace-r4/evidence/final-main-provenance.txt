@@ -1,0 +1,10 @@
+R4 final main provenance 2026-12-22T14:49:31Z
+branch=main
+head=350d4cc5d11b5334061e696e6fe4da4fe1e52c97
+tree=a28d376d616bcb8c8bf837407134bb234c9ce6ea
+build_source_status_clean=yes
+binary=/Users/mengmian/Develop/app/CodeLeveler/target/debug/leveler
+version=1.0.30 (350d4cc5d11b)
+binary_sha256=64d6a241c5a0debc4857b13be6ecda169196bce9031b49941554f0dccf846a77
+binary_size_bytes=312738088
+homebrew_leveler_untouched=yes (not replaced; final binary is repo target/debug only)
