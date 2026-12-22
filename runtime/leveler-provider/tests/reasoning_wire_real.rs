@@ -239,6 +239,8 @@ fn live_context(
         thinking_supports_forced_tool_choice: true,
         supports_forced_tool_choice: true,
         reasoning_replay: contract,
+        prompt_cache_control: false,
+        mid_conversation_system: false,
     }
 }
 
@@ -322,6 +324,8 @@ fn encoded(
         thinking_supports_forced_tool_choice: true,
         supports_forced_tool_choice: true,
         reasoning_replay: contract,
+        prompt_cache_control: false,
+        mid_conversation_system: false,
     };
     OpenAiChatAdapter::new()
         .encode_request(&request, &context, false)
@@ -963,6 +967,8 @@ async fn a_real_route_without_a_replay_channel_gets_no_reasoning_field() {
         thinking_supports_forced_tool_choice: true,
         supports_forced_tool_choice: true,
         reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
+        prompt_cache_control: false,
+        mid_conversation_system: false,
     };
     let encoded_request = OpenAiChatAdapter::new()
         .encode_request(&request, &context, false)

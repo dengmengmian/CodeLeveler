@@ -40,6 +40,12 @@ pub struct ProtocolContext {
     /// route's protocol and declared compatibility resolve it once, here, so
     /// no adapter decides either question for itself.
     pub reasoning_replay: crate::projection::ReasoningReplayContract,
+    /// Whether the route accepts explicit prompt-cache breakpoints
+    /// (`cache_control` on content blocks).
+    pub prompt_cache_control: bool,
+    /// Whether the route accepts a mid-conversation `role: "system"` message
+    /// inside `messages`.
+    pub mid_conversation_system: bool,
 }
 
 impl std::fmt::Debug for ProtocolContext {
@@ -78,6 +84,8 @@ impl std::fmt::Debug for ProtocolContext {
                 &self.supports_forced_tool_choice,
             )
             .field("reasoning_replay", &self.reasoning_replay)
+            .field("prompt_cache_control", &self.prompt_cache_control)
+            .field("mid_conversation_system", &self.mid_conversation_system)
             .finish()
     }
 }
@@ -208,6 +216,8 @@ mod tests {
             thinking_supports_forced_tool_choice: true,
             supports_forced_tool_choice: true,
             reasoning_replay: crate::projection::ReasoningReplayContract::default(),
+            prompt_cache_control: false,
+            mid_conversation_system: false,
         };
         let rendered = format!("{context:?}");
         assert!(!rendered.contains("sk-live-canary-value"), "{rendered}");

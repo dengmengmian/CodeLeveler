@@ -207,6 +207,10 @@ pub struct Usage {
 pub struct PromptTokensDetails {
     #[serde(default)]
     pub cached_tokens: u64,
+    /// Prompt tokens written to the provider's cache. A subset of
+    /// `prompt_tokens`, disjoint from `cached_tokens` (reads).
+    #[serde(default)]
+    pub cache_write_tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -224,6 +228,17 @@ impl Usage {
     pub fn cached_input_tokens(&self) -> u64 {
         self.prompt_cache_hit_tokens
             .or_else(|| self.prompt_tokens_details.map(|d| d.cached_tokens))
+            .unwrap_or(0)
+    }
+
+    /// Prompt tokens written to the provider's cache, when reported.
+    ///
+    /// `cached_input_tokens` reports reads; writes are a separate subset of
+    /// `prompt_tokens` with separate pricing, never a read and never ordinary
+    /// uncached input.
+    pub fn cache_write_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .map(|details| details.cache_write_tokens)
             .unwrap_or(0)
     }
 

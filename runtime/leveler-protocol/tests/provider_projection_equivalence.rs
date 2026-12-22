@@ -112,6 +112,8 @@ fn context(model_id: &str, reasoning_replay: ReasoningReplayContract) -> Protoco
         thinking_supports_forced_tool_choice: true,
         reasoning_replay,
         supports_forced_tool_choice: true,
+        prompt_cache_control: false,
+        mid_conversation_system: false,
     }
 }
 
