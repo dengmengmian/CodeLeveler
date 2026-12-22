@@ -1,6 +1,6 @@
 # R3-B0 总报告
 
-阶段状态：`IMPLEMENTATION COMPLETE`、`VALIDATION COMPLETE`，最终提交/集成/清理见 [final-gates.md](final-gates.md)。
+阶段状态：`IMPLEMENTATION COMPLETE`、`VALIDATION COMPLETE`、`COMMITTED`、`INTEGRATED`；`NOT_RELEASED`、`NOT_INSTALLED`（本轮不发布、不替换本机安装版）。最终提交/集成/清理见 [final-gates.md](final-gates.md) 与 [integration.md](integration.md)。
 
 ## 30 个问题回答
 
@@ -27,10 +27,10 @@
 21. **工具数量及 Schema Token 是否变化？** 无新增工具/必填参数；CLI 三工具 loaded 904 tokens 不变；默认 10→13 工具仅 Browser enable。
 22. **真实模型任务表现如何？** P01–P10 全部达到预期业务/失败/冲突结果；详见 real-provider.md。
 23. **是否存在可避免的重复执行和 Token 增加？** 未见框架自动重放/重复读取；P02 resume 个别首步 snapshot/act 因懒启动报错后自行 navigate，g2 模型另自行调用一次 capability enable（模型行为，非自动重试/前置 enable），无 False Completion；取消样本未自动重放服务端 mutation。
-24. **最终产品 commit/tree/二进制 SHA-256？** 产品源码提交至 `d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9`（tree `d51c66682e97a0592976fb629a61716c528ef139`）；清洁 release 候选 `leveler` 为 `1.0.30 (d4dae8e68e5e)`，SHA-256 `cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626`（size 93632224）；最终文档提交仅改 docs。
-25. **是否安全合入最新本地 main？** 是：本地 fast-forward main `96e340fe` → `d4dae8e6`（后续仅文档刷新提交），未 push/tag/release；R2 与 R3-A 祖先保持。
+24. **最终产品 commit/tree/二进制 SHA-256？** 产品源码提交至 `d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9`（tree `d51c66682e97a0592976fb629a61716c528ef139`）；最终文档/证据提交 `e1b05830bc53ab222da14be3754786b699231d45`（tree `4ffeafef36020613ece74a594a254519fb37c04f`），其后 docs-only 清理验证提交为最终 main HEAD；清洁 release 候选 `leveler` 为 `1.0.30 (d4dae8e68e5e)`，SHA-256 `cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626`（size 93632224）。
+25. **是否安全合入最新本地 main？** 是：本地 fast-forward main `96e340fe` → `d4dae8e6` → `e1b05830`（后续仅 docs-only 清理验证提交），未 push/tag/release；R2 与 R3-A 祖先保持。
 26. **其他并行专项是否完整保留？** 是：mindspace worktree 与 main 其他提交未触碰；整合前核对 main 无新增。
-27. **临时 worktree/分支/测试资源是否清理？** 见 final-gates/cleanup（最终结果）。
+27. **临时 worktree/分支/测试资源是否清理？** 是：worktree 移除、完全合并分支 `browser/r3b0-reliability-continuity` 删除、`/tmp/r3b0-exp`、`/tmp/r3b0-evidence`、`/tmp/r3b0-red` 删除；本轮测试进程 0；main clean；mindspace 未触碰（`evidence/cleanup.txt`）。
 28. **当前正式安装版是否保持不变？** 是：`/opt/homebrew/bin/leveler` 1.0.30 (712a3e40b852) SHA-256 `7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12` 未替换。
 29. **是否具备启动 R3-B 多实例架构开发的条件？** 是：七项基础已稳定，真实测试/Provider/门禁提供基线；R3-B 多实例/租约等未提前实现。
 30. **保留到后续阶段的问题？** R3-B：BrowserSession/Instance 租约、父子独立 scope、默认临时 Profile、多实例隔离；R3-C：Profile/Mode/Headed/UI/CLI/环境选择、路径权限/legacy 策略；R3-D：完整未知副作用语义、孤儿/崩溃恢复守卫、Desktop 空闲/关闭策略、Server 单租户/多租户边界；R4/后续：Safari 真机、Windows/Linux 实机、独立 Brave/Edge 真机、跨产品 Profile 兼容、外部 CUA/ego/MCP 边界。

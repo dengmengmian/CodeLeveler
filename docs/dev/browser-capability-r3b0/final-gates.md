@@ -42,9 +42,9 @@
 | LINUX_VALIDATION | DEFERRED | 无 Linux 实机；本轮未验证 Linux 平台路径（沿用既有实现） |
 | SAFARI_VALIDATION | NOT_TESTED | 未改系统 Remote Automation 设置 |
 | FINAL_CANDIDATE_IDENTITY | PASS | `leveler` `1.0.30 (d4dae8e68e5e)`，SHA-256 `cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626`，size 93632224，构建 commit `d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9`（tree `d51c66682e97a0592976fb629a61716c528ef139`） |
-| LOCAL_COMMIT | PASS | 本地提交 `82c2cb2d`、`0ab6f51d`、`65a960d3`、`f47a0dbc`、`d4dae8e6` 及最终文档刷新（见 integration.md） |
-| LOCAL_MAIN_INTEGRATION | PASS | 本地 main fast-forward 至 `d4dae8e6`；最终文档刷新后 main 保持本地集成；未 push |
-| CLEANUP | PASS | 清理完成记录见 evidence/cleanup.txt 与本文件最终清理更新；本轮测试进程 0 残留、临时目录/worktree/完全合并分支已清理；并行 mindspace 未触碰 |
+| LOCAL_COMMIT | PASS | 本地提交 `82c2cb2d`、`0ab6f51d`、`65a960d3`、`f47a0dbc`、`d4dae8e6`、最终文档证据 `e1b05830` 及清理验证 docs-only 提交（见 integration.md） |
+| LOCAL_MAIN_INTEGRATION | PASS | 本地 main fast-forward `96e340fe` → `d4dae8e6` → `e1b05830`，随后 docs-only 清理验证提交；`origin/main` 保持 `96e340fe`，未 push |
+| CLEANUP | PASS | `evidence/cleanup.txt`（2026-12-22T15:02:40Z）：本轮测试进程 0；worktree 移除、完全合并分支删除；`/tmp/r3b0-exp`、`/tmp/r3b0-evidence`、`/tmp/r3b0-red` 删除；main clean；mindspace `c78171b7` 未触碰；安装版 SHA 未变 |
 | INSTALLATION_UNCHANGED | PASS | `/opt/homebrew/bin/leveler` 1.0.30(712a3e40b852) SHA-256 `7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12` 未变 |
 | R3B0_ENGINEERING_CLOSURE | PASS | 七项缺陷关闭、本地提交/集成、清洁候选构建与清理完成 |
 | R3B0_PRODUCT_VALIDATION | PASS | real-browser 8/8 + acceptance 12/12 + r2 1/1，Provider P01–P10，Server 场景与真实浏览器证据 |
