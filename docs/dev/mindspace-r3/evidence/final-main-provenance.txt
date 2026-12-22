@@ -1,0 +1,16 @@
+Final R3 main validation provenance
+===================================
+final validated main commit (source + evidence): c54c5be7ba1c55e4c53bab99390d6f904eb9fd54
+tree: 3d058f4831b92775b5467ac0fba117471461eebf
+previous integration commit (fast-forward target): c3d37831205dbf37dc30d7257de50319e069cba2
+branch implementation commit: a5e1d24468836ecdc196044036ccc703b3d8c6fa
+base main before integration: 50c70ab9 (R0/R1/R2/R2+ ancestors verified: f99c5fed, 8380b4f2, 5b148f20, cd643b87, 2821c6cc, 25ee1248)
+build: cargo build -p leveler-cli --bin leveler (clean tracked tree at c54c5be7ba1c)
+binary: target/debug/leveler
+binary version: 1.0.30 (c54c5be7ba1c)
+binary SHA-256: 36b671425e943dcc37b48ed483777900b1ff1ebd4e6a8d7eb2b2a6a2abf74d52
+clean TUI PTY smoke: docs/dev/mindspace-r3/evidence/final-main-clean-tui-pty.log (exit 0, 17 checks PASS)
+desktop fixture smoke on main: docs/dev/mindspace-r3/evidence/final-main-desktop-fixture.log + final-main-desktop-fixture-evidence.json (passed true)
+main validation log: docs/dev/mindspace-r3/evidence/final-main-validation.log (all listed suites/arch/clippy PASS)
+worktree cleanup: /Users/mengmian/Develop/app/CodeLeveler-mindspace-r3 removed via git worktree remove; branch mindspace-r3 retained
+not pushed / not tagged / not released / /opt/homebrew/bin/leveler not replaced

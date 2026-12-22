@@ -53,13 +53,13 @@
 | `LEGACY_MEMORY_REGRESSION` | PASS | precommit log 全部回归套件通过；FullAccess Shell 未改 |
 | `ARCHITECTURE_GATE` | PASS | `./dev arch` PASS（50 packages / 64 rules / 0 ratchet） |
 | `R4_READINESS` | READY_NOT_STARTED | R4 未开始；见 `r4-readiness.md` |
-| `LOCAL_MAIN_INTEGRATION` | {{LOCAL_MAIN_INTEGRATION_STATUS}} | {{LOCAL_MAIN_INTEGRATION_EVIDENCE}} |
-| `FINAL_MAIN_VALIDATION` | {{FINAL_MAIN_VALIDATION_STATUS}} | {{FINAL_MAIN_VALIDATION_EVIDENCE}} |
-| `R3_CLEANUP` | {{R3_CLEANUP_STATUS}} | {{R3_CLEANUP_EVIDENCE}} |
+| `LOCAL_MAIN_INTEGRATION` | PASS | `50c70ab9`→`c3d37831` fast-forward（tree `7df4e485`）；main 随后 docs/evidence 提交 `c54c5be7`（tree `3d058f48`）；未 push |
+| `FINAL_MAIN_VALIDATION` | PASS | `evidence/final-main-validation.log`（干净 main 冷构建、MindSpace 全套、App 16/16、Legacy memory、Schema、CLI、TUI 1979、Clippy、arch）；`evidence/final-main-provenance.txt`（二进制 `36b671...` / `1.0.30 (c54c5be7ba1c)`）；`evidence/final-main-tui-pty.log` 与 `evidence/final-main-desktop-fixture-evidence.json` 真实产品冒烟通过 |
+| `R3_CLEANUP` | PASS | `git worktree remove --force /Users/mengmian/Develop/app/CodeLeveler-mindspace-r3` 成功；branch `mindspace-r3` 保留；其他 worktree 未触碰；main 跟踪树 clean（本 docs-only 提交后） |
 
 ## 3. 提交/树记录
 
-- 最终候选（分支已提交）：代码与验收文档提交 `{{FINAL_CANDIDATE_COMMIT}}`；Tree `{{FINAL_CANDIDATE_TREE}}`。
-- 本地 `main` 集成提交：`{{FINAL_MAIN_COMMIT}}`；Tree `{{MAIN_TREE}}`。
-- 最终 `main` 构建二进制 SHA-256：`{{BINARY_SHA256}}`。
-- 集成方式/清理：{{INTEGRATION_METHOD}}；{{CLEANUP_SUMMARY}}。
+- 最终候选（分支已提交）：代码与验收文档提交 `c3d37831205dbf37dc30d7257de50319e069cba2`；Tree `7df4e4856e57df6a9b032b951fa6669001e892e2`。
+- 本地 `main` 集成提交：`c54c5be7ba1c55e4c53bab99390d6f904eb9fd54`；Tree `3d058f4831b92775b5467ac0fba117471461eebf`。
+- 最终 `main` 构建二进制 SHA-256：`36b671425e943dcc37b48ed483777900b1ff1ebd4e6a8d7eb2b2a6a2abf74d52`。
+- 集成方式/清理：本地 `main` 在 `50c70ab9` 上 `git merge --ff-only mindspace-r3` → `c3d37831`（无 merge commit，未 push）；随后 main 上 docs/evidence 提交 `c54c5be7` 及本报告 docs-only 更新，不改变编译源码；已移除临时 worktree `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r3`；保留 branch `mindspace-r3` 与其他任务 worktree；worktree 内构建/临时产物随目录清理，main 构建产物保留；未替换 `/opt/homebrew/bin/leveler`。
