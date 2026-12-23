@@ -1,0 +1,19 @@
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01mahbhee5mfgabse0114pzpkn",
+  "passed": true,
+  "asset_id": "ast_01mahbhfg0515h6kwnf3hcbqpv",
+  "pdf_import_parse_preview": true,
+  "proposal_attempt_1": "资料知识提案：Organizer created 2 proposal(s) with document source lineage.\n×",
+  "proposal_evidence_and_lineage": true,
+  "committed_file": "04-Resources/部署手册-部署窗口.md",
+  "committed_has_reference": true,
+  "evidence_jump_to_page": true,
+  "asset_search_page": 1,
+  "recall_status": "已回答",
+  "recall_answer": "ALPHA_R4_PDF 出现在《manual-zh.pdf》第 1 页（部署手册 / 部署窗口）。\n\n来源引用：\n\nnode_id: nd_6ex9egt666hd0qwzk9nvh2cfnn，revision_id: rev_01mahbhmdbdhq9nh6vhbtgpya8，路径 04-Resources/部署手册-部署窗口.md\nasset_id: ast_01mahbhfg0515h6kwnf3hcbqpv（manual-zh.pdf），page=1，chunk_id: chk_4xvph2y8p2dqdss0h5ha0hp9g5，source_id: src_1fx625x0xb8fk2ey0xc06n7t01\n\n另外，第 2 页提取到的内容是回滚手册中的 BETA_R4_PDF（chunk_id: chk_3yma44katvxrw5v316rgtg97a1）。注意这些是提取的文档文本，非人工核验。",
+  "real_provider_recall": true,
+  "legacy_memory_files": 0,
+  "reload_persistence": true,
+  "page_errors": []
+}

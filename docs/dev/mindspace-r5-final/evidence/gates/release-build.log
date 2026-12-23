@@ -1,0 +1,178 @@
+   Compiling smallvec v1.16.7
+   Compiling block-padding v0.4.2
+   Compiling stable_deref_trait v1.2.1
+   Compiling zerofrom v0.1.8
+   Compiling zlib-rs v0.6.10
+   Compiling bytemuck_derive v1.12.1
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-core)
+   Compiling arrayvec v0.7.9
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-grants)
+   Compiling phf_shared v0.13.1
+   Compiling leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-lifecycle)
+   Compiling linebender_resource_handle v0.1.1
+   Compiling inout v0.2.6
+   Compiling bitflags v1.3.2
+   Compiling hayro-ccitt v0.2.0
+   Compiling leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-extensions)
+   Compiling parking_lot_core v0.9.12
+   Compiling icu_normalizer v2.1.1
+   Compiling cipher v0.5.2
+   Compiling kurbo v0.12.0
+   Compiling aead v0.6.1
+   Compiling phf_generator v0.13.1
+   Compiling hayro-jbig2 v0.1.0
+   Compiling litrs v1.1.0
+   Compiling parking_lot v0.12.5
+   Compiling phf_macros v0.13.1
+   Compiling chacha20 v0.10.2
+   Compiling rustc-hash v2.1.3
+   Compiling tokio v1.54.1
+   Compiling futures-intrusive v0.5.0
+   Compiling yoke v0.8.3
+   Compiling bytemuck v1.25.0
+   Compiling referencing v0.46.10
+   Compiling document-features v0.2.12
+   Compiling phf v0.13.1
+   Compiling cua-cursor-motion v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-cursor-motion)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-os-helper)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling leveler-win-confine v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-win-confine)
+   Compiling rand v0.10.2
+   Compiling chacha20poly1305 v0.11.0
+   Compiling fast_image_resize v5.5.0
+   Compiling zerovec v0.11.6
+   Compiling zerotrie v0.2.4
+   Compiling leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-workflow)
+   Compiling fearless_simd v0.3.0
+   Compiling font-types v0.11.3
+   Compiling color v0.3.3
+   Compiling tiny-skia-path v0.11.4
+   Compiling uuid v1.23.4
+   Compiling read-fonts v0.37.0
+   Compiling hayro-font v0.4.0
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-core)
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling flate2 v1.1.9
+   Compiling icu_collections v2.1.1
+   Compiling icu_locale_core v2.1.1
+   Compiling idna_adapter v1.2.1
+   Compiling idna v1.1.0
+   Compiling uuid-simd v0.8.0
+   Compiling compression-codecs v0.4.38
+   Compiling tiff v0.10.3
+   Compiling png v0.18.1
+   Compiling url v2.5.9
+   Compiling icu_provider v2.1.1
+   Compiling png v0.17.16
+   Compiling icu_properties v2.1.2
+   Compiling sqlx-core v0.8.6
+   Compiling hayro-jpeg2000 v0.2.0
+   Compiling peniko v0.5.0
+   Compiling image v0.25.9
+   Compiling vello_common v0.0.5
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-definition-trust)
+   Compiling tiny-skia v0.11.4
+   Compiling hayro-syntax v0.5.0
+   Compiling cfb v0.7.3
+   Compiling tokio-util v0.7.18
+   Compiling hyper v1.10.1
+   Compiling tower v0.5.3
+   Compiling async-compression v0.4.42
+   Compiling tokio-rustls v0.26.4
+   Compiling tokio-stream v0.1.18
+   Compiling sqlx-sqlite v0.8.6
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-model)
+   Compiling hyper-util v0.1.20
+   Compiling tower-http v0.6.11
+   Compiling async-compat v0.2.5
+   Compiling uniffi_core v0.31.0
+   Compiling tokio-native-tls v0.3.1
+   Compiling uniffi v0.31.0
+   Compiling jsonschema v0.46.10
+   Compiling tokio-tungstenite v0.24.0
+   Compiling skrifa v0.40.0
+   Compiling hyper-rustls v0.27.9
+   Compiling clipboard-rs v0.3.5
+   Compiling sqlx-macros-core v0.8.6
+   Compiling reqwest v0.12.28
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-execution)
+   Compiling vello_cpu v0.0.5
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling sqlx-macros v0.8.6
+   Compiling hayro-interpret v0.5.0
+   Compiling regorus v0.10.2
+   Compiling sqlx v0.8.6
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-context)
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-runtime-storage)
+   Compiling jsonschema v0.26.2
+   Compiling hayro v0.5.0
+   Compiling rusqlite v0.32.1
+   Compiling blake3 v1.8.7
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-skills)
+   Compiling infer v0.16.0
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-cua)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling alloc-stdlib v0.2.4
+   Compiling reqwest v0.13.5
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-memory)
+   Compiling leveler-media v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-media)
+   Compiling tokio-tungstenite v0.26.2
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-context)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-agent-core)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-project)
+   Compiling unicode-properties v0.1.4
+   Compiling unicode-bidi v0.3.18
+   Compiling cpubits v0.1.1
+   Compiling aes v0.9.4
+   Compiling stringprep v0.1.5
+   Compiling rmcp v3.9.0
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-lsp)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-engine-core)
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-browser)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-native)
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-protocol)
+   Compiling brotli-decompressor v5.0.3
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-storage)
+   Compiling leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-foreign-session)
+   Compiling cbc v0.2.1
+   Compiling ecb v0.2.1
+   Compiling md-5 v0.11.0
+   Compiling nom v8.0.0
+   Compiling rangemap v1.10.0
+   Compiling weezl v0.2.1
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/runtime/leveler-provider)
+   Compiling leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-triggers)
+   Compiling lopdf v0.48.0
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-engine)
+   Compiling arboard v3.6.1
+   Compiling zip v6.0.0
+   Compiling quick-xml v0.41.0
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-local-transport)
+   Compiling crossterm v0.28.1 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/crossterm)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-model-catalog)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-vcs)
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-mindspace)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-schedule)
+   Compiling ratatui v0.29.0
+   Compiling syntect v5.3.0
+   Compiling tokio-tungstenite v0.29.0
+   Compiling axum v0.8.9
+   Compiling two-face v0.5.2+bat-0.26.1
+   Compiling ratatui-image v8.0.2
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-update)
+   Compiling tracing-subscriber v0.3.23
+   Compiling leveler-eval v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-eval)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-tui)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-cli)
+    Finished `release` profile [optimized] target(s) in 7m 25s
+EXIT=0

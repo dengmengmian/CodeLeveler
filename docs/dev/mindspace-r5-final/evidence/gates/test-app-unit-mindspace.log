@@ -1,0 +1,54 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.23s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-3f7f3749d9b0267a)
+
+running 28 tests
+test mindspace::capture_worker_slot_tests::a_cancelled_worker_never_reruns_even_if_a_kick_landed ... ok
+test mindspace::dream::tests::assessment_summary_counts_conflicts_and_decisions ... ok
+test mindspace::capture_worker_slot_tests::a_kick_during_worker_exit_requests_another_drain_instead_of_stranding_work ... ok
+test mindspace::organizer::tests::schema_asset_is_valid_and_rejects_risk_and_unknown_fields ... ok
+test mindspace::dream::tests::legacy_r2_persisted_plan_deserializes_without_new_fields ... ok
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... ignored, real provider evaluation: spends DeepSeek tokens and requires network
+test mindspace::observation::tests::accepts_mkp_observation_and_derives_stable_ids ... ok
+test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... ignored, real provider evaluation smoke: spends a few DeepSeek tokens
+test mindspace::cutover::tests::invalid_config_blocks_cutover_without_editing_the_file ... ok
+test mindspace::quality::tests::language_gate_enforces_zh_and_en_generated_text_and_ignores_code ... ok
+test mindspace::quality::tests::naming_gate_rejects_illegal_reserved_vague_and_nf_conflicts ... ok
+test mindspace::quality::tests::path_key_casefolds_and_normalizes ... ok
+test mindspace::quality::tests::subject_gate_accepts_proper_names_and_rejects_paths ... ok
+test mindspace::watcher::tests::pending_batch_bounds_paths_and_marks_overflow ... ok
+test mindspace::observation::tests::rejects_wrong_space_and_inconsistent_ordinal_or_format ... ok
+test mindspace::watcher::tests::state_consistency_normalizes_event_paths ... ok
+test mindspace::watcher::tests::pending_batch_skips_dot_directories_and_non_vault_paths ... ok
+test mindspace::organizer::tests::relation_requires_real_nodes_distinct_and_not_duplicate ... ok
+test mindspace::organizer::tests::mismatched_decision_fields_are_rejected_by_schema_gate ... ok
+test mindspace::organizer::tests::language_naming_dedup_evidence_and_identity_gates_reject_explicitly ... ok
+test mindspace::organizer::tests::create_new_generates_host_paths_language_and_risk_policy ... ok
+test mindspace::organizer::tests::rejected_suppression_applies_before_a_later_plan_can_recreate_it ... ok
+test mindspace::cutover::tests::rollback_when_already_legacy_is_a_noop ... ok
+test mindspace::organizer::tests::create_then_update_dedup_and_no_op_stability ... ok
+test mindspace::cutover::tests::cutover_preflight_blocks_active_leases_and_unfinished_intents ... ok
+test mindspace::cutover::tests::cutover_preflight_requires_ready_index_and_applies_atomically ... ok
+test mindspace::organizer_eval::organizer_prompt_cost_composition_measurement ... ok
+test mindspace::organizer_eval::deterministic_corpus_gate_evaluation ... ok
+
+test result: ok. 26 passed; 0 failed; 2 ignored; 0 measured; 813 filtered out; finished in 11.52s
+

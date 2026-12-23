@@ -1,0 +1,124 @@
+{
+  "program": "MindSpace R5 Final — Local V1 Engineering Closure",
+  "gates": {
+    "R51_INHERITANCE": "PASS",
+    "BRANCH_ISOLATION": "PASS",
+    "DATA_INTEGRITY": "PASS",
+    "BACKUP_CONSISTENCY": "PASS",
+    "RESTORE_CORRECTNESS": "PASS",
+    "FORGET_RESTORE_SAFETY": "PASS",
+    "MEMORY_CUTOVER": "PASS",
+    "MEMORY_ROLLBACK": "PASS",
+    "NO_DUAL_WRITE": "PASS",
+    "NO_DOUBLE_RECALL": "PASS",
+    "LEGACY_DATA_PRESERVATION": "PASS",
+    "KNOWLEDGE_QUALITY": "PASS",
+    "ORGANIZER_REGRESSION": "PASS",
+    "TOKEN_COST_EVIDENCE": "PASS",
+    "SCALE_10K": "PASS",
+    "WATCHER_AND_RECONCILE": "PASS",
+    "REAL_PROVIDER": "PASS",
+    "REAL_DESKTOP": "PASS",
+    "REAL_TUI_PTY": "PASS",
+    "OBSIDIAN_COMPATIBILITY": "PASS",
+    "CODING_AGENT_REGRESSION": "PASS",
+    "LEGACY_MEMORY_REGRESSION": "PASS",
+    "ARCHITECTURE_GATE": "PASS",
+    "PHASE6": "DEFERRED",
+    "FULL_100_10_AB": "NOT_RUN",
+    "LOCAL_V1_ENGINEERING": "CLOSED",
+    "MEMORY_CUTOVER_READINESS": "READY",
+    "RELEASE_READINESS": "NOT_GO"
+  },
+  "items": [
+    {
+      "id": "S1",
+      "name": "数据可靠性审计与修复",
+      "status": "PASS",
+      "evidence": [
+        "backup-restore-final.md",
+        "fault-injection.md",
+        "evidence/gates/test-leveler-mindspace.log"
+      ]
+    },
+    {
+      "id": "S2",
+      "name": "Backup / Restore 10 场景",
+      "status": "PASS",
+      "evidence": [
+        "backup-restore-final.md",
+        "evidence/gates/test-cli.log",
+        "evidence/gates/test-leveler-mindspace.log"
+      ]
+    },
+    {
+      "id": "S3",
+      "name": "Memory Cutover / Rollback / 单一路由",
+      "status": "PASS",
+      "evidence": [
+        "cutover-rollback-final.md",
+        "evidence/desktop-real/r51-real-evidence.json",
+        "evidence/gates/test-app-mindspace.log"
+      ]
+    },
+    {
+      "id": "S4",
+      "name": "知识质量与 Token 回归",
+      "status": "PASS",
+      "evidence": [
+        "knowledge-quality-final.md",
+        "token-cost-final.md",
+        "evidence/gates/test-organizer-deterministic.log",
+        "evidence/gates/test-organizer-prompt-cost.log",
+        "evidence/gates/test-organizer-real-provider-smoke.log"
+      ]
+    },
+    {
+      "id": "S5",
+      "name": "性能与规模",
+      "status": "PASS",
+      "evidence": [
+        "performance-final.md",
+        "evidence/scale/"
+      ]
+    },
+    {
+      "id": "S6",
+      "name": "真实产品验收（macOS 本地）",
+      "status": "PASS",
+      "evidence": [
+        "real-product-acceptance.md",
+        "evidence/desktop-real/",
+        "desktop-r3/",
+        "desktop-r4/",
+        "desktop-r41/",
+        "obsidian/",
+        "tui-pty.log"
+      ]
+    },
+    {
+      "id": "R1",
+      "name": "Phase 6 长时稳定性/Dogfood",
+      "status": "DEFERRED",
+      "evidence": [
+        "release-gap-ledger.md"
+      ]
+    },
+    {
+      "id": "R2",
+      "name": "完整 100/10 A/B 矩阵",
+      "status": "NOT_RUN",
+      "evidence": [
+        "release-gap-ledger.md"
+      ]
+    },
+    {
+      "id": "R3",
+      "name": "Windows/Linux/正式打包/发布",
+      "status": "NOT_TESTED",
+      "evidence": [
+        "release-gap-ledger.md"
+      ]
+    }
+  ]
+}
