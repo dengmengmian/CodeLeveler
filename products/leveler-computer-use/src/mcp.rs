@@ -14,6 +14,12 @@ pub(crate) fn host_options(cursor_enabled: bool) -> DriverHostOptions {
     DriverHostOptions {
         cursor: cursor_overlay::CursorConfig {
             enabled: cursor_enabled,
+            // Use the driver's distance-based curve instead of stretching short hops.
+            #[cfg(target_os = "macos")]
+            motion: cursor_overlay::MotionConfig {
+                timing: cursor_overlay::MotionTiming::Native,
+                ..Default::default()
+            },
             ..Default::default()
         },
         host_owns_permission_ux: true,
@@ -283,8 +289,16 @@ pub fn run(
 pub(crate) fn serve_with_appkit(
     run: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    spawn_transport(run)?;
-    platform_macos::cursor::overlay::run_on_main_thread_with(crate::menu::setup);
+    // A first-request recording must see the overlay window IDs before it builds its filter.
+    let (ready, wait) = std::sync::mpsc::channel();
+    spawn_transport(move || {
+        wait.recv()?;
+        run()
+    })?;
+    platform_macos::cursor::overlay::run_on_main_thread_with(move || {
+        crate::menu::setup();
+        let _ = ready.send(());
+    });
     anyhow::bail!("the macOS cursor event loop exited");
 }
 
@@ -371,4 +385,22 @@ fn desktop_hosts_register_first_use_guidance_even_with_the_overlay_hidden() {
     for overlay in [true, false] {
         assert!(host_options(overlay).activity_observer.is_some());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn nearby_controls_do_not_force_a_long_glide() {
+    use cursor_overlay::trajectory::{MoveRequest, Pt, plan_move};
+    let motion = host_options(true).cursor.motion;
+    let arrival = |distance| {
+        plan_move(
+            &motion,
+            &MoveRequest::new(Pt::new(100., 100.), Pt::new(100. + distance, 100.)),
+        )
+        .arrival_t
+    };
+    let near = arrival(48.);
+    let far = arrival(650.);
+    eprintln!("near={near:.3}s far={far:.3}s");
+    assert!(near > 0.08 && near < 0.40 && far > near);
 }

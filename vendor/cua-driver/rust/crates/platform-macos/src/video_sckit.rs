@@ -18,7 +18,7 @@
 //! widespread enough that requiring it is acceptable for the Rust port.
 //!
 //! Lifecycle:
-//!   1. `start(path)` resolves the main display, builds a 30fps full-display
+//!   1. `start(path)` resolves the main display, builds a 60fps full-display
 //!      SCStream config + SCRecordingOutput pointing at the mp4 path,
 //!      attaches the recording output, calls `start_capture()`.
 //!   2. Caller stays alive while recording.
@@ -186,18 +186,26 @@ impl SckitVideoBackend {
             .next()
             .ok_or_else(|| anyhow::anyhow!("no displays available for ScreenCaptureKit"))?;
 
+        let windows = content.windows();
+        let accents: Vec<_> = windows
+            .iter()
+            .filter(|w| {
+                crate::cursor::overlay::is_overlay_window(w.window_id())
+                    && w.title().as_deref() == Some(crate::cursor::overlay::ACCENT_TITLE)
+            })
+            .collect();
         let filter = SCContentFilter::create()
             .with_display(&display)
-            .with_excluding_windows(&[])
+            .with_excluding_windows(&accents)
             .build();
 
-        // Match the Swift recorder's pixel resolution + 30fps target. The
+        // Match the Swift recorder's pixel resolution + 60fps target. The
         // display's reported width/height are in pixels (already
         // backing-scale-multiplied) on SCDisplay, so passing them through
         // gives a native-resolution capture.
         let pixel_width = display.width();
         let pixel_height = display.height();
-        let frame_interval = screencapturekit::cm::CMTime::new(1, 30);
+        let frame_interval = screencapturekit::cm::CMTime::new(1, 60);
         let config = SCStreamConfiguration::new()
             .with_width(pixel_width)
             .with_height(pixel_height)

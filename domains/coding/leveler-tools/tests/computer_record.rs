@@ -369,3 +369,37 @@ async fn window_recording_through_the_model_surface() {
     drop(app.stdin.take());
     assert!(app.wait().unwrap().success());
 }
+
+#[tokio::test]
+async fn display_recording_first_prepares_the_cursor_before_freezing_window_exclusions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("host");
+    // Reject the first request, without accessing the real desktop.
+    std::fs::write(&host, "#!/bin/sh\necho \"$1\" >> \"$0.calls\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let computer = leveler_cua::ComputerUse::new().with_host_executable(host.clone());
+    let registry = model_surface(
+        CapabilityPacks {
+            computer_use: true,
+            ..CapabilityPacks::NONE
+        },
+        &Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
+            .with_computer_use(Arc::new(computer)),
+    );
+    let ctx = ToolContext::new(
+        Workspace::new(dir.path()).unwrap(),
+        PermissionProfile::FullAccess,
+    );
+    let result = record(
+        &registry,
+        &ctx,
+        json!({"action":"start","display":1,"path":"screen.mp4","max_seconds":3}),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(result.is_error);
+    let calls = std::fs::read_to_string(host.with_extension("calls")).unwrap();
+    assert_eq!(calls.lines().next(), Some("__private-worker"));
+    assert!(!calls.contains("__record"));
+}

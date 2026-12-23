@@ -408,3 +408,38 @@ fn recording_host_rejects_invalid_targets_before_capture() {
     );
     assert!(!output.exists());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an interactive macOS session and Screen Recording access"]
+async fn visible_agent_cursor_has_a_separately_filterable_accent() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe");
+    assert!(
+        Command::new("swiftc")
+            .args(["tests/cursor_layers.swift", "-o"])
+            .arg(&probe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let driver = bundled_host();
+    let pid = driver.metadata().await.unwrap().pid;
+    let reply = driver
+        .call_tool(
+            "move_cursor".into(),
+            r#"{"x":240,"y":240,"session":"color-check"}"#.into(),
+        )
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{:?}", reply.text);
+    tokio::time::sleep(std::time::Duration::from_millis(950)).await;
+    let check = Command::new(probe).arg(pid.to_string()).output().unwrap();
+    driver.shutdown().await.unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stdout).to_string()
+            + &String::from_utf8_lossy(&check.stderr)
+    );
+}

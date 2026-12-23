@@ -174,7 +174,7 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 [Leveler Computer Use](../products/leveler-computer-use/README.md) 可独立运行。随包安装时，外部客户端可启动 `leveler computer-use mcp`，也可直接启动同目录的 `leveler-computer-use mcp`。两者使用调用者的系统权限，只连接可信客户端。Linux 上的独立组件提供 X11 和按需启用的 Wayland 支持。下文描述 CodeLeveler 的模型工具。
 
-在 macOS 15 及以上，`computer_record` 可以启动、查询、停止或取消本地无声 MP4 录制。启动时明确指定目标、时限和新文件路径，后续控制使用原会话的录制标识。取消会丢弃未发布的输出。已配置 Leveler Companion 时，录屏和截图使用同一份屏幕录制授权。视频不会自动发送给模型。
+在 macOS 15 及以上，`computer_record` 可以启动、查询、停止或取消本地无声 MP4 录制。启动时明确指定目标、时限和新文件路径，后续控制使用原会话的录制标识。取消会丢弃未发布的输出。已配置 Leveler Companion 时，录屏和截图使用同一份屏幕录制授权。视频不会自动发送给模型。录屏最高 60 帧/秒，实际帧率随画面变化和系统负载而变。桌面上的默认 AI 光标是带白边的黑色短箭头，周围有淡蓝色柔光。内置整屏录制使用经典黑白长尾箭头，不带蓝光。单窗口录制只采集目标窗口，不包含独立的 AI 光标浮层。
 
 先用 `computer_observe` 获取窗口 ID，再用 `computer_verify` 检查窗口或控件状态。例如，若窗口 ID 为 42，传入 `{"window":42,"expect":[{"window":{"exists":true}}]}`。也可在窗口操作的 `computer_act` 参数中加入 `"verify":{"expect":[{"window":{"exists":false}}]}`，检查操作后原窗口是否已关闭。只有 `satisfied` 表示预期已确认。`unsatisfied` 表示预期未满足，`unknown` 表示证据不足。验证结果与动作执行结果分开返回，验证失败不会自动重做动作。
 

@@ -234,3 +234,75 @@ fn own_window_video_lifecycle() {
             .starts_with(".leveler-record-")
     }));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a 60 Hz desktop, Screen Recording, swiftc and ffprobe"]
+fn moving_window_preserves_motion_cadence() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("motion");
+    assert!(
+        Command::new("swiftc")
+            .args(["tests/recording_window.swift", "-o"])
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut app = Command::new(exe)
+        .arg("--motion")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(app.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let path = dir.path().join("motion.mp4");
+    let session = RecordingSession::start(
+        RecordingTarget::Window {
+            id: line.trim().parse().unwrap(),
+            pid: app.id(),
+        },
+        &path,
+        8,
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let result = session.stop();
+    drop(app.stdin.take());
+    assert!(app.wait().unwrap().success());
+    assert!(result.finalized, "{result:?}");
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=best_effort_timestamp_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let times: Vec<f64> = std::str::from_utf8(&probe.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|s| s.split(',').next()?.parse().ok())
+        .collect();
+    let mut gaps: Vec<f64> = times.windows(2).map(|t| (t[1] - t[0]) * 1000.).collect();
+    gaps.sort_by(f64::total_cmp);
+    let fps = gaps.len() as f64 / (times.last().unwrap() - times[0]);
+    eprintln!(
+        "motion fps={fps:.1}, median={:.1} ms, p95={:.1} ms",
+        gaps[gaps.len() / 2],
+        gaps[gaps.len() * 95 / 100]
+    );
+    assert!(fps > 40.0, "sustained motion capped at {fps:.1} fps");
+}
