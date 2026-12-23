@@ -301,12 +301,7 @@ async fn r4_finite_real_browser_soak() {
                         {
                             cycle_errors.push(format!("click: {error}"));
                         } else {
-                            match wait_snapshot(
-                                &headless,
-                                &main,
-                                &format!("SAVED {{\"kind\": \"form\""),
-                            )
-                            .await
+                            match wait_snapshot(&headless, &main, "SAVED {\"kind\": \"form\"").await
                             {
                                 Ok(_) => main_saves += 1,
                                 Err(error) => cycle_errors.push(format!("save snapshot: {error}")),
@@ -325,7 +320,7 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 2. Persistent profile read every 5 cycles.
-        if cycle % 5 == 0 {
+        if cycle.is_multiple_of(5) {
             let who_url = format!("{base}/who");
             match headless
                 .navigate_selection_in(&prof_session, Some("prof_soak_hl"), None, &who_url)
@@ -348,7 +343,8 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 3. Multi-tab open/close every 4 cycles.
-        if cycle % 4 == 0 {
+        if cycle.is_multiple_of(4) {
+            let main_tab = headless.active_tab(&main).await.ok();
             match headless.new_tab_in(&main, None).await {
                 Ok(tab) => {
                     let page_b = format!("{base}/page-b");
@@ -360,6 +356,14 @@ async fn r4_finite_real_browser_soak() {
                             Ok(_) => {
                                 if let Err(error) = headless.close_tab_in(&main, None, &tab).await {
                                     cycle_errors.push(format!("close extra tab: {error}"));
+                                } else if let Some(main_tab) = main_tab.clone() {
+                                    if let Err(error) =
+                                        headless.select_tab_in(&main, None, &main_tab).await
+                                    {
+                                        cycle_errors.push(format!("restore main tab: {error}"));
+                                    } else {
+                                        mult_tab_ok += 1;
+                                    }
                                 } else {
                                     mult_tab_ok += 1;
                                 }
@@ -374,7 +378,8 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 4. Popup adoption + close every 6 cycles.
-        if cycle % 6 == 0 {
+        if cycle.is_multiple_of(6) {
+            let main_tab = headless.active_tab(&main).await.ok();
             let popup_url = format!("{base}/popup?signal=soak-{cycle}");
             match headless
                 .navigate_selection_in(&main, None, None, &popup_url)
@@ -413,7 +418,24 @@ async fn r4_finite_real_browser_soak() {
                                                     .close_tab_in(&main, None, &popup_tab)
                                                     .await
                                                 {
-                                                    Ok(()) => popup_ok += 1,
+                                                    Ok(()) => {
+                                                        if let Some(main_tab) = main_tab.clone() {
+                                                            if let Err(error) = headless
+                                                                .select_tab_in(
+                                                                    &main, None, &main_tab,
+                                                                )
+                                                                .await
+                                                            {
+                                                                cycle_errors.push(format!(
+                                                                    "restore main tab after popup: {error}"
+                                                                ));
+                                                            } else {
+                                                                popup_ok += 1;
+                                                            }
+                                                        } else {
+                                                            popup_ok += 1;
+                                                        }
+                                                    }
                                                     Err(error) => cycle_errors
                                                         .push(format!("close popup: {error}")),
                                                 }
@@ -445,7 +467,7 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 5. Console / page error / network diagnostics every 8 cycles.
-        if cycle % 8 == 0 {
+        if cycle.is_multiple_of(8) {
             let obs_url = format!("{base}/obs-fail?tag=soak{cycle}");
             match headless
                 .navigate_selection_in(&main, None, None, &obs_url)
@@ -495,7 +517,7 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 6. Owned browser crash + session cleanup every 25 cycles.
-        if cycle % 25 == 0 {
+        if cycle.is_multiple_of(25) {
             let crash_session = BrowserSessionId::new(format!("soak-crash-{cycle}"));
             match headless
                 .navigate_selection_in(&crash_session, None, None, &format!("{base}/page-a"))
@@ -546,7 +568,8 @@ async fn r4_finite_real_browser_soak() {
         }
 
         // 7. Headed launch + save + graceful close every 12 cycles.
-        if cycle % 12 == 0 {
+        if cycle.is_multiple_of(12) {
+            let baseline_procs = ps_lines_for(&memory.root).len();
             let headed = memory.browser(memory.host_config(
                 "hd",
                 BrowserMode::Headed,
@@ -598,18 +621,13 @@ async fn r4_finite_real_browser_soak() {
                 Err(error) => cycle_errors.push(format!("headed navigate: {error}")),
             }
             headed.shutdown().await;
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while ps_lines_for(&memory.root)
-                .into_iter()
-                .any(|line| line.contains(&format!("soak-headed-{cycle}")))
-                && Instant::now() < deadline
-            {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while ps_lines_for(&memory.root).len() > baseline_procs && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
             let headed_left = ps_lines_for(&memory.root)
-                .into_iter()
-                .filter(|line| line.contains("ephemeral-hd"))
-                .count();
+                .len()
+                .saturating_sub(baseline_procs);
             if headed_left > 0 {
                 cycle_errors.push(format!("headed cleanup left {headed_left} processes"));
             } else if headed_ok {
@@ -630,7 +648,7 @@ async fn r4_finite_real_browser_soak() {
             }
             cycle_record.insert("errors".into(), serde_json::json!(cycle_errors));
         }
-        if cycle % 5 == 0 || !cycle_errors.is_empty() || cycle <= 2 {
+        if cycle.is_multiple_of(5) || !cycle_errors.is_empty() || cycle <= 2 {
             cycle_record.insert("ok".into(), cycle_errors.is_empty().into());
             if let Some(file) = out.as_mut() {
                 log_line(file, &serde_json::Value::Object(cycle_record));

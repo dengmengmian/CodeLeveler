@@ -27,7 +27,7 @@ fn stats(mut samples: Vec<f64>) -> serde_json::Value {
     let n = samples.len();
     let median = if n == 0 {
         0.0
-    } else if n % 2 == 0 {
+    } else if n.is_multiple_of(2) {
         (samples[n / 2 - 1] + samples[n / 2]) / 2.0
     } else {
         samples[n / 2]

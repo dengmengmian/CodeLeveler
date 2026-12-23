@@ -36,8 +36,7 @@ class SSEStream:
                 buf.append(line)
         except Exception as e:
             self.error=repr(e)
-    @staticmethod
-    def _parse_block(block):
+    def _parse_block(self, block):
         event=''; data=[]; rid=None
         for line in block.splitlines():
             if line.startswith(':'): continue

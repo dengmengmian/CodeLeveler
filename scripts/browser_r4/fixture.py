@@ -30,9 +30,9 @@ class State:
     def reset_dynamic(self):
         with self.lock:
             self.requests.clear(); self.saves.clear(); self.mutations.clear(); self.uploads.clear(); self.downloads=0
-    def record(self,method,path,query,cookie,body=None):
+    def record(self,method,path,query,cookie,body=None,ua=''):
         with self.lock:
-            self.requests.append({'t':time.time(),'method':method,'path':path,'query':query,'cookie':cookie,'body':body})
+            self.requests.append({'t':time.time(),'method':method,'path':path,'query':query,'cookie':cookie,'body':body,'ua':ua})
     def count(self,method=None,path=None,pred=None):
         with self.lock:
             n=0
@@ -72,7 +72,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self): self._send(200,'')
     def do_GET(self):
         u=urllib.parse.urlparse(self.path); path=u.path; q=urllib.parse.parse_qs(u.query)
-        raw,cookies=self._cookies(); st=self.server.state; st.record('GET',path,q,raw)
+        raw,cookies=self._cookies(); st=self.server.state; st.record('GET',path,q,raw,ua=self.headers.get('User-Agent',''))
         if path=='/admin/summary':
             with st.lock: return self._json({'requests':len(st.requests),'saves':len(st.saves),'saves_list':list(st.saves),'mutations':dict(st.mutations),'drafts':dict(st.drafts),'logged_in':dict(st.logged_in),'valid_sessions':{k:sorted(v) for k,v in st.valid_sessions.items()},'items':[dict(x) for x in st.items],'popup_signals':list(st.popup_signals),'uploads':list(st.uploads),'downloads':st.downloads,'paths':[r['path'] for r in st.requests]})
         if path=='/health': return self._json({'ok':True})
@@ -229,7 +229,7 @@ var fd=new FormData();fd.append('file',f);fetch('/api/upload',{method:'POST',bod
         text=body.decode('utf-8','replace')
         try: parsed=json.loads(text) if text else {}
         except Exception: parsed={}
-        st=self.server.state; st.record('POST',path,q,raw,text[:1000])
+        st=self.server.state; st.record('POST',path,q,raw,text[:1000],ua=self.headers.get('User-Agent',''))
         if path=='/api/save' or path=='/api/save-slow':
             with st.lock: st.saves.append({'kind':parsed.get('kind'),'page':parsed.get('page'),'value':parsed.get('name') if 'name' in parsed else parsed.get('value'),'body':parsed})
             if path.endswith('-slow'): time.sleep(3.0)
