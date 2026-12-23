@@ -155,9 +155,7 @@ fn finish_or_rerun_capture_worker(
     workers: &mut HashMap<String, CaptureWorkerSlot>,
     session_scope: &str,
 ) -> Option<CancellationToken> {
-    let Some(slot) = workers.get_mut(session_scope) else {
-        return None;
-    };
+    let slot = workers.get_mut(session_scope)?;
     if slot.rerun && !slot.token.is_cancelled() {
         slot.rerun = false;
         return Some(slot.token.clone());
