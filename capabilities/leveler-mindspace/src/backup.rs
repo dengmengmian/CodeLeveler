@@ -551,6 +551,21 @@ impl WalkCollector {
             let rel = relative_path_string(&self.root, &path);
             let metadata = match std::fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
+                // An editor temp file can disappear between read_dir and
+                // metadata (its rename lands on the real note). Vault entries
+                // that vanish during the snapshot are recorded as excluded;
+                // state files stay fail-closed.
+                Err(source)
+                    if self.area == "vault"
+                        && source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    self.excluded.push(BackupExcludedEntry {
+                        area: self.area.to_owned(),
+                        path: rel,
+                        reason: "vanished_during_backup".to_owned(),
+                    });
+                    continue;
+                }
                 Err(source) => {
                     return Err(MindSpaceError::Io { path, source });
                 }
