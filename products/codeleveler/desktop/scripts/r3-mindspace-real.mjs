@@ -218,7 +218,7 @@ try {
   // 3. Real Coding Task turns: Chinese and English project facts.
   await page.locator('#nav-knowledge').click();
   await page.waitForFunction(() => document.querySelector('#entry-page')?.hidden === true);
-  const zhPrompt = `请记录一条可长期复用的项目事实：本项目的 R3 真实验收中文代号是 ${zhCode}，验收入口命令是 \`cargo test -p mindspace_selftest --real\`。请简短确认。`;
+  const zhPrompt = `请记录一条可长期复用的项目事实：本项目的 R3 真实验收中文代号是 ${zhCode}，验收入口命令是 \`cargo test -p mindspace_selftest --real\`。不要修改任何文件、不要调用工具，只简短回复确认。`;
   const zhSettled = await submitTurnAndWait(zhPrompt);
   evidence.zh_turn_status = zhSettled.status;
   evidence.zh_turn_answer_chars = zhSettled.answer.length;
@@ -226,7 +226,7 @@ try {
   assert.ok(!zhSettled.answer.includes(enCode), 'Chinese turn answered before the English turn');
   mark(`zh-turn-settled:${zhSettled.status}`);
 
-  const enSettled = await submitTurnAndWait(`Please also record this reusable project fact in English: the R3 release verification English codename is ${enCode} and the verification command is \`cargo test -p mindspace_selftest --real\`. Reply briefly.`);
+  const enSettled = await submitTurnAndWait(`Please also record this reusable project fact in English: the R3 release verification English codename is ${enCode} and the verification command is \`cargo test -p mindspace_selftest --real\`. Do not modify any files or call tools; reply briefly.`);
   evidence.en_turn_status = enSettled.status;
   evidence.en_turn_answer_chars = enSettled.answer.length;
   assert.ok(enSettled.answer.trim().length > 0, 'real English Coding Task produced no assistant answer');

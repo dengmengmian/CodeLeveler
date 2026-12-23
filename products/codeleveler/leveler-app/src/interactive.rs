@@ -61,9 +61,9 @@ use leveler_client_protocol::{
     ApprovalDecision as UiApprovalDecision, ApprovalPolicy, AttachmentId, AttachmentKind,
     AttachmentRef, ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient,
     MessageId, NotificationLevel, RuntimeEvent, UiCheckpoint, UiForeignOrigin, UiForeignTool,
-    UiInputState, UiInterruptedCallState, UiInterruptedToolCall, UiMemoryActionResult, UiMessage,
-    UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot, UiSessionSummary,
-    UiThinkingAccess, UiThinkingState,
+    UiInputState, UiInterruptedCallState, UiInterruptedToolCall, UiMemoryActionResult,
+    UiMemoryFileContent, UiMessage, UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot,
+    UiSessionSummary, UiThinkingAccess, UiThinkingState,
 };
 
 /// Whether a turn auto-approves risky actions. True when the session opted in
@@ -1930,6 +1930,10 @@ fn mindspace_failed_action(
         message: message.to_owned(),
         ..Default::default()
     }
+}
+
+fn legacy_memory_inactive_message() -> String {
+    "MindSpace is enabled for this workspace; Legacy Memory is inactive. Use MindSpace knowledge actions or roll back to Legacy Memory first.".to_owned()
 }
 
 fn dream_action_name(batch: bool) -> &'static str {
@@ -11158,18 +11162,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 query_id,
             } => {
-                // `/memory` is the single memory overlay. When MindSpace is
-                // the active knowledge backend, it reports the `mindspace`
-                // mode instead of projecting the inert legacy store; clients
-                // then read the Knowledge Space through the typed MindSpace
-                // commands. The legacy store is never opened in this mode.
-                let status = if self.app.knowledge_backend() == "mindspace" {
+                // `/memory` is the single memory overlay. Whenever MindSpace
+                // is enabled it owns the route, including fail-closed states
+                // where its binding is unavailable: the legacy store is never
+                // projected or opened in that mode.
+                let status = if self.app.mindspace().enabled() {
+                    let active = self.app.knowledge_backend() == "mindspace";
                     leveler_client_protocol::UiMemoryStatus {
                         rollout: "mindspace".to_owned(),
-                        enabled: true,
+                        enabled: active,
                         config_path: String::new(),
-                        capture_enabled: true,
-                        automatic_dream_enabled: true,
+                        capture_enabled: active,
+                        automatic_dream_enabled: active,
                         manual_dream_enabled: false,
                         batch_dream_enabled: false,
                         workspace_ephemeral: false,
@@ -11195,7 +11199,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 scope,
                 path,
             } => {
-                let file = self.app.memory().read_ui_file(&scope, &path).await;
+                let file = if self.app.mindspace().enabled() {
+                    UiMemoryFileContent {
+                        scope,
+                        path,
+                        error: Some(
+                            "MindSpace is enabled; Legacy Memory files are inactive".to_owned(),
+                        ),
+                        ..UiMemoryFileContent::default()
+                    }
+                } else {
+                    self.app.memory().read_ui_file(&scope, &path).await
+                };
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryFileLoaded { query_id, file });
@@ -11206,7 +11221,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
-                if self.app.knowledge_backend() == "mindspace" {
+                if self.app.mindspace().enabled() {
                     let app = self.app.clone();
                     let task_session = session_id.as_str().to_owned();
                     let task_content = content.clone();
@@ -13266,6 +13281,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 batch,
             } => {
+                if self.app.mindspace().enabled() {
+                    let _ = self
+                        .events_for(&session_id)
+                        .send(RuntimeEvent::MemoryActionFinished {
+                            query_id,
+                            result: UiMemoryActionResult {
+                                action: dream_action_name(batch).to_owned(),
+                                ok: false,
+                                message: legacy_memory_inactive_message(),
+                            },
+                        });
+                    return Ok(());
+                }
                 let (db, model) = match self.memory_action_context(&session_id).await {
                     Ok(context) => context,
                     Err(error) => {
@@ -13326,6 +13354,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 query_id,
             } => {
+                if self.app.mindspace().enabled() {
+                    let _ = self
+                        .events_for(&session_id)
+                        .send(RuntimeEvent::MemoryActionFinished {
+                            query_id,
+                            result: UiMemoryActionResult {
+                                action: "flush".to_owned(),
+                                ok: false,
+                                message: legacy_memory_inactive_message(),
+                            },
+                        });
+                    return Ok(());
+                }
                 let (db, model) = match self.memory_action_context(&session_id).await {
                     Ok(context) => context,
                     Err(error) => {
@@ -13367,7 +13408,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             } => {
                 // A session-scoped preference, not a config write: the
                 // configured rollout still decides whether memory may run.
-                let result = match self.app.memory().set_session_enabled(&session_id, enabled) {
+                let result = if self.app.mindspace().enabled() {
+                    UiMemoryActionResult {
+                        action: "toggle".to_owned(),
+                        ok: false,
+                        message: legacy_memory_inactive_message(),
+                    }
+                } else {
+                    match self.app.memory().set_session_enabled(&session_id, enabled) {
                     Ok(config) if enabled => UiMemoryActionResult {
                         action: "toggle".to_owned(),
                         ok: true,
@@ -13386,6 +13434,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         ok: false,
                         message: error,
                     },
+                    }
                 };
                 let _ = self
                     .events_for(&session_id)
@@ -13399,11 +13448,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 path,
                 content_hash,
             } => {
-                let result = self
-                    .app
-                    .memory()
-                    .forget_ui_file(&scope, &path, &content_hash)
-                    .await;
+                let result = if self.app.mindspace().enabled() {
+                    UiMemoryActionResult {
+                        action: "forget".to_owned(),
+                        ok: false,
+                        message: legacy_memory_inactive_message(),
+                    }
+                } else {
+                    self.app
+                        .memory()
+                        .forget_ui_file(&scope, &path, &content_hash)
+                        .await
+                };
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryActionFinished { query_id, result });

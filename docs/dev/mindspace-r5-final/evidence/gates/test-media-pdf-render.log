@@ -1,0 +1,59 @@
+   Compiling libc v0.2.186
+   Compiling num-traits v0.2.19
+   Compiling fastrand v2.4.1
+   Compiling kurbo v0.12.0
+   Compiling syn v3.0.10
+   Compiling syn v2.0.118
+   Compiling crypto-common v0.1.7
+   Compiling uuid v1.23.4
+   Compiling once_cell v1.21.4
+   Compiling phf_generator v0.13.1
+   Compiling digest v0.10.7
+   Compiling cfb v0.7.3
+   Compiling infer v0.16.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling errno v0.3.14
+   Compiling cpufeatures v0.2.17
+   Compiling getrandom v0.4.3
+   Compiling moxcms v0.7.11
+   Compiling sha2 v0.10.9
+   Compiling rustix v1.1.6
+   Compiling bytemuck v1.25.0
+   Compiling tempfile v3.27.0
+   Compiling synstructure v0.13.2
+   Compiling phf_macros v0.13.1
+   Compiling zerofrom-derive v0.1.7
+   Compiling thiserror-impl v2.0.18
+   Compiling yoke-derive v0.8.2
+   Compiling fearless_simd v0.3.0
+   Compiling font-types v0.11.3
+   Compiling color v0.3.3
+   Compiling read-fonts v0.37.0
+   Compiling phf v0.13.1
+   Compiling peniko v0.5.0
+   Compiling zerofrom v0.1.8
+   Compiling thiserror v2.0.18
+   Compiling hayro-font v0.4.0
+   Compiling yoke v0.8.3
+   Compiling fast_image_resize v5.5.0
+   Compiling hayro-jpeg2000 v0.2.0
+   Compiling vello_common v0.0.5
+   Compiling image v0.25.9
+   Compiling hayro-syntax v0.5.0
+   Compiling vello_cpu v0.0.5
+   Compiling skrifa v0.40.0
+   Compiling hayro-interpret v0.5.0
+   Compiling hayro v0.5.0
+   Compiling leveler-media v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-media)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.15s
+     Running unittests src/lib.rs (target/debug/deps/leveler_media-8155700abb6dd012)
+
+running 5 tests
+test pdf_render::tests::refuses_out_of_range_and_corrupt_pdf_explicitly ... ok
+test pdf_render::tests::encrypted_pdf_is_refused_explicitly ... ok
+test pdf_render::tests::concurrent_renders_are_deterministic_and_leave_no_temp_files ... ok
+test pdf_render::tests::renders_real_text_pdf_page_with_bounded_png ... ok
+test pdf_render::tests::bounds_large_pages_rejects_too_many_pages_wrong_edge_and_oversized_input ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.35s
+

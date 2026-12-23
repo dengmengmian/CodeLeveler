@@ -1,0 +1,11 @@
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-client-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.38s
+     Running tests/schema_export.rs (target/debug/deps/schema_export-c09b06a7090c7348)
+
+running 3 tests
+test client_command_schema_is_current ... ok
+test ui_session_snapshot_schema_is_current ... ok
+test runtime_event_schema_is_current ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

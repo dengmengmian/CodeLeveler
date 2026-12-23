@@ -1,0 +1,114 @@
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 30.70s
+     Running tests/memory_disabled_integration.rs (target/debug/deps/memory_disabled_integration-eac4db4597d6016b)
+
+running 3 tests
+test an_off_rollout_cannot_be_promoted_by_the_session_toggle ... ok
+test explicit_remember_is_the_one_write_that_survives_an_off_rollout ... ok
+test an_off_rollout_does_not_touch_prompt_store_or_automatic_work ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests/mindspace_assets.rs (target/debug/deps/mindspace_assets-91552ef453590170)
+
+running 4 tests
+test r4_asset_proposal_refuses_credential_like_document_evidence ... ok
+test r4_organizer_rejects_model_supplied_asset_or_source_identity_fields ... ok
+test r4_asset_commands_import_preview_search_and_forget ... ok
+test r4_asset_proposal_uses_host_bound_evidence_and_is_recalled ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.89s
+
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-7967525a37213f7d)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running tests/mindspace_fail_closed.rs (target/debug/deps/mindspace_fail_closed-9b7d8ea726d9d93d)
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-2d8cc29afbc2a0dc)
+
+running 17 tests
+test r3_space_queries_reject_unknown_and_read_denied_spaces ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal ... ok
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test chinese_natural_language_query_recalls_topic_after_generic_prefix ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing ... ok
+test r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.75s
+
+     Running tests/mindspace_language.rs (target/debug/deps/mindspace_language-d336107c80c17937)
+
+running 1 test
+test language_snapshot_zh_en_env_override_and_existing_notes_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.39s
+
+     Running tests/mindspace_r51_maintenance.rs (target/debug/deps/mindspace_r51_maintenance-e717d23ad803d9be)
+
+running 1 test
+test maintenance_commands_backup_restore_cutover_and_usage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+     Running tests/mindspace_r5_final_routing.rs (target/debug/deps/mindspace_r5_final_routing-2bb48d40f6de8827)
+
+running 1 test
+test mindspace_owns_memory_commands_and_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-88498f65a0c3f927)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.08s
+
+     Running tests/mindspace_switch.rs (target/debug/deps/mindspace_switch-d932db1befb26a3e)
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.27s
+
+     Running tests/mindspace_visual.rs (target/debug/deps/mindspace_visual-10f5f34a7a63a15c)
+
+running 7 tests
+test visual_requires_authorized_external_asset_and_active_asset ... ok
+test visual_request_validation_and_budgets_are_explicit ... ok
+test visual_ocr_chunks_enter_organizer_proposals_with_model_derived_lineage ... ok
+test pdf_text_pages_skip_ocr_but_render_for_understanding ... ok
+test vision_fail_closed_on_transport_format_rejection_and_missing_consent ... ok
+test visual_schema_retry_provider_failure_and_recovery_are_explicit ... ok
+test visual_requires_consent_then_sends_real_image_and_indexes_result ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s
+
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-3e47201ef74dcd3f)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.66s
+

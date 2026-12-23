@@ -519,3 +519,241 @@ fn usage_command_reports_empty_ledger_without_creating_workspace_database() {
     assert_eq!(out["ledger_present"], false, "{out}");
     assert!(out["lanes"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn legacy_memory_writes_fail_closed_when_mindspace_is_enabled() {
+    let root = scratch("memory-gate");
+    let home = root.join("home");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[memory]\nrollout = \"active\"\n\n[mindspace]\nenabled = true\nvault_path = {:?}\nstate_path = {:?}\n",
+            vault.to_string_lossy(),
+            state.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let output = leveler(&root, &home, &["memory", "remember", "LEGACY_GATE_NOTE"]);
+    assert!(
+        !output.status.success(),
+        "legacy remember must fail closed while MindSpace is enabled\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("MindSpace"), "{stderr}");
+    assert!(
+        !home.join("memory").exists(),
+        "the rejected legacy remember must not create Legacy Memory"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn restore_recovers_after_process_termination_and_keeps_displaced_data() {
+    use std::process::Stdio;
+
+    let root = scratch("restore-kill");
+    let home = root.join("home");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    std::fs::remove_file(vault.join("Home.md")).unwrap();
+    std::fs::create_dir_all(vault.join("03-Knowledge")).unwrap();
+    std::fs::write(
+        vault.join("03-Knowledge/backup-note.md"),
+        "# Backup Note\n\nR5_KILL_RESTORE_TOKEN_8842\n",
+    )
+    .unwrap();
+    // A large binary payload widens the staging copy window so the test can
+    // terminate the real restore process after it has started staging.
+    let big = vault.join("04-Resources/big.bin");
+    std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+    std::fs::write(&big, vec![0u8; 256 * 1024 * 1024]).unwrap();
+    json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let created = json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "backup",
+            "create",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let backup_id = created["backup_id"].as_str().unwrap().to_owned();
+    // Write newer data after the backup; restore must displace, never delete,
+    // it even when the restore process is interrupted.
+    std::fs::write(
+        vault.join("03-Knowledge/after-backup.md"),
+        "# After Backup\n\nnewer-user-data-must-survive\n",
+    )
+    .unwrap();
+    json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .args([
+            "mindspace",
+            "backup",
+            "restore",
+            &backup_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--replace",
+            "--apply",
+            "--json",
+        ])
+        .current_dir(root.join("repo"))
+        .env("HOME", &home)
+        .env("LEVELER_HOME", &home)
+        .env("LEVELER_LANG", "en")
+        .env("NO_COLOR", "1")
+        .env_remove("LEVELER_CONFIG_DIR")
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("LEVELER_API_KEY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn restore");
+    let journal_prefix = ".r5-restore-journal-";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut saw_journal = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(entries) = std::fs::read_dir(state.parent().unwrap())
+            && entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(journal_prefix)
+            })
+        {
+            saw_journal = true;
+            break;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("restore finished before it could be interrupted: {status}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(saw_journal, "restore never published its crash journal");
+    child.kill().expect("kill restore process");
+    let status = child.wait().expect("wait killed restore");
+    assert!(!status.success(), "killed restore must not look successful");
+
+    // The interrupted attempt must leave the target intact; recovery is
+    // persisted and only the retry completes the swap.
+    assert!(
+        vault.join("03-Knowledge/after-backup.md").is_file(),
+        "interrupted restore must not lose the pre-restore target"
+    );
+    assert!(vault.join("03-Knowledge/backup-note.md").is_file());
+
+    let restored = json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "backup",
+            "restore",
+            &backup_id,
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--replace",
+            "--apply",
+            "--json",
+        ],
+    ));
+    assert_eq!(restored["state_db_ok"], true, "{restored}");
+    assert!(
+        !vault.join("03-Knowledge/after-backup.md").exists(),
+        "restored Vault must match the backup"
+    );
+    let displaced_vault = restored["displaced_vault"]
+        .as_str()
+        .expect("displaced vault reported");
+    assert!(
+        Path::new(displaced_vault)
+            .join("03-Knowledge/after-backup.md")
+            .is_file(),
+        "post-backup user data must survive in the displaced Vault"
+    );
+    assert!(vault.join("03-Knowledge/backup-note.md").is_file());
+    assert!(vault.join("04-Resources/big.bin").is_file());
+    json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "reconcile",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--json",
+        ],
+    ));
+    let search = json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "search",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "R5_KILL_RESTORE_TOKEN_8842",
+            "--json",
+        ],
+    ));
+    assert_eq!(search["results"].as_array().unwrap().len(), 1, "{search}");
+    let _ = std::fs::remove_dir_all(&root);
+}

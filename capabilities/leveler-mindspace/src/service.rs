@@ -397,6 +397,14 @@ impl MindSpaceService {
         space_id: Option<&str>,
     ) -> MindSpaceResult<Self> {
         config.validate()?;
+        if let Some(recovery) = crate::backup::recover_interrupted_restore(config)? {
+            tracing::warn!(
+                attempt = %recovery.attempt,
+                backup_id = %recovery.backup_id,
+                outcome = %recovery.outcome,
+                "recovered an interrupted MindSpace restore before opening the Space"
+            );
+        }
         let state_path = config.state_db_path();
         if !state_path.is_file() {
             return Err(MindSpaceError::NotInitialized(format!(

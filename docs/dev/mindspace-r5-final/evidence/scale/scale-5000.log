@@ -1,0 +1,99 @@
+
+running 1 test
+test r5_scale_benchmark has been running for over 60 seconds
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 5000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 5000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 4999,
+    "revisions": 5501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 5011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "max_scan_files": 10000,
+    "os": "macos",
+    "profile": "release"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 4.066833,
+      "mean_ms": 3.519,
+      "p50_ms": 3.443,
+      "p95_ms": 3.9,
+      "p99_ms": 4.067,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 0.699958,
+      "mean_ms": 0.481,
+      "p50_ms": 0.46,
+      "p95_ms": 0.597,
+      "p99_ms": 0.7,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 1.8152089999999999,
+      "mean_ms": 1.557,
+      "p50_ms": 1.537,
+      "p95_ms": 1.661,
+      "p99_ms": 1.815,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 0.932292,
+      "mean_ms": 0.688,
+      "p50_ms": 0.664,
+      "p95_ms": 0.83,
+      "p99_ms": 0.876,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 0.911875,
+      "mean_ms": 0.467,
+      "p50_ms": 0.446,
+      "p95_ms": 0.601,
+      "p99_ms": 0.716,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 116.78,
+    "index_bytes": 13312000,
+    "state_db_bytes": 15409152,
+    "state_tree_bytes": 35109072,
+    "state_tree_files": 5505,
+    "vault_bytes": 1983808
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 317.0,
+    "incremental_100_edit_reconcile": 5343.0,
+    "index_rebuild": 443.0,
+    "initial_reconcile": 108052.0,
+    "list_nodes": 4.0,
+    "open_existing": 1.0,
+    "proposal_commit": 51.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 266.0
+  }
+}
+test r5_scale_benchmark ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 116.30s
+

@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-3f7f3749d9b0267a)
+
+running 1 test
+{
+  "existing_node_content_chars_total": 1652,
+  "legacy_fixed_plus_payload_estimate_tokens_avg": 198,
+  "legacy_payload_avg_bytes": 755,
+  "legacy_payload_bytes_total": 93718,
+  "legacy_payload_estimate_tokens_avg": 193,
+  "legacy_system_bytes_estimate_tokens": 538,
+  "legacy_system_prompt_bytes": 1320,
+  "new_fixed_plus_payload_estimate_tokens_avg": 131,
+  "new_payload_avg_bytes": 454,
+  "new_payload_bytes_total": 56357,
+  "new_payload_estimate_tokens_avg": 118,
+  "new_system_bytes_estimate_tokens": 1585,
+  "new_system_prompt_bytes": 5104,
+  "observation_statement_chars_total": 13736,
+  "samples": 124
+}
+test mindspace::organizer_eval::organizer_prompt_cost_composition_measurement ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 838 filtered out; finished in 4.83s
+

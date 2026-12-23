@@ -286,6 +286,13 @@ impl ConfigManager {
             .unwrap_or_else(|| self.layout.home().config_file())
     }
 
+    /// Whether `[mindspace].enabled` is set in the effective global config.
+    /// Legacy Memory clients use this to fail closed instead of writing to
+    /// the inactive backend.
+    pub fn mindspace_enabled(&self) -> bool {
+        self.snapshot().loaded.mindspace.enabled
+    }
+
     /// The last load/validation failure, or `None` when the current generation
     /// came from a clean load.
     pub fn last_error(&self) -> Option<String> {

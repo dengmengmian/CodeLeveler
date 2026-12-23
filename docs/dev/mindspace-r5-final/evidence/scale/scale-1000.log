@@ -1,0 +1,98 @@
+
+running 1 test
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 1000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 1000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 999,
+    "revisions": 1501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 1011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "max_scan_files": 10000,
+    "os": "macos",
+    "profile": "release"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 1.074667,
+      "mean_ms": 0.962,
+      "p50_ms": 0.943,
+      "p95_ms": 1.074,
+      "p99_ms": 1.075,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 0.815083,
+      "mean_ms": 0.5,
+      "p50_ms": 0.475,
+      "p95_ms": 0.671,
+      "p99_ms": 0.815,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 1.4893750000000003,
+      "mean_ms": 1.179,
+      "p50_ms": 1.129,
+      "p95_ms": 1.398,
+      "p99_ms": 1.489,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 0.822708,
+      "mean_ms": 0.66,
+      "p50_ms": 0.653,
+      "p95_ms": 0.74,
+      "p99_ms": 0.781,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 0.9651660000000001,
+      "mean_ms": 0.506,
+      "p50_ms": 0.487,
+      "p95_ms": 0.719,
+      "p99_ms": 0.826,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 37.58,
+    "index_bytes": 2813952,
+    "state_db_bytes": 4009984,
+    "state_tree_bytes": 11641500,
+    "state_tree_files": 1505,
+    "vault_bytes": 425808
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 79.0,
+    "incremental_100_edit_reconcile": 4987.0,
+    "index_rebuild": 105.0,
+    "initial_reconcile": 20615.0,
+    "list_nodes": 1.0,
+    "open_existing": 1.0,
+    "proposal_commit": 26.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 55.0
+  }
+}
+test r5_scale_benchmark ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.79s
+

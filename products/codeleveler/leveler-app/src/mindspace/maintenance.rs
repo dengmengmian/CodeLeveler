@@ -15,7 +15,6 @@ use leveler_client_protocol::{
     UiMindSpaceForgetRevivalRisk, UiMindSpaceRestoreOutcome, UiMindSpaceRestorePreflight,
     UiMindSpaceUsage, UiMindSpaceUsageGroup, UiMindSpaceUsageLane,
 };
-use leveler_mindspace::StateStore;
 use leveler_mindspace::backup::{
     self, BackupCreateOutcome, BackupSummary, BackupVerifyReport, RestoreOptions, RestoreOutcome,
     RestorePreflight,
@@ -206,21 +205,6 @@ impl MindSpaceRuntime {
         self.resolved_config(&settings)
     }
 
-    fn active_scope_lease_count(
-        config: &leveler_mindspace::MindSpaceConfig,
-    ) -> Result<usize, String> {
-        if !config.state_db_path().is_file() {
-            return Ok(0);
-        }
-        let state = StateStore::open_existing(&config.state_db_path())
-            .map_err(|error| format!("MindSpace state unavailable: {error}"))?;
-        let now = chrono::Utc::now().timestamp();
-        state
-            .list_active_scope_leases(now)
-            .map(|leases| leases.len())
-            .map_err(|error| format!("MindSpace scope leases unreadable: {error}"))
-    }
-
     pub(crate) fn list_backups(&self) -> Result<UiMindSpaceBackupList, String> {
         let config = self.maintenance_config()?;
         let backup_root = config.backup_dir();
@@ -264,23 +248,7 @@ impl MindSpaceRuntime {
         let preflight =
             backup::restore_preflight(&config, &config.backup_dir(), backup_id, &options)
                 .map_err(|error| error.to_string())?;
-        let mut mapped = map_restore_preflight(preflight);
-        // Restore swaps the whole state directory; an active writer would be
-        // reading or committing into displaced data. Fail closed like cutover.
-        match Self::active_scope_lease_count(&config) {
-            Ok(leases) if leases > 0 => {
-                mapped.ok = false;
-                mapped.blockers.push(format!(
-                    "{leases} active MindSpace scope lease(s); finish or stop running sessions/workers first"
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => {
-                mapped.ok = false;
-                mapped.blockers.push(error);
-            }
-        }
-        Ok(mapped)
+        Ok(map_restore_preflight(preflight))
     }
 
     /// Apply a restore after re-running the same preflight. The watcher and
@@ -292,6 +260,10 @@ impl MindSpaceRuntime {
         replace_existing: bool,
         allow_forget_revival: bool,
     ) -> Result<UiMindSpaceRestoreOutcome, String> {
+        let config = self.maintenance_config()?;
+        if let Err(error) = leveler_mindspace::backup::recover_interrupted_restore(&config) {
+            return Err(format!("interrupted restore recovery failed: {error}"));
+        }
         let preflight =
             self.restore_preflight(backup_id, replace_existing, allow_forget_revival)?;
         if !preflight.ok {
@@ -300,7 +272,6 @@ impl MindSpaceRuntime {
                 preflight.blockers.join("; ")
             ));
         }
-        let config = self.maintenance_config()?;
         let root = config.backup_dir();
         let options = RestoreOptions {
             replace_existing,

@@ -20,6 +20,7 @@
 //! deletions performed after the backup was taken, which the preflight states.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -42,6 +43,10 @@ use crate::visual::VisualAnalysisStatus;
 
 pub const BACKUP_FORMAT: &str = "mindspace-backup";
 pub const BACKUP_FORMAT_VERSION: u32 = 1;
+const RESTORE_JOURNAL_SCHEMA: &str = "mindspace-restore-journal-v1";
+const RESTORE_PHASE_STAGING: &str = "staging";
+const RESTORE_PHASE_SWAPPING: &str = "swapping";
+const RESTORE_PHASE_APPLIED: &str = "applied";
 const BACKUP_ID_MAX_BYTES: usize = 96;
 const MANIFEST_FILE: &str = "manifest.json";
 const PAYLOAD_DIR: &str = "payload";
@@ -214,6 +219,37 @@ pub struct RestoreOutcome {
     pub warnings: Vec<String>,
 }
 
+/// Result of finishing a crashed restore attempt found on the next open or
+/// restore. `outcome` is `rolled_back` (target returned to its pre-restore
+/// state) or `finalized` (the restore had already passed validation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreRecovery {
+    pub attempt: String,
+    pub backup_id: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RestoreJournal {
+    schema: String,
+    attempt: String,
+    backup_id: String,
+    space_id: String,
+    phase: String,
+    vault_path: String,
+    state_path: String,
+    stage_vault: String,
+    stage_state: String,
+    displaced_vault: String,
+    displaced_state: String,
+    #[serde(default)]
+    lease_scope: Option<String>,
+    #[serde(default)]
+    lease_owner: Option<String>,
+    #[serde(default)]
+    lease_generation: Option<u64>,
+}
+
 fn parse_backup_id(backup_id: &str) -> MindSpaceResult<()> {
     if backup_id.is_empty()
         || backup_id.len() > BACKUP_ID_MAX_BYTES
@@ -276,6 +312,71 @@ fn validate_manifest_relative(rel: &str) -> MindSpaceResult<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+/// Private permissions for backup payloads and restored staging trees: only
+/// the owner may traverse directories or read knowledge/asset bytes.
+fn harden_tree_permissions(root: &Path) -> MindSpaceResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fn visit(path: &Path) -> MindSpaceResult<()> {
+            let metadata =
+                std::fs::symlink_metadata(path).map_err(|source| MindSpaceError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            if metadata.file_type().is_symlink() {
+                return Ok(());
+            }
+            if metadata.is_dir() {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(
+                    |source| MindSpaceError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    },
+                )?;
+                for entry in std::fs::read_dir(path).map_err(|source| MindSpaceError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })? {
+                    let entry = entry.map_err(|source| MindSpaceError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                    visit(&entry.path())?;
+                }
+            } else if metadata.is_file() {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+                    |source| MindSpaceError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    },
+                )?;
+            }
+            Ok(())
+        }
+        visit(root)?;
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_private_file_permissions(path: &Path) -> MindSpaceResult<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|source| {
+        MindSpaceError::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn set_private_file_permissions(_path: &Path) -> MindSpaceResult<()> {
+    Ok(())
+}
+
 /// Stream one regular file into the destination, hashing as it copies. Never
 /// follows symlinks at the source.
 fn copy_file_hashed(src: &Path, dst: &Path) -> MindSpaceResult<(u64, String)> {
@@ -329,6 +430,8 @@ fn copy_file_hashed(src: &Path, dst: &Path) -> MindSpaceResult<(u64, String)> {
         path: dst.to_path_buf(),
         source,
     })?;
+    drop(writer);
+    set_private_file_permissions(dst)?;
     Ok((size, hasher.finalize().to_hex().to_string()))
 }
 
@@ -396,6 +499,7 @@ fn snapshot_sqlite(src: &Path, dst: &Path) -> MindSpaceResult<()> {
             let _ = std::fs::remove_file(sidecar);
         }
     }
+    set_private_file_permissions(dst)?;
     Ok(())
 }
 
@@ -657,6 +761,11 @@ fn create_backup_with_lease(
         path: backup_dir.clone(),
         source,
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&backup_dir, std::fs::Permissions::from_mode(0o700));
+    }
     let payload = backup_dir.join(PAYLOAD_DIR);
     let result = (|| {
         let mut files: Vec<BackupFileEntry> = Vec::new();
@@ -688,15 +797,34 @@ fn create_backup_with_lease(
             for (rel, absolute) in entries {
                 let relative = validate_manifest_relative(&rel)?;
                 let destination = payload.join(area).join(&relative);
-                let (size_bytes, content_hash, capture) =
-                    if area == "state" && is_sqlite_file(&absolute) {
-                        snapshot_sqlite(&absolute, &destination)?;
-                        let (size, hash) = hash_regular_file(&destination)?;
-                        (size, hash, "sqlite_snapshot".to_owned())
-                    } else {
-                        let (size, hash) = copy_file_hashed(&absolute, &destination)?;
-                        (size, hash, "copy".to_owned())
-                    };
+                let captured = if area == "state" && is_sqlite_file(&absolute) {
+                    snapshot_sqlite(&absolute, &destination)?;
+                    let (size, hash) = hash_regular_file(&destination)?;
+                    Some((size, hash, "sqlite_snapshot".to_owned()))
+                } else {
+                    match copy_file_hashed(&absolute, &destination) {
+                        Ok((size, hash)) => Some((size, hash, "copy".to_owned())),
+                        // External editors may replace or remove Vault files
+                        // while the snapshot runs. A file that vanished before
+                        // its copy began is recorded as excluded instead of
+                        // failing the whole backup; state files stay fail-closed.
+                        Err(MindSpaceError::Io { source, .. })
+                            if area == "vault" && source.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            excluded.push(BackupExcludedEntry {
+                                area: area.to_owned(),
+                                path: rel.clone(),
+                                reason: "vanished_during_backup".to_owned(),
+                            });
+                            let _ = std::fs::remove_file(&destination);
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                let Some((size_bytes, content_hash, capture)) = captured else {
+                    continue;
+                };
                 total_bytes = total_bytes.saturating_add(size_bytes);
                 files.push(BackupFileEntry {
                     area: area.to_owned(),
@@ -744,6 +872,7 @@ fn create_backup_with_lease(
                 path: manifest_path,
                 source,
             })?;
+        harden_tree_permissions(&backup_dir)?;
         Ok(BackupCreateOutcome {
             backup_id: backup_id.clone(),
             backup_path: backup_dir.to_string_lossy().into_owned(),
@@ -1077,13 +1206,8 @@ fn forget_revival_risks(
     if !target_db.is_file() {
         return Ok(risks);
     }
-    let Ok(state) = StateStore::open_existing(&target_db) else {
-        return Ok(risks);
-    };
-    let tombstones = match state.list_tombstones(&manifest.space_id) {
-        Ok(tombstones) => tombstones,
-        Err(_) => return Ok(risks),
-    };
+    let state = StateStore::open_existing(&target_db)?;
+    let tombstones = state.list_tombstones(&manifest.space_id)?;
     if tombstones.is_empty() {
         return Ok(risks);
     }
@@ -1092,13 +1216,37 @@ fn forget_revival_risks(
         .join(PAYLOAD_DIR)
         .join("state")
         .join("state.sqlite");
-    let conn = Connection::open_with_flags(&backup_state, OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+    let conn = if backup_state.is_file() {
+        Some(
+            Connection::open_with_flags(&backup_state, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(
+                |error| {
+                    MindSpaceError::BackupInvalid(format!(
+                        "backup state unreadable for forget revival check: {error}"
+                    ))
+                },
+            )?,
+        )
+    } else {
+        None
+    };
     let mut vault_hashes: BTreeMap<String, String> = BTreeMap::new();
     for entry in &manifest.files {
         if entry.area == "vault" {
             vault_hashes.insert(entry.path.clone(), entry.content_hash.clone());
         }
     }
+    let count_in_backup = |table: &str, column: &str, value: &str| -> MindSpaceResult<i64> {
+        let Some(conn) = &conn else {
+            return Ok(0);
+        };
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE space_id = ?1 AND {column} = ?2");
+        conn.query_row(&sql, params![manifest.space_id, value], |row| row.get(0))
+            .map_err(|error| {
+                MindSpaceError::BackupInvalid(format!(
+                    "backup state revive query failed for {table}.{column}: {error}"
+                ))
+            })
+    };
     for tombstone in tombstones {
         let mut matched_by: Option<&str> = None;
         if let Some(path) = tombstone.target_path.as_deref()
@@ -1113,39 +1261,104 @@ fn forget_revival_risks(
         {
             matched_by = Some("vault_hash_in_backup");
         }
+        if matched_by.is_none() {
+            let checks: [(&str, &str, &str, &str); 11] = [
+                (
+                    "nodes",
+                    "node_id",
+                    &tombstone.target_id,
+                    "state_node_id_in_backup",
+                ),
+                (
+                    "nodes",
+                    "content_hash",
+                    &tombstone.content_hash,
+                    "state_node_hash_in_backup",
+                ),
+                (
+                    "sources",
+                    "source_id",
+                    &tombstone.target_id,
+                    "state_source_id_in_backup",
+                ),
+                (
+                    "sources",
+                    "content_hash",
+                    &tombstone.content_hash,
+                    "state_source_hash_in_backup",
+                ),
+                (
+                    "assets",
+                    "asset_id",
+                    &tombstone.target_id,
+                    "state_asset_id_in_backup",
+                ),
+                (
+                    "assets",
+                    "content_hash",
+                    &tombstone.content_hash,
+                    "state_asset_hash_in_backup",
+                ),
+                (
+                    "revisions",
+                    "revision_id",
+                    &tombstone.target_id,
+                    "state_revision_id_in_backup",
+                ),
+                (
+                    "revisions",
+                    "content_hash",
+                    &tombstone.content_hash,
+                    "state_revision_hash_in_backup",
+                ),
+                (
+                    "asset_visual_analyses",
+                    "asset_id",
+                    &tombstone.target_id,
+                    "state_visual_asset_in_backup",
+                ),
+                (
+                    "asset_visual_analyses",
+                    "asset_content_hash",
+                    &tombstone.content_hash,
+                    "state_visual_asset_hash_in_backup",
+                ),
+                (
+                    "asset_chunks",
+                    "source_id",
+                    &tombstone.target_id,
+                    "state_chunk_source_in_backup",
+                ),
+            ];
+            for (table, column, value, label) in checks {
+                if count_in_backup(table, column, value)? > 0 {
+                    matched_by = Some(label);
+                    break;
+                }
+            }
+        }
         if matched_by.is_none()
-            && let Some(conn) = &conn
+            && let Some(path) = tombstone.target_path.as_deref()
         {
-            let by_id: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM nodes WHERE space_id = ?1 AND node_id = ?2",
-                    params![manifest.space_id, tombstone.target_id],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let by_hash: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM nodes WHERE space_id = ?1 AND content_hash = ?2",
-                    params![manifest.space_id, tombstone.content_hash],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let by_path: i64 = match tombstone.target_path.as_deref() {
-                Some(path) => conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM nodes WHERE space_id = ?1 AND path = ?2",
-                        params![manifest.space_id, path],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(0),
-                None => 0,
-            };
-            if by_id > 0 {
-                matched_by = Some("state_node_id_in_backup");
-            } else if by_hash > 0 {
-                matched_by = Some("state_node_hash_in_backup");
-            } else if by_path > 0 {
+            if count_in_backup("nodes", "path", path)? > 0 {
                 matched_by = Some("state_node_path_in_backup");
+            } else if count_in_backup("assets", "storage_path", path)? > 0 {
+                matched_by = Some("state_asset_path_in_backup");
+            }
+        }
+        if matched_by.is_none()
+            && let Some(source_id) = tombstone
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.get("source_ids"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|ids| ids.iter().filter_map(|id| id.as_str()).next())
+        {
+            // An asset tombstone also suppresses its derived chunk sources.
+            if count_in_backup("sources", "source_id", source_id)? > 0
+                || count_in_backup("asset_chunks", "source_id", source_id)? > 0
+            {
+                matched_by = Some("state_asset_source_in_backup");
             }
         }
         if let Some(matched_by) = matched_by {
@@ -1169,6 +1382,16 @@ pub fn restore_preflight(
     backup_id: &str,
     options: &RestoreOptions,
 ) -> MindSpaceResult<RestorePreflight> {
+    restore_preflight_inner(target_config, backup_root, backup_id, options, None)
+}
+
+fn restore_preflight_inner(
+    target_config: &MindSpaceConfig,
+    backup_root: &Path,
+    backup_id: &str,
+    options: &RestoreOptions,
+    ignore_lease_owner: Option<&str>,
+) -> MindSpaceResult<RestorePreflight> {
     validate_target_config(target_config)?;
     let verify = verify_backup(backup_root, backup_id)?;
     let manifest = read_manifest(backup_root, backup_id).ok();
@@ -1176,6 +1399,12 @@ pub fn restore_preflight(
     let mut warnings: Vec<String> = Vec::new();
     if !verify.valid {
         blockers.extend(verify.errors.iter().map(|error| format!("backup: {error}")));
+    }
+    if restore_journal_path(target_config).exists() {
+        blockers.push(
+            "an interrupted restore journal is present for this target; re-run restore with --apply/replace to recover it first"
+                .to_owned(),
+        );
     }
     let (space_id, required_bytes) = match &manifest {
         Some(manifest) => (manifest.space_id.clone(), manifest.total_bytes),
@@ -1190,24 +1419,46 @@ pub fn restore_preflight(
         );
     }
     // Target identity: an existing state DB bound to a different Space is a
-    // conflict, never silently overwritten.
+    // conflict, never silently overwritten. Active writers must be quiesced
+    // before swapping the whole state directory.
     if target_config.state_db_path().is_file() {
         match StateStore::open_existing(&target_config.state_db_path()) {
-            Ok(state) => match state.list_spaces() {
-                Ok(spaces) => {
-                    for space in spaces {
-                        if space.space_id != space_id {
+            Ok(state) => {
+                match state.list_spaces() {
+                    Ok(spaces) => {
+                        for space in spaces {
+                            if space.space_id != space_id {
+                                blockers.push(format!(
+                                    "target state contains a different Space {}",
+                                    space.space_id
+                                ));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        blockers.push(format!("target state is unreadable: {error}"));
+                    }
+                }
+                let now_unix = chrono::Utc::now().timestamp();
+                match state.list_active_scope_leases(now_unix) {
+                    Ok(leases) => {
+                        let active = leases
+                            .iter()
+                            .filter(|lease| {
+                                ignore_lease_owner.is_none_or(|owner| lease.owner != owner)
+                            })
+                            .count();
+                        if active > 0 {
                             blockers.push(format!(
-                                "target state contains a different Space {}",
-                                space.space_id
+                                "{active} active MindSpace scope lease(s); finish or stop running sessions/workers first"
                             ));
                         }
                     }
+                    Err(error) => {
+                        blockers.push(format!("target scope leases unreadable: {error}"));
+                    }
                 }
-                Err(error) => {
-                    blockers.push(format!("target state is unreadable: {error}"));
-                }
-            },
+            }
             Err(error) => blockers.push(format!("target state cannot be opened: {error}")),
         }
     }
@@ -1271,7 +1522,7 @@ pub fn restore_preflight(
     })
 }
 
-fn staging_sibling(target: &Path, tag: &str, backup_id: &str) -> MindSpaceResult<PathBuf> {
+fn staging_sibling(target: &Path, tag: &str, attempt: &str) -> MindSpaceResult<PathBuf> {
     let parent = target.parent().ok_or_else(|| {
         MindSpaceError::Config(format!(
             "target path has no parent for staging: {}",
@@ -1282,8 +1533,349 @@ fn staging_sibling(target: &Path, tag: &str, backup_id: &str) -> MindSpaceResult
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "target".to_owned());
-    let suffix = &hash_bytes(format!("{backup_id}-{name}").as_bytes())[..8];
-    Ok(parent.join(format!(".r5-{tag}-{suffix}-{name}")))
+    Ok(parent.join(format!(".r5-{tag}-{attempt}-{name}")))
+}
+
+fn restore_journal_key(config: &MindSpaceConfig) -> String {
+    hash_bytes(
+        format!(
+            "{}\n{}\n",
+            config.vault_path.display(),
+            config.state_path.display()
+        )
+        .as_bytes(),
+    )[..16]
+        .to_owned()
+}
+
+fn restore_journal_path(config: &MindSpaceConfig) -> PathBuf {
+    let parent = config
+        .state_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    parent.join(format!(
+        ".r5-restore-journal-{}.json",
+        restore_journal_key(config)
+    ))
+}
+
+fn restore_lock_path(config: &MindSpaceConfig) -> PathBuf {
+    let parent = config
+        .state_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    parent.join(format!(".r5-restore-{}.lock", restore_journal_key(config)))
+}
+
+struct RestoreLock {
+    _file: std::fs::File,
+}
+
+fn acquire_restore_lock(config: &MindSpaceConfig) -> MindSpaceResult<RestoreLock> {
+    let path = restore_lock_path(config);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| MindSpaceError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    let _ = set_private_file_permissions(&path);
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|source| {
+        MindSpaceError::Busy(format!(
+            "another restore is already in progress for this target ({path}): {source}",
+            path = path.display()
+        ))
+    })?;
+    Ok(RestoreLock { _file: file })
+}
+
+fn write_restore_journal(
+    config: &MindSpaceConfig,
+    journal: &RestoreJournal,
+) -> MindSpaceResult<()> {
+    let path = restore_journal_path(config);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let bytes = serde_json::to_vec_pretty(journal)?;
+    leveler_memory::path_safety::persist_atomically(&path, &bytes, false).map_err(|source| {
+        MindSpaceError::Io {
+            path: path.clone(),
+            source,
+        }
+    })?;
+    let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+    Ok(())
+}
+
+fn remove_restore_journal(config: &MindSpaceConfig) -> MindSpaceResult<()> {
+    let path = restore_journal_path(config);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {
+            let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(MindSpaceError::Io { path, source }),
+    }
+}
+
+fn remove_own_directory(path: &Path) -> MindSpaceResult<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            std::fs::remove_dir_all(path).map_err(|source| MindSpaceError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        Ok(_) => Err(MindSpaceError::BackupInvalid(format!(
+            "refusing to remove non-directory restore staging path {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(MindSpaceError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn expected_restore_paths(
+    config: &MindSpaceConfig,
+    attempt: &str,
+) -> MindSpaceResult<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    Ok((
+        staging_sibling(&config.vault_path, "restore-vault", attempt)?,
+        staging_sibling(&config.state_path, "restore-state", attempt)?,
+        staging_sibling(&config.vault_path, "pre-restore-vault", attempt)?,
+        staging_sibling(&config.state_path, "pre-restore-state", attempt)?,
+    ))
+}
+
+fn validate_restore_journal(
+    config: &MindSpaceConfig,
+    journal: &RestoreJournal,
+) -> MindSpaceResult<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if journal.schema != RESTORE_JOURNAL_SCHEMA {
+        return Err(MindSpaceError::BackupInvalid(format!(
+            "unsupported restore journal schema {:?}",
+            journal.schema
+        )));
+    }
+    if !matches!(
+        journal.phase.as_str(),
+        RESTORE_PHASE_STAGING | RESTORE_PHASE_SWAPPING | RESTORE_PHASE_APPLIED
+    ) {
+        return Err(MindSpaceError::BackupInvalid(format!(
+            "unknown restore journal phase {:?}",
+            journal.phase
+        )));
+    }
+    if journal.vault_path != config.vault_path.to_string_lossy()
+        || journal.state_path != config.state_path.to_string_lossy()
+    {
+        return Err(MindSpaceError::BackupInvalid(
+            "restore journal target paths do not match the configured target".to_owned(),
+        ));
+    }
+    let (stage_vault, stage_state, displaced_vault, displaced_state) =
+        expected_restore_paths(config, &journal.attempt)?;
+    if journal.stage_vault != stage_vault.to_string_lossy()
+        || journal.stage_state != stage_state.to_string_lossy()
+        || journal.displaced_vault != displaced_vault.to_string_lossy()
+        || journal.displaced_state != displaced_state.to_string_lossy()
+    {
+        return Err(MindSpaceError::BackupInvalid(
+            "restore journal staging paths are not the expected target siblings".to_owned(),
+        ));
+    }
+    Ok((stage_vault, stage_state, displaced_vault, displaced_state))
+}
+
+/// Return one restore area to its pre-restore state. The staged copy is the
+/// only directory allowed to be discarded later; displaced data is always
+/// moved back, never deleted.
+fn rollback_restore_area(target: &Path, stage: &Path, displaced: &Path) -> MindSpaceResult<()> {
+    let target_exists = target.exists();
+    let stage_exists = stage.exists();
+    let displaced_exists = displaced.exists();
+    if displaced_exists {
+        if target_exists {
+            if stage_exists {
+                return Err(MindSpaceError::BackupInvalid(format!(
+                    "restore rollback found target, staging and displaced directories together at {}",
+                    target.display()
+                )));
+            }
+            std::fs::rename(target, stage).map_err(|source| MindSpaceError::Io {
+                path: target.to_path_buf(),
+                source,
+            })?;
+        }
+        std::fs::rename(displaced, target).map_err(|source| MindSpaceError::Io {
+            path: target.to_path_buf(),
+            source,
+        })?;
+    } else if target_exists && !stage_exists {
+        // The target did not exist before restore and the staged copy was
+        // installed; move it back so cleanup only removes our staged copy.
+        std::fs::rename(target, stage).map_err(|source| MindSpaceError::Io {
+            path: target.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
+}
+
+fn rollback_restore_swap(
+    config: &MindSpaceConfig,
+    journal: &RestoreJournal,
+) -> MindSpaceResult<()> {
+    let (stage_vault, stage_state, displaced_vault, displaced_state) =
+        validate_restore_journal(config, journal)?;
+    let vault = Path::new(&journal.vault_path);
+    let state = Path::new(&journal.state_path);
+    // Undo the backup-store handoff when the state directory swap moved
+    // backups/ from the displaced state into the installed state.
+    if displaced_state.is_dir()
+        && state.is_dir()
+        && config.backup_dir() == state.join("backups")
+        && config.backup_dir().is_dir()
+        && !displaced_state.join("backups").exists()
+    {
+        std::fs::rename(config.backup_dir(), displaced_state.join("backups")).map_err(
+            |source| MindSpaceError::Io {
+                path: displaced_state.join("backups"),
+                source,
+            },
+        )?;
+    }
+    rollback_restore_area(vault, &stage_vault, &displaced_vault)?;
+    rollback_restore_area(state, &stage_state, &displaced_state)?;
+    remove_own_directory(&stage_vault)?;
+    remove_own_directory(&stage_state)?;
+    Ok(())
+}
+
+fn migrate_backup_store_after_swap(
+    config: &MindSpaceConfig,
+    state: &Path,
+    displaced_state: &Path,
+) -> MindSpaceResult<()> {
+    if config.backup_dir() == state.join("backups") {
+        let old_backups = displaced_state.join("backups");
+        if old_backups.is_dir() && !config.backup_dir().exists() {
+            std::fs::rename(&old_backups, config.backup_dir()).map_err(|source| {
+                MindSpaceError::Io {
+                    path: config.backup_dir(),
+                    source,
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn release_restore_lease(
+    config: &MindSpaceConfig,
+    journal: &RestoreJournal,
+) -> MindSpaceResult<()> {
+    let (Some(scope), Some(owner), Some(generation)) = (
+        journal.lease_scope.as_deref(),
+        journal.lease_owner.as_deref(),
+        journal.lease_generation,
+    ) else {
+        return Ok(());
+    };
+    if !config.state_db_path().is_file() {
+        return Ok(());
+    }
+    let state = StateStore::open_existing(&config.state_db_path())?;
+    let _ = state.release_scope_lease(scope, owner, generation)?;
+    Ok(())
+}
+
+fn recover_interrupted_restore_locked(
+    config: &MindSpaceConfig,
+) -> MindSpaceResult<Option<RestoreRecovery>> {
+    let path = restore_journal_path(config);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(MindSpaceError::Io { path, source }),
+    };
+    let journal: RestoreJournal = serde_json::from_slice(&bytes).map_err(|error| {
+        MindSpaceError::BackupInvalid(format!(
+            "restore journal {} is invalid: {error}",
+            path.display()
+        ))
+    })?;
+    let (stage_vault, stage_state, _displaced_vault, displaced_state) =
+        validate_restore_journal(config, &journal)?;
+    let outcome = match journal.phase.as_str() {
+        RESTORE_PHASE_STAGING => {
+            remove_own_directory(&stage_vault)?;
+            remove_own_directory(&stage_state)?;
+            release_restore_lease(config, &journal)?;
+            "rolled_back"
+        }
+        RESTORE_PHASE_SWAPPING => {
+            rollback_restore_swap(config, &journal)?;
+            release_restore_lease(config, &journal)?;
+            "rolled_back"
+        }
+        RESTORE_PHASE_APPLIED => {
+            migrate_backup_store_after_swap(
+                config,
+                Path::new(&journal.state_path),
+                &displaced_state,
+            )?;
+            remove_own_directory(&stage_vault)?;
+            remove_own_directory(&stage_state)?;
+            release_restore_lease(config, &journal)?;
+            "finalized"
+        }
+        other => {
+            return Err(MindSpaceError::BackupInvalid(format!(
+                "unknown restore journal phase {other:?}"
+            )));
+        }
+    };
+    remove_restore_journal(config)?;
+    Ok(Some(RestoreRecovery {
+        attempt: journal.attempt,
+        backup_id: journal.backup_id,
+        outcome: outcome.to_owned(),
+    }))
+}
+
+/// Recover a restore attempt that was interrupted (for example by process
+/// termination) before it could finish or roll back. No-op when no journal is
+/// present. Unsafe or tampered journals fail closed without touching files.
+pub fn recover_interrupted_restore(
+    config: &MindSpaceConfig,
+) -> MindSpaceResult<Option<RestoreRecovery>> {
+    if !restore_journal_path(config).exists() {
+        return Ok(None);
+    }
+    config.validate()?;
+    let _lock = acquire_restore_lock(config)?;
+    recover_interrupted_restore_locked(config)
 }
 
 fn copy_payload_verified(
@@ -1393,13 +1985,29 @@ fn rebind_restored_vault_path(
 ///
 /// Existing target Vault/state trees are displaced beside themselves and
 /// retained (never deleted). The restore is staged, hash-verified, swapped and
-/// post-validated; any failure rolls the displaced trees back.
+/// post-validated. A durable journal makes an interrupted swap recoverable: the
+/// next open, preflight, or restore returns the target to its pre-restore state
+/// (or finalizes a restore that had already passed validation) without
+/// deleting displaced user data.
 pub fn restore_backup(
     target_config: &MindSpaceConfig,
     backup_root: &Path,
     backup_id: &str,
     options: &RestoreOptions,
 ) -> MindSpaceResult<RestoreOutcome> {
+    validate_target_config(target_config)?;
+    let vault = &target_config.vault_path;
+    let state = &target_config.state_path;
+    for parent in [vault.parent(), state.parent()].into_iter().flatten() {
+        std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let _lock = acquire_restore_lock(target_config)?;
+    // Finish or roll back a previous interrupted attempt before inspecting
+    // the target; recovery validates the journal before touching any path.
+    let _ = recover_interrupted_restore_locked(target_config)?;
     let preflight = restore_preflight(target_config, backup_root, backup_id, options)?;
     if !preflight.ok {
         return Err(MindSpaceError::BackupInvalid(format!(
@@ -1409,140 +2017,191 @@ pub fn restore_backup(
     }
     let manifest = read_manifest(backup_root, backup_id)?;
     let backup_dir = backup_path(backup_root, backup_id)?;
-    let vault = &target_config.vault_path;
-    let state = &target_config.state_path;
-    for parent in [vault.parent(), state.parent()].into_iter().flatten() {
-        std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let stage_vault = staging_sibling(vault, "restore-vault", backup_id)?;
-    let stage_state = staging_sibling(state, "restore-state", backup_id)?;
-    let _ = std::fs::remove_dir_all(&stage_vault);
-    let _ = std::fs::remove_dir_all(&stage_state);
-    let restore_result = (|| {
-        std::fs::create_dir_all(&stage_vault).map_err(|source| MindSpaceError::Io {
-            path: stage_vault.clone(),
-            source,
-        })?;
-        std::fs::create_dir_all(&stage_state).map_err(|source| MindSpaceError::Io {
-            path: stage_state.clone(),
-            source,
-        })?;
-        let restored_vault = copy_payload_verified(&backup_dir, &stage_vault, "vault", &manifest)?;
-        let restored_state = copy_payload_verified(&backup_dir, &stage_state, "state", &manifest)?;
-        if !verify_restored_state(&stage_state.join("state.sqlite"), &manifest.space_id)? {
-            return Err(MindSpaceError::BackupInvalid(
-                "staged state does not contain the backup Space".to_owned(),
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&stage_state, std::fs::Permissions::from_mode(0o700));
-            let _ = std::fs::set_permissions(&stage_vault, std::fs::Permissions::from_mode(0o700));
-        }
+    let attempt = new_id("op")?;
+    let (stage_vault, stage_state, displaced_vault, displaced_state) =
+        expected_restore_paths(target_config, &attempt)?;
 
-        let displaced_vault = staging_sibling(vault, "pre-restore-vault", backup_id)?;
-        let displaced_state = staging_sibling(state, "pre-restore-state", backup_id)?;
-        let _ = std::fs::remove_dir_all(&displaced_vault);
-        let _ = std::fs::remove_dir_all(&displaced_state);
+    // Hold the Space commit scope lease while staging and swapping so a
+    // concurrent commit/import/forget/reconcile cannot cross the restore
+    // boundary. Acquire it before the second preflight so forgets that landed
+    // after the first preflight are re-detected under the lease.
+    let lease_scope = scope_key(&manifest.space_id);
+    let lease_owner = format!("{}-restore-{}", std::process::id(), attempt);
+    let lease_duration = Duration::from_secs(target_config.commit_lease_secs.max(30) as u64 + 270);
+    let mut lease_generation = None;
+    if target_config.state_db_path().is_file() {
+        let state_store = StateStore::open_existing(&target_config.state_db_path())?;
+        let lease = state_store.acquire_scope_lease(
+            &lease_scope,
+            &lease_owner,
+            chrono::Utc::now().timestamp(),
+            lease_duration,
+        )?;
+        lease_generation = Some(lease.generation);
+    }
+    let result = (|| -> MindSpaceResult<RestoreOutcome> {
+        let preflight = restore_preflight_inner(
+            target_config,
+            backup_root,
+            backup_id,
+            options,
+            Some(&lease_owner),
+        )?;
+        if !preflight.ok {
+            return Err(MindSpaceError::BackupInvalid(format!(
+                "restore preflight failed: {}",
+                preflight.blockers.join("; ")
+            )));
+        }
+        let mut journal = RestoreJournal {
+            schema: RESTORE_JOURNAL_SCHEMA.to_owned(),
+            attempt: attempt.clone(),
+            backup_id: backup_id.to_owned(),
+            space_id: manifest.space_id.clone(),
+            phase: RESTORE_PHASE_STAGING.to_owned(),
+            vault_path: vault.to_string_lossy().into_owned(),
+            state_path: state.to_string_lossy().into_owned(),
+            stage_vault: stage_vault.to_string_lossy().into_owned(),
+            stage_state: stage_state.to_string_lossy().into_owned(),
+            displaced_vault: displaced_vault.to_string_lossy().into_owned(),
+            displaced_state: displaced_state.to_string_lossy().into_owned(),
+            lease_scope: lease_generation.map(|_| lease_scope.clone()),
+            lease_owner: lease_generation.map(|_| lease_owner.clone()),
+            lease_generation,
+        };
+        write_restore_journal(target_config, &journal)?;
+        let staged = (|| -> MindSpaceResult<(usize, usize)> {
+            std::fs::create_dir_all(&stage_vault).map_err(|source| MindSpaceError::Io {
+                path: stage_vault.clone(),
+                source,
+            })?;
+            std::fs::create_dir_all(&stage_state).map_err(|source| MindSpaceError::Io {
+                path: stage_state.clone(),
+                source,
+            })?;
+            let restored_vault =
+                copy_payload_verified(&backup_dir, &stage_vault, "vault", &manifest)?;
+            let restored_state =
+                copy_payload_verified(&backup_dir, &stage_state, "state", &manifest)?;
+            if !verify_restored_state(&stage_state.join("state.sqlite"), &manifest.space_id)? {
+                return Err(MindSpaceError::BackupInvalid(
+                    "staged state does not contain the backup Space".to_owned(),
+                ));
+            }
+            harden_tree_permissions(&stage_vault)?;
+            harden_tree_permissions(&stage_state)?;
+            Ok((restored_vault, restored_state))
+        })();
+        let (restored_vault, restored_state) = match staged {
+            Ok(counts) => counts,
+            Err(error) => {
+                let _ = remove_own_directory(&stage_vault);
+                let _ = remove_own_directory(&stage_state);
+                let _ = remove_restore_journal(target_config);
+                return Err(error);
+            }
+        };
+
+        // From this point every rename is covered by the journal: any error or
+        // process termination is rolled back by recovery without deleting the
+        // displaced originals.
+        journal.phase = RESTORE_PHASE_SWAPPING.to_owned();
+        if let Err(error) = write_restore_journal(target_config, &journal) {
+            let _ = remove_own_directory(&stage_vault);
+            let _ = remove_own_directory(&stage_state);
+            let _ = remove_restore_journal(target_config);
+            return Err(error);
+        }
         let vault_had_data = vault.exists();
         let state_had_data = state.exists();
-        let mut moved_vault = false;
-        let mut moved_state = false;
-        let swap_result = (|| {
+        let post_result = (|| -> MindSpaceResult<RestoreOutcome> {
             if vault_had_data {
                 std::fs::rename(vault, &displaced_vault).map_err(|source| MindSpaceError::Io {
                     path: vault.clone(),
                     source,
                 })?;
-                moved_vault = true;
             }
             if state_had_data {
                 std::fs::rename(state, &displaced_state).map_err(|source| MindSpaceError::Io {
                     path: state.clone(),
                     source,
                 })?;
-                moved_state = true;
             }
-            if let Err(source) = std::fs::rename(&stage_vault, vault) {
-                return Err(MindSpaceError::Io {
-                    path: vault.clone(),
-                    source,
-                });
-            }
-            if let Err(source) = std::fs::rename(&stage_state, state) {
-                let _ = std::fs::rename(vault, &stage_vault);
-                return Err(MindSpaceError::Io {
-                    path: state.clone(),
-                    source,
-                });
-            }
-            Ok(())
-        })();
-        if let Err(error) = swap_result {
-            if moved_state {
-                let _ = std::fs::rename(&displaced_state, state);
-            }
-            if moved_vault {
-                let _ = std::fs::rename(&displaced_vault, vault);
-            }
-            return Err(error);
-        }
-        // Keep the backup store reachable when target state was displaced:
-        // a default restore writes to the same state dir that hosts backups.
-        if moved_state {
-            let old_backups = displaced_state.join("backups");
-            if old_backups.is_dir() && backup_root == state.join("backups") {
-                let _ = std::fs::rename(&old_backups, backup_root);
-            }
-        }
-        // Post-swap validation; on failure restore the displaced trees.
-        let post_state = (|| {
+            std::fs::rename(&stage_vault, vault).map_err(|source| MindSpaceError::Io {
+                path: vault.clone(),
+                source,
+            })?;
+            std::fs::rename(&stage_state, state).map_err(|source| MindSpaceError::Io {
+                path: state.clone(),
+                source,
+            })?;
             let state_db = state.join("state.sqlite");
             clear_restored_scope_locks(&state_db)?;
             rebind_restored_vault_path(&state_db, vault, &manifest.space_id)?;
-            verify_restored_state(&state_db, &manifest.space_id)
+            if !verify_restored_state(&state_db, &manifest.space_id)? {
+                return Err(MindSpaceError::BackupInvalid(
+                    "post-restore validation failed: restored state does not contain the backup Space"
+                        .to_owned(),
+                ));
+            }
+            // Keep the backup store reachable when target state was displaced:
+            // a default restore writes to the same state dir that hosts backups.
+            if state_had_data {
+                migrate_backup_store_after_swap(target_config, state, &displaced_state)?;
+            }
+            let mut warnings_after = preflight.warnings.clone();
+            warnings_after.push(
+                "derived index is not restored; run reconcile or index rebuild to regenerate it"
+                    .to_owned(),
+            );
+            Ok(RestoreOutcome {
+                backup_id: backup_id.to_owned(),
+                space_id: manifest.space_id.clone(),
+                restored_files: restored_vault + restored_state,
+                restored_bytes: manifest.total_bytes,
+                state_space_present: true,
+                state_db_ok: true,
+                displaced_vault: vault_had_data
+                    .then(|| displaced_vault.to_string_lossy().into_owned()),
+                displaced_state: state_had_data
+                    .then(|| displaced_state.to_string_lossy().into_owned()),
+                forget_revival_overridden: !preflight.forget_revival_risks.is_empty(),
+                warnings: warnings_after,
+            })
         })();
-        let post_ok = post_state;
-        if !matches!(post_ok, Ok(true)) {
-            let _ = std::fs::rename(state, &stage_state);
-            let _ = std::fs::rename(vault, &stage_vault);
-            if moved_state {
-                let _ = std::fs::rename(&displaced_state, state);
+        match post_result {
+            Ok(mut outcome) => {
+                journal.phase = RESTORE_PHASE_APPLIED.to_owned();
+                if let Err(error) = write_restore_journal(target_config, &journal) {
+                    return match recover_interrupted_restore_locked(target_config) {
+                        Ok(_) => Err(error),
+                        Err(recovery) => Err(MindSpaceError::BackupInvalid(format!(
+                            "restore journal update failed ({error}) and rollback recovery failed ({recovery})"
+                        ))),
+                    };
+                }
+                if let Err(error) = remove_restore_journal(target_config) {
+                    outcome.warnings.push(format!(
+                        "restore completed but restore journal cleanup is pending: {error}"
+                    ));
+                }
+                Ok(outcome)
             }
-            if moved_vault {
-                let _ = std::fs::rename(&displaced_vault, vault);
-            }
-            return Err(MindSpaceError::BackupInvalid(
-                "post-restore validation failed; displaced trees rolled back".to_owned(),
-            ));
+            Err(error) => match recover_interrupted_restore_locked(target_config) {
+                Ok(_) => Err(error),
+                Err(recovery) => Err(MindSpaceError::BackupInvalid(format!(
+                    "restore failed ({error}) and rollback recovery failed ({recovery}); restore journal retained at {}",
+                    restore_journal_path(target_config).display()
+                ))),
+            },
         }
-        let mut warnings = preflight.warnings.clone();
-        warnings.push(
-            "derived index is not restored; run reconcile or index rebuild to regenerate it"
-                .to_owned(),
-        );
-        Ok(RestoreOutcome {
-            backup_id: backup_id.to_owned(),
-            space_id: manifest.space_id.clone(),
-            restored_files: restored_vault + restored_state,
-            restored_bytes: manifest.total_bytes,
-            state_space_present: true,
-            state_db_ok: true,
-            displaced_vault: moved_vault.then(|| displaced_vault.to_string_lossy().into_owned()),
-            displaced_state: moved_state.then(|| displaced_state.to_string_lossy().into_owned()),
-            forget_revival_overridden: !preflight.forget_revival_risks.is_empty(),
-            warnings,
-        })
     })();
-    if restore_result.is_err() {
-        let _ = std::fs::remove_dir_all(&stage_vault);
-        let _ = std::fs::remove_dir_all(&stage_state);
+    if let Some(generation) = lease_generation
+        && let Ok(state_store) = StateStore::open_existing(&target_config.state_db_path())
+    {
+        let _ = state_store.release_scope_lease(&lease_scope, &lease_owner, generation);
     }
-    restore_result
+    result
 }
 
 /// Capture time-boundary description for a restore report (no content).
@@ -1554,4 +2213,260 @@ pub fn restore_boundary_json(manifest: &BackupManifest) -> serde_json::Value {
         "captured_at": manifest.created_at,
         "lease_generation": manifest.snapshot.lease_generation,
     })
+}
+
+#[cfg(test)]
+mod restore_recovery_tests {
+    use super::*;
+    use crate::{SpaceKind, init_space};
+
+    fn fixture() -> (tempfile::TempDir, MindSpaceConfig, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+        let space = init_space(&config, "Restore Recovery", SpaceKind::Personal).unwrap();
+        let home = config.vault_path.join("Home.md");
+        if home.exists() {
+            std::fs::remove_file(home).unwrap();
+        }
+        (dir, config, space.space_id)
+    }
+
+    fn write_file(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn journal_for(
+        config: &MindSpaceConfig,
+        backup_id: &str,
+        space_id: &str,
+        attempt: &str,
+        phase: &str,
+    ) -> RestoreJournal {
+        let (stage_vault, stage_state, displaced_vault, displaced_state) =
+            expected_restore_paths(config, attempt).unwrap();
+        RestoreJournal {
+            schema: RESTORE_JOURNAL_SCHEMA.to_owned(),
+            attempt: attempt.to_owned(),
+            backup_id: backup_id.to_owned(),
+            space_id: space_id.to_owned(),
+            phase: phase.to_owned(),
+            vault_path: config.vault_path.to_string_lossy().into_owned(),
+            state_path: config.state_path.to_string_lossy().into_owned(),
+            stage_vault: stage_vault.to_string_lossy().into_owned(),
+            stage_state: stage_state.to_string_lossy().into_owned(),
+            displaced_vault: displaced_vault.to_string_lossy().into_owned(),
+            displaced_state: displaced_state.to_string_lossy().into_owned(),
+            lease_scope: None,
+            lease_owner: None,
+            lease_generation: None,
+        }
+    }
+
+    #[test]
+    fn recovery_rolls_back_swap_after_originals_moved() {
+        let (_dir, config, space_id) = fixture();
+        write_file(&config.vault_path.join("old.md"), "old user bytes");
+        write_file(&config.state_path.join("old-state.txt"), "old state");
+        let attempt = "op_recover_moved";
+        let (stage_vault, stage_state, displaced_vault, displaced_state) =
+            expected_restore_paths(&config, attempt).unwrap();
+        let lease_owner = "4242-restore-op_recover_moved";
+        let lease = crate::state::StateStore::open_existing(&config.state_db_path())
+            .unwrap()
+            .acquire_scope_lease(
+                &crate::proposal::scope_key(&space_id),
+                lease_owner,
+                chrono::Utc::now().timestamp(),
+                Duration::from_secs(120),
+            )
+            .unwrap();
+        std::fs::rename(&config.vault_path, &displaced_vault).unwrap();
+        std::fs::rename(&config.state_path, &displaced_state).unwrap();
+        write_file(&stage_vault.join("new.md"), "new backup bytes");
+        write_file(&stage_state.join("new-state.txt"), "new state");
+        let mut journal = journal_for(
+            &config,
+            "bk_test",
+            &space_id,
+            attempt,
+            RESTORE_PHASE_SWAPPING,
+        );
+        journal.lease_scope = Some(crate::proposal::scope_key(&space_id));
+        journal.lease_owner = Some(lease_owner.to_owned());
+        journal.lease_generation = Some(lease.generation);
+        write_restore_journal(&config, &journal).unwrap();
+
+        let recovery = recover_interrupted_restore(&config).unwrap().unwrap();
+        assert_eq!(recovery.outcome, "rolled_back");
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("old.md")).unwrap(),
+            "old user bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.state_path.join("old-state.txt")).unwrap(),
+            "old state"
+        );
+        assert!(!displaced_vault.exists() && !displaced_state.exists());
+        assert!(!stage_vault.exists() && !stage_state.exists());
+        assert!(!restore_journal_path(&config).exists());
+        assert!(config.state_db_path().is_file());
+        assert!(
+            crate::state::StateStore::open_existing(&config.state_db_path())
+                .unwrap()
+                .list_active_scope_leases(chrono::Utc::now().timestamp())
+                .unwrap()
+                .is_empty(),
+            "recovery must release the killed restore's own scope lease"
+        );
+    }
+
+    #[test]
+    fn recovery_rolls_back_partial_install_after_vault_swapped() {
+        let (_dir, config, space_id) = fixture();
+        write_file(&config.vault_path.join("old.md"), "old user bytes");
+        write_file(&config.state_path.join("old-state.txt"), "old state");
+        let attempt = "op_recover_partial";
+        let (stage_vault, stage_state, displaced_vault, displaced_state) =
+            expected_restore_paths(&config, attempt).unwrap();
+        std::fs::rename(&config.vault_path, &displaced_vault).unwrap();
+        std::fs::rename(&config.state_path, &displaced_state).unwrap();
+        write_file(&stage_vault.join("new.md"), "new backup bytes");
+        write_file(&stage_state.join("new-state.txt"), "new state");
+        std::fs::rename(&stage_vault, &config.vault_path).unwrap();
+        let journal = journal_for(
+            &config,
+            "bk_test",
+            &space_id,
+            attempt,
+            RESTORE_PHASE_SWAPPING,
+        );
+        write_restore_journal(&config, &journal).unwrap();
+
+        let recovery = recover_interrupted_restore(&config).unwrap().unwrap();
+        assert_eq!(recovery.outcome, "rolled_back");
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("old.md")).unwrap(),
+            "old user bytes"
+        );
+        assert!(!config.vault_path.join("new.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(config.state_path.join("old-state.txt")).unwrap(),
+            "old state"
+        );
+        assert!(!config.state_path.join("new-state.txt").exists());
+        assert!(!displaced_vault.exists() && !displaced_state.exists());
+        assert!(!stage_vault.exists() && !stage_state.exists());
+        assert!(!restore_journal_path(&config).exists());
+    }
+
+    #[test]
+    fn recovery_finalizes_validated_restore_and_keeps_displaced_data() {
+        let (_dir, config, space_id) = fixture();
+        let attempt = "op_recover_applied";
+        let (stage_vault, stage_state, displaced_vault, displaced_state) =
+            expected_restore_paths(&config, attempt).unwrap();
+        write_file(&displaced_vault.join("old.md"), "old user bytes");
+        write_file(&displaced_state.join("old-state.txt"), "old state");
+        write_file(&config.vault_path.join("new.md"), "new backup bytes");
+        write_file(&config.state_path.join("new-state.txt"), "new state");
+        let journal = journal_for(
+            &config,
+            "bk_test",
+            &space_id,
+            attempt,
+            RESTORE_PHASE_APPLIED,
+        );
+        write_restore_journal(&config, &journal).unwrap();
+
+        let recovery = recover_interrupted_restore(&config).unwrap().unwrap();
+        assert_eq!(recovery.outcome, "finalized");
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("new.md")).unwrap(),
+            "new backup bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(displaced_vault.join("old.md")).unwrap(),
+            "old user bytes"
+        );
+        assert!(displaced_state.join("old-state.txt").is_file());
+        assert!(!stage_vault.exists() && !stage_state.exists());
+        assert!(!restore_journal_path(&config).exists());
+    }
+
+    #[test]
+    fn recovery_undoes_backup_store_handoff_on_rollback() {
+        let (_dir, config, space_id) = fixture();
+        write_file(
+            &config.state_path.join("backups/bk_marker/marker.txt"),
+            "backup store",
+        );
+        write_file(&config.vault_path.join("old.md"), "old user bytes");
+        let attempt = "op_recover_backups";
+        let (stage_vault, stage_state, displaced_vault, displaced_state) =
+            expected_restore_paths(&config, attempt).unwrap();
+        std::fs::rename(&config.vault_path, &displaced_vault).unwrap();
+        std::fs::rename(&config.state_path, &displaced_state).unwrap();
+        // Simulate the post-validation handoff: new state installed and old
+        // backups moved from displaced state into the target state.
+        write_file(&config.state_path.join("state.sqlite"), "new state");
+        write_file(&config.vault_path.join("new.md"), "new backup bytes");
+        std::fs::rename(
+            displaced_state.join("backups"),
+            config.state_path.join("backups"),
+        )
+        .unwrap();
+        assert!(config.backup_dir().join("bk_marker/marker.txt").is_file());
+        let journal = journal_for(
+            &config,
+            "bk_test",
+            &space_id,
+            attempt,
+            RESTORE_PHASE_SWAPPING,
+        );
+        write_restore_journal(&config, &journal).unwrap();
+
+        let recovery = recover_interrupted_restore(&config).unwrap().unwrap();
+        assert_eq!(recovery.outcome, "rolled_back");
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("old.md")).unwrap(),
+            "old user bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.state_path.join("backups/bk_marker/marker.txt"))
+                .unwrap(),
+            "backup store",
+            "old backup generations must stay with the displaced state and return to it"
+        );
+        assert!(!config.state_path.join("new-state.txt").exists());
+        assert!(!stage_vault.exists() && !stage_state.exists());
+    }
+
+    #[test]
+    fn tampered_journal_fails_closed_without_touching_targets() {
+        let (_dir, config, space_id) = fixture();
+        write_file(&config.vault_path.join("keep.md"), "keep me");
+        let attempt = "op_tampered";
+        let mut journal = journal_for(
+            &config,
+            "bk_test",
+            &space_id,
+            attempt,
+            RESTORE_PHASE_SWAPPING,
+        );
+        journal.stage_vault = "/tmp/r5-must-not-be-removed".to_owned();
+        write_restore_journal(&config, &journal).unwrap();
+        let error = recover_interrupted_restore(&config).unwrap_err();
+        assert!(
+            error.to_string().contains("expected target siblings"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("keep.md")).unwrap(),
+            "keep me"
+        );
+        assert!(restore_journal_path(&config).exists());
+    }
 }

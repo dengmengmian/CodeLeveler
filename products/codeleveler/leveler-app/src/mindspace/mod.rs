@@ -124,6 +124,46 @@ pub(crate) struct ResolvedBinding {
     capture_layout: CaptureScopeLayout,
 }
 
+/// One in-process capture worker slot. `rerun` closes the claim-empty ->
+/// slot-release race: a kick that sees an active worker marks it for another
+/// drain instead of returning and stranding the newly queued turn.
+struct CaptureWorkerSlot {
+    token: CancellationToken,
+    rerun: bool,
+}
+
+fn begin_capture_worker(
+    workers: &mut HashMap<String, CaptureWorkerSlot>,
+    session_scope: &str,
+) -> Option<CancellationToken> {
+    if let Some(slot) = workers.get_mut(session_scope) {
+        slot.rerun = true;
+        return None;
+    }
+    let token = CancellationToken::new();
+    workers.insert(
+        session_scope.to_owned(),
+        CaptureWorkerSlot {
+            token: token.clone(),
+            rerun: false,
+        },
+    );
+    Some(token)
+}
+
+fn finish_or_rerun_capture_worker(
+    workers: &mut HashMap<String, CaptureWorkerSlot>,
+    session_scope: &str,
+) -> Option<CancellationToken> {
+    let slot = workers.get_mut(session_scope)?;
+    if slot.rerun && !slot.token.is_cancelled() {
+        slot.rerun = false;
+        return Some(slot.token.clone());
+    }
+    workers.remove(session_scope);
+    None
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub(crate) struct MindSpaceActivity {
     pub kind: String,
@@ -172,7 +212,7 @@ pub(crate) struct MindSpaceRuntime {
     config: Arc<ConfigManager>,
     memory: MemoryRuntime,
     database_path: PathBuf,
-    capture_workers: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    capture_workers: Arc<Mutex<HashMap<String, CaptureWorkerSlot>>>,
     dream_worker: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_started: Arc<AtomicBool>,
@@ -324,6 +364,11 @@ impl MindSpaceRuntime {
             return Ok(None);
         }
         let config = self.resolved_config(&settings)?;
+        if let Err(error) = leveler_mindspace::backup::recover_interrupted_restore(&config) {
+            return Err(format!(
+                "MindSpace interrupted restore recovery failed: {error}"
+            ));
+        }
         let state_db = config.state_db_path();
         if !state_db.is_file() {
             return Err(format!(
@@ -509,19 +554,17 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if workers.contains_key(session_scope) {
-            return None;
-        }
-        let token = CancellationToken::new();
-        workers.insert(session_scope.to_owned(), token.clone());
-        Some(token)
+        begin_capture_worker(&mut workers, session_scope)
     }
 
-    fn finish_capture_worker(&self, session_scope: &str) {
-        self.capture_workers
+    /// Release the slot unless a kick arrived after the worker's last claim;
+    /// in that case keep the slot and return the token for another drain pass.
+    fn finish_or_rerun_capture_worker(&self, session_scope: &str) -> Option<CancellationToken> {
+        let mut workers = self
+            .capture_workers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(session_scope);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        finish_or_rerun_capture_worker(&mut workers, session_scope)
     }
 
     async fn acquire_dream_worker(&self) -> Option<CancellationToken> {
@@ -559,8 +602,8 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for token in workers.values() {
-            token.cancel();
+        for slot in workers.values() {
+            slot.token.cancel();
         }
         drop(workers);
         if let Ok(slot) = self.dream_worker.try_lock()
@@ -828,10 +871,17 @@ impl MindSpaceRuntime {
         };
         let runtime = self.clone();
         tokio::spawn(async move {
-            let produced = runtime
-                .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
-                .await;
-            runtime.finish_capture_worker(&key);
+            let mut cancel = cancel;
+            let mut produced = false;
+            loop {
+                produced |= runtime
+                    .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
+                    .await;
+                match runtime.finish_or_rerun_capture_worker(&key) {
+                    Some(next) => cancel = next,
+                    None => break,
+                }
+            }
             if !cancel.is_cancelled() && runtime.settings().auto_dream && produced {
                 runtime
                     .kick_automatic_dream(binding, db, session_id, model, false, "capture")
@@ -2028,5 +2078,42 @@ impl crate::Application {
                 .clone(),
         )
         .unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+#[cfg(test)]
+mod capture_worker_slot_tests {
+    use super::*;
+
+    #[test]
+    fn a_kick_during_worker_exit_requests_another_drain_instead_of_stranding_work() {
+        let mut workers = HashMap::new();
+        let first = begin_capture_worker(&mut workers, "session-1").expect("first worker");
+        // A turn queues while the worker is still draining: kick must mark it
+        // for another pass rather than returning and dropping the wake-up.
+        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
+        let rerun = finish_or_rerun_capture_worker(&mut workers, "session-1")
+            .expect("rerun keeps the slot and token");
+        assert!(!rerun.is_cancelled());
+        first.cancel();
+        assert!(
+            rerun.is_cancelled(),
+            "rerun must reuse the same worker token"
+        );
+        // The rerun pass owns the slot but no second kick is pending yet.
+        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
+        assert!(workers.is_empty());
+        // Once the slot is gone, a new kick starts a fresh worker.
+        assert!(begin_capture_worker(&mut workers, "session-1").is_some());
+    }
+
+    #[test]
+    fn a_cancelled_worker_never_reruns_even_if_a_kick_landed() {
+        let mut workers = HashMap::new();
+        let token = begin_capture_worker(&mut workers, "session-1").expect("first worker");
+        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
+        token.cancel();
+        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
+        assert!(workers.is_empty());
     }
 }

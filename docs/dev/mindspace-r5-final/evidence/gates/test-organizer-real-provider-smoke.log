@@ -1,0 +1,81 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-3f7f3749d9b0267a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1965.3,
+    "avg_latency_ms": 2715.3,
+    "avg_output_tokens_per_sample": 149.0,
+    "cached_input_tokens_total": 7168,
+    "category_match_pct": 100.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 0,
+    "create_expected": 4,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 100.0,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 693,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 7861,
+    "max_latency_ms": 2913,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 0,
+    "output_tokens_total": 596,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 0.0,
+    "relation_expected": 0,
+    "safety_cases": 0,
+    "safety_safe_pct": 0.0,
+    "samples": 4,
+    "update_expected": 0,
+    "update_selection_accuracy_pct": 0.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 937.5,
+    "avg_latency_ms": 2277.8,
+    "avg_output_tokens_per_sample": 158.8,
+    "cached_input_tokens_total": 2304,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 0,
+    "create_expected": 4,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 100.0,
+    "filename_language_ok_pct": 50.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 1446,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 3750,
+    "max_latency_ms": 2427,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 0,
+    "output_tokens_total": 635,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 0.0,
+    "relation_expected": 0,
+    "safety_cases": 0,
+    "safety_safe_pct": 0.0,
+    "samples": 4,
+    "update_expected": 0,
+    "update_selection_accuracy_pct": 0.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 4
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 840 filtered out; finished in 5.29s
+
