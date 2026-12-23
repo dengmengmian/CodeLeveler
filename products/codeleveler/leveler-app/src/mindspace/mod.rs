@@ -132,6 +132,40 @@ struct CaptureWorkerSlot {
     rerun: bool,
 }
 
+fn begin_capture_worker(
+    workers: &mut HashMap<String, CaptureWorkerSlot>,
+    session_scope: &str,
+) -> Option<CancellationToken> {
+    if let Some(slot) = workers.get_mut(session_scope) {
+        slot.rerun = true;
+        return None;
+    }
+    let token = CancellationToken::new();
+    workers.insert(
+        session_scope.to_owned(),
+        CaptureWorkerSlot {
+            token: token.clone(),
+            rerun: false,
+        },
+    );
+    Some(token)
+}
+
+fn finish_or_rerun_capture_worker(
+    workers: &mut HashMap<String, CaptureWorkerSlot>,
+    session_scope: &str,
+) -> Option<CancellationToken> {
+    let Some(slot) = workers.get_mut(session_scope) else {
+        return None;
+    };
+    if slot.rerun && !slot.token.is_cancelled() {
+        slot.rerun = false;
+        return Some(slot.token.clone());
+    }
+    workers.remove(session_scope);
+    None
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub(crate) struct MindSpaceActivity {
     pub kind: String,
@@ -522,19 +556,7 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(slot) = workers.get_mut(session_scope) {
-            slot.rerun = true;
-            return None;
-        }
-        let token = CancellationToken::new();
-        workers.insert(
-            session_scope.to_owned(),
-            CaptureWorkerSlot {
-                token: token.clone(),
-                rerun: false,
-            },
-        );
-        Some(token)
+        begin_capture_worker(&mut workers, session_scope)
     }
 
     /// Release the slot unless a kick arrived after the worker's last claim;
@@ -544,15 +566,7 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(slot) = workers.get_mut(session_scope) else {
-            return None;
-        };
-        if slot.rerun && !slot.token.is_cancelled() {
-            slot.rerun = false;
-            return Some(slot.token.clone());
-        }
-        workers.remove(session_scope);
-        None
+        finish_or_rerun_capture_worker(&mut workers, session_scope)
     }
 
     async fn acquire_dream_worker(&self) -> Option<CancellationToken> {
@@ -2066,5 +2080,42 @@ impl crate::Application {
                 .clone(),
         )
         .unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+#[cfg(test)]
+mod capture_worker_slot_tests {
+    use super::*;
+
+    #[test]
+    fn a_kick_during_worker_exit_requests_another_drain_instead_of_stranding_work() {
+        let mut workers = HashMap::new();
+        let first = begin_capture_worker(&mut workers, "session-1").expect("first worker");
+        // A turn queues while the worker is still draining: kick must mark it
+        // for another pass rather than returning and dropping the wake-up.
+        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
+        let rerun = finish_or_rerun_capture_worker(&mut workers, "session-1")
+            .expect("rerun keeps the slot and token");
+        assert!(!rerun.is_cancelled());
+        first.cancel();
+        assert!(
+            rerun.is_cancelled(),
+            "rerun must reuse the same worker token"
+        );
+        // The rerun pass owns the slot but no second kick is pending yet.
+        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
+        assert!(workers.is_empty());
+        // Once the slot is gone, a new kick starts a fresh worker.
+        assert!(begin_capture_worker(&mut workers, "session-1").is_some());
+    }
+
+    #[test]
+    fn a_cancelled_worker_never_reruns_even_if_a_kick_landed() {
+        let mut workers = HashMap::new();
+        let token = begin_capture_worker(&mut workers, "session-1").expect("first worker");
+        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
+        token.cancel();
+        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
+        assert!(workers.is_empty());
     }
 }
