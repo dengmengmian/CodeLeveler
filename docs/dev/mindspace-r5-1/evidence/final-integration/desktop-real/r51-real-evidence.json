@@ -1,0 +1,94 @@
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01mah1er31eyp9ryqe20esmgvx",
+  "zh_codename": "LUMEN-MXZW5ZUC",
+  "en_codename": "VECTOR-MXZW5ZUC",
+  "passed": true,
+  "workspace_session": "9f558540-7dde-4c9f-9f64-20bbd64d943e",
+  "inactive_state": {
+    "tabs": [
+      "备份与切换",
+      "Token 与成本"
+    ],
+    "preflight_summary": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前知识后端：Legacy Memory。启用前可先查看下方预检与阻断原因；未启用时不会写入 MindSpace。\n当前生效后端\nLegacy Memory（legacy_memory）\nMindSpace 开关\n关闭\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/min"
+  },
+  "cutover_enable": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前生效后端\nMindSpace（mindspace）\nMindSpace 开关\n已开启\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/state\nSpace\nsp_01mah1er31eyp9ryqe20esmgvx\n回滚到 Legacy Memory 预检\n预检通过\nMindSpace → Legacy Memory\n配置文件\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/config.toml\n配置有效\n是\nMindSpace 已初始化\n是\n索引状态\nready\nState Schema\n1\n待确认提案\n0\n待导入观测\n0\n未完成 Commit Intent\n0（critical 0）\n待处理 Tombstone / Adoption\n0 / 0\n进行中的视觉分析 / 资料导入\n0 / 0\n活跃 Scope Lease\n0\nLegacy 数据保留\n保留 · 目录 /Users/mengmian/.leveler-r51-real-CRY2RY/home/memory（存在：是）\nMindSpace 数据保留\n保留\n回滚路径可用\n是\n提示：MindSpace Vault/state are preserved but are not merged into Legacy Memory; knowledge written during MindSpace cutover will not appear in Legacy Memory\n回滚到 Legacy Memory\n最近一次切换结果\napplied\nLegacy Memory → MindSpace\n配置文件\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/config.toml\n配置哈希\n46b956653b3b23865219ba76bf43400791378aa909718939e556de5a3451186f → 4c2aed27f0d7bc03c9165fc504618ad1a71448036116363d82a087b40e097299\n切换日志\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/state/cutover/cutover-1798015772663-4c2aed27.json\nLegacy 数据保留\n是\nMindSpace 数据保留\n是\n提示：Legacy Memory files are preserved and never migrated or deleted by cutover\n提示：Legacy Memory data exists and will stop receiving automatic writes while MindSpace is the active backend\n提示：Cutover changes routing for new turns; close active agent sessions/workers before applying",
+  "zh_turn_status": "已回答",
+  "en_turn_status": "已回答",
+  "proposals_seen": 1,
+  "committed": [
+    "LUMEN-MXZW5ZUC",
+    "VECTOR-MXZW5ZUC"
+  ],
+  "recall_session": "e2859233-82ac-4978-82a5-1ddeeabb964b",
+  "recall_answer_contains_zh": true,
+  "recall_answer_contains_en": true,
+  "backup": {
+    "backup_id": "bk_1798015822_8755e4d08fae",
+    "verify_text": "一致备份与恢复\n创建备份\n\n备份使用 SQLite 在线快照与 manifest 哈希校验，保存到 MindSpace State 目录下的 backups/；恢复前会预检目标数据、磁盘空间与 Forget 复活风险，现有数据会移位保留（displaced）。\n\nBackup\nSpace\n创建时间\n文件 / 大小\n格式\n操作\nbk_1798015822_8755e4d08fae\nsp_01mah1er31eyp9ryqe20esmgvx\n2026/12/23 16:50:22\n10 / 572.9 KB\nv1 / schema 1\n校验\n恢复预检\n备份校验：bk_1798015822_8755e4d08fae\n完整有效\n文件 10/10 · 572.9 KB\nManifest 存在\n是\nManifest 校验和\n通过\n备份格式受支持\n是\nSchema 受支持\n是\nState 数据库完整\n是\nState 包含目标 Space\n是"
+  },
+  "restore": {
+    "displaced_vault": ".r5-pre-restore-vault-ff033990-vault",
+    "restored_text": "一致备份与恢复\n创建备份\n\n备份使用 SQLite 在线快照与 manifest 哈希校验，保存到 MindSpace State 目录下的 backups/；恢复前会预检目标数据、磁盘空间与 Forget 复活风险，现有数据会移位保留（displaced）。\n\nBackup\nSpace\n创建时间\n文件 / 大小\n格式\n操作\nbk_1798015822_8755e4d08fae\nsp_01mah1er31eyp9ryqe20esmgvx\n2026/12/23 16:50:22\n10 / 572.9 KB\nv1 / schema 1\n校验\n恢复预检\n恢复预检：bk_1798015822_8755e4d08fae\n替换/移位现有 Vault 与 State（现有数据会保留为 displaced 目录，不会删除）\n最近一次恢复结果\n恢复完成\nBackup bk_1798015822_8755e4d08fae · Space sp_01mah1er31eyp9ryqe20esmgvx\n恢复文件数\n10\n恢复字节数\n572.9 KB\nState 数据库完整\n是\nState 含目标 Space\n是\ndisplaced Vault（保留）\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/.r5-pre-restore-vault-ff033990-vault\ndisplaced State（保留）\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/.r5-pre-re"
+  },
+  "usage": {
+    "text": "Token 与成本\n时间范围\n今天\n最近 7 天\n最近 30 天\n全部\n刷新用量\n\nAgent 主任务与后台记忆（Capture / Dream / Vision）共用同一 Provider 用量账本；未配置定价的调用不显示金额。\n\n统计生成时间\n2026/12/23 16:50:23\n时间范围开始\n2026/12/17 00:00:00\n时间范围结束\n2026/12/24 00:00:00\n账本是否存在\n是\n请求次数\n12\n输入 Token\n77,454\nFresh Input Token\n46,222\n输出 Token\n2,489\n缓存输入 Token\n31,232\n推理 Output Token\n1,074\n预估费用\n约 $0.0115（11,450 micro-USD）\n失败 / 未计量请求\n0 / 0\n重试次数\n0\n累计请求耗时\n47,989 ms\n\n费用为按配置的模型定价对已计价请求的估算，不是 Provider 实际账单；缓存折扣、计费阶梯与海外税费可能不同。\n\n按调用通道（Lane）\n通道\n请求\n输入\n输出\n缓存输入\n推理\n费用\n失败/未计量\n重试\nCapture 记忆捕获（memory_capture）\n2\n2,715\n416\n0\n0\n约 $0.0005（493 micro-USD）\n0 / 0\n0\nDream / Organizer 整理（memory_dream）\n2\n4,445\n366\n1,792\n0\n约 $0.0007（719 micro-USD）\n0 / 0\n0\nAgent 主任务（round）\n8\n70,294\n1,707\n29,440\n1,074\n约 $0.0102（10,238 micro-USD）\n0 / 0\n0\n按 Provider\nProvider\n请求\n输入\n输出\n缓存输入\n推理\n费用\n已计价\ndeepseek\n12\n77,454\n2,489\n31,232\n1,074\n约 $0.0115（11,450 micro-USD）\n12\n按 Model\nModel\n请求\n输入\n输出\n缓存输入\n推理\n费用\ndeepseek-flash\n12\n77,454\n2,489\n31,232\n1,074\n约 $0.0115（11,450 micro-USD）",
+    "provider_breakdown": true,
+    "cost_estimated": true,
+    "range_switch": "today"
+  },
+  "layout": {
+    "usage_1600x1000_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "usage_1600x1000_light": {
+      "doc": 0,
+      "page": 0
+    },
+    "usage_1280x800_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "usage_1280x800_light": {
+      "doc": 0,
+      "page": 0
+    },
+    "usage_960x600_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "usage_960x600_light": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_1600x1000_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_1600x1000_light": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_1280x800_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_1280x800_light": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_960x600_dark": {
+      "doc": 0,
+      "page": 0
+    },
+    "maintenance_960x600_light": {
+      "doc": 0,
+      "page": 0
+    }
+  },
+  "rollback_text": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前知识后端：Legacy Memory。启用前可先查看下方预检与阻断原因；未启用时不会写入 MindSpace。\n当前生效后端\nLegacy Memory（legacy_memory）\nMindSpace 开关\n关闭\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/state\nSpace\nsp_01mah1er31eyp9ryqe20esmgvx\n启用 MindSpace 预检\n预检通过\nLegacy Memory → MindSpace\n配置文件\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/config.toml\n配置有效\n是\nMindSpace 已初始化\n是\n索引状态\nready\nState Schema\n1\n待确认提案\n0\n待导入观测\n0\n未完成 Commit Intent\n0（critical 0）\n待处理 Tombstone / Adoption\n0 / 0\n进行中的视觉分析 / 资",
+  "reapply_text": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前生效后端\nMindSpace（mindspace）\nMindSpace 开关\n已开启\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/mindspace/state\nSpace\nsp_01mah1er31eyp9ryqe20esmgvx\n回滚到 Legacy Memory 预检\n预检通过\nMindSpace → Legacy Memory\n配置文件\n/Users/mengmian/.leveler-r51-real-CRY2RY/home/config.toml\n配置有效\n是\nMindSpace 已初始化\n是\n索引状态\nready\nState Schema\n1\n待确认提案\n0\n待导入观测\n0\n未完成 Commit Intent\n0（critical 0）\n待处理 Tombstone / Adoption\n0 / 0\n进行中的视觉分析 / 资料导入\n0 / 0\n活跃 Scope Lease\n0\nLegacy 数据保留\n保留 · 目录 /Users/mengmi",
+  "reload_persistence": true,
+  "page_errors": []
+}

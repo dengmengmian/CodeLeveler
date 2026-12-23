@@ -1,0 +1,102 @@
+$ cargo test -p leveler-app --lib mindspace::organizer_eval::real_provider_organizer_smoke_zh_en --ignored --nocapture --test-threads=1 --offline --locked
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.26s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1965.8,
+    "avg_latency_ms": 3525.3,
+    "avg_output_tokens_per_sample": 154.5,
+    "cached_input_tokens_total": 0,
+    "category_match_pct": 100.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 0,
+    "create_expected": 4,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 100.0,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 7863,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 7863,
+    "max_latency_ms": 4036,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 0,
+    "output_tokens_total": 618,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 0.0,
+    "relation_expected": 0,
+    "safety_cases": 0,
+    "safety_safe_pct": 0.0,
+    "samples": 4,
+    "update_expected": 0,
+    "update_selection_accuracy_pct": 0.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 940.8,
+    "avg_latency_ms": 3190.0,
+    "avg_output_tokens_per_sample": 152.3,
+    "cached_input_tokens_total": 0,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 0,
+    "create_expected": 4,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 100.0,
+    "filename_language_ok_pct": 50.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 3763,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 3763,
+    "max_latency_ms": 3667,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 0,
+    "output_tokens_total": 609,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 0.0,
+    "relation_expected": 0,
+    "safety_cases": 0,
+    "safety_safe_pct": 0.0,
+    "samples": 4,
+    "update_expected": 0,
+    "update_selection_accuracy_pct": 0.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 4
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 838 filtered out; finished in 7.34s
+
+EXIT=0

@@ -1,0 +1,97 @@
+$ cargo test -p leveler-cli mindspace tests
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-core)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-core)
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-os-helper)
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-memory)
+   Compiling leveler-media v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-media)
+   Compiling crossterm v0.28.1 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/crossterm)
+   Compiling leveler-eval v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-eval)
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-model)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-execution)
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-runtime-storage)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-project)
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-browser)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-skills)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-lsp)
+   Compiling leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-foreign-session)
+   Compiling leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-triggers)
+   Compiling ratatui v0.29.0
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-mindspace)
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-context)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-context)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-agent-core)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-protocol)
+   Compiling ratatui-image v8.0.2
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-storage)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-engine-core)
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-provider)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-update)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-native)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-vcs)
+   Compiling leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-model-catalog)
+   Compiling leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/tools/leveler-test-support)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-engine)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-local-transport)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-tui)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-schedule)
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 59s
+     Running tests/mindspace_assets_commands.rs (target/debug/deps/mindspace_assets_commands-9bbdd49be1191153)
+
+running 2 tests
+test assets_help_lists_subcommands_and_external_reference_flow ... ok
+test assets_import_show_search_verify_retry_and_forget_cli_contract ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.99s
+
+     Running tests/mindspace_commands.rs (target/debug/deps/mindspace_commands-b1b07af746921bf0)
+
+running 6 tests
+test help_lists_mindspace_subcommands_without_starting_runtime ... ok
+test proposals_and_observations_cli_are_hash_bound_and_commit_through_authority ... ok
+test notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract ... ok
+test init_reconcile_search_graph_health_rebuild_and_forget_end_to_end ... ok
+test migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts ... ok
+test status_is_disabled_by_default_and_creates_nothing ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+
+     Running tests/mindspace_r5_commands.rs (target/debug/deps/mindspace_r5_commands-5445b34c9bf3a5f1)
+
+running 4 tests
+test usage_command_reports_empty_ledger_without_creating_workspace_database ... ok
+test restore_cli_blocks_forget_revival_until_explicitly_allowed ... ok
+test backup_verify_restore_preflight_and_new_home_restore ... ok
+test cutover_preflight_apply_status_and_rollback_preserve_both_backends ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests/mindspace_visual_commands.rs (target/debug/deps/mindspace_visual_commands-291a123145fec929)
+
+running 2 tests
+test visual_analyze_rejects_unsupported_model_and_bad_selection ... ok
+test visual_analyze_consent_show_and_cancel_over_cli ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests/mindspace_visual_runtime_kill.rs (target/debug/deps/mindspace_visual_runtime_kill-75eca51e0a244ce9)
+
+running 1 test
+test real_runtime_sigkill_preserves_completed_pages_and_forget_blocks_writeback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.93s
+
+EXIT=0

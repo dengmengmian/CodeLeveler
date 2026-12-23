@@ -1,0 +1,17 @@
+$ cargo test -p leveler-client-protocol --features schema --test schema_export --offline --locked
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-core)
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-grants)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/domains/coding/leveler-coding-core)
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/runtime/leveler-model)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/products/codeleveler/leveler-client-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.95s
+     Running tests/schema_export.rs (target/debug/deps/schema_export-c09b06a7090c7348)
+
+running 3 tests
+test client_command_schema_is_current ... ok
+test ui_session_snapshot_schema_is_current ... ok
+test runtime_event_schema_is_current ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+EXIT=0

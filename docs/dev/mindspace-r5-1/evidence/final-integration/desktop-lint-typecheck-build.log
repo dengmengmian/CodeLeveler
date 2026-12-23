@@ -1,0 +1,19 @@
+$ npm run lint
+
+> leveler-desktop@0.1.0 lint
+> eslint src scripts test
+
+LINT_EXIT=0
+$ npm run typecheck
+
+> leveler-desktop@0.1.0 typecheck
+> tsc -p tsconfig.json
+
+TYPECHECK_EXIT=0
+$ npm run build
+
+> leveler-desktop@0.1.0 build
+> node scripts/gen-command-policy.mjs --check && node scripts/check.mjs
+
+Desktop JavaScript syntax check passed (native modules need no bundler).
+BUILD_EXIT=0

@@ -1,0 +1,5 @@
+MAIN_FAIL_BASELINE capabilities/leveler-mindspace/src/proposal.rs
+MAIN_FAIL_BASELINE capabilities/leveler-mindspace/src/user.rs
+MAIN_FAIL_BASELINE capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs
+MAIN_FAIL_BASELINE products/codeleveler/leveler-app/src/mindspace/r3.rs
+MAIN_FAIL_BASELINE products/codeleveler/leveler-cli/tests/mindspace_commands.rs
