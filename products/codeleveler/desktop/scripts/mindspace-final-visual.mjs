@@ -615,7 +615,8 @@ try {
       content: content ? { scrollTop: content.scrollTop, scrollHeight: content.scrollHeight, clientHeight: content.clientHeight } : null,
     };
   });
-  await sleep(220);
+  // Cross a review poll tick (5s) so an unchanged list refresh cannot silently reset scroll.
+  await sleep(5300);
   const actionsGeometry = await page.evaluate(() => {
     const button = [...document.querySelectorAll('.ms-review-detail button')].find(item => /^批准$/.test((item.textContent ?? '').trim()));
     const main = document.querySelector('.ms-review-main');
@@ -627,7 +628,7 @@ try {
       innerHeight,
     };
   });
-  const actionsVisible = Boolean(actionsGeometry.buttonTop >= 0 && actionsGeometry.buttonBottom <= actionsGeometry.innerHeight);
+  const actionsVisible = Boolean(actionsGeometry.mainScrollTop > 0 && actionsGeometry.buttonTop >= 0 && actionsGeometry.buttonBottom <= actionsGeometry.innerHeight);
   record('visual_review_actions_reachable_in_viewport', actionsVisible, { scrollInfo, actionsGeometry });
   await shot(fixture, 'review-actions-light-1280');
   await setTheme(fixture, 'dark');

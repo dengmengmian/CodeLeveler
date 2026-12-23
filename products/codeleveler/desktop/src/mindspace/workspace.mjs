@@ -1850,6 +1850,7 @@ export function createMindspaceWorkspace(ctx) {
     if (review.filter !== 'all') command.state = review.filter;
     const filter = review.filter;
     review.proposalsQuery = sendQuery(withSpace(command), data => {
+      const wasLoaded = review.proposalsLoaded;
       review.proposalsQuery = null;
       review.proposalsLoading = false;
       review.proposalsLoaded = true;
@@ -1860,13 +1861,19 @@ export function createMindspaceWorkspace(ctx) {
         paintAll();
         return;
       }
-      review.proposals = data.page.items ?? [];
-      review.proposalsTotal = data.page.total ?? review.proposals.length;
+      const items = data.page.items ?? [];
+      const total = data.page.total ?? items.length;
+      const unchanged = wasLoaded && review.proposalsTotal === total
+        && JSON.stringify(review.proposals) === JSON.stringify(items);
+      review.proposals = items;
+      review.proposalsTotal = total;
       review.proposalsError = null;
       if (!review.selectedProposalId && review.proposals.length) {
         review.selectedProposalId = review.proposals[0].proposal_id;
       }
       if (review.selectedProposalId && !review.proposalDetail) readProposal(review.selectedProposalId);
+      // Polling an unchanged list must not remount the view and discard scroll position.
+      if (unchanged) return;
       bumpView('reviews');
       paintAll();
     }, error => {
@@ -1931,6 +1938,7 @@ export function createMindspaceWorkspace(ctx) {
     if (review.issuesFilter !== 'all') command.status = review.issuesFilter;
     const filter = review.issuesFilter;
     review.issuesQuery = sendQuery(withSpace(command), data => {
+      const wasLoaded = review.issuesLoaded;
       review.issuesQuery = null;
       review.issuesLoading = false;
       review.issuesLoaded = true;
@@ -1941,13 +1949,19 @@ export function createMindspaceWorkspace(ctx) {
         paintAll();
         return;
       }
-      review.issues = data.page.items ?? [];
-      review.issuesTotal = data.page.total ?? review.issues.length;
+      const items = data.page.items ?? [];
+      const total = data.page.total ?? items.length;
+      const unchanged = wasLoaded && review.issuesTotal === total
+        && JSON.stringify(review.issues) === JSON.stringify(items);
+      review.issues = items;
+      review.issuesTotal = total;
       review.issuesError = null;
       if (!review.selectedIssueId && review.issues.length) {
         review.selectedIssueId = review.issues[0].issue_id;
       }
       if (review.selectedIssueId && !review.issueDetail) readIssue(review.selectedIssueId);
+      // Polling an unchanged list must not remount the view and discard scroll position.
+      if (unchanged) return;
       bumpView('reviews');
       paintAll();
     }, error => {
