@@ -1,0 +1,36 @@
+R4 Red -> Green and first-failure evidence summary (sanitized; no invented raw logs)
+
+1) Discovery redundant rescan (product defect)
+   Test added: leveler-browser::unchanged_configuration_does_not_rescan_discovery
+   Red: with equal BrowserConfiguration, set_configuration still invoked discovery refresh (assertion failed because cached report was rescanned).
+   Fix commit: a2b00cc9 (capabilities/leveler-browser/src/session.rs early return on equal config; CLI/Desktop single refresh + snapshot projection).
+   Green: target unit test passes; leveler-browser lib 113 passed; final workspace 502 targets / 11301 passed / 0 failed / 177 ignored; CLI 20-sample median 174.87 -> 97.26 ms.
+
+2) Tool environment parameter confusion (contract friction)
+   Test added: browser_descriptions_clarify_environment_parameter_scope
+   Red: before description clarification, assertion on environment only in browser_tab description failed (old descriptions ambiguous).
+   Both fixes changed descriptions only; schema deny_unknown_fields, 3 tool names, permissions unchanged.
+   Green: test passes; final workspace pass; real-Provider before/after below.
+
+3) Real-provider first failed sample (captured before change; see provider/contract-environment-before-after.json)
+   Before (GLM, 3 trials, R3 baseline descriptions):
+     G_ENV_1: completed business result but 1 schema error (environment passed to browser_act); env passed to act=1; 25.661s; tool_calls=12.
+     G_ENV_2: completed, 0 errors, env passed to act=0; 30.217s; tool_calls=11.
+     G_ENV_3: completed result with 1 schema error; env passed to act=1; env to non-navigate=4; 32.846s; tool_calls=14.
+     before summary: schema errors in 2/3 trials; env passed to act in 2/3 trials.
+   After (final candidate f564963b, same model/task, 3 trials):
+     3/3 PASS; 0 schema/tool errors; environment passed to act/non-navigate = 0; durations 18.587-28.935s; launch_count=2; peak_processes=24; leftover=0; alpha/beta each saved once.
+   Schema tokens: initial 2996; browser loaded 1005 -> 1119 (+114, +11.3%).
+
+4) Harness/first-failure samples found during R4 qualification (not product defects; corrected and final evidence rerun)
+   - Soak snapshot asserted IDB while DOM exposes lowercase idb=soakpersist (harness assertion fixed).
+   - First 65-min diagnostic soak: harness failed to restore main_tab after closing extra/popup tabs, leaving background tabs; process count reached 430 (430-25 baseline = 405 back tabs = 243 new tabs + 162 popups); fixed by recording main_tab and select_tab_in restore + headed process-baseline check; clean 61-min soak 906 cycles, 0 errors, active processes 14-27, 0 leftovers (see soak/clean61-*). First-run disk ~420MB was Chrome profile cache, same origin as clean 375 MiB, closed with root.
+   - T06 test script: saves field shape (int vs list) oracle bug; corrected, final T06 PASS.
+   - MA01 initial trial timed out because child prompt did not instruct capability enable browser; prompt clarified, final MA01 PASS.
+   - MA10 initially hit ProfileBusy because MA03 held both persistent profiles; split runs across clean Server home, final MA03/MA10 PASS.
+   - MA06 initial contender fell back to command HTTP after ProfileBusy; prompt clarified browser-only/no fallback; fixture logged UA; final MA06 PASS (browser page-a requests 0).
+   - TUI first harness NameError/None checks; fixed harness global result/cleanup order; final 12/12 PASS.
+   - CLI oracle fixes: list uses state field; legacy path under state/projects; delete-data check after deletion; final 13/13 PASS.
+   - Desktop task script cleanup hung on HTTP keepalive/daemon; added server.closeAllConnections/timeout + temporary pkill; final script exit 0 with screenshots/reopen.
+   - Soak driver footprint regex did not match actual footprint output; no valid soak footprint values; not used (footprint from independent r4_resources test only).
+   - Brave official download initially timed out via curl; parallel ranged download completed official DMG; SHA-256 matched published .sha256, CRC valid, codesign valid Team KL8N8XSYF4; isolated copy only, cleaned after.

@@ -1,0 +1,342 @@
+{
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "version": "1.0.30 (f564963bb263)"
+  },
+  "steps": {
+    "zero_config_list": {
+      "PASS": true,
+      "detail": {
+        "rc": 0,
+        "effective": "chrome",
+        "effective_candidate": "chrome-for-testing:6b400d65",
+        "discovered": [
+          {
+            "id": "chrome-for-testing:6b400d65",
+            "product": "chrome",
+            "state": "candidate",
+            "source": "launch_services",
+            "trust": "registered",
+            "auto_eligible": true,
+            "version": "159.0.8154.112",
+            "reason": null
+          },
+          {
+            "id": "chrome-for-testing:dd44fdab",
+            "product": "chrome",
+            "state": "candidate",
+            "source": "launch_services",
+            "trust": "registered",
+            "auto_eligible": true,
+            "version": "159.0.8154.112",
+            "reason": null
+          },
+          {
+            "id": "path-chromium-dae290f9",
+            "product": "chromium",
+            "state": "candidate",
+            "source": "path",
+            "trust": "unverified",
+            "auto_eligible": false,
+            "version": null,
+            "reason": null
+          },
+          {
+            "id": "safari:09c73ad3",
+            "product": "safari",
+            "state": "candidate",
+            "source": "launch_services",
+            "trust": "registered",
+            "auto_eligible": false,
+            "version": "27.2",
+            "reason": "需要在 Safari 设置中开启“允许远程自动化”；桌面无法读取该设置"
+          },
+          {
+            "id": "ego-lite:308861ac",
+            "product": null,
+            "state": "unsupported",
+            "source": "launch_services",
+            "trust": "registered",
+            "auto_eligible": false,
+            "version": "0.6.5.39",
+            "reason": "ego-browser is used through its Skill; native external CDP is not supported"
+          },
+          {
+            "id": "firefox:3965885a",
+            "product": null,
+            "state": "unsupported",
+            "source": "launch_services",
+            "trust": "registered",
+            "auto_eligible": false,
+            "version": "139.0",
+            "reason": "native protocol is not supported for Firefox in this version"
+          }
+        ],
+        "ms": 100.2,
+        "browser_procs_before": 0,
+        "browser_procs_after": 0
+      }
+    },
+    "rescan": {
+      "PASS": true,
+      "detail": {
+        "rc": 0,
+        "effective": "chrome"
+      }
+    },
+    "create": {
+      "PASS": true,
+      "detail": {
+        "personal": {
+          "id": "prof_aa74babbe4c3",
+          "display_name": "CliPersonal",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headless",
+          "agent_accessible": true
+        },
+        "business": {
+          "id": "prof_074791e7147b",
+          "display_name": "CliBusiness",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headed",
+          "agent_accessible": true
+        },
+        "path_value_rc": 2,
+        "path_value_stderr": "browser selector must be a product id or host-provided candidate id, not a path\n"
+      }
+    },
+    "list_and_show": {
+      "PASS": true,
+      "detail": {
+        "list": {
+          "default_environment": "ephemeral",
+          "ephemeral_mode": "headless",
+          "profiles": [
+            {
+              "id": "prof_aa74babbe4c3",
+              "display_name": "CliPersonal",
+              "kind": "persistent",
+              "preferred_mode": "headless",
+              "browser": {
+                "product": "chrome",
+                "family": "chrome",
+                "channel": "for-testing"
+              },
+              "agent_accessible": true,
+              "state": "closed",
+              "data_present": false
+            },
+            {
+              "id": "prof_074791e7147b",
+              "display_name": "CliBusiness",
+              "kind": "persistent",
+              "preferred_mode": "headed",
+              "browser": {
+                "product": "chrome",
+                "family": "chrome",
+                "channel": "for-testing"
+              },
+              "agent_accessible": true,
+              "state": "closed",
+              "data_present": false
+            }
+          ],
+          "legacy_candidates": [],
+          "issues": []
+        },
+        "show": {
+          "id": "prof_aa74babbe4c3",
+          "display_name": "CliPersonal",
+          "kind": "persistent",
+          "preferred_mode": "headless",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "closed",
+          "data_present": false
+        }
+      }
+    },
+    "update": {
+      "PASS": true,
+      "detail": {
+        "renamed": {
+          "id": "prof_aa74babbe4c3",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headed",
+          "agent_accessible": true
+        },
+        "updated": {
+          "id": "prof_aa74babbe4c3",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headless",
+          "agent_accessible": false
+        },
+        "reenabled": {
+          "id": "prof_aa74babbe4c3",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headless",
+          "agent_accessible": true
+        }
+      }
+    },
+    "default_and_ephemeral_mode": {
+      "PASS": true,
+      "detail": {
+        "set_default_out": "Default browser environment set to prof_aa74babbe4c3",
+        "set_ephemeral_out": "Temporary environment mode set to headed",
+        "list_after": {
+          "default_environment": "prof_aa74babbe4c3",
+          "ephemeral_mode": "headed"
+        },
+        "restored": {
+          "default_environment": "ephemeral",
+          "ephemeral_mode": "headless"
+        }
+      }
+    },
+    "open_headless": {
+      "PASS": true,
+      "detail": {
+        "rc": 0,
+        "stdout": "Opened environment CliPersonalQA [prof_aa74babbe4c3] in headless mode\nHeadless browser opened and closed cleanly; environment data kept.\n",
+        "stderr": "",
+        "data_present": true,
+        "leftover": []
+      }
+    },
+    "open_headed_and_close": {
+      "PASS": true,
+      "detail": {
+        "pids": [
+          "94268"
+        ],
+        "during_show": {
+          "state": "busy",
+          "owner": "cli",
+          "data_present": true
+        },
+        "conflict_rc": 75,
+        "conflict_output": "browser profile is busy: another browser instance is already using this profile\n",
+        "proc_rc": 0,
+        "stdout": "Opened environment CliPersonalQA [prof_aa74babbe4c3] in headed mode\nClose the browser window to finish; profile data is kept.\nBrowser closed gracefully; environment data kept.\n",
+        "stderr_tail": "",
+        "leftover": []
+      }
+    },
+    "remove_config_keeps_data": {
+      "PASS": true,
+      "detail": {
+        "rc": 0,
+        "stdout": "Removed configuration prof_aa74babbe4c3; browser data preserved on disk\n",
+        "data_preserved": false,
+        "removed_then_delete_rc": 0,
+        "removed_then_delete_stdout": "Deleted browser data for prof_aa74babbe4c3 (6061565 bytes freed); configuration retained\n"
+      }
+    },
+    "delete_data_requires_confirm": {
+      "PASS": true,
+      "detail": {
+        "unconfirmed_rc": 2,
+        "data_still_present_after_unconfirmed": true,
+        "unconfirmed_stderr": "confirmation is required: deleting browser environment data requires explicit confirmation\n",
+        "confirmed_rc": 0,
+        "confirmed_stdout": "Deleted browser data for prof_074791e7147b (1024 bytes freed); configuration retained\n",
+        "data_removed": true,
+        "config_retained": true,
+        "show_after_delete": {
+          "id": "prof_074791e7147b",
+          "display_name": "CliBusiness",
+          "kind": "persistent",
+          "preferred_mode": "headed",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "closed",
+          "data_present": false
+        }
+      }
+    },
+    "legacy_enable_in_place": {
+      "PASS": true,
+      "detail": {
+        "candidates": [
+          {
+            "project_key": "-work-demo-r4clitest",
+            "repository_name": "demo-r4clitest",
+            "non_empty": true
+          }
+        ],
+        "enable_rc": 0,
+        "enable_stdout": "Enabled legacy data as environment Cli Legacy [prof_582a6e6652e0]; original files were not moved or copied\n",
+        "legacy_profile": {
+          "id": "prof_582a6e6652e0",
+          "display_name": "Cli Legacy",
+          "kind": "legacy",
+          "preferred_mode": "headed",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "closed",
+          "data_present": true
+        },
+        "legacy_file_unchanged": true
+      }
+    },
+    "error_exits": {
+      "PASS": true,
+      "detail": {
+        "missing_show_rc": 3,
+        "missing_stderr": "browser profile not found\n",
+        "path_create_rc": 2,
+        "busy_rc": 75,
+        "unconfirmed_delete_rc": 2
+      }
+    },
+    "cleanup": {
+      "PASS": true,
+      "detail": {
+        "leftover": []
+      }
+    }
+  },
+  "overall_ok": true
+}

@@ -1,0 +1,11 @@
+R4 cleanup verification (2026-12-23, macOS local main):
+main_head_at_cleanup: 0bda824152ad31743ba0b53496c8fc4f5e3393ad
+main_tree_at_cleanup: ad1308093a8cf152167eeab0505d2a364a2f5757
+worktree_removed: <WORKTREE> -> removed (worktree list now: main 0bda8241; CodeLeveler-mindspace-r0 c78171b7 detached untouched)
+local_branch_removed: browser/r4-final-qualification (was 0bda8241; ancestor of HEAD verified before -D)
+temp_resources_removed: 43 owned test resource items freed 1663.3 MB, plus 166 small temp scripts/logs/render files freed 5.09 MB; includes isolated official Brave DMG/parallel chunks/extracted copy, r4-muxlayer-probe crate, temp test root dirs (r4-*), <TMP>/r4_* working files. Unrelated pre-existing <TMP>/r4test,<TMP>/r4par,<TMP>/r4gv2 and other users' processes left untouched. No git clean -fdx.
+processes: no owned R4 browser/server/electron/leveler test processes remain; existing user/other-session leveler serve daemons (AgentGate, test-void) untouched.
+installed_binary: /opt/homebrew/bin/leveler --version = 1.0.30 (712a3e40b852); sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12; size=89982224; unchanged; Homebrew symlink not replaced.
+release_candidate_binary (removed with worktree but identity recorded): 1.0.30 (f564963bb263); sha256=82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f; 108839464 bytes.
+remaining_doc_change: final-report.html responsive CSS + final docs records only; production source/tree unchanged after 0bda8241.
+no push/tag/release/installer/install replacement performed.

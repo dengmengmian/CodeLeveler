@@ -1,0 +1,128 @@
+{
+  "scope": "real Electron + final candidate runtime + real provider Desktop browser task; isolated home; local fixture",
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f"
+  },
+  "identity": {
+    "brand": "v1.0.30",
+    "connection": {
+      "event": "connection",
+      "state": "connected",
+      "resumed": false,
+      "runtime": {
+        "state": "unverified"
+      }
+    }
+  },
+  "runtime_processes": [
+    "97447 /bin/zsh -c source <USER>/.claude/shell-snapshots/snapshot-zsh-1797926653784-nmks6g.sh 2>/dev/null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/products/codeleveler/desktop && export LEVELER_BINARY=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler\"; export LEVELER_ACCEPTANCE_OUTPUT=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/docs/dev/browser-capability-r4/evidence/desktop\"; export R4_DESKTOP_OUT=\"$LEVELER_ACCEPTANCE_OUTPUT\"; node scripts/r3-browser-environments.mjs > <TMP> 2> <TMP>; echo env_rc=$?; node scripts/r3-browser-conflict.mjs > <TMP> 2> <TMP>; echo conflict_rc=$?; timeout 320 node scripts/r4-browser-task.mjs > <TMP> 2> <TMP>; echo task_rc=$?; tail -3 <TMP>; tail -3 <TMP>; python3 - <<'\"'\"'PY'\"'\"'\\012import json\\012try:\\012 d=json.load(open('\"'\"'<TMP>'\"'\"')); print('\"'\"'desktop task passed'\"'\"',d.get('\"'\"'passed'\"'\"'),'\"'\"'identity'\"'\"',d.get('\"'\"'identity'\"'\"'),'\"'\"'task1 saves'\"'\"',d.get('\"'\"'task1'\"'\"',{}).get('\"'\"'saves'\"'\"'),'\"'\"'recovery'\"'\"',d.get('\"'\"'browser_exit_recovery'\"'\"',{}).get('\"'\"'recovered_save'\"'\"'),'\"'\"'ui_close'\"'\"',{k:d.get('\"'\"'ui_close_during_task'\"'\"',{}).get(k) for k in ('\"'\"'mutations_at_close'\"'\"','\"'\"'daemon_alive_after_close'\"'\"','\"'\"'mutations_final'\"'\"','\"'\"'reopened_session_id'\"'\"')})\\012except Exception as e: print('\"'\"'json err'\"'\"',e)\\012PY\\012ps -axo pid,args | grep '\"'\"'leveler-desktop-r4-task'\"'\"' | grep -v grep | head -3' && pwd -P >| <TMP>",
+    "97899 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler desktop-bridge",
+    "97907 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler --repo <TMP> skills list --json"
+  ],
+  "desktop_settings": {
+    "open_ms": 161
+  },
+  "task1": {
+    "final_messages": [
+      {
+        "role": "assistant",
+        "text": "I'll enable the browser capability to interact with the page."
+      },
+      {
+        "role": "assistant",
+        "text": "Done — the form at http://127.0.0.1:60557/form was filled and saved successfully.Name field: filled with desktop-r4 (confirmed in the snapshot as the field's value)Save: clickedFinal status: the page shows SAVED {\"value\":\"desktop-r4\"} (previously \"idle\"), confirming the"
+      }
+    ],
+    "saves": [
+      {
+        "value": "desktop-r4",
+        "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36"
+      }
+    ],
+    "browser_pids": [
+      "97983"
+    ]
+  },
+  "browser_exit_recovery": {
+    "old_pids": [
+      97983
+    ],
+    "new_pids": [
+      98237
+    ],
+    "recovered_save": 1,
+    "final_messages": [
+      {
+        "role": "assistant",
+        "text": "Done — page B was filled and saved successfully.Opened http://127.0.0.1:60557/page-bField B: filled with desktop-recover (confirmed as the field's value)Save B: clickedFinal status: the page shows **SAVED {\"kind\":\"page"
+      }
+    ]
+  },
+  "ui_close_during_task": {
+    "tag": "desktop-close",
+    "mutations_at_close": 1,
+    "browser_pids_at_close": [
+      "98237"
+    ],
+    "runtime_before_close": [
+      "97447 /bin/zsh -c source <USER>/.claude/shell-snapshots/snapshot-zsh-1797926653784-nmks6g.sh 2>/dev/null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/products/codeleveler/desktop && export LEVELER_BINARY=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler\"; export LEVELER_ACCEPTANCE_OUTPUT=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/docs/dev/browser-capability-r4/evidence/desktop\"; export R4_DESKTOP_OUT=\"$LEVELER_ACCEPTANCE_OUTPUT\"; node scripts/r3-browser-environments.mjs > <TMP> 2> <TMP>; echo env_rc=$?; node scripts/r3-browser-conflict.mjs > <TMP> 2> <TMP>; echo conflict_rc=$?; timeout 320 node scripts/r4-browser-task.mjs > <TMP> 2> <TMP>; echo task_rc=$?; tail -3 <TMP>; tail -3 <TMP>; python3 - <<'\"'\"'PY'\"'\"'\\012import json\\012try:\\012 d=json.load(open('\"'\"'<TMP>'\"'\"')); print('\"'\"'desktop task passed'\"'\"',d.get('\"'\"'passed'\"'\"'),'\"'\"'identity'\"'\"',d.get('\"'\"'identity'\"'\"'),'\"'\"'task1 saves'\"'\"',d.get('\"'\"'task1'\"'\"',{}).get('\"'\"'saves'\"'\"'),'\"'\"'recovery'\"'\"',d.get('\"'\"'browser_exit_recovery'\"'\"',{}).get('\"'\"'recovered_save'\"'\"'),'\"'\"'ui_close'\"'\"',{k:d.get('\"'\"'ui_close_during_task'\"'\"',{}).get(k) for k in ('\"'\"'mutations_at_close'\"'\"','\"'\"'daemon_alive_after_close'\"'\"','\"'\"'mutations_final'\"'\"','\"'\"'reopened_session_id'\"'\"')})\\012except Exception as e: print('\"'\"'json err'\"'\"',e)\\012PY\\012ps -axo pid,args | grep '\"'\"'leveler-desktop-r4-task'\"'\"' | grep -v grep | head -3' && pwd -P >| <TMP>",
+      "97899 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler desktop-bridge",
+      "97926 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler --config-dir <TMP> --repo <TMP> serve --ready-json <TMP>"
+    ],
+    "app_alive_after_close": true,
+    "close_error": null,
+    "quit_prompt": [
+      {
+        "_events": {
+          "close": [
+            null,
+            null
+          ],
+          "closed": [
+            null,
+            null
+          ]
+        },
+        "_eventsCount": 10,
+        "_browserViews": [],
+        "devToolsWebContents": null
+      },
+      {
+        "type": "warning",
+        "title": "CodeLeveler",
+        "message": "退出 CodeLeveler？",
+        "detail": "当前正在运行的任务将会中断",
+        "buttons": [
+          "退出",
+          "取消"
+        ],
+        "defaultId": 0,
+        "cancelId": 1,
+        "noLink": true
+      }
+    ],
+    "quit_prompt_choice": "cancel(1)",
+    "daemon_alive_after_close": true,
+    "daemon_after_close": [
+      "97447 /bin/zsh -c source <USER>/.claude/shell-snapshots/snapshot-zsh-1797926653784-nmks6g.sh 2>/dev/null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'cd <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/products/codeleveler/desktop && export LEVELER_BINARY=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler\"; export LEVELER_ACCEPTANCE_OUTPUT=\"<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/docs/dev/browser-capability-r4/evidence/desktop\"; export R4_DESKTOP_OUT=\"$LEVELER_ACCEPTANCE_OUTPUT\"; node scripts/r3-browser-environments.mjs > <TMP> 2> <TMP>; echo env_rc=$?; node scripts/r3-browser-conflict.mjs > <TMP> 2> <TMP>; echo conflict_rc=$?; timeout 320 node scripts/r4-browser-task.mjs > <TMP> 2> <TMP>; echo task_rc=$?; tail -3 <TMP>; tail -3 <TMP>; python3 - <<'\"'\"'PY'\"'\"'\\012import json\\012try:\\012 d=json.load(open('\"'\"'<TMP>'\"'\"')); print('\"'\"'desktop task passed'\"'\"',d.get('\"'\"'passed'\"'\"'),'\"'\"'identity'\"'\"',d.get('\"'\"'identity'\"'\"'),'\"'\"'task1 saves'\"'\"',d.get('\"'\"'task1'\"'\"',{}).get('\"'\"'saves'\"'\"'),'\"'\"'recovery'\"'\"',d.get('\"'\"'browser_exit_recovery'\"'\"',{}).get('\"'\"'recovered_save'\"'\"'),'\"'\"'ui_close'\"'\"',{k:d.get('\"'\"'ui_close_during_task'\"'\"',{}).get(k) for k in ('\"'\"'mutations_at_close'\"'\"','\"'\"'daemon_alive_after_close'\"'\"','\"'\"'mutations_final'\"'\"','\"'\"'reopened_session_id'\"'\"')})\\012except Exception as e: print('\"'\"'json err'\"'\"',e)\\012PY\\012ps -axo pid,args | grep '\"'\"'leveler-desktop-r4-task'\"'\"' | grep -v grep | head -3' && pwd -P >| <TMP>",
+      "97899 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler desktop-bridge",
+      "97926 <USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler --config-dir <TMP> --repo <TMP> serve --ready-json <TMP>"
+    ],
+    "mutations_after_wait": 1,
+    "reopened_session_id": "cdc3ecf9-683d-4099-8909-0316b818274e",
+    "reopened_snapshot_messages": [
+      {
+        "role": "assistant",
+        "text": "Status is PENDING — waiting for the slow operation to finish before re-checking."
+      },
+      {
+        "role": "assistant",
+        "text": "Done — the slow operation completed successfully.Opened http://127.0.0.1:60557/slow?tag=desktop-closeClicked Submit Once exactly once (the button was clicked a single time, no repeat clicks)Waited through the PENDING state without re-clickingFinal status: the page shows DONE mutated desktop-close, confirming the slow operation finished."
+      }
+    ],
+    "mutations_final": 1
+  },
+  "page_errors": [],
+  "passed": true
+}

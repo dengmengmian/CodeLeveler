@@ -1,0 +1,22 @@
+source_identity:
+worktree: <WORKTREE>
+main: <MAIN>
+git_common_dir: <MAIN>/.git
+origin: https://github.com/dengmengmian/CodeLeveler.git
+gitcode: https://gitcode.com/dengmengmian/CodeLeveler.git
+head_pre_integration: f564963bb2634df8ec76adcce792af4b0e933ced
+tree_pre_integration: 94463aa1b5d57cd3b45985b2b1c2b3f68ed0fa25
+base_main: 4ebac42f40b208ba6ba5cd83268ef9a0424a6830
+branch: browser/r4-final-qualification
+worktrees: main 4ebac42f; browser/r4-final-qualification f564963b; mindspace detached c78171b74cdbe4b3860285ee9cf25080f61e2991 (untouched)
+rustc: rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo: cargo 1.90.0 (840b83a10 2025-07-30)
+active_toolchain: 1.90.0-aarch64-apple-darwin
+node: v25.2.1
+npm: 11.6.2
+electron: 44.5.1
+platform: macOS Darwin 27.2.1 arm64
+installed_binary: /opt/homebrew/bin/leveler 1.0.30 (712a3e40b852) sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12 size=89982224
+release_binary: target/release/leveler 1.0.30 (f564963bb263) sha256=82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f size=108839464
+providers: real GLM (primary) and DeepSeek (secondary) configured locally; credentials not recorded or emitted
+browsers: Chrome for Testing 159.0.8154.112; Safari 27.2 (Remote Automation not enabled; NOT_TESTED); isolated official Brave 159.1.101.68 (temporary copy, verified, removed); Firefox Unsupported; ego lite Unsupported

@@ -1,0 +1,35 @@
+{
+  "binary": {
+    "path": "target/release/leveler",
+    "version": "1.0.30 (f564963bb263)",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "size": 108839464,
+    "commit": "f564963bb2634df8ec76adcce792af4b0e933ced",
+    "tree": "94463aa1b5d57cd3b45985b2b1c2b3f68ed0fa25"
+  },
+  "note": "Desktop/CLI cross-process profile conflict rerun on R4 final candidate.",
+  "result": {
+    "scope": "real Electron + CLI cross-process shared persistent Profile conflict",
+    "profile_id": "prof_438ec48244d3",
+    "desktop_open": {
+      "pids": [
+        "97703 <USER>/Develop/app/deng<USER>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<TMP> --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+      ],
+      "note": "环境已以无界面模式打开。"
+    },
+    "cli_conflict": {
+      "exit": 75,
+      "stdout": "",
+      "stderr": "browser profile is busy: another browser instance is already using this profile\n"
+    },
+    "after_conflict_pids": [
+      "97703 <USER>/Develop/app/deng<USER>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<TMP> --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+    ],
+    "cli_after_release": {
+      "exit": 0,
+      "stdout": "Opened environment Shared [prof_438ec48244d3] in headless mode\nHeadless browser opened and closed cleanly; environment data kept.\n",
+      "stderr": ""
+    },
+    "passed": true
+  }
+}

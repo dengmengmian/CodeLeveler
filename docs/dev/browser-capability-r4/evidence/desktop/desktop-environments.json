@@ -1,0 +1,34 @@
+{
+  "binary": {
+    "path": "target/release/leveler",
+    "version": "1.0.30 (f564963bb263)",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "size": 108839464,
+    "commit": "f564963bb2634df8ec76adcce792af4b0e933ced",
+    "tree": "94463aa1b5d57cd3b45985b2b1c2b3f68ed0fa25"
+  },
+  "note": "R3 environment management script rerun against R4 final candidate binary; isolated home, test-only local SSE provider.",
+  "result": {
+    "scope": "real Electron/Runtime/DesktopBridge browser environments R3; isolated test home; test-only SSE provider",
+    "empty_and_default": "default ephemeral visible; empty state rendered",
+    "created": {
+      "id": "prof_d1685a105d3c",
+      "mode": "headed",
+      "kind": "persistent"
+    },
+    "default_persisted": "prof_d1685a105d3c",
+    "rename_keeps_id": true,
+    "headed_open_close": "real headed window opened; closed gracefully; marker/data retained",
+    "temporary_mode_roundtrip": true,
+    "delete_data": "second confirmation; data removed; config and marker retained",
+    "remove_config": "config removed; default reset; browser data kept",
+    "legacy": "detected in place; explicitly enabled by reference; original files untouched",
+    "overflow": {
+      "doc": 0,
+      "content": 0,
+      "dialog": 0
+    },
+    "bilingual": "zh + en environment management labels rendered",
+    "passed": true
+  }
+}

@@ -1,0 +1,170 @@
+{
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "version": "1.0.30 (f564963bb263)"
+  },
+  "version_10": {
+    "n": 10,
+    "median_ms": 8.51,
+    "p95_ms": 9.84,
+    "min_ms": 7.59,
+    "max_ms": 9.84,
+    "samples_ms": [
+      7.59,
+      7.66,
+      7.72,
+      7.94,
+      8.36,
+      8.67,
+      8.8,
+      8.89,
+      9.42,
+      9.84
+    ]
+  },
+  "list_cold_ms": 100.04,
+  "list_cold_rc": 0,
+  "list_warm_25": {
+    "n": 25,
+    "median_ms": 97.26,
+    "p95_ms": 102.82,
+    "min_ms": 95.67,
+    "max_ms": 107.16,
+    "samples_ms": [
+      95.67,
+      96.01,
+      96.12,
+      96.4,
+      96.44,
+      96.53,
+      96.53,
+      96.54,
+      96.65,
+      96.71,
+      97.05,
+      97.23,
+      97.26,
+      97.3,
+      97.44,
+      97.79,
+      97.99,
+      98.24,
+      98.68,
+      99.4,
+      101.33,
+      101.82,
+      102.55,
+      102.82,
+      107.16
+    ]
+  },
+  "rescan_25": {
+    "n": 25,
+    "median_ms": 97.24,
+    "p95_ms": 102.73,
+    "min_ms": 95.1,
+    "max_ms": 108.78,
+    "samples_ms": [
+      95.1,
+      95.35,
+      95.65,
+      95.82,
+      95.86,
+      95.86,
+      96.24,
+      96.29,
+      96.57,
+      97.01,
+      97.1,
+      97.22,
+      97.24,
+      97.25,
+      97.5,
+      97.64,
+      97.72,
+      98.58,
+      99.34,
+      99.53,
+      101.08,
+      101.8,
+      102.68,
+      102.73,
+      108.78
+    ]
+  },
+  "list_browser_procs_before": 0,
+  "list_browser_procs_after": 0,
+  "persistent_headless_open_close_5": {
+    "n": 5,
+    "median_ms": 612.86,
+    "p95_ms": 632.53,
+    "min_ms": 572.82,
+    "max_ms": 632.53,
+    "samples_ms": [
+      572.82,
+      584.79,
+      612.86,
+      620.48,
+      632.53
+    ]
+  },
+  "profile_open_leftover": [],
+  "temporary_headless_open_close_3": {
+    "n": 3,
+    "median_ms": 633.53,
+    "p95_ms": 639.26,
+    "min_ms": 617.54,
+    "max_ms": 639.26,
+    "samples_ms": [
+      617.54,
+      633.53,
+      639.26
+    ]
+  },
+  "no_browser_agent_3": {
+    "samples": [
+      {
+        "ms": 4414.9,
+        "launches": 0,
+        "tools": 0,
+        "returncode": 0,
+        "usage": {
+          "input_tokens": 5839,
+          "cached_input_tokens": 4608,
+          "output_tokens": 2,
+          "reasoning_tokens": 1,
+          "fresh_input_tokens": 1231
+        }
+      },
+      {
+        "ms": 1905.79,
+        "launches": 0,
+        "tools": 0,
+        "returncode": 0,
+        "usage": {
+          "input_tokens": 5839,
+          "cached_input_tokens": 4096,
+          "output_tokens": 2,
+          "reasoning_tokens": 1,
+          "fresh_input_tokens": 1743
+        }
+      },
+      {
+        "ms": 2075.78,
+        "launches": 0,
+        "tools": 0,
+        "returncode": 0,
+        "usage": {
+          "input_tokens": 5839,
+          "cached_input_tokens": 4096,
+          "output_tokens": 2,
+          "reasoning_tokens": 1,
+          "fresh_input_tokens": 1743
+        }
+      }
+    ],
+    "median_ms": 2075.78,
+    "all_zero_launch": true
+  }
+}

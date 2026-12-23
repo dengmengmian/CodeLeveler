@@ -226,10 +226,14 @@ impl Tool for BrowserTabTool {
          accepts safari, chrome, edge, chromium, or a candidate id reported by \
          the host; omit it for the configured browser or host automation \
          default (Chrome, Edge, Chromium order; Safari is opt-in). \
-         `environment` selects a Host-issued browser environment id \
-         available to this session; environments have separate profiles, modes \
-         and page state. Safari is opt-in and uses an isolated Automation \
-         Window with no console, page-error, or network inspection."
+         `environment` (browser_tab only) selects a Host-issued browser \
+         environment id available to this session; environments have separate \
+         profiles, modes and page state. Use it with `navigate` to open a tab in \
+         that environment, then omit it for later calls on the returned tab; \
+         browser_act and browser_inspect have no `environment` parameter and \
+         act on the active environment/tab. Safari is opt-in and uses an \
+         isolated Automation Window with no console, page-error, or network \
+         inspection."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -485,7 +489,10 @@ impl Tool for BrowserActTool {
          addressed by the [ref] tokens from the latest browser_tab snapshot; a \
          ref from an older snapshot is refused as stale. A successful call \
          reports only that the input was dispatched; page and server effects \
-         may complete asynchronously and are confirmed by observing the page."
+         may complete asynchronously and are confirmed by observing the page. \
+         Acts on the active page/environment; switch environments with \
+         browser_tab's `environment` parameter. browser_act does not accept \
+         `environment`."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -619,7 +626,9 @@ impl Tool for BrowserInspectTool {
         "Read what the browser observed on the current page: console \
          errors/warnings, uncaught page errors, or the network requests it \
          made and how they finished. Availability depends on the browser: \
-         Safari's automation protocol has no such channels and says so."
+         Safari's automation protocol has no such channels and says so. \
+         Reads the active environment/tab; browser_inspect has no \
+         `environment` parameter."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -885,6 +894,35 @@ mod network_scope_tests {
         assert!(
             schema.contains("profile"),
             "schema must disclose shared profile"
+        );
+    }
+
+    #[test]
+    fn browser_descriptions_clarify_environment_parameter_scope() {
+        let browser = Arc::new(Browser::new_with_discovery(
+            leveler_core::environment().clone(),
+            std::env::temp_dir().join("leveler-browser-env-desc-test"),
+            None,
+            leveler_browser::DiscoveryInput::default(),
+        ));
+        let tab = BrowserTabTool::new(browser.clone());
+        assert!(
+            tab.description()
+                .contains("browser_act and browser_inspect have no `environment` parameter"),
+            "browser_tab description must say only browser_tab accepts environment: {}",
+            tab.description()
+        );
+        let act = BrowserActTool::new(browser.clone());
+        assert!(
+            act.description().contains("does not accept `environment`"),
+            "browser_act description must state it acts on the active environment: {}",
+            act.description()
+        );
+        let inspect = BrowserInspectTool::new(browser);
+        assert!(
+            inspect.description().contains("no `environment` parameter"),
+            "browser_inspect description must state it has no environment parameter: {}",
+            inspect.description()
         );
     }
 

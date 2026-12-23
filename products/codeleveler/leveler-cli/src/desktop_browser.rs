@@ -52,8 +52,15 @@ pub(crate) fn probe_browser(home: &LevelerHome) -> Arc<Browser> {
     browser
 }
 
-fn refresh_probe_configuration(home: &LevelerHome, browser: &Browser) {
-    if let Ok(config) = browser_config::current_configuration(&home.config_file()) {
+/// Sync probe configuration from disk. Returns true when the browser
+/// configuration changed and `set_configuration` already refreshed discovery,
+/// so callers that also want a fresh scan do not trigger a second one.
+fn refresh_probe_configuration(home: &LevelerHome, browser: &Browser) -> bool {
+    let mut configuration_changed = false;
+    if let Ok(config) = browser_config::current_configuration(&home.config_file())
+        && browser.configuration() != config
+    {
+        configuration_changed = true;
         browser.set_configuration(config);
     }
     match browser_profiles::load_document(home) {
@@ -73,6 +80,7 @@ fn refresh_probe_configuration(home: &LevelerHome, browser: &Browser) {
             tracing::warn!(%error, "desktop browser profiles could not be reloaded; keeping previous environments");
         }
     }
+    configuration_changed
 }
 
 fn parse_mode(raw: &str) -> anyhow::Result<BrowserMode> {
@@ -355,12 +363,19 @@ pub(crate) async fn profiles_enable_legacy(
 }
 
 pub(crate) fn view(home: &LevelerHome, browser: &Browser) -> anyhow::Result<Value> {
-    refresh_probe_configuration(home, browser);
-    Ok(serde_json::to_value(browser_config::view_for_browser(
-        &home.config_file(),
-        leveler_core::environment(),
-        browser,
-    )?)?)
+    let changed = refresh_probe_configuration(home, browser);
+    if !changed {
+        // An explicit settings open/rescan owns one fresh discovery pass; a
+        // configuration change already refreshed inside set_configuration.
+        browser.refresh_discovery();
+    }
+    Ok(serde_json::to_value(
+        browser_config::view_for_browser_snapshot(
+            &home.config_file(),
+            leveler_core::environment(),
+            browser,
+        )?,
+    )?)
 }
 
 pub(crate) async fn save(

@@ -1,0 +1,12 @@
+{
+  "binary": {
+    "path": "target/release/leveler",
+    "version": "1.0.30 (f564963bb263)",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "size": 108839464,
+    "commit": "f564963bb2634df8ec76adcce792af4b0e933ced",
+    "tree": "94463aa1b5d57cd3b45985b2b1c2b3f68ed0fa25"
+  },
+  "settings_open_ms": 161,
+  "note": "best-effort time from settings shortcut/intro through Agent & skills section presence"
+}
