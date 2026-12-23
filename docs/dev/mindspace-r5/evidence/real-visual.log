@@ -1,0 +1,32 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.44s
+     Running tests/mindspace_visual_real_provider.rs (target/debug/deps/mindspace_visual_real_provider-ba7da91c6e873094)
+
+running 1 test
+test real_provider_vision_ocr_image_and_scanned_pdf ... REAL_R41_IMAGE_ASSET=ast_01magf1nms4cng66d9c8yz5vpk
+REAL_R41_IMAGE_OCR elapsed_ms=3943 status=completed model_derived=true usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1091, output_tokens: 276, cached_input_tokens: 768, cache_creation_input_tokens: 0, total_tokens: 1367, estimated_cost_usd_micros: Some(228), latency_ms: 3794 } text=Some(UiMindSpaceVisualResult { visible_text: "部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效", has_readable_text: true, text_regions: ["部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效"], visual_description: "A mostly blank white page with a single line of small black text at the top-left.", elements: [UiMindSpaceVisualElement { kind: "text", label: "header line", detail: "Single line of black text near the top-left of an otherwise blank white page." }], interpretations: [], unknowns: [], unreadable_regions: [], answer: None })
+REAL_R41_SCAN_ASSET=ast_01magf1sgwa1tmqz5hk84tde1d
+REAL_R41_SCAN_OCR elapsed_ms=7126 status=completed page=Some(1) usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1773, output_tokens: 275, cached_input_tokens: 1536, cache_creation_input_tokens: 0, total_tokens: 2048, estimated_cost_usd_micros: Some(323), latency_ms: 3448 } text=Some("部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效")
+REAL_R41_UNDERSTAND status=completed usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1126, output_tokens: 614, cached_input_tokens: 768, cache_creation_input_tokens: 0, total_tokens: 1740, estimated_cost_usd_micros: Some(327), latency_ms: 5039 } visible_text=Some("部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效") description=Some("这是一张竖向的白色页面，几乎完全空白。仅在页面左上角有一行黑色小号文字，横向排列，内容为“部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效”。页面其余区域（中部、右侧、底部）均为空白，没有任何图形、表格、页眉页脚或其他可见元素。") answer=Some("这张页面几乎全为空白，仅在左上角有一行黑色文字：“部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效”。内容表明这是某份部署手册的第一页，涉及部署窗口，标识为 ALPHA_R4_PDF，并注明于 2026 年生效。页面其余部分没有任何其他文字、图表或图像。")
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.33s
+

@@ -1,0 +1,219 @@
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.92s
+     Running unittests src/lib.rs (target/debug/deps/leveler_mindspace-a84f284462fa6d1e)
+
+running 48 tests
+test config::tests::defaults_are_disabled_and_explicit ... ok
+test config::tests::relative_paths_are_rejected ... ok
+test config::tests::state_path_must_not_be_inside_vault_or_sync_dir ... ok
+test blob_store::tests::deduplicates_and_verifies_hash ... ok
+test exchange::tests::applies_when_base_matches ... ok
+test blob_store::tests::remove_reports_missing_as_false ... ok
+test blob_store::tests::detects_corruption ... ok
+test exchange::tests::candidate_corruption_is_detected_before_exchange ... ok
+test ids::tests::deterministic_encoding_orders_by_timestamp ... ok
+test ids::tests::generated_ids_have_prefix_and_crockford_shape ... ok
+test ids::tests::rejects_uppercase_and_forbidden_letters ... ok
+test exchange::tests::new_file_does_not_overwrite_existing ... ok
+test ids::tests::unknown_prefix_is_rejected ... ok
+test exchange::tests::precheck_mismatch_does_not_touch_target ... ok
+test exchange::tests::post_exchange_displacement_restores_user_bytes ... ok
+test exchange::concurrency_tests::concurrent_writers_with_same_base_have_single_winner ... ok
+test layout::tests::detects_path_qualified_links_but_allows_bare_wikilinks ... ok
+test layout::tests::legacy_path_mapping_rewrites_only_top_level_system_dirs ... ok
+test ids::tests::generated_ids_are_unique ... ok
+test layout::tests::legacy_markers_detect_legacy_and_mixed ... ok
+test layout::tests::new_empty_root_detects_english ... ok
+test markdown::tests::invalid_yaml_and_unsupported_version_fail_closed ... ok
+test index::tests::corrupt_index_is_reported_not_ready ... ok
+test markdown::tests::parses_minimal_and_unknown_fields ... ok
+test markdown::tests::adoption_preserves_existing_frontmatter_and_body_bytes_exactly ... ok
+test markdown::tests::parsing_relations_and_wikilinks ... ok
+test model::tests::access_policy_defaults_to_owner_only ... ok
+test model::tests::enum_parse_round_trips ... ok
+test markdown::tests::prepends_frontmatter_without_changing_body_bytes ... ok
+test model::tests::rejects_traversal_and_non_markdown_paths ... ok
+test markdown::tests::with_fields_preserves_unknown_fields_and_body ... ok
+test secret::tests::detects_high_confidence_credentials ... ok
+test secret::tests::allows_ordinary_prose_and_placeholders ... ok
+test index::tests::status_and_source_filter_are_enforced ... ok
+test index::tests::cjk_and_mixed_search_round_trip_with_space_isolation ... ok
+test state::tests::node_path_and_id_constraints ... ok
+test state::tests::policy_round_trip ... ok
+test vault::tests::init_creates_layout_and_preserves_existing_home ... ok
+test layout::tests::failed_rename_rolls_back_earlier_renames_without_state_change ... ok
+test vault::tests::legacy_layout_is_preserved_by_init_and_mixed_is_refused ... ok
+test vault::tests::new_vault_uses_english_directories_and_no_obsidian_dir ... ok
+test vault::tests::rejects_escaping_and_symlinked_node_paths ... ok
+test vault::tests::scan_ignores_dotdirs_and_symlinks_and_reports_limits ... ok
+test state::tests::scope_lease_fences_generation_and_releases ... ok
+test state::tests::space_round_trip_and_duplicate_rejected ... ok
+test proposal::crash_recovery_tests::external_content_during_intent_becomes_conflicted_without_overwrite ... ok
+test proposal::crash_recovery_tests::exchanged_intent_rolls_forward_on_recovery ... ok
+test proposal::crash_recovery_tests::prepared_intent_before_exchange_aborts_and_retry_succeeds ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/forget_safety.rs (target/debug/deps/forget_safety-23c8e70a55172d9e)
+
+running 6 tests
+test tombstone_is_durable_before_unlink_and_recovery_completes_deletion ... ok
+test shared_blob_is_kept_when_still_referenced ... ok
+test pending_tombstone_with_changed_file_is_quarantined_not_deleted ... ok
+test forget_requires_matching_hash_and_is_idempotent ... ok
+test source_and_revision_forget_have_distinct_semantics ... ok
+test privacy_forget_purges_revisions_blobs_index_and_blocks_recreation ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/layout_compatibility.rs (target/debug/deps/layout_compatibility-c7d51ce3fe8c35d8)
+
+running 5 tests
+test mixed_layout_is_reported_and_init_refuses_dual_layout ... ok
+test new_vault_initializes_english_layout_without_obsidian_dir ... ok
+test pending_proposal_blocks_migration_until_resolved ... ok
+test migration_conflicts_block_apply_without_modifying_files ... ok
+test legacy_layout_is_detected_preserved_and_migrated_without_losing_identity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/obsidian_compat.rs (target/debug/deps/obsidian_compat-294d961a7d9126f6)
+
+running 1 test
+test obsidian_compatible_english_dirs_chinese_and_english_filenames_and_evolution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/performance.rs (target/debug/deps/performance-96c43abed3ab91e0)
+
+running 1 test
+test thousand_nodes_reconcile_search_and_rebuild_are_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.08s
+
+     Running tests/proposal_commit.rs (target/debug/deps/proposal_commit-3ebb09f8108f39b6)
+
+running 9 tests
+test secret_content_is_rejected_before_any_write ... ok
+test concurrent_approvals_fence_a_single_decision ... ok
+test rejected_proposal_suppresses_same_evidence_until_new_evidence_or_override ... ok
+test invalid_transitions_are_rejected ... ok
+test stale_base_and_external_change_conflict_without_touching_user_bytes ... ok
+test low_auto_policy_approves_at_creation_and_commits ... ok
+test approval_and_application_are_separate_and_commit_is_idempotent ... ok
+test create_node_and_relation_proposals_commit_through_authority ... ok
+test transient_write_failure_keeps_proposal_approved_and_retry_succeeds ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests/r3_direct_and_attention.rs (target/debug/deps/r3_direct_and_attention-33f6b3b46d96966f)
+
+running 6 tests
+test reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart ... ok
+test low_auto_auto_commit_never_overwrites_a_conflicting_file ... ok
+test defer_and_conflict_issues_persist_dedup_and_survive_reopen ... ok
+test user_note_gates_reject_traversal_secrets_and_duplicate_paths ... ok
+test low_auto_auto_commit_is_opt_in_bounded_and_only_for_inbox_inbox_creates ... ok
+test user_can_create_edit_and_restore_markdown_through_the_commit_authority ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/r41_visual.rs (target/debug/deps/r41_visual-322217948123686f)
+
+running 5 tests
+test visual_output_validation_distinguishes_no_text_from_invalid_json ... ok
+test pdf_outline_identifies_text_pages_and_blank_scanned_pages ... ok
+test visual_rows_are_bounded_and_deterministic ... ok
+test visual_recovery_never_replays_dispatched_unknown_remote_work ... ok
+test visual_completion_builds_model_derived_lineage_search_and_forget ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/r4_assets.rs (target/debug/deps/r4_assets-1b122cdbf49823d8)
+
+running 17 tests
+test filename_validation_rejects_unsafe_names ... ok
+test docx_paragraphs_headings_and_tables_are_extracted_without_fake_pages ... ok
+test forgetting_one_chunk_source_removes_only_that_derived_chunk ... ok
+test external_reference_registration_extraction_change_and_forget_boundaries ... ok
+test dedup_keeps_original_name_and_new_bytes_with_same_name_stay_separate ... ok
+test forgetting_a_citing_node_never_deletes_the_shared_asset_original ... ok
+test crash_windows_recover_only_verified_bytes_and_report_unverifiable_state ... ok
+test forget_asset_is_tombstone_first_removes_index_and_refuses_reimport ... ok
+test assets_stay_isolated_between_spaces_sharing_one_state_database ... ok
+test image_formats_are_identified_with_dimensions_and_no_fake_understanding ... ok
+test managed_import_pdf_chinese_extracts_pages_and_search_grounding ... ok
+test moved_managed_original_is_relocated_by_hash_with_stable_asset_and_source_identity ... ok
+test real_cupsfilter_pdf_fixtures_extract_normalized_chinese_pages ... ok
+test rebuild_index_reincludes_assets_and_missing_index_is_reported ... ok
+test scanned_corrupt_and_unsupported_documents_report_explicit_limits ... ok
+test txt_utf8_utf16_and_invalid_encoding_are_explicit ... ok
+test long_documents_are_bounded_and_partially_reported ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+
+     Running tests/r5_backup.rs (target/debug/deps/r5_backup-3601700bcae2df0b)
+
+running 10 tests
+test backup_records_external_reference_without_copying_it ... ok
+test manifest_records_hashes_and_metadata_but_never_file_bodies ... ok
+test preflight_rejects_unsupported_backup_version_and_different_target_space ... ok
+test backup_captures_vault_state_and_is_verifiable ... ok
+test active_commit_lease_blocks_backup_until_released ... ok
+test restore_blocks_or_explicitly_overrides_forget_revival ... ok
+test restore_into_isolated_home_recovers_nodes_sources_and_index_is_rebuilt ... ok
+test restore_refuses_to_overwrite_without_replace_and_keeps_displaced_data ... ok
+test verify_detects_payload_and_manifest_tampering ... ok
+test restore_rejects_target_state_owning_a_different_space ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+     Running tests/r5_quality.rs (target/debug/deps/r5_quality-43ee0ccf100ceff5)
+
+running 2 tests
+test stale_model_proposal_conflicts_instead_of_overwriting_human_edit ... ok
+test forget_is_space_scoped_and_never_resurrects_in_shared_state ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/r5_scale.rs (target/debug/deps/r5_scale-075934b525776cde)
+
+running 1 test
+test r5_scale_benchmark ... ignored
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/search_and_index.rs (target/debug/deps/search_and_index-054547d43f5ccf39)
+
+running 4 tests
+test source_references_are_projected_and_removed_on_rewrite ... ok
+test production_search_handles_cjk_mixed_title_path_and_lifecycle ... ok
+test spaces_are_query_and_relation_isolated_in_shared_state ... ok
+test index_missing_or_corrupt_is_explicitly_not_ready_then_rebuilds ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests/vault_consistency.rs (target/debug/deps/vault_consistency-dba45983a5306f04)
+
+running 12 tests
+test parse_errors_and_unsupported_versions_stay_untouched ... ok
+test adopts_plain_markdown_and_preserves_body_bytes ... ok
+test path_escape_and_symlink_files_are_rejected_or_ignored ... ok
+test cjk_search_works_after_cross_directory_move ... ok
+test external_rename_and_move_preserve_stable_identity ... ok
+test duplicate_node_id_is_reported_without_rewriting_or_merging ... ok
+test broken_wikilinks_and_dangling_relations_are_reported_untouched ... ok
+test unique_content_match_moves_node_without_mkp_node ... ok
+test unicode_and_special_character_filenames_round_trip ... ok
+test preserves_unknown_frontmatter_fields_and_crlf_body ... ok
+test vault_relocation_preserves_identity_and_revisions ... ok
+test bulk_100_files_add_modify_move_delete ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+
+   Doc-tests leveler_mindspace
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,91 @@
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 1000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 1000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 999,
+    "revisions": 1501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 1011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "os": "macos",
+    "profile": "debug"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 184.78033299999998,
+      "mean_ms": 14.388,
+      "p50_ms": 4.443,
+      "p95_ms": 14.572,
+      "p99_ms": 184.78,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 7.554084,
+      "mean_ms": 1.71,
+      "p50_ms": 1.33,
+      "p95_ms": 3.843,
+      "p99_ms": 7.554,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 24.850209000000003,
+      "mean_ms": 6.658,
+      "p50_ms": 4.794,
+      "p95_ms": 12.056,
+      "p99_ms": 24.85,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 163.50645799999998,
+      "mean_ms": 9.572,
+      "p50_ms": 3.648,
+      "p95_ms": 17.161,
+      "p99_ms": 133.942,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 67.5235,
+      "mean_ms": 3.648,
+      "p50_ms": 1.61,
+      "p95_ms": 11.866,
+      "p99_ms": 43.255,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 31.73,
+    "index_bytes": 2813952,
+    "state_db_bytes": 4018176,
+    "state_tree_bytes": 11657928,
+    "state_tree_files": 1505,
+    "vault_bytes": 425808
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 146.0,
+    "incremental_100_edit_reconcile": 10381.0,
+    "index_rebuild": 1717.0,
+    "initial_reconcile": 37409.0,
+    "list_nodes": 26.0,
+    "open_existing": 2.0,
+    "proposal_commit": 119.0,
+    "proposal_decide": 1.0,
+    "unchanged_reconcile": 1116.0
+  }
+}

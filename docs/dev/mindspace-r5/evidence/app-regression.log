@@ -1,0 +1,87 @@
+
+running 28 tests
+test a_conflicting_fact_is_resolved_only_through_claimed_evidence ... ok
+test a_corrupt_memory_database_degrades_the_agent_without_breaking_it ... ok
+test a_capture_provider_failure_keeps_the_job_retryable_and_never_breaks_the_turn ... ok
+test a_dream_provider_failure_keeps_the_observations_pending ... ok
+test a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn ... ok
+test a_non_empty_flush_drains_the_retryable_queue_exactly_once ... ok
+test a_capture_interrupted_by_restart_is_recovered_from_its_durable_job ... ok
+test a_forked_session_keeps_memory_but_captures_only_its_own_turns ... ok
+test a_manual_dream_consolidates_captured_observations_into_a_topic ... ok
+test a_settled_turn_is_captured_into_a_durable_observation ... ok
+test a_seeded_topic_is_listed_and_readable_by_the_model ... ok
+test an_automatic_dream_runs_when_the_oldest_pending_observation_is_old ... ok
+test a_restarted_runtime_resumes_the_capture_cursor_without_recapturing ... ok
+test a_temporary_workspace_keeps_the_automatic_pipeline_off ... ok
+test an_undrainable_queue_is_reported_instead_of_drained ... ok
+test active_memory_injects_a_stable_index_once_per_turn ... ok
+test concurrent_dreams_consolidate_one_observation_once ... ok
+test concurrent_remember_from_two_sessions_keeps_both_notes ... ok
+test forget_refuses_changed_evidence_and_a_second_concurrent_forget ... ok
+test forget_is_refused_while_a_dream_holds_the_lease ... ok
+test an_interrupted_turn_settles_its_capture_range_without_inventing_memory ... ok
+test explicit_remember_survives_into_a_new_session ... ok
+test batch_dream_settles_each_note_with_typed_edits ... ok
+test quitting_releases_the_capture_lease_this_process_owns ... ok
+test parallel_sessions_capture_into_one_store_without_losing_each_other ... ok
+test normal_quits_do_not_exhaust_the_capture_retry_budget ... ok
+test compaction_does_not_reset_memory_injection_or_capture_progress ... ok
+test the_session_toggle_pauses_memory_for_this_session_only ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.94s
+
+
+running 4 tests
+test r4_asset_proposal_refuses_credential_like_document_evidence ... ok
+test r4_organizer_rejects_model_supplied_asset_or_source_identity_fields ... ok
+test r4_asset_commands_import_preview_search_and_forget ... ok
+test r4_asset_proposal_uses_host_bound_evidence_and_is_recalled ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.78s
+
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.32s
+
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+
+
+running 16 tests
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test r3_space_queries_reject_unknown_and_read_denied_spaces ... ok
+test r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.14s
+
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.16s
+
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.12s
+

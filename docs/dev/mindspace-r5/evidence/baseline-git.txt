@@ -1,0 +1,47 @@
+# R5 baseline (captured 2026-12-23T03:04:41Z)
+/Users/mengmian/Develop/app/CodeLeveler
+origin	https://github.com/dengmengmian/CodeLeveler.git (fetch)
+origin	https://github.com/dengmengmian/CodeLeveler.git (push)
+main
+a93a781a5491a2c43d3f79906c06726e255d6bde
+debacc44104fc06fd4bad00fb3b6549efa59c746
+-- worktrees
+/Users/mengmian/Develop/app/CodeLeveler               a93a781a [main]
+/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5  a93a781a [mindspace-r5]
+-- main dirty files
+ M Cargo.lock
+ M capabilities/leveler-cua/src/recording/capture.m
+ M capabilities/leveler-cua/tests/recording.rs
+ M capabilities/leveler-cua/tests/recording_window.swift
+ M docs/USAGE.md
+ M docs/USAGE.zh-CN.md
+ M domains/coding/leveler-tools/src/tools/computer_record.rs
+ M domains/coding/leveler-tools/tests/computer_record.rs
+ M products/codeleveler/leveler-tui/Cargo.toml
+ M products/codeleveler/leveler-tui/src/activity_stream.rs
+ M products/codeleveler/leveler-tui/src/conversation/build.rs
+ M products/codeleveler/leveler-tui/src/conversation/view.rs
+ M products/codeleveler/leveler-tui/src/conversation/viewport.rs
+ M products/codeleveler/leveler-tui/src/image_preview.rs
+ M products/codeleveler/leveler-tui/src/reducer/history_replay_tests.rs
+ M products/codeleveler/leveler-tui/src/reducer/mod.rs
+ M products/codeleveler/leveler-tui/src/reducer/runtime_apply.rs
+ M products/codeleveler/leveler-tui/src/render/mod.rs
+ M products/codeleveler/leveler-tui/src/render/transcript_lines.rs
+ M products/codeleveler/leveler-tui/src/run.rs
+ M products/codeleveler/leveler-tui/src/state.rs
+ M products/codeleveler/leveler-tui/src/tool_cell.rs
+ M products/codeleveler/leveler-tui/src/tool_result.rs
+ M products/codeleveler/leveler-tui/src/transcript.rs
+ M products/leveler-computer-use/src/mcp.rs
+ M products/leveler-computer-use/tests/stdio.rs
+ M vendor/cua-driver/rust/crates/platform-macos/src/capture.rs
+ M vendor/cua-driver/rust/crates/platform-macos/src/cursor/overlay.rs
+ M vendor/cua-driver/rust/crates/platform-macos/src/video_sckit.rs
+?? products/codeleveler/leveler-tui/src/image_preview/
+?? products/leveler-computer-use/tests/cursor_layers.swift
+-- ancestry
+971b02c7e0e2a00956e2ca3a6e603f8ada3db65a ANCESTOR_OK
+a0b98642ffbe851b2d5c931260e5ffa14101d163 ANCESTOR_OK
+73ab658a0008be8c0fb3155e99e3ffa999362247 ANCESTOR_OK
+a93a781a5491a2c43d3f79906c06726e255d6bde ANCESTOR_OK
