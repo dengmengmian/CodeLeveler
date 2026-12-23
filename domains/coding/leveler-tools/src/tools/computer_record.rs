@@ -80,7 +80,7 @@ fn rejected(message: impl Into<String>) -> ToolOutput {
 #[derive(Default)]
 pub struct ComputerRecordTool {
     #[cfg(target_os = "macos")]
-    host: Option<std::path::PathBuf>,
+    computer: Option<Arc<leveler_cua::ComputerUse>>,
     current: Mutex<Option<Handle>>,
 }
 
@@ -126,9 +126,9 @@ impl Drop for Handle {
 
 impl ComputerRecordTool {
     #[cfg(target_os = "macos")]
-    pub fn new(computer: &leveler_cua::ComputerUse) -> Self {
+    pub fn new(computer: &Arc<leveler_cua::ComputerUse>) -> Self {
         Self {
-            host: computer.host_executable(),
+            computer: Some(computer.clone()),
             ..Self::default()
         }
     }
@@ -344,10 +344,21 @@ impl Tool for ComputerRecordTool {
                 None => None,
             };
             #[cfg(target_os = "macos")]
-            let host = self.host.clone();
+            let computer = self.computer.clone();
             let start = tokio::task::spawn_blocking(move || {
                 #[cfg(target_os = "macos")]
                 {
+                    let host = computer.as_ref().and_then(|c| c.host_executable());
+                    // ScreenCaptureKit snapshots window exclusions when the stream starts.
+                    // Prepare the shared action worker even when recording is the first tool.
+                    if host.is_some()
+                        && matches!(target, RecordingTarget::Display { .. })
+                        && let Some(computer) = computer
+                    {
+                        computer
+                            .availability()
+                            .map_err(|error| RecordingStartError::Rejected(error.to_string()))?;
+                    }
                     RecordingSession::start_on_host(
                         host,
                         target,

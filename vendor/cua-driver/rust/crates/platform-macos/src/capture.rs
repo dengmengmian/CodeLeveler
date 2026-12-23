@@ -1283,9 +1283,17 @@ fn screenshot_main_display_sck(excluded_window_id: Option<u32>) -> anyhow::Resul
         })
         .transpose()?;
 
+    let windows = content.windows();
+    let mut excluded: Vec<_> = overlay.iter().collect();
+    if overlay.is_some() {
+        excluded.extend(windows.iter().filter(|w| {
+            Some(w.window_id()) != excluded_window_id
+                && crate::cursor::overlay::is_overlay_window(w.window_id())
+        }));
+    }
     let mut filter = SCContentFilter::create()
         .with_display(&display)
-        .with_excluding_windows(&overlay.iter().collect::<Vec<_>>())
+        .with_excluding_windows(&excluded)
         .build();
     // `screencapture` includes the menu bar; keep the same image.
     filter.set_include_menu_bar(true);

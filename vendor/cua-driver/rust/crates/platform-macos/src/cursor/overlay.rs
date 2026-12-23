@@ -298,6 +298,14 @@ fn paint_surface<'a>(
         if !finite_position(rs.core.pos) {
             continue;
         }
+        // Keep the recorded pointer upright and tied to the exact action
+        // hotspot. Explicitly selected custom themes retain their own art.
+        if rs.core.cfg.theme_id == cursor_overlay::DEFAULT_THEME_ID {
+            if rs.core.is_revealed() && !rs.core.pinned_target_off_workspace {
+                paint_arrow(pm, &rs.core, origin, backing_scale);
+            }
+            continue;
+        }
         cursor_overlay::render_state::paint_cursor_with_badge(
             pm,
             &rs.core,
@@ -416,6 +424,177 @@ struct PaintTile {
 #[cfg(test)]
 fn paint_tile(map: &RenderMap) -> Option<PaintTile> {
     paint_tile_for(map, main_geometry(map))
+}
+
+fn recording_arrow() -> tiny_skia::Path {
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(0., 0.);
+    for (x, y) in [
+        (0., 17.),
+        (4.5, 12.5),
+        (8., 20.),
+        (11., 18.5),
+        (7.5, 11.),
+        (14., 11.),
+    ] {
+        path.line_to(x, y);
+    }
+    path.close();
+    path.finish().expect("fixed recording arrow")
+}
+
+fn desktop_arrow() -> tiny_skia::Path {
+    use tiny_skia::PathBuilder;
+    let mut path = PathBuilder::new();
+    path.move_to(0., 1.5);
+    path.quad_to(-0.5, -0.5, 1.5, 0.);
+    path.line_to(14., 4.5);
+    path.quad_to(16., 5.4, 14., 6.4);
+    path.line_to(9., 8.);
+    path.quad_to(8.2, 8.3, 8., 9.);
+    path.line_to(6.4, 14.);
+    path.quad_to(5.4, 16., 4.5, 14.);
+    path.close();
+    path.finish().expect("fixed arrow outline")
+}
+
+fn paint_arrow(pm: &mut tiny_skia::Pixmap, core: &RenderStateCore, origin: (f64, f64), scale: f32) {
+    use tiny_skia::Transform;
+    let (x, y) = cursor_overlay::pointer_for_anchor(core.pos.0, core.pos.1, core.heading);
+    let path = recording_arrow();
+    let transform = Transform::from_row(
+        scale,
+        0.,
+        0.,
+        scale,
+        (x - origin.0) as f32 * scale,
+        (y - origin.1) as f32 * scale,
+    );
+    draw_arrow(pm, &path, transform, core.idle_alpha, 2.4, 12);
+}
+
+fn draw_arrow(
+    pm: &mut tiny_skia::Pixmap,
+    path: &tiny_skia::Path,
+    transform: tiny_skia::Transform,
+    opacity: f64,
+    width: f32,
+    shade: u8,
+) {
+    use tiny_skia::{FillRule, LineJoin, Paint, Stroke};
+    let alpha = (255. * opacity) as u8;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(255, 255, 255, alpha);
+    pm.stroke_path(
+        path,
+        &paint,
+        &Stroke {
+            width,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        },
+        transform,
+        None,
+    );
+    paint.set_color_rgba8(shade, shade, shade, alpha);
+    pm.fill_path(path, &paint, FillRule::Winding, transform, None);
+}
+
+// The opaque center covers the full recording arrow, including its stem.
+// Only this top window is excluded from the display recording.
+fn paint_halo(pm: &mut tiny_skia::Pixmap, c: &RenderStateCore, transform: tiny_skia::Transform) {
+    use tiny_skia::{
+        Color, FillRule, GradientStop, Paint, PathBuilder, Point, RadialGradient, SpreadMode,
+        Transform,
+    };
+    let center = Point::from_xy(6., 9.5);
+    let radius = 32.;
+    let blue = |r, g, alpha| Color::from_rgba8(r, g, 255, alpha);
+    let mut paint = Paint {
+        shader: RadialGradient::new(
+            center,
+            center,
+            radius,
+            vec![
+                GradientStop::new(0., blue(158, 200, 255)),
+                GradientStop::new(0.27, blue(190, 218, 255)),
+                GradientStop::new(0.41, blue(211, 230, 255)),
+                GradientStop::new(0.56, blue(193, 220, 92)),
+                GradientStop::new(0.78, blue(165, 205, 19)),
+                GradientStop::new(1., blue(165, 205, 0)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+        .expect("fixed halo radius"),
+        ..Default::default()
+    };
+    paint.shader.apply_opacity(c.idle_alpha as f32);
+    let halo = PathBuilder::from_circle(center.x, center.y, radius).expect("fixed halo radius");
+    pm.fill_path(&halo, &paint, FillRule::Winding, transform, None);
+    draw_arrow(pm, &desktop_arrow(), transform, c.idle_alpha, 2., 0);
+}
+
+fn accent_tile(map: &RenderMap, geometry: SurfaceGeometry) -> Option<PaintTile> {
+    use tiny_skia::Transform;
+    let [left, top, right, bottom] = cursor_paint_bounds(map.cursors.values(), geometry)?;
+    let scale = geometry.scale.max(1.);
+    let mut pixmap = tiny_skia::Pixmap::new(
+        ((right - left) * scale).ceil() as u32,
+        ((bottom - top) * scale).ceil() as u32,
+    )?;
+    for rs in map.cursors.values() {
+        let c = &rs.core;
+        if !cursor_may_paint(rs) || c.pinned_target_off_workspace {
+            continue;
+        }
+        let (x, y) = cursor_overlay::pointer_for_anchor(c.pos.0, c.pos.1, c.heading);
+        if c.cfg.theme_id != cursor_overlay::DEFAULT_THEME_ID {
+            continue;
+        }
+        let sf = scale as f32;
+        paint_halo(
+            &mut pixmap,
+            c,
+            Transform::from_row(
+                sf,
+                0.,
+                0.,
+                sf,
+                (x - left) as f32 * sf,
+                (y - top) as f32 * sf,
+            ),
+        );
+        if contains(geometry.frame, c.pos) {
+            let anchor = (
+                ((c.pos.0 - left) * scale) as f32,
+                ((c.pos.1 - top) * scale) as f32,
+            );
+            let clip = Some((pixmap.width() as f32, pixmap.height() as f32));
+            if let Some(layout) = cursor_overlay::session_badge_layout(c.session_badge_input(
+                anchor,
+                scale as f32,
+                clip,
+            )) {
+                cursor_overlay::paint_session_badge(
+                    &mut pixmap,
+                    &layout,
+                    cursor_overlay::session_fill_rgba(&c.cfg.cursor_id),
+                    c.idle_alpha as f32,
+                );
+            }
+        }
+    }
+    Some(PaintTile {
+        frame: [
+            left - geometry.frame.x,
+            top - geometry.frame.y,
+            right - left,
+            bottom - top,
+        ],
+        scale,
+        pixmap,
+    })
 }
 
 fn paint_tile_for(map: &RenderMap, geometry: SurfaceGeometry) -> Option<PaintTile> {
@@ -963,8 +1142,13 @@ impl RenderEntry for RenderState {
 
 // ── AppKit / CGImage plumbing ─────────────────────────────────────────────
 
+// Keep the local highlight in a separate window. Recorders can omit it
+// without interrupting the normal arrow or changing the hardware cursor.
+pub(crate) const ACCENT_TITLE: &str = "Leveler Cursor Accent";
+
 #[derive(Clone, Copy)]
 struct DisplaySurface {
+    accent: bool,
     geometry: SurfaceGeometry,
     win_ptr: usize,
     layer_ptr: usize,
@@ -975,6 +1159,7 @@ struct DisplaySurface {
 unsafe fn create_surface(
     d: super::display_layout::DisplayGeometry,
     primary_height: f64,
+    accent: bool,
 ) -> Option<DisplaySurface> {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -996,6 +1181,10 @@ unsafe fn create_surface(
         return None;
     }
 
+    if accent {
+        let title = objc2_foundation::NSString::from_str(ACCENT_TITLE);
+        let _: () = msg_send![win, setTitle: &*title];
+    }
     let _: () = msg_send![win, setOpaque: false];
     let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
     let _: () = msg_send![win, setBackgroundColor: clear];
@@ -1028,6 +1217,7 @@ unsafe fn create_surface(
     let number: isize = msg_send![win, windowNumber];
     let _: () = msg_send![tile_layer, release]; // owned by the root layer
     Some(DisplaySurface {
+        accent,
         geometry: d.surface_geometry(),
         win_ptr: win as usize,
         layer_ptr: tile_layer as usize,
@@ -1076,8 +1266,9 @@ unsafe fn rebuild_surfaces(
     // Build the replacement before touching the live set. A transient display
     // reconfiguration or allocation failure must not remove working overlays.
     let mut surfaces = Vec::new();
-    for d in &layout.displays {
-        let Some(surface) = create_surface(*d, layout.primary_height().unwrap_or(0.0)) else {
+    for (d, accent) in layout.displays.iter().flat_map(|d| [(d, false), (d, true)]) {
+        let Some(surface) = create_surface(*d, layout.primary_height().unwrap_or(0.0), accent)
+        else {
             for surface in surfaces {
                 dispose_surface(surface);
             }
@@ -1334,7 +1525,16 @@ fn render_loop(
                 note_overlay_frame(map.cursors.values().any(cursor_may_paint));
                 surfaces
                     .iter()
-                    .map(|surface| (surface.layer_ptr, paint_tile_for(map, surface.geometry)))
+                    .map(|surface| {
+                        (
+                            surface.layer_ptr,
+                            if surface.accent {
+                                accent_tile(map, surface.geometry)
+                            } else {
+                                paint_tile_for(map, surface.geometry)
+                            },
+                        )
+                    })
                     .collect::<Vec<_>>()
             };
             has_pixels = tiles_have_pixels(tiles.iter().map(|(_, tile)| tile));
@@ -1671,6 +1871,12 @@ fn dispatch_pin_above(win_ptrs: Vec<usize>, target_wid: u64, request: Option<u64
         if !target_live {
             settle_show(request, false);
             return;
+        }
+        // Relative ordering inserts immediately above the target, whereas
+        // orderFrontRegardless puts the last window on top.
+        let mut win_ptrs = win_ptrs;
+        if !raise_front {
+            win_ptrs.reverse();
         }
         for win_ptr in win_ptrs {
             let win = win_ptr as *mut objc2::runtime::AnyObject;

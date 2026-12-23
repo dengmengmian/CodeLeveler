@@ -136,8 +136,19 @@ const char *leveler_record_start(uint32_t target, uint32_t pid, const char *path
             } else {
                 for (SCDisplay *display in content.displays) {
                     if (display.displayID != target) continue;
+                    // The action worker owns the local accent. Leave its ordinary
+                    // arrow and the system pointer in the display recording.
+                    NSMutableArray<SCWindow *> *accents = [NSMutableArray array];
+                    for (SCWindow *window in content.windows) {
+                        if (![window.title isEqualToString:@"Leveler Cursor Accent"]) continue;
+                        SCRunningApplication *owner = window.owningApplication;
+                        if ([owner.bundleIdentifier isEqualToString:@"com.codeleveler.companion"] ||
+                            [owner.applicationName isEqualToString:@"leveler-computer-use"]) {
+                            [accents addObject:window];
+                        }
+                    }
                     filter = [(SCContentFilter *)[NSClassFromString(@"SCContentFilter") alloc]
-                        initWithDisplay:display excludingWindows:@[]];
+                        initWithDisplay:display excludingWindows:accents];
                     break;
                 }
             }
@@ -148,7 +159,7 @@ const char *leveler_record_start(uint32_t target, uint32_t pid, const char *path
             SCStreamConfiguration *config = [NSClassFromString(@"SCStreamConfiguration") new];
             config.width = MAX(2, (NSUInteger)(size.width * scale) & ~(NSUInteger)1);
             config.height = MAX(2, (NSUInteger)(size.height * scale) & ~(NSUInteger)1);
-            config.minimumFrameInterval = CMTimeMake(1, 30);
+            config.minimumFrameInterval = CMTimeMake(1, 60);
             config.showsCursor = YES;
             config.capturesAudio = NO;
             config.captureMicrophone = NO;
