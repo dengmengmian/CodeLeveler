@@ -124,6 +124,14 @@ pub(crate) struct ResolvedBinding {
     capture_layout: CaptureScopeLayout,
 }
 
+/// One in-process capture worker slot. `rerun` closes the claim-empty ->
+/// slot-release race: a kick that sees an active worker marks it for another
+/// drain instead of returning and stranding the newly queued turn.
+struct CaptureWorkerSlot {
+    token: CancellationToken,
+    rerun: bool,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub(crate) struct MindSpaceActivity {
     pub kind: String,
@@ -172,7 +180,7 @@ pub(crate) struct MindSpaceRuntime {
     config: Arc<ConfigManager>,
     memory: MemoryRuntime,
     database_path: PathBuf,
-    capture_workers: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    capture_workers: Arc<Mutex<HashMap<String, CaptureWorkerSlot>>>,
     dream_worker: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_started: Arc<AtomicBool>,
@@ -514,19 +522,37 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if workers.contains_key(session_scope) {
+        if let Some(slot) = workers.get_mut(session_scope) {
+            slot.rerun = true;
             return None;
         }
         let token = CancellationToken::new();
-        workers.insert(session_scope.to_owned(), token.clone());
+        workers.insert(
+            session_scope.to_owned(),
+            CaptureWorkerSlot {
+                token: token.clone(),
+                rerun: false,
+            },
+        );
         Some(token)
     }
 
-    fn finish_capture_worker(&self, session_scope: &str) {
-        self.capture_workers
+    /// Release the slot unless a kick arrived after the worker's last claim;
+    /// in that case keep the slot and return the token for another drain pass.
+    fn finish_or_rerun_capture_worker(&self, session_scope: &str) -> Option<CancellationToken> {
+        let mut workers = self
+            .capture_workers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(session_scope);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(slot) = workers.get_mut(session_scope) else {
+            return None;
+        };
+        if slot.rerun && !slot.token.is_cancelled() {
+            slot.rerun = false;
+            return Some(slot.token.clone());
+        }
+        workers.remove(session_scope);
+        None
     }
 
     async fn acquire_dream_worker(&self) -> Option<CancellationToken> {
@@ -564,8 +590,8 @@ impl MindSpaceRuntime {
             .capture_workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for token in workers.values() {
-            token.cancel();
+        for slot in workers.values() {
+            slot.token.cancel();
         }
         drop(workers);
         if let Ok(slot) = self.dream_worker.try_lock()
@@ -833,10 +859,17 @@ impl MindSpaceRuntime {
         };
         let runtime = self.clone();
         tokio::spawn(async move {
-            let produced = runtime
-                .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
-                .await;
-            runtime.finish_capture_worker(&key);
+            let mut cancel = cancel;
+            let mut produced = false;
+            loop {
+                produced |= runtime
+                    .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
+                    .await;
+                match runtime.finish_or_rerun_capture_worker(&key) {
+                    Some(next) => cancel = next,
+                    None => break,
+                }
+            }
             if !cancel.is_cancelled() && runtime.settings().auto_dream && produced {
                 runtime
                     .kick_automatic_dream(binding, db, session_id, model, false, "capture")
