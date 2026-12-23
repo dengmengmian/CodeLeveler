@@ -6,7 +6,7 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, stat, appendFile, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, stat, appendFile, unlink, chmod } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { desktopLaunchOptions } from './desktop-launch.mjs';
@@ -571,13 +571,25 @@ async function runActiveClosure() {
     }, null, { timeout: 30000 });
     await fixture.page.waitForFunction(() => document.querySelector('.ms-txt-doc')?.innerText.includes('CLOSURE_EXTERNAL_OK'), null, { timeout: 30000 });
     record('edge_external_authorized_extract', true);
+    await chmod(externalFile, 0o000);
+    await fixture.page.locator('.ms-asset-actions summary[aria-label="更多操作"]').click();
+    await fixture.page.locator('.ms-overflow-item').filter({ hasText: '重新解析' }).click();
+    await fixture.page.waitForFunction(() => {
+      const root = document.querySelector('.ms-asset-view');
+      const banner = document.querySelector('.ms-banner')?.innerText ?? '';
+      return /原件不可用|原件当前不可验证|无法读取|permission|权限|失败/.test(`${root?.innerText ?? ''}\n${banner}`) && !root?.querySelector('.ms-state.ms-loading');
+    }, null, { timeout: 30000 });
+    const revokedText = `${await fixture.page.locator('.ms-asset-view').innerText()}\n${await fixture.page.locator('.ms-banner').first().innerText()}`;
+    record('edge_external_permission_revoked', /原件不可用|原件当前不可验证|无法读取|permission|权限|失败/.test(revokedText), revokedText.slice(0, 240));
+    await shot(fixture, 'edge-external-permission-revoked-light-1280');
+    await chmod(externalFile, 0o600);
     await unlink(externalFile);
     await fixture.page.locator('.ms-asset-actions summary[aria-label="更多操作"]').click();
     await fixture.page.locator('.ms-overflow-item').filter({ hasText: '重新解析' }).click();
     await fixture.page.waitForFunction(() => {
       const root = document.querySelector('.ms-asset-view');
       const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-      return /原件不可用|不可用|无法显示|无法读取|失败|不存在/.test(`${root?.innerText ?? ''}\n${banner}`);
+      return /原件不可用|原件当前不可验证|无法显示|无法读取|失败|不存在|missing/.test(`${root?.innerText ?? ''}\n${banner}`);
     }, null, { timeout: 30000 });
     record('edge_missing_external_original', true);
     await shot(fixture, 'edge-external-missing-light-1280');
@@ -747,7 +759,20 @@ async function runActiveClosure() {
     const timeoutBanner = await fixture.page.locator('.ms-banner').innerText();
     record('review_unknown_timeout_state', timeoutBanner.includes('结果未知') && timeoutBanner.includes('不会自动重放'), timeoutBanner);
     process.kill(bridgePid, 'SIGKILL');
-    await fixture.page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 已连接'), null, { timeout: 20000 });
+    await fixture.page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 未连接'), null, { timeout: 10000 });
+    const disconnected = await fixture.page.evaluate(() => ({
+      chrome: document.querySelector('.ms-chrome-right')?.innerText ?? '',
+      banner: document.querySelector('.ms-banner-host')?.innerText ?? '',
+      retryVisible: [...document.querySelectorAll('.ms-banner-host button')].some(button => button.textContent.includes('重新连接')),
+    }));
+    record('runtime_disconnect_visible', disconnected.chrome.includes('Runtime 未连接') && disconnected.banner.includes('Runtime 连接已断开') && disconnected.retryVisible, disconnected);
+    await fixture.page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 已连接'), null, { timeout: 30000 });
+    const bridgeAfter = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' }).stdout.split('\n')
+      .filter(line => line.includes(binary) && line.includes('desktop-bridge'));
+    assert.equal(bridgeAfter.length, 1, `expected one shared bridge after reconnect, found ${bridgeAfter.length}`);
+    const bridgeAfterPid = Number(bridgeAfter[0].trim().split(/\s+/)[0]);
+    assert.notEqual(bridgeAfterPid, bridgePid);
+    record('bridge_reconnect_restored', true, { old: bridgePid, current: bridgeAfterPid });
     await fixture.page.waitForFunction(() => document.querySelector('.ms-review-detail')?.innerText.includes('待确认'), null, { timeout: 20000 });
     record('review_unknown_not_auto_replayed', true);
     await shot(fixture, 'review-unknown-timeout-light-1280');
