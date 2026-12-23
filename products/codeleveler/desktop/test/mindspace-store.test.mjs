@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildDirectoryTree, buildLocalGraph, createTab, defaultWorkspacePersisted, filterGraph,
   layoutGraph, loadPersisted, parseVisualPageSelection, parseWikilinks, sanitizePersisted,
-  savePersisted, sortDirectories, stripMarkdownFrontmatter, tabKeyFor,
+  mindSpaceInactiveView, proposalKindLabel, proposalRiskLabel, reviewActionLabel, savePersisted, sortDirectories,
+  stripMarkdownFrontmatter, tabKeyFor,
 } from '../src/mindspace/store.mjs';
 
 function memoryStorage() {
@@ -253,4 +254,20 @@ test('unsaved note drafts persist across reload and reject unrelated entries', (
   assert.equal(restored.drafts[0].draft, '---\n未保存正文');
   assert.equal(restored.drafts[0].baseRevision, 'rev-1');
   assert.equal(sanitizePersisted({ tabs: [createTab('note', 'n1', '笔记')], drafts: [{ nodeId: 'n1', draft: 'x'.repeat(300001) }] }).drafts.length, 0);
+});
+
+test('review labels localize runtime enum strings without inventing states', () => {
+  assert.equal(proposalKindLabel('create_node'), '新建笔记');
+  assert.equal(proposalKindLabel('create_relation'), '新增关系');
+  assert.equal(proposalRiskLabel('requires_approval'), '需审批');
+  assert.equal(reviewActionLabel('defer'), '暂缓');
+  assert.equal(proposalKindLabel('future_kind'), 'future_kind');
+});
+
+test('inactive MindSpace copy turns backend reasons into concise next steps', () => {
+  const uninit = mindSpaceInactiveView({ backend: 'disabled', initialized: false, reason: 'MindSpace state is not initialized at /private/tmp/example' });
+  assert.equal(uninit.title, 'MindSpace 尚未初始化');
+  assert.ok(!uninit.desc.includes('/private/tmp'));
+  assert.equal(mindSpaceInactiveView({ backend: 'legacy_memory', initialized: true }).title, '当前使用 Legacy Memory');
+  assert.match(mindSpaceInactiveView({ backend: 'disabled', reason: 'legacy memory rollout is off and MindSpace is disabled' }).desc, /均已关闭/);
 });

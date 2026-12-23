@@ -80,7 +80,41 @@ const NODE_TYPE_LABELS = {
   source: '来源', concept: '概念', index: '索引', inbox: '收件箱',
 };
 
+const PROPOSAL_KIND_LABELS = {
+  create_node: '新建笔记', update_node: '更新笔记', create_relation: '新增关系', update_relation: '更新关系',
+  delete_relation: '删除关系', merge_nodes: '合并节点', split_node: '拆分节点', set_status: '修改状态',
+  attach_source: '绑定来源', update_metadata: '更新元数据', forget_node: '遗忘节点', restore_revision: '恢复版本',
+};
+const PROPOSAL_RISK_LABELS = { low_auto: '低风险', requires_approval: '需审批' };
+const REVIEW_ACTION_LABELS = {
+  approve: '批准', reject: '拒绝', defer: '暂缓', resume: '恢复', commit: '提交应用',
+  resolve: '关闭', ignore: '忽略', reopen: '重新打开', reassess: '重新评估',
+};
+
+export function mindSpaceInactiveView(status) {
+  const reason = String(status?.reason ?? status?.error ?? '').trim();
+  if (status?.initialized === false && /not initialized|尚未初始化/i.test(reason)) {
+    return {
+      title: 'MindSpace 尚未初始化',
+      desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
+    };
+  }
+  if (status?.backend === 'legacy_memory') {
+    return { title: '当前使用 Legacy Memory', desc: '可在「备份与切换」中启用 MindSpace。' };
+  }
+  if (status?.backend === 'disabled') {
+    if (/rollout\s+is\s+off|rollout.*off/i.test(reason)) {
+      return { title: '知识空间已禁用', desc: 'Legacy Memory 与 MindSpace 均已关闭；可在「备份与切换」中启用。' };
+    }
+    return { title: '知识空间已禁用', desc: '可在「备份与切换」中检查切换预检并启用 MindSpace。' };
+  }
+  return { title: 'MindSpace 尚未初始化', desc: '可在「备份与切换」中检查初始化与切换预检。' };
+}
+
 export function proposalStateLabel(value) { return PROPOSAL_STATE_LABELS[value] ?? String(value ?? '-'); }
+export function proposalKindLabel(value) { return PROPOSAL_KIND_LABELS[value] ?? String(value ?? '-'); }
+export function proposalRiskLabel(value) { return PROPOSAL_RISK_LABELS[value] ?? String(value ?? '-'); }
+export function reviewActionLabel(value) { return REVIEW_ACTION_LABELS[value] ?? String(value ?? '-'); }
 export function issueStatusLabel(value) { return ISSUE_STATUS_LABELS[value] ?? String(value ?? '-'); }
 export function issueKindLabel(value) { return ISSUE_KIND_LABELS[value] ?? String(value ?? '-'); }
 export function relationTypeLabel(value) { return RELATION_TYPE_LABELS[value] ?? String(value ?? '-'); }

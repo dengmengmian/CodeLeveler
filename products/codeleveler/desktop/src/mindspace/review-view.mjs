@@ -4,8 +4,8 @@
 // state is invented here.
 import { el, confirmDialog } from '../ui.mjs';
 import {
-  formatTime, issueKindLabel, issueStatusLabel, proposalStateLabel, shortId,
-  toneForStatus, assetLocationLabel,
+  formatTime, issueKindLabel, issueStatusLabel, proposalStateLabel, proposalKindLabel,
+  proposalRiskLabel, reviewActionLabel, shortId, toneForStatus, assetLocationLabel,
 } from './store.mjs';
 
 const PROPOSAL_FILTERS = [
@@ -28,6 +28,20 @@ function sourceMeta(source) {
     page_number: locator.page, paragraph_index: locator.paragraph, locator,
   });
   return { locator, loc };
+}
+
+function targetName(path, fallback = '提案') {
+  const clean = String(path ?? '').split('/').filter(Boolean).pop() || '';
+  return clean.replace(/\.md$/i, '') || fallback;
+}
+
+function proposalHeading(proposal, target = null) {
+  const path = target?.path || proposal?.target_paths?.[0] || '';
+  return `${proposalKindLabel(proposal.kind)} · ${targetName(path)}`;
+}
+
+function proposalRiskTone(risk) {
+  return risk === 'low_auto' ? 'warning' : 'accent';
 }
 
 function appendSourceJump(row, source, ws) {
@@ -84,19 +98,19 @@ export function renderReviewView(ws, host) {
     }
     listPane.append(tabs);
     const filters = el('div', 'ms-review-filters');
-    filters.setAttribute('role', 'tablist');
+    const filterSelect = el('select', 'ms-select ms-select-small');
+    filterSelect.setAttribute('aria-label', mode === 'proposals' ? '筛选提案状态' : '筛选待处理状态');
     for (const [id, label] of mode === 'proposals' ? PROPOSAL_FILTERS : ISSUE_FILTERS) {
-      const active = mode === 'proposals' ? state.filter === id : state.issuesFilter === id;
-      const button = el('button', active ? 'active' : '', label);
-      button.type = 'button';
-      button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', String(active));
-      button.addEventListener('click', () => {
-        if (mode === 'proposals') ws.setProposalFilter(id);
-        else ws.setIssueFilter(id);
-      });
-      filters.append(button);
+      const option = el('option', undefined, label);
+      option.value = id;
+      if ((mode === 'proposals' ? state.filter : state.issuesFilter) === id) option.selected = true;
+      filterSelect.append(option);
     }
+    filterSelect.addEventListener('change', () => {
+      if (mode === 'proposals') ws.setProposalFilter(filterSelect.value);
+      else ws.setIssueFilter(filterSelect.value);
+    });
+    filters.append(filterSelect);
     listPane.append(filters);
 
     if (mode === 'proposals') renderProposalList(listPane, mainPane);
@@ -117,13 +131,12 @@ export function renderReviewView(ws, host) {
       row.setAttribute('aria-current', String(selected));
       row.dataset.proposalId = proposal.proposal_id;
       const top = el('div', 'ms-review-row-top');
-      top.append(
-        badge(proposalStateLabel(proposal.state), toneForStatus(proposal.state)),
-        proposal.has_conflict ? badge('冲突', 'error') : null,
-      );
+      top.append(badge(proposalStateLabel(proposal.state), toneForStatus(proposal.state)));
+      if (proposal.has_conflict) top.append(badge('冲突', 'error'));
       row.append(top);
-      row.append(el('strong', 'ms-review-row-title', `${proposal.kind} · ${proposal.risk}`));
-      row.append(el('span', 'ms-review-row-path', (proposal.target_paths ?? []).join(', ') || proposal.proposal_id));
+      row.dataset.kind = proposal.kind;
+      row.append(el('strong', 'ms-review-row-title', proposalHeading(proposal)));
+      row.append(el('span', 'ms-review-row-path', proposal.target_paths?.[0] || proposal.proposal_id));
       row.append(el('span', 'ms-muted ms-small', `证据 ${proposal.evidence_observation_ids?.length ?? 0} · ${formatTime(proposal.updated_at)}`));
       row.addEventListener('click', () => ws.selectProposal(proposal.proposal_id));
       list.append(row);
@@ -147,30 +160,26 @@ export function renderReviewView(ws, host) {
     const proposal = detail.proposal;
     const header = el('div', 'ms-review-detail-head');
     const titleWrap = el('div');
-    titleWrap.append(el('div', 'ms-eyebrow', 'PROPOSAL REVIEW'));
-    titleWrap.append(el('h1', undefined, `${proposal.kind} · ${proposal.proposal_id}`));
+    titleWrap.append(el('h1', undefined, proposalHeading(proposal, detail.target)));
     const meta = el('div', 'ms-meta-row');
     meta.append(
       badge(proposalStateLabel(proposal.state), toneForStatus(proposal.state)),
-      badge(`风险 ${proposal.risk}`, proposal.risk === 'low_auto' ? 'warning' : 'accent'),
-      el('span', 'ms-mono', shortId(proposal.content_hash)),
+      badge(proposalRiskLabel(proposal.risk), proposalRiskTone(proposal.risk)),
     );
     titleWrap.append(meta);
     header.append(titleWrap);
-    const refresh = el('button', 'button ghost small', '刷新');
-    refresh.type = 'button';
-    refresh.addEventListener('click', () => ws.selectProposal(proposal.proposal_id, true));
-    header.append(refresh);
     pane.append(header);
     if (proposal.state === 'approved' && proposal.risk === 'low_auto') {
-      pane.append(el('p', 'ms-muted ms-small', '该 low_auto 提案已被策略确定性批准，但应用仍是独立提交步骤；只有显式开启低风险自动提交后，宿主才会自动提交符合条件的 Inbox 新建提案。'));
+      pane.append(el('p', 'ms-muted ms-small', '已由策略批准，仍需提交应用。'));
     }
 
+    const tech = el('details', 'ms-review-tech');
+    tech.append(el('summary', undefined, '技术信息'));
     const info = el('div', 'ms-info-grid');
     for (const [label, value] of [
       ['目标文件', (proposal.target_paths ?? []).join(', ') || '-'],
       ['目标节点', (proposal.target_node_ids ?? []).join(', ') || '-'],
-      ['来源 Actor', proposal.actor || '-'],
+      ['发起者', proposal.actor || '-'],
       ['模型', proposal.model || '-'],
       ['操作 ID', detail.operation_id || '-'],
       ['创建时间', formatTime(proposal.created_at)],
@@ -181,25 +190,27 @@ export function renderReviewView(ws, host) {
       cell.append(el('span', 'ms-info-label', label), el('span', 'ms-info-value', String(value)));
       info.append(cell);
     }
-    pane.append(info);
+    tech.append(info);
+    pane.append(tech);
     if (detail.decision) {
-      pane.append(el('div', 'ms-panel-note', `决定：${detail.decision.action} · ${detail.decision.actor_principal} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
+      pane.append(el('div', 'ms-panel-note', `决定：${reviewActionLabel(detail.decision.action)} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
     }
     if (detail.commit) {
-      pane.append(el('div', 'ms-panel-note', `提交：尝试 ${detail.commit.attempt} · Intent ${detail.commit.intent_id || '-'} · 应用时间 ${formatTime(detail.commit.applied_at)}${detail.commit.conflict ? ` · 冲突 ${JSON.stringify(detail.commit.conflict)}` : ''}`));
+      const applied = detail.commit.applied_at ? formatTime(detail.commit.applied_at) : '待应用';
+      pane.append(el('div', 'ms-panel-note', `提交：${detail.commit.conflict ? '冲突' : (detail.commit.applied_at ? '已应用' : '处理中')} · ${applied}`));
     }
     if (proposal.last_error) pane.append(el('div', 'ms-banner ms-banner-warning', `最近错误/冲突：${proposal.last_error}`));
 
     const target = detail.target;
     if (target) {
       const section = el('section', 'ms-review-section');
-      section.append(el('h3', undefined, '目标预览与内容 Diff'));
+      section.append(el('h3', undefined, '变更差异'));
       const targetMeta = el('div', 'ms-meta-row');
       targetMeta.append(
-        badge(target.change_kind, 'accent'),
+        badge(proposalKindLabel(target.change_kind), 'accent'),
         el('span', 'ms-mono', target.path || '-'),
-        el('span', 'ms-muted ms-small', `当前${target.current_exists ? '存在' : '不存在'} · 当前哈希 ${shortId(target.current_content_hash)} · 基线哈希 ${shortId(target.base_content_hash)}`),
       );
+      if (!target.current_exists) targetMeta.append(badge('目标尚不存在', 'muted'));
       section.append(targetMeta);
       if (target.conflict_reason) section.append(el('div', 'ms-banner ms-banner-warning', `冲突原因：${target.conflict_reason}`));
       if (target.diff_truncated || target.preview_truncated) section.append(el('div', 'ms-banner ms-banner-warning', '预览或差异已截断；以下仅显示有界内容。'));
@@ -239,8 +250,8 @@ export function renderReviewView(ws, host) {
     }
 
     const evidence = el('section', 'ms-review-section');
-    evidence.append(el('h3', undefined, '原始事实与证据（Observation）'));
-    if (!detail.evidence?.length) evidence.append(el('p', 'ms-muted ms-small', '此提案没有证据观察。'));
+    evidence.append(el('h3', undefined, '证据'));
+    if (!detail.evidence?.length) evidence.append(el('p', 'ms-muted ms-small', '暂无证据'));
     for (const observation of detail.evidence ?? []) {
       const box = el('div', 'ms-evidence');
       const source = (detail.sources ?? []).find(item => item.source_id === observation.source_id);
@@ -248,7 +259,6 @@ export function renderReviewView(ws, host) {
       row.append(
         badge(observation.status, toneForStatus(observation.status)),
         badge(`证据等级 ${source?.evidence_level ?? 'unknown'}`, source?.evidence_level === 'observed' ? 'ok' : 'warning'),
-        el('span', 'ms-mono', shortId(observation.observation_id)),
       );
       if (source) appendSourceJump(row, source, ws);
       box.append(row);
@@ -261,13 +271,12 @@ export function renderReviewView(ws, host) {
       if (source) {
         const { loc } = sourceMeta(source);
         const sourceRow = el('div', 'ms-meta-row');
-        sourceRow.append(el('span', 'ms-muted ms-small', `来源 ${shortId(source.source_id)} · ${source.kind} · ${source.status}${loc ? ` · ${loc}` : ''}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+        sourceRow.append(el('span', 'ms-muted ms-small', `${source.kind} · ${loc || '原件'}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
         if (!row.querySelector('button')) appendSourceJump(sourceRow, source, ws);
         box.append(sourceRow);
       }
       evidence.append(box);
     }
-    evidence.append(el('p', 'ms-muted ms-small', '以上是 Capture 落盘的原始观察；文件路径、风险与 Diff 由宿主确定性校验，不依赖模型对事实的声明。'));
     pane.append(evidence);
 
     if (detail.attention_issue_ids?.length) {
@@ -286,13 +295,14 @@ export function renderReviewView(ws, host) {
 
     if (detail.events?.length) {
       const section = el('section', 'ms-review-section');
-      section.append(el('h3', undefined, '审批与提交历史'));
+      section.append(el('h3', undefined, '历史'));
       for (const event of [...detail.events].reverse()) {
         const row = el('div', 'ms-event-row');
+        const reason = event.detail && typeof event.detail === 'object' && typeof event.detail.reason === 'string' ? event.detail.reason : '';
         row.append(
-          el('span', 'ms-mono', formatTime(event.at)),
-          badge(event.action, 'muted'),
-          el('span', 'ms-muted ms-small', `${event.actor || '-'}${event.detail ? ` · ${JSON.stringify(event.detail)}` : ''}`),
+          el('span', 'ms-muted ms-small', formatTime(event.at)),
+          badge(reviewActionLabel(event.action), 'muted'),
+          el('span', 'ms-muted ms-small', `${event.actor || '-'}${reason ? ` · ${reason}` : ''}`),
         );
         section.append(row);
       }
@@ -325,22 +335,22 @@ export function renderReviewView(ws, host) {
       add('恢复', 'primary', () => ws.decideProposal(proposal, 'resume', '恢复提案'));
       add('拒绝', 'secondary', () => ws.decideProposal(proposal, 'reject', '拒绝提案'));
     } else if (proposal.state === 'conflicted') {
-      add('放弃建议（拒绝）', 'secondary ms-danger-text', () => {
+      add('拒绝', 'secondary ms-danger-text', () => {
         confirmDialog({
-          title: '放弃冲突提案',
-          body: '将把该提案标记为已拒绝，并记录当前证据的抑制关系；不会修改 Vault 中的人工版本。',
-          confirm: '放弃建议', cancel: '取消', danger: true,
-        }).then(ok => { if (ok) ws.decideProposal(proposal, 'reject', '放弃冲突提案'); });
+          title: '拒绝冲突提案',
+          body: '将把该提案标记为已拒绝；不会修改 Vault 中的人工版本。',
+          confirm: '拒绝', cancel: '取消', danger: true,
+        }).then(ok => { if (ok) ws.decideProposal(proposal, 'reject', '拒绝冲突提案'); });
       });
       const keep = el('button', 'button ghost small', '保留人工版本');
       keep.type = 'button';
       keep.title = '不对 Vault 执行任何操作；之后仍可重新评估来源证据。';
-      keep.addEventListener('click', () => ws.setBanner('info', '已保留当前人工版本，未覆盖任何内容。冲突提案仍保留供后续审阅。'));
+      keep.addEventListener('click', () => ws.setBanner('info', '已保留当前人工版本，未覆盖任何内容。'));
       actions.append(keep);
-      const recreate = el('button', 'button primary small', state.proposalReassessPending === proposal.proposal_id ? '重新评估中…' : '基于最新内容重新创建受控提案');
+      const recreate = el('button', 'button primary small', state.proposalReassessPending === proposal.proposal_id ? '重新评估中…' : '重新评估');
       recreate.type = 'button';
       recreate.disabled = busy || state.proposalReassessPending === proposal.proposal_id;
-      recreate.title = '用该提案的原始证据在最新内容上重新运行 Organizer；新提案仍需审批，不会自动覆盖人工版本。';
+      recreate.title = '基于原始证据在最新内容上重新生成提案，仍需审批';
       recreate.addEventListener('click', () => {
         confirmDialog({
           title: '基于最新内容重新创建受控提案',
@@ -350,7 +360,7 @@ export function renderReviewView(ws, host) {
       });
       actions.append(recreate);
     } else if (proposal.state === 'applied') {
-      actions.append(el('span', 'ms-muted ms-small', `已应用 · 修订 ${(detail.commit?.revision_ids ?? []).join(', ') || '-'}`));
+      actions.append(el('span', 'ms-muted ms-small', '已应用'));
     }
     return actions;
   }
@@ -371,7 +381,7 @@ export function renderReviewView(ws, host) {
       const top = el('div', 'ms-review-row-top');
       top.append(badge(issueStatusLabel(issue.status), toneForStatus(issue.status)), badge(issueKindLabel(issue.kind), issue.kind === 'conflict' ? 'error' : 'warning'));
       row.append(top);
-      row.append(el('strong', 'ms-review-row-title', issue.reason || '（无原因说明）'));
+      row.append(el('strong', 'ms-review-row-title', issue.reason || '待处理事项'));
       if (issue.node_path) row.append(el('span', 'ms-review-row-path', issue.node_path));
       row.append(el('span', 'ms-muted ms-small', `证据 ${issue.observation_count} · 来源 ${issue.source_count} · ${formatTime(issue.updated_at)}`));
       row.addEventListener('click', () => ws.selectIssue(issue.issue_id));
@@ -396,21 +406,31 @@ export function renderReviewView(ws, host) {
     const issue = detail.issue;
     const header = el('div', 'ms-review-detail-head');
     const titleWrap = el('div');
-    titleWrap.append(el('div', 'ms-eyebrow', 'ATTENTION'));
-    titleWrap.append(el('h1', undefined, `${issueKindLabel(issue.kind)} · ${issue.issue_id}`));
+    titleWrap.append(el('h1', undefined, `${issueKindLabel(issue.kind)}${detail.node ? ` · ${detail.node.title || detail.node.path}` : ''}`));
     const meta = el('div', 'ms-meta-row');
     meta.append(
       badge(issueStatusLabel(issue.status), toneForStatus(issue.status)),
-      el('span', 'ms-muted ms-small', `修订 ${issue.revision} · 首次 ${formatTime(issue.created_at)} · 更新 ${formatTime(issue.updated_at)}`),
+      el('span', 'ms-muted ms-small', `更新于 ${formatTime(issue.updated_at)}`),
     );
     titleWrap.append(meta);
     header.append(titleWrap);
-    const refresh = el('button', 'button ghost small', '刷新');
-    refresh.type = 'button';
-    refresh.addEventListener('click', () => ws.selectIssue(issue.issue_id, true));
-    header.append(refresh);
     pane.append(header);
-    if (issue.reason) pane.append(el('div', 'ms-panel-note', `原因：${issue.reason}`));
+    const tech = el('details', 'ms-review-tech');
+    tech.append(el('summary', undefined, '技术信息'));
+    const info = el('div', 'ms-info-grid');
+    for (const [label, value] of [
+      ['事项 ID', issue.issue_id],
+      ['修订', String(issue.revision)],
+      ['首次发现', formatTime(issue.created_at)],
+      ['最近更新', formatTime(issue.updated_at)],
+    ]) {
+      const cell = el('div', 'ms-info-cell');
+      cell.append(el('span', 'ms-info-label', label), el('span', 'ms-info-value', String(value)));
+      info.append(cell);
+    }
+    tech.append(info);
+    pane.append(tech);
+    if (issue.reason) pane.append(el('div', 'ms-panel-note', issue.reason));
     if (detail.node) {
       const row = el('div', 'ms-linked-node');
       row.append(el('span', 'ms-muted ms-small', '涉及知识：'), el('strong', undefined, detail.node.title || detail.node.path));
@@ -421,8 +441,8 @@ export function renderReviewView(ws, host) {
       pane.append(row);
     }
     const evidence = el('section', 'ms-review-section');
-    evidence.append(el('h3', undefined, '涉及证据（原始 Observation）'));
-    if (!detail.observations?.length) evidence.append(el('p', 'ms-muted ms-small', '证据观察已不可用或已被遗忘。'));
+    evidence.append(el('h3', undefined, '证据'));
+    if (!detail.observations?.length) evidence.append(el('p', 'ms-muted ms-small', '证据已不可用或已被遗忘'));
     for (const observation of detail.observations ?? []) {
       const box = el('div', 'ms-evidence');
       const source = (detail.sources ?? []).find(item => item.source_id === observation.source_id);
@@ -430,7 +450,6 @@ export function renderReviewView(ws, host) {
       row.append(
         badge(observation.status, toneForStatus(observation.status)),
         badge(`证据等级 ${source?.evidence_level ?? 'unknown'}`, source?.evidence_level === 'observed' ? 'ok' : 'warning'),
-        el('span', 'ms-mono', shortId(observation.observation_id)),
       );
       if (source) appendSourceJump(row, source, ws);
       box.append(row);
@@ -442,7 +461,7 @@ export function renderReviewView(ws, host) {
       }
       if (source) {
         const { loc } = sourceMeta(source);
-        box.append(el('div', 'ms-muted ms-small', `来源 ${shortId(source.source_id)} · ${source.kind} · ${source.status}${loc ? ` · ${loc}` : ''}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
+        box.append(el('div', 'ms-muted ms-small', `${source.kind} · ${loc || '原件'}${source.verification_note ? ` · ${source.verification_note}` : ''}`));
       }
       evidence.append(box);
     }
@@ -462,13 +481,14 @@ export function renderReviewView(ws, host) {
 
     if (detail.events?.length) {
       const section = el('section', 'ms-review-section');
-      section.append(el('h3', undefined, '审计历史'));
+      section.append(el('h3', undefined, '历史'));
       for (const event of [...detail.events].reverse()) {
         const row = el('div', 'ms-event-row');
+        const reason = event.detail && typeof event.detail === 'object' && typeof event.detail.reason === 'string' ? event.detail.reason : '';
         row.append(
-          el('span', 'ms-mono', formatTime(event.at)),
-          badge(event.action, 'muted'),
-          el('span', 'ms-muted ms-small', `${event.actor || '-'}${event.detail ? ` · ${JSON.stringify(event.detail)}` : ''}`),
+          el('span', 'ms-muted ms-small', formatTime(event.at)),
+          badge(reviewActionLabel(event.action), 'muted'),
+          el('span', 'ms-muted ms-small', `${event.actor || '-'}${reason ? ` · ${reason}` : ''}`),
         );
         section.append(row);
       }
@@ -485,9 +505,9 @@ export function renderReviewView(ws, host) {
       actions.append(button);
     };
     if (issue.status === 'reassessing') {
-      actions.append(el('span', 'ms-muted ms-small', '正在重新评估中；结果将在完成后显示，不依赖本地内存。'));
+      actions.append(el('span', 'ms-muted ms-small', '正在重新评估…'));
     } else {
-      if (issue.status !== 'resolved') add('标记已解决', 'primary', () => ws.decideIssue(issue, 'resolve', '解决待处理事项'));
+      if (issue.status !== 'resolved') add('关闭', 'primary', () => ws.decideIssue(issue, 'resolve', '关闭待处理事项'));
       if (issue.status !== 'deferred') add('暂缓', 'secondary', () => ws.decideIssue(issue, 'defer', '暂缓待处理事项'));
       if (issue.status !== 'ignored') add('忽略', 'secondary', () => ws.decideIssue(issue, 'ignore', '忽略待处理事项'));
       if (['resolved', 'ignored', 'deferred'].includes(issue.status)) add('重新打开', 'secondary', () => ws.decideIssue(issue, 'reopen', '重新打开待处理事项'));

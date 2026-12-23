@@ -13,9 +13,9 @@ import { renderMaintenanceView } from './maintenance-view.mjs';
 import {
   createTab, tabKeyFor, loadPersisted, savePersisted,
   buildDirectoryTree, sortDirectories, canonicalDirectoryLabel, formatCount, formatTime,
-  formatBytes, shortId, toneForStatus, proposalStateLabel, relationTypeLabel,
+  formatBytes, shortId, toneForStatus, proposalStateLabel, proposalKindLabel, proposalRiskLabel, relationTypeLabel,
   nodeTypeLabel, visualKindLabel, visualPageLabel, visualStatusLabel, assetLocationLabel, buildLocalGraph,
-  filterGraph, parseWikilinkInner, EXPLORER_PAGE_LIMIT,
+  filterGraph, parseWikilinkInner, mindSpaceInactiveView, EXPLORER_PAGE_LIMIT,
   GRAPH_NODE_LIMIT, GRAPH_EDGE_LIMIT,
 } from './store.mjs';
 
@@ -83,7 +83,7 @@ function emptyNoteState() {
 function emptyAssetState() {
   return {
     detail: null, loading: false, error: null, query: null,
-    focus: null, page: 1, zoom: 1, ocrOpen: true,
+    focus: null, page: 1, zoom: 1, ocrOpen: false,
     imageZoom: 1, imageX: 0, imageY: 0,
     visualModel: '', visualQuestion: '', pendingTask: null,
     proposalFocus: '', proposalPending: null,
@@ -287,7 +287,7 @@ export function createMindspaceWorkspace(ctx) {
     return queryId;
   }
 
-  function sendAction(command, label, onResult) {
+  function sendAction(command, label, onResult, onAbort = null) {
     if (state.action) {
       toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
       return false;
@@ -298,9 +298,13 @@ export function createMindspaceWorkspace(ctx) {
       return false;
     }
     const queryId = crypto.randomUUID();
+    const abortPending = () => {
+      try { onAbort?.(); } catch (error) { console.error('mindspace action abort cleanup failed', error); }
+    };
     const timer = setTimeout(() => {
       if (state.action?.queryId !== queryId) return;
       state.action = null;
+      abortPending();
       setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
       refreshStatus();
       bumpActiveView();
@@ -313,6 +317,7 @@ export function createMindspaceWorkspace(ctx) {
       if (state.action?.queryId !== queryId) return;
       clearTimeout(timer);
       state.action = null;
+      abortPending();
       setBanner('error', `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；已刷新权威状态，请确认后再操作。`);
       refreshStatus();
       bumpActiveView();
@@ -494,6 +499,14 @@ export function createMindspaceWorkspace(ctx) {
         return;
       }
       const status = data.status;
+      if (status.error && state.spaceId && !state.statusFallbackTried) {
+        state.statusFallbackTried = true;
+        state.spaceId = null;
+        state.statusError = null;
+        setBanner('warning', '所选知识空间不存在或无权访问，已切换到当前可用知识空间。');
+        refreshStatus();
+        return;
+      }
       if (Array.isArray(status.spaces) && status.spaces.length && state.spaceId) {
         const selected = status.selected_space_id || status.active_space_id || null;
         if (selected && selected !== state.spaceId && status.spaces.some(space => space.space_id === state.spaceId)) {
@@ -540,6 +553,7 @@ export function createMindspaceWorkspace(ctx) {
       }
       if (previousSig !== signature || firstLoad) {
         if (state.activeKey === 'home') bumpView('home');
+        if (state.activeKey === 'maintenance') bumpView('maintenance');
         if (statusActive() && !state.proposalsAll.loaded && !state.proposalsAll.loading) refreshSuggestions();
         paintAll();
       } else {
@@ -938,6 +952,10 @@ export function createMindspaceWorkspace(ctx) {
         persist();
         bumpView(tabKeyFor('note', nodeId));
       }
+    }, () => {
+      note.saving = false;
+      paintToolbar();
+      paintAll();
     });
     if (!ok) note.saving = false;
   }
@@ -1237,8 +1255,10 @@ export function createMindspaceWorkspace(ctx) {
       state.tabs.push(tab);
     }
     const assetState = ensureAssetState(assetId);
-    if (focus) {
+    const hasFocus = focus != null && (focus.page_number != null || focus.paragraph_index != null || focus.chunk_id != null || focus.locator != null);
+    if (hasFocus) {
       assetState.focus = focus;
+      assetState.ocrOpen = true;
       const page = focus.page_number
         ?? (focus.chunk_id ? assetState.detail?.chunks?.find(chunk => chunk.chunk_id === focus.chunk_id)?.page_number : null);
       if (page != null) assetState.page = Math.max(1, Number(page) || 1);
@@ -1247,7 +1267,7 @@ export function createMindspaceWorkspace(ctx) {
     state.lastWorkspaceKey = key;
     if (!assetState.detail && !assetState.loading) loadAsset(assetId);
     if (alreadyActive) {
-      if (focus) {
+      if (hasFocus) {
         state.mounted?.controller?.applyFocus?.(assetState.focus);
         bumpView(key);
       }
@@ -1334,6 +1354,9 @@ export function createMindspaceWorkspace(ctx) {
         assetState.proposalPending = null;
         reloadAsset(assetId);
       }
+    }, () => {
+      assetState.proposalPending = null;
+      reloadAsset(assetId);
     });
     paintAll();
   }
@@ -1986,7 +2009,8 @@ export function createMindspaceWorkspace(ctx) {
     sendAction(withSpace({
       type: 'decide_mind_space_proposal', proposal_id: proposal.proposal_id, action,
       expected_content_hash: proposal.content_hash, reason: reason || `desktop ${action}`,
-    }), label, () => {
+    }), label, result => {
+      if (result.ok) state.reviews.filter = 'all';
       refreshProposals();
       readProposal(proposal.proposal_id);
       refreshSuggestions();
@@ -1998,6 +2022,7 @@ export function createMindspaceWorkspace(ctx) {
     sendAction(withSpace({
       type: 'commit_mind_space_proposal', proposal_id: proposal.proposal_id, expected_content_hash: proposal.content_hash,
     }), '提交提案', result => {
+      if (result.ok) state.reviews.filter = 'all';
       refreshProposals();
       readProposal(proposal.proposal_id);
       refreshSuggestions();
@@ -2030,7 +2055,8 @@ export function createMindspaceWorkspace(ctx) {
     sendAction(withSpace({
       type: 'decide_mind_space_issue', issue_id: issue.issue_id, issue_revision: issue.revision,
       action, reason: `desktop ${action}`,
-    }), label, () => {
+    }), label, result => {
+      if (result.ok) state.reviews.issuesFilter = 'all';
       refreshIssues();
       readIssue(issue.issue_id);
       refreshSuggestions();
@@ -2186,8 +2212,12 @@ export function createMindspaceWorkspace(ctx) {
     if (state.explorerOpen) setTimeout(() => state.explorer.searchInput?.focus({ preventScroll: true }), 0);
   }
 
+  function hasInspectorContext(active = activeTab()) {
+    return Boolean(active && ['note', 'asset', 'graph'].includes(active.type));
+  }
+
   function inspectorVisible() {
-    return state.inspectorOpen && (innerWidth > 1100 || state.narrowInspectorShown);
+    return state.inspectorOpen && hasInspectorContext() && (innerWidth > 1100 || state.narrowInspectorShown);
   }
 
   function toggleInspector() {
@@ -2486,7 +2516,6 @@ export function createMindspaceWorkspace(ctx) {
     const explorer = el('aside', 'ms-explorer');
     explorer.setAttribute('aria-label', '文件目录与 Space');
     const explorerHead = el('div', 'ms-explorer-head');
-    explorerHead.append(el('div', 'ms-eyebrow', 'MINDSPACE / SPACE'));
     const spacePickerHost = el('div', 'ms-space-picker-host');
     const searchBox = el('label', 'ms-search-box');
     searchBox.append(iconNode('search', { size: 14 }));
@@ -2606,8 +2635,7 @@ export function createMindspaceWorkspace(ctx) {
     right.replaceChildren();
     const dotState = state.connected ? 'ok' : 'error';
     right.append(el('span', `ms-conn-dot ms-conn-${dotState}`));
-    right.append(el('span', undefined, state.connected ? '真实 Runtime' : 'Runtime 未连接'));
-    right.append(el('span', 'ms-chip ms-chip-muted', 'MINDSPACE UI V1'));
+    right.append(el('span', undefined, state.connected ? 'Runtime 已连接' : 'Runtime 未连接'));
   }
 
   function pendingReviewCount() {
@@ -2735,7 +2763,6 @@ export function createMindspaceWorkspace(ctx) {
     const active = statusActive();
     const dot = el('span', `ms-little-dot${active && state.connected ? '' : ' ms-dot-idle'}`);
     foot.append(dot, el('span', undefined, active ? '本地知识空间' : (state.status?.backend === 'legacy_memory' ? 'Legacy Memory' : (state.status?.backend === 'disabled' ? 'MindSpace 已禁用' : '未连接'))));
-    foot.append(el('span', 'ms-explorer-foot-right', 'MKP V1'));
   }
 
   function treeRow({ iconName, label, title, active = false, depth = 0, onClick, extra = null, className = '' }) {
@@ -2790,10 +2817,11 @@ export function createMindspaceWorkspace(ctx) {
       return;
     }
     if (!statusActive()) {
+      const copy = mindSpaceInactiveView(status);
       const box = el('div', 'ms-explorer-empty');
       box.append(
-        el('strong', undefined, status.backend === 'legacy_memory' ? 'Legacy Memory 模式' : status.backend === 'disabled' ? 'MindSpace 已禁用' : 'MindSpace 尚未初始化'),
-        el('p', undefined, status.reason || '当前后端不提供 Markdown 目录。你仍可打开设置与维护检查切换预检与备份。'),
+        el('strong', undefined, copy.title),
+        el('p', undefined, copy.desc),
       );
       const go = el('button', 'button secondary small', '备份与切换');
       go.type = 'button';
@@ -2815,24 +2843,10 @@ export function createMindspaceWorkspace(ctx) {
     });
     const active = activeTab();
     const sectionTitle = text => el('div', 'ms-section-title', text);
-    scroll.append(el('button', 'ms-railtree-row', '知识首页'));
-    scroll.lastChild.type = 'button';
-    scroll.lastChild.prepend(iconNode('home', { size: 14 }));
-    scroll.lastChild.classList.toggle('active', active?.type === 'home');
-    scroll.lastChild.addEventListener('click', () => openHome());
-
     scroll.append(sectionTitle('工作区'));
-    if (!dirs.length && (status.counts?.nodes ?? 0) === 0 && (status.counts?.assets ?? 0) === 0) {
+    if ((status.counts?.nodes ?? 0) === 0 && (status.counts?.assets ?? 0) === 0) {
       const empty = el('div', 'ms-explorer-empty');
-      empty.append(el('p', undefined, 'Vault 为空。创建第一篇笔记开始记录，或导入真实资料。'));
-      const create = el('button', 'button secondary small', '新建笔记');
-      create.type = 'button';
-      create.addEventListener('click', () => openNewNoteDialog());
-      const imp = el('button', 'button secondary small', '导入资料');
-      imp.type = 'button';
-      imp.addEventListener('click', () => importAsset(false));
-      empty.append(el('div', 'ms-row', undefined));
-      empty.lastChild.append(create, imp);
+      empty.append(el('p', undefined, '暂无笔记'));
       scroll.append(empty);
     }
     for (const dir of dirs) {
@@ -2945,7 +2959,7 @@ export function createMindspaceWorkspace(ctx) {
     const recent = status.recent_nodes ?? [];
     if (recent.length) {
       scroll.append(sectionTitle('最近使用'));
-      for (const node of recent.slice(0, 6)) {
+      for (const node of recent.slice(0, 5)) {
         scroll.append(treeRow({
           iconName: 'fileText', label: node.title || node.path, title: node.path,
           active: active?.key === tabKeyFor('note', node.node_id),
@@ -2953,16 +2967,7 @@ export function createMindspaceWorkspace(ctx) {
         }));
       }
     }
-    scroll.append(sectionTitle('组织'));
-    const reviewRow = treeRow({
-      iconName: 'inbox', label: '待确认建议', title: 'AI 提案与待处理事项（不打断写作）',
-      active: active?.type === 'reviews',
-      onClick: () => openReviews(),
-      extra: el('span', `ms-row-count${pendingReviewCount() ? ' urgent' : ''}`, String(pendingReviewCount())),
-    });
-    scroll.append(reviewRow);
 
-    // Directory counts may have changed since status loaded; show a hint if desired.
     scroll.scrollTop = keepScroll;
     paintExplorerFoot();
   }
@@ -3116,36 +3121,7 @@ export function createMindspaceWorkspace(ctx) {
           } else edit.title = '在 CodeMirror 6 编辑器中编辑 Markdown（⌘E）';
           edit.addEventListener('click', () => setNoteMode(active.id, 'edit'));
           right.append(edit);
-          const source = primarySourceForNote(note.detail);
-          if (source) {
-            const compare = el('button', 'button ghost small');
-            compare.type = 'button';
-            compare.append(iconNode('link', { size: 14 }), el('span', undefined, '对照来源'));
-            compare.title = `打开 ${source.label} 对照原件与 OCR`;
-            compare.addEventListener('click', () => {
-              openAsset(source.assetId, source.focus);
-            });
-            right.append(compare);
-          }
           if (note.dirty) right.append(el('span', 'ms-save-label ms-save-dirty', '● 未保存草稿'));
-        }
-      }
-    } else if (active?.type === 'asset') {
-      const assetState = state.assets[active.id];
-      const detail = assetState?.detail;
-      if (detail) {
-        const hasOcr = (detail.visual_analyses?.length ?? 0) > 0 || (detail.chunks?.length ?? 0) > 0;
-        if (hasOcr) {
-          const ocrToggle = el('button', `ms-tool-btn${assetState.ocrOpen ? ' ms-tool-active' : ''}`, assetState.ocrOpen ? '对照视图：开' : '对照视图：关');
-          ocrToggle.type = 'button';
-          ocrToggle.title = '切换原文与 OCR/提取结果对照面板';
-          ocrToggle.setAttribute('aria-pressed', String(assetState.ocrOpen));
-          ocrToggle.addEventListener('click', () => {
-            assetState.ocrOpen = !assetState.ocrOpen;
-            bumpView(tabKeyFor('asset', active.id));
-            paintAll();
-          });
-          right.append(ocrToggle);
         }
       }
     }
@@ -3155,33 +3131,19 @@ export function createMindspaceWorkspace(ctx) {
     searchBtn.setAttribute('aria-label', '搜索笔记与资料');
     searchBtn.append(iconNode('search', { size: 15 }));
     searchBtn.addEventListener('click', focusExplorer);
-    const inspectorBtn = el('button', 'ms-tool-btn');
-    inspectorBtn.type = 'button';
-    inspectorBtn.title = inspectorVisible() ? '收起关联上下文' : '展开关联上下文';
-    inspectorBtn.setAttribute('aria-label', '切换关联上下文面板');
-    inspectorBtn.setAttribute('aria-pressed', String(inspectorVisible()));
-    inspectorBtn.append(iconNode('panelRight', { size: 16 }));
-    inspectorBtn.addEventListener('click', toggleInspector);
-    right.append(searchBtn, inspectorBtn);
-    host.append(right);
-  }
-
-  function primarySourceForNote(detail) {
-    for (const source of detail?.sources ?? []) {
-      const locator = source.locator ?? {};
-      if (typeof locator.asset_id === 'string' && locator.asset_id) {
-        return {
-          assetId: locator.asset_id,
-          label: assetLocatorLabel(locator),
-          focus: { page_number: locator.page, paragraph_index: locator.paragraph, chunk_id: locator.chunk_id },
-        };
-      }
+    if (hasInspectorContext(active)) {
+      const inspectorBtn = el('button', 'ms-tool-btn');
+      inspectorBtn.type = 'button';
+      inspectorBtn.title = inspectorVisible() ? '收起关联上下文' : '展开关联上下文';
+      inspectorBtn.setAttribute('aria-label', '切换关联上下文面板');
+      inspectorBtn.setAttribute('aria-pressed', String(inspectorVisible()));
+      inspectorBtn.append(iconNode('panelRight', { size: 16 }));
+      inspectorBtn.addEventListener('click', toggleInspector);
+      right.append(searchBtn, inspectorBtn);
+    } else {
+      right.append(searchBtn);
     }
-    return null;
-  }
-
-  function assetLocatorLabel(locator) {
-    return assetLocationLabel({ page_number: locator?.page, paragraph_index: locator?.paragraph, locator }) || '原件';
+    host.append(right);
   }
 
   function paintBanner() {
@@ -3362,8 +3324,8 @@ export function createMindspaceWorkspace(ctx) {
       for (const proposal of suggestions.slice(0, 8)) {
         scroll.append(panelButton({
           iconName: 'sparkle',
-          title: `${proposalStateLabel(proposal.state)} · ${proposal.kind}`,
-          desc: `${proposal.risk} · ${(proposal.target_paths ?? []).join(', ') || proposal.proposal_id}`,
+          title: `${proposalStateLabel(proposal.state)} · ${proposalKindLabel(proposal.kind)}`,
+          desc: `${proposal.state === 'pending' ? `${proposalRiskLabel(proposal.risk)} · ` : ''}${(proposal.target_paths ?? []).join(', ') || '关联提案'}`,
           onClick: () => openProposal(proposal.proposal_id),
         }));
       }
@@ -3373,9 +3335,9 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(el('hr', 'ms-inspector-sep'));
     }
 
-    scroll.append(panelLabel('关联知识 · 语义关系'));
+    scroll.append(panelLabel('语义关系'));
     const relations = detail.relations ?? [];
-    if (!relations.length) scroll.append(el('div', 'ms-muted ms-small', '没有正式语义关系（Wikilink 不会被当作语义关系）。'));
+    if (!relations.length) scroll.append(el('div', 'ms-muted ms-small', '暂无语义关系'));
     for (const relation of relations) {
       const outgoing = relation.from_node_id === nodeId;
       const other = outgoing ? relation.to_node_id : relation.from_node_id;
@@ -3393,33 +3355,32 @@ export function createMindspaceWorkspace(ctx) {
     const incomingRelations = (graph?.edges ?? []).filter(edge => edge.kind === 'relation' && edge.to_node_id === nodeId && edge.from_node_id !== nodeId);
     scroll.append(panelLabel(`反向链接${incoming.length + incomingRelations.length ? `（${incoming.length + incomingRelations.length}）` : ''}`));
     if (!incoming.length && !incomingRelations.length) {
-      scroll.append(el('div', 'ms-muted ms-small', graph ? '已加载图谱视图中没有指向这篇笔记的反向链接。' : '正在读取图谱索引…'));
+      scroll.append(el('div', 'ms-muted ms-small', graph ? '暂无反向链接' : '正在读取图谱索引…'));
     }
     for (const edge of incoming) {
       scroll.append(panelButton({
         iconName: 'link', title: nodeTitleById(edge.from_node_id),
-        desc: 'Wikilink 导航（来自图谱索引）', badgeText: '双链',
+        badgeText: '双链',
         onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
       }));
     }
     for (const edge of incomingRelations) {
       scroll.append(panelButton({
         iconName: 'network', title: `← ${nodeTitleById(edge.from_node_id)}`,
-        desc: `${relationTypeLabel(edge.relation_type)} · 语义关系`,
+        desc: relationTypeLabel(edge.relation_type),
         onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
       }));
     }
-    scroll.append(el('p', 'ms-muted ms-small', '反向链接来自有界图谱索引，不是全库无界扫描。'));
 
-    scroll.append(panelLabel('Wikilink 导航关系'));
+    scroll.append(panelLabel('Wikilink'));
     const outgoing = detail.wikilinks ?? [];
-    if (!outgoing.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记没有 Wikilink 出链。'));
+    if (!outgoing.length) scroll.append(el('div', 'ms-muted ms-small', '暂无 Wikilink'));
     for (const target of outgoing.slice(0, 24)) {
       const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
       const resolved = findNodeByTarget(parsed.target);
       scroll.append(panelButton({
         iconName: 'link', title: resolved?.title || parsed.alias || target,
-        desc: resolved ? `Wikilink 导航 → ${resolved.path || resolved.title}` : 'Wikilink 导航 · 点击解析跳转（不等于语义关系）',
+        desc: resolved ? (resolved.path || resolved.title) : '未解析',
         onClick: () => openWikilink(nodeId, parsed),
       }));
     }
@@ -3427,18 +3388,13 @@ export function createMindspaceWorkspace(ctx) {
     const local = el('button', 'button secondary small', '在图谱中定位');
     local.type = 'button';
     local.addEventListener('click', () => openLocalGraph(nodeId));
-    const global = el('button', 'button ghost small', '全局图谱');
-    global.type = 'button';
-    global.addEventListener('click', () => openGraph('global'));
-    const row = el('div', 'ms-row');
-    row.append(local, global);
-    scroll.append(row);
+    scroll.append(local);
   }
 
   function paintNoteSources(scroll, detail) {
     const sources = detail.sources ?? [];
-    scroll.append(panelLabel(`Source 来源${sources.length ? `（${sources.length}）` : ''}`));
-    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记没有绑定来源记录。'));
+    scroll.append(panelLabel(`来源${sources.length ? `（${sources.length}）` : ''}`));
+    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '暂无来源'));
     for (const source of sources) {
       const locator = source.locator ?? {};
       const locLabel = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }) || '原件';
@@ -3463,11 +3419,10 @@ export function createMindspaceWorkspace(ctx) {
         openRow.append(el('span', 'ms-muted ms-small', info?.original_filename || '来源资料'), open);
         box.append(openRow);
       } else {
-        box.append(el('div', 'ms-muted ms-small', '该来源没有可跳转的资料原件（可能来自对话捕获或外部文本）。'));
+        box.append(el('div', 'ms-muted ms-small', '此来源没有可打开的资料原件。'));
       }
       scroll.append(box);
     }
-    scroll.append(el('p', 'ms-muted ms-small', '来源对照会在独立资料标签中打开真实原件与 OCR 结果；使用工具栏返回箭头可回到当前笔记。'));
   }
 
   function paintNoteHistory(scroll, nodeId, detail) {
@@ -3515,19 +3470,18 @@ export function createMindspaceWorkspace(ctx) {
 
   function paintAssetRelated(scroll, detail) {
     const asset = detail.asset;
+    const assetState = state.assets[asset.asset_id];
     scroll.append(panelLabel('资料信息'));
     const box = el('div', 'ms-inspector-card');
     box.append(
       el('div', 'ms-item-title', asset.original_filename),
-      el('div', 'ms-item-desc', `${asset.asset_kind} · ${asset.mime_type} · ${formatBytes(asset.size_bytes)}`),
-      el('div', 'ms-muted ms-small', `${asset.storage_kind === 'external' ? '外部引用' : '托管原件'} · 解析 ${asset.parse_status} · 可用性 ${asset.available ? 'verified' : asset.availability}`),
-      el('div', 'ms-muted ms-small', `哈希 ${shortId(asset.content_hash)} · 导入 ${formatTime(asset.created_at)}`),
-      el('div', 'ms-muted ms-small', `片段 ${asset.chunk_count}${detail.chunks_total ? `（共 ${detail.chunks_total}）` : ''} · 模型派生结果 ${detail.visual_analyses?.length ?? 0}`),
+      el('div', 'ms-item-desc', `${asset.asset_kind.toUpperCase()} · ${formatBytes(asset.size_bytes)}${asset.chunk_count ? ` · ${asset.chunk_count} 段` : ''}`),
     );
+    if (!asset.available) box.append(el('div', 'ms-error-line', `原件不可用 · ${asset.availability}`));
     scroll.append(box);
     if (asset.parse_error) scroll.append(el('div', 'ms-banner ms-banner-warning', asset.parse_error));
-    scroll.append(panelLabel(`相关知识节点（${detail.related_nodes?.length ?? 0}）`));
-    if (!detail.related_nodes?.length) scroll.append(el('div', 'ms-muted ms-small', '尚无笔记引用该资料的证据。'));
+    scroll.append(panelLabel(`相关知识（${detail.related_nodes?.length ?? 0}）`));
+    if (!detail.related_nodes?.length) scroll.append(el('div', 'ms-muted ms-small', '暂无关联笔记'));
     for (const node of detail.related_nodes ?? []) {
       scroll.append(panelButton({
         iconName: 'fileText', title: node.title || node.path, desc: node.path,
@@ -3535,27 +3489,51 @@ export function createMindspaceWorkspace(ctx) {
       }));
     }
     scroll.append(el('hr', 'ms-inspector-sep'));
-    scroll.append(panelLabel('OCR / 视觉分析'));
+    scroll.append(panelLabel('OCR / 视觉结果'));
     const analyses = detail.visual_analyses ?? [];
-    if (!analyses.length) scroll.append(el('div', 'ms-muted ms-small', '尚未执行 OCR 或视觉理解；结果会以 model_derived 标记。'));
+    if (!analyses.length) scroll.append(el('div', 'ms-muted ms-small', '暂无结果'));
     for (const analysis of analyses.slice(0, 12)) {
       scroll.append(panelButton({
         iconName: 'sparkle',
         title: `${visualKindLabel(analysis.kind)} · ${visualStatusLabel(analysis.status)}`,
-        desc: `${analysis.provider}/${analysis.model} · ${visualPageLabel(analysis.page_identity, analysis.page_number)}${analysis.model_derived ? ' · model_derived' : ''}`,
+        desc: `${visualPageLabel(analysis.page_identity, analysis.page_number)}${analysis.model_derived ? ' · model_derived' : ''}`,
         onClick: () => {
-          state.inspectorTab = 'sources';
-          persist();
-          paintInspector();
+          if (assetState) {
+            assetState.ocrOpen = true;
+            if (analysis.page_number != null) assetState.page = analysis.page_number;
+          }
+          bumpView(tabKeyFor('asset', asset.asset_id));
+          paintAll();
         },
       }));
+    }
+    scroll.append(el('hr', 'ms-inspector-sep'));
+    scroll.append(panelLabel('生成知识提案'));
+    if (assetState) {
+      const proposalRow = el('div', 'ms-asset-proposal ms-inspector-proposal');
+      const input = el('input', 'ms-input ms-input-small');
+      input.type = 'text';
+      input.placeholder = '可选：聚焦主题';
+      input.setAttribute('aria-label', '资料提案聚焦主题');
+      input.value = assetState.proposalFocus || '';
+      input.disabled = Boolean(assetState.proposalPending);
+      input.addEventListener('input', () => { assetState.proposalFocus = input.value; });
+      const propose = el('button', 'button secondary small', assetState.proposalPending ? '生成中…' : '生成提案');
+      propose.type = 'button';
+      propose.disabled = Boolean(state.action) || Boolean(assetState.proposalPending) || !asset.chunk_count;
+      propose.title = asset.chunk_count
+        ? '只发送有界提取片段，结果进入待审批提案'
+        : '没有提取片段的资料不能生成知识提案';
+      propose.addEventListener('click', () => proposeAsset(asset.asset_id, (assetState.proposalFocus || '').trim()));
+      proposalRow.append(input, propose);
+      scroll.append(proposalRow);
     }
   }
 
   function paintAssetSources(scroll, detail) {
     const sources = detail.sources ?? [];
     scroll.append(panelLabel(`来源定位${sources.length ? `（${sources.length}）` : ''}`));
-    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '该资料没有记录来源定位。'));
+    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '暂无来源定位'));
     for (const source of sources.slice(0, 40)) {
       const locator = source.locator ?? {};
       const loc = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator });
@@ -3572,13 +3550,23 @@ export function createMindspaceWorkspace(ctx) {
         },
       }));
     }
-    scroll.append(el('p', 'ms-muted ms-small', '覆盖层与 OCR 对照在中间阅读器完成；原文提取片段与模型派生结果分别标注来源。'));
   }
 
   function paintAssetHistory(scroll, detail) {
-    scroll.append(panelLabel('资料历史与解析器'));
+    scroll.append(panelLabel('资料历史'));
     const asset = detail.asset;
-    scroll.append(el('div', 'ms-panel-note', `资料按内容寻址保存，没有笔记式 Revision 历史。原件哈希 ${asset.content_hash}；解析器 ${asset.parser_name || '-'} ${asset.parser_version || ''}；更新于 ${formatTime(asset.updated_at)}。`));
+    for (const [label, value] of [
+      ['导入时间', formatTime(asset.created_at)],
+      ['更新时间', formatTime(asset.updated_at)],
+      ['解析状态', asset.parse_status],
+      ['解析器', `${asset.parser_name || '-'} ${asset.parser_version || ''}`.trim()],
+      ['存储', asset.storage_kind === 'external' ? '外部引用' : '托管原件'],
+      ['内容哈希', asset.content_hash],
+    ]) {
+      const row = el('div', 'ms-inspector-kv');
+      row.append(el('span', 'ms-muted ms-small', label), el('span', 'ms-mono ms-small', String(value ?? '-')));
+      scroll.append(row);
+    }
     if (detail.chunks?.length) {
       const groups = new Map();
       for (const chunk of detail.chunks) {
@@ -3607,18 +3595,14 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(el('div', 'ms-item-title', edge.kind === 'relation' ? relationTypeLabel(edge.relation_type) : edge.kind === 'source' ? '来源边' : 'Wikilink 导航'));
       scroll.append(el('div', 'ms-item-desc', `${fromName} → ${toName}`));
       const meta = el('div', 'ms-meta-row');
-      meta.append(badge(edge.kind, edge.kind === 'relation' ? 'accent' : 'muted'), edge.status ? badge(edge.status, toneForStatus(edge.status)) : null);
+      meta.append(badge(edge.kind, edge.kind === 'relation' ? 'accent' : 'muted'));
+    if (edge.status) meta.append(badge(edge.status, toneForStatus(edge.status)));
       scroll.append(meta);
       if (edge.dangling) scroll.append(el('div', 'ms-banner ms-banner-warning', '目标节点不在当前有界图谱视图内（dangling），仍保留真实关系方向。'));
       if (edge.sources?.length) {
-        scroll.append(panelLabel('关系绑定来源'));
+        scroll.append(panelLabel('来源'));
         for (const sourceId of edge.sources) scroll.append(el('div', 'ms-mono ms-small', sourceId));
       }
-      scroll.append(el('p', 'ms-muted ms-small', edge.kind === 'relation'
-        ? '语义关系来自宿主 MKP Relation，方向由 from → to 确定；不会由普通 Wikilink 自动升级而成。'
-        : edge.kind === 'source'
-          ? '来源边指向真实 Source 记录，点击来源节点可在资料阅读器中打开对应页面。'
-          : 'Wikilink 仅表示导航关系，不是 supports / contradicts 等正式语义关系。'));
       return;
     }
     if (selectedNodeId) {
@@ -3632,7 +3616,9 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(panelLabel('选中节点'));
       scroll.append(el('div', 'ms-node-detail-title', node.title));
       const meta = el('div', 'ms-meta-row');
-      meta.append(badge(nodeTypeLabel(node.node_type), 'accent'), node.status ? badge(node.status, toneForStatus(node.status)) : null, node.trust ? badge(`信任 ${node.trust}`, 'muted') : null);
+      meta.append(badge(nodeTypeLabel(node.node_type), 'accent'));
+      if (node.status) meta.append(badge(node.status, toneForStatus(node.status)));
+      if (node.trust) meta.append(badge(`信任 ${node.trust}`, 'muted'));
       scroll.append(meta);
       if (node.path) scroll.append(el('div', 'ms-muted ms-small ms-mono', node.path));
       const actions = el('div', 'ms-row');
@@ -3649,7 +3635,7 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(actions);
       if (node.virtual === 'source' || node.node_type === 'source') {
         const locator = node.source?.locator ?? {};
-        scroll.append(el('div', 'ms-panel-note', `来源 ${node.source?.source_id || node.node_id} · 级别 ${node.source?.evidence_level || node.trust || '-'}${locator.page != null ? ` · 第 ${locator.page} 页` : ''}。点击“打开节点”在资料阅读器中定位原始页面。`));
+        scroll.append(el('div', 'ms-panel-note', `${node.source?.evidence_level || node.trust || '来源'}${locator.page != null ? ` · 第 ${locator.page} 页` : ''}`));
         return;
       }
       const info = graphDetailInfo(node.node_id);
@@ -3676,20 +3662,20 @@ export function createMindspaceWorkspace(ctx) {
             }));
           }
         } else {
-          scroll.append(el('div', 'ms-muted ms-small', '该节点没有正式语义关系。'));
+          scroll.append(el('div', 'ms-muted ms-small', '暂无语义关系'));
         }
         if (detail.wikilinks?.length) {
-          scroll.append(panelLabel('Wikilink 导航'));
+          scroll.append(panelLabel('Wikilink'));
           for (const target of detail.wikilinks.slice(0, 16)) {
             const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
             scroll.append(panelButton({
-              iconName: 'link', title: parsed.alias || target, desc: '导航关系旁观；不是语义 Relation',
+              iconName: 'link', title: parsed.alias || target,
               onClick: () => openWikilink(node.node_id, parsed),
             }));
           }
         }
-        scroll.append(panelLabel(`节点来源（${detail.sources?.length ?? 0}）`));
-        if (!detail.sources?.length) scroll.append(el('div', 'ms-muted ms-small', '该节点没有直接来源绑定。'));
+        scroll.append(panelLabel(`来源（${detail.sources?.length ?? 0}）`));
+        if (!detail.sources?.length) scroll.append(el('div', 'ms-muted ms-small', '暂无来源'));
         for (const source of detail.sources ?? []) {
           const locator = source.locator ?? {};
           scroll.append(panelButton({
@@ -3704,36 +3690,28 @@ export function createMindspaceWorkspace(ctx) {
           }));
         }
       }
-      const edgeList = edges.filter(edge => edge.from_node_id === node.node_id || edge.to_node_id === node.node_id);
-      if (edgeList.length) {
-        scroll.append(panelLabel(`视图中的关系边（${edgeList.length}）`));
-        for (const edge of edgeList.slice(0, 24)) {
-          const outgoing = edge.from_node_id === node.node_id;
-          scroll.append(panelButton({
-            iconName: 'network', title: `${outgoing ? '→' : '←'} ${nodeTitleById(outgoing ? edge.to_node_id : edge.from_node_id)}`,
-            desc: edge.kind === 'relation' ? relationTypeLabel(edge.relation_type) : edge.kind === 'source' ? '来源边（虚线）' : 'Wikilink',
-            onClick: () => selectGraphEdge(edge.edge_id),
-          }));
-        }
-      }
-      scroll.append(el('hr', 'ms-inspector-sep'));
-      scroll.append(el('p', 'ms-muted ms-small', '语义关系（depends_on、supports、contradicts、supersedes 等）与 Wikilink 导航不同；来源边为虚线，点击来源节点可直接打开原件。'));
+      void edges;
       return;
     }
-    scroll.append(el('div', 'ms-panel-note', '点击图中的节点或关系边查看详情；双击节点可在工作区打开对应笔记。'));
-    scroll.append(el('div', 'ms-panel-label', '关系约定'));
-    scroll.append(el('p', 'ms-muted ms-small', '语义关系（depends_on、supports 等）与 Wikilink 导航不同；来源边（虚线）指向真实 Source/资料页面，箭头表示真实方向。'));
+    scroll.append(el('div', 'ms-muted ms-small', '选择节点或关系查看详情'));
   }
 
   function statusKindsLabel() {
     const active = activeTab();
     if (!active) return '';
-    if (active.type === 'note') return 'Markdown · MKP V1';
-    if (active.type === 'asset') return '原件 / 来源 / 派生文本';
-    if (active.type === 'graph') return 'Node / Relation / Wikilink';
-    if (active.type === 'reviews') return 'Proposal / Attention';
-    if (active.type === 'maintenance') return 'R5.1 维护投影';
-    return 'CodeLeveler · MindSpace';
+    if (active.type === 'note') return 'Markdown';
+    if (active.type === 'asset') {
+      const asset = state.assets[active.id]?.detail?.asset;
+      if (asset?.asset_kind === 'pdf') return 'PDF';
+      if (asset?.asset_kind === 'image') return '图片';
+      if (asset?.asset_kind === 'docx') return 'DOCX';
+      if (asset?.asset_kind === 'text') return 'TXT';
+      return '资料';
+    }
+    if (active.type === 'graph') return '知识图谱';
+    if (active.type === 'reviews') return '审核';
+    if (active.type === 'maintenance') return '设置与维护';
+    return '知识首页';
   }
 
   function paintStatusbar() {
@@ -3743,30 +3721,23 @@ export function createMindspaceWorkspace(ctx) {
     const active = activeTab();
     bar.append(el('span', 'ms-status-kind', statusKindsLabel()));
     let middle = '';
-    let right = state.connected ? (state.status?.backend ? `后端 ${state.status.backend}` : 'Runtime 在线') : 'Runtime 未连接';
+    let right = state.connected ? '' : 'Runtime 未连接';
     if (active?.type === 'note') {
       const note = state.notes[active.id];
       if (note?.dirty) middle = '● 未保存';
-      else if (note?.mode === 'edit') middle = '编辑模式';
-      else if (note?.detail) middle = '只读预览 · 受控保存';
-      if (note?.detail) right = `修订 ${shortId(note.detail.node.current_revision_id)}`;
+      else if (note?.mode === 'edit') middle = '编辑中';
+      else if (note?.detail) middle = '已保存';
     } else if (active?.type === 'asset') {
-      const assetState = state.assets[active.id];
-      const asset = assetState?.detail?.asset;
-      if (asset) {
-        middle = asset.available ? '原件可预览' : `原件不可用 · ${asset.availability}`;
-        right = `${asset.asset_kind} · ${formatCount(asset.chunk_count)} 片段`;
-      }
+      const asset = state.assets[active.id]?.detail?.asset;
+      if (asset) middle = asset.available ? '原件可预览' : `原件不可用 · ${asset.availability}`;
     } else if (active?.type === 'graph') {
-      const data = graphCurrentData();
-      middle = `${data.nodes.length} 节点 · ${data.edges.length} 边`;
-      right = state.graph.scope === 'local' ? '局部 · 有界来源' : '全局 · 有界视图';
+      middle = state.graph.scope === 'local' ? '局部' : '全局';
     } else if (active?.type === 'reviews') {
-      middle = `${state.reviews.proposals.length} 提案 · ${state.reviews.issues.length} 事项`;
+      middle = state.reviews.mode === 'issues' ? '待处理事项' : 'AI 提案';
     } else if (active?.type === 'maintenance') {
       middle = state.status ? `${state.status.backend}${state.status.initialized ? ' · 已初始化' : ' · 未初始化'}` : '';
     }
-    bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle || '真实 Runtime 投影'), el('span', 'ms-grow'), el('span', 'ms-status-right', right));
+    bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle), el('span', 'ms-grow'), el('span', 'ms-status-right', right));
   }
 
   function paintAll() {
@@ -4061,6 +4032,7 @@ export function createMindspaceWorkspace(ctx) {
     setBanner,
     clearBanner,
     bumpView,
+    bumpActiveView,
     paintAll,
     paintInspector,
     paintExplorerTree,

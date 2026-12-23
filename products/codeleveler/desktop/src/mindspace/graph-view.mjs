@@ -67,9 +67,6 @@ export function renderGraphView(ws, host) {
     const { full, base, focusId } = fullGraphData();
     currentFull = full;
     const toolbar = el('div', 'ms-graph-toolbar');
-    const heading = el('div', 'ms-graph-heading');
-    heading.append(el('b', undefined, '知识图谱'), el('span', 'ms-muted ms-small', state.scope === 'local' ? '当前知识的局部关系与来源' : '当前 Space 的全局关系（有界视图）'));
-    toolbar.append(heading);
     const scope = el('div', 'ms-segmented');
     scope.setAttribute('role', 'tablist');
     scope.setAttribute('aria-label', '图谱范围');
@@ -166,12 +163,12 @@ export function renderGraphView(ws, host) {
     const statsLine = el('div', 'ms-graph-stats');
     if (state.scope === 'local') {
       statsLine.textContent = focusId
-        ? `局部图谱 · ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条真实关系（含来源）`
-        : '局部图谱需要选择一个知识节点';
+        ? `局部图谱 · ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边`
+        : '局部图谱 · 请选择节点';
     } else if (base.truncated) {
-      statsLine.textContent = `有界加载：显示 ${currentView.nodes.length} / 共 ${base.total_nodes} 个节点，${currentView.edges.length} / 共 ${base.total_edges} 条边（大图已降级简化显示，使用筛选或局部视图聚焦）`;
+      statsLine.textContent = `显示 ${currentView.nodes.length} / 共 ${base.total_nodes} 个节点 · ${currentView.edges.length} / 共 ${base.total_edges} 条边 · 大图已简化`;
     } else {
-      statsLine.textContent = `显示 ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边 · 真实 Node / Relation / Wikilink`;
+      statsLine.textContent = `${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边`;
     }
     toolbar.append(statsLine);
 
@@ -202,7 +199,7 @@ export function renderGraphView(ws, host) {
     if (state.scope === 'local') {
       if (!focusId) {
         const empty = el('div', 'ms-state');
-        empty.append(el('p', undefined, '选择图谱节点或在笔记的关联面板中点击“在图谱中定位”，即可查看该知识的局部关系。'));
+        empty.append(el('p', undefined, '选择一个节点查看局部关系'));
         const global = el('button', 'button secondary small', '查看全局图谱');
         global.type = 'button';
         global.addEventListener('click', () => ws.setGraphScope('global'));
@@ -253,7 +250,13 @@ export function renderGraphView(ws, host) {
     svg.append(camera);
     stage.append(svg);
 
-    const help = el('div', 'ms-graph-help', '拖拽画布 · 滚轮缩放 · 点击节点查看详情 · 双击打开节点');
+    const helpMenu = el('details', 'ms-graph-help-menu');
+    const helpSummary = el('summary', 'ms-tool-btn ms-graph-help-btn');
+    helpSummary.title = '图谱操作帮助';
+    helpSummary.setAttribute('aria-label', '图谱操作帮助');
+    helpSummary.textContent = '?';
+    const helpPop = el('div', 'ms-graph-help-pop', '拖拽平移 · 滚轮缩放 · 点击节点查看详情 · 双击或 Enter 打开笔记');
+    helpMenu.append(helpSummary, helpPop);
     const zoomBox = el('div', 'ms-graph-zoom');
     const zoomButton = (label, title, handler) => {
       const button = el('button', undefined, label);
@@ -268,7 +271,7 @@ export function renderGraphView(ws, host) {
     zoomButton('−', '缩小', () => zoomBy(1 / 1.2));
     zoomButton('⌖', '重置视图', () => resetView());
     const footer = el('div', 'ms-graph-footer');
-    footer.append(help, zoomBox);
+    footer.append(helpMenu, zoomBox);
     if (currentView.nodes.length > 160) {
       stage.append(el('div', 'ms-graph-degrade', '大图简化显示：已隐藏部分标签与阴影以保证交互流畅'));
     }

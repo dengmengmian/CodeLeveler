@@ -28,12 +28,6 @@ export function renderNoteView(ws, host, nodeId) {
   let destroyed = false;
   let pillNode = null;
 
-  function parentPath(path) {
-    const parts = String(path ?? '').split('/').filter(Boolean);
-    parts.pop();
-    return parts.join(' / ') || '根目录';
-  }
-
   function paint() {
     if (destroyed) return;
     const detail = note.detail;
@@ -41,7 +35,7 @@ export function renderNoteView(ws, host, nodeId) {
     article.replaceChildren();
 
     if (!detail && note.loading) {
-      article.append(el('div', 'ms-doc-path', undefined), el('div', 'ms-state ms-loading', '正在读取笔记…'));
+      article.append(el('div', 'ms-state ms-loading', '正在读取笔记…'));
       return;
     }
     if (!detail && note.error) {
@@ -61,22 +55,15 @@ export function renderNoteView(ws, host, nodeId) {
     const title = summary.title || summary.path || '未命名笔记';
     article.dataset.nodeId = nodeId;
     article.dataset.mode = note.mode;
-    const pathRow = el('div', 'ms-doc-path');
-    pathRow.append(iconNode('folder', { size: 13 }), el('span', undefined, `${parentPath(summary.path)} · Markdown`));
     const titleNode = el('h1', 'ms-doc-title');
     titleNode.textContent = title;
     const sub = el('div', 'ms-doc-sub');
     const updated = formatTime(summary.updated_at);
-    sub.append(el('span', undefined, `更新于 ${updated}`));
-    sub.append(el('span', 'ms-dot-sep', '·'));
-    sub.append(el('span', undefined, summary.path || '本地 Vault'));
-    sub.append(el('span', 'ms-dot-sep', '·'));
-    const savedLabel = note.dirty ? '● 未保存草稿' : (note.mode === 'edit' ? '编辑模式' : '只读预览');
+    const savedLabel = note.dirty ? '● 未保存草稿' : (note.mode === 'edit' ? '编辑中' : '已保存');
     const savePill = el('span', `ms-pill${note.dirty ? ' ms-pill-dirty' : ''}`, savedLabel);
     pillNode = savePill;
-    sub.append(savePill);
-    if (summary.status) sub.append(el('span', `ms-chip ms-chip-${summary.status === 'active' ? 'ok' : 'muted'}`, summary.status));
-    article.append(pathRow, titleNode, sub);
+    sub.append(savePill, el('span', 'ms-dot-sep', '·'), el('span', undefined, summary.path || '本地 Vault'), el('span', 'ms-dot-sep', '·'), el('span', undefined, `更新于 ${updated}`));
+    article.append(titleNode, sub);
 
     if (note.error) {
       const banner = el('div', 'ms-banner ms-banner-warning', note.error);
@@ -88,7 +75,7 @@ export function renderNoteView(ws, host, nodeId) {
       warning.setAttribute('role', 'status');
       warning.append(
         iconNode('alert', { size: 14 }),
-        el('span', undefined, '检测到该笔记在磁盘上已被其他编辑器修改；当前草稿保留，保存时由 Runtime 做 CAS 校验，不会直接覆盖。'),
+        el('span', undefined, '笔记已在外部修改；当前草稿保留，保存时会做 CAS 校验，不会直接覆盖。'),
       );
       article.append(warning);
     }
@@ -99,7 +86,7 @@ export function renderNoteView(ws, host, nodeId) {
 
     if (note.mode === 'edit') {
       if (detail.content_truncated) {
-        article.append(el('div', 'ms-state ms-error', '笔记内容超过当前显示上限，为避免覆盖完整文件，仅支持只读查看。'));
+        article.append(el('div', 'ms-state ms-error', '内容超过显示上限，只能只读查看，避免覆盖完整文件。'));
         return;
       }
       const editorWrap = el('div', 'ms-editor-wrap');
@@ -117,7 +104,7 @@ export function renderNoteView(ws, host, nodeId) {
       addFormat('H', '设为标题（## ）', 'heading');
       addFormat('[[ ]]', '插入 Wikilink', 'wikilink');
       addFormat('`', '行内代码', 'code');
-      formatBar.append(el('span', 'ms-format-hint', 'Markdown 源码 · ⌘S 保存 · 顶部 MKP frontmatter 由 Runtime 维护，请保留 · 保存走受控 CAS 写入'));
+      formatBar.append(el('span', 'ms-format-hint', 'Markdown · ⌘S 保存'));
       editorWrap.append(formatBar);
       const editorHost = el('div', 'ms-editor-host');
       editorHost.dataset.nodeId = nodeId;
@@ -169,13 +156,7 @@ export function renderNoteView(ws, host, nodeId) {
     }
     if (!String(content ?? '').trim()) {
       const empty = el('div', 'ms-inline-empty');
-      empty.append(el('p', undefined, '这篇笔记还没有内容。'));
-      if (!detail.content_truncated && !ws.state.action) {
-        const edit = el('button', 'button secondary small', '开始编辑');
-        edit.type = 'button';
-        edit.addEventListener('click', () => ws.setNoteMode(nodeId, 'edit'));
-        empty.append(edit);
-      }
+      empty.append(el('p', undefined, '暂无内容。点击工具栏「编辑」开始写作。'));
       article.append(empty);
     }
   }

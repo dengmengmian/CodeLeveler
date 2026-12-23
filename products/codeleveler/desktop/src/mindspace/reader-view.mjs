@@ -59,32 +59,43 @@ export function renderAssetView(ws, host, assetId) {
       : asset.asset_kind === 'docx' ? 'DOCX' : asset.asset_kind === 'text' ? 'TXT' : asset.asset_kind;
     const head = el('div', 'ms-asset-head');
     const titleWrap = el('div', 'ms-asset-title-wrap');
-    titleWrap.append(el('div', 'ms-eyebrow', `SOURCE / ${kindLabel}`));
     titleWrap.append(el('h1', 'ms-asset-title', asset.original_filename || asset.display_name || asset.asset_id));
     const metaRow = el('div', 'ms-meta-row');
-    metaRow.append(
-      badge(asset.parse_status, toneForStatus(asset.parse_status)),
-      asset.available ? badge('原件可用', 'ok') : badge(`原件不可用 · ${asset.availability}`, 'error'),
-      el('span', 'ms-muted', `${asset.mime_type} · ${formatBytes(asset.size_bytes)}`),
-      el('span', 'ms-muted', asset.storage_kind === 'external' ? '外部引用' : '托管原件'),
-      el('span', 'ms-mono', shortId(asset.content_hash)),
-    );
+    metaRow.append(el('span', 'ms-muted', `${kindLabel} · ${formatBytes(asset.size_bytes)}${asset.chunk_count ? ` · ${asset.chunk_count} 段` : ''}`));
+    if (asset.asset_kind === 'docx') metaRow.append(el('span', 'ms-chip ms-chip-muted', '提取内容视图'));
+    if (asset.parse_status && asset.parse_status !== 'parsed') metaRow.append(badge(asset.parse_status, toneForStatus(asset.parse_status)));
+    if (asset.storage_kind === 'external') metaRow.append(badge('外部引用', 'muted'));
+    if (!asset.available) metaRow.append(badge(`原件不可用 · ${asset.availability}`, 'error'));
     titleWrap.append(metaRow);
-    const actions = el('div', 'ms-asset-actions');
     const busy = Boolean(ws.state.action);
-    const addAction = (label, className, handler, titleText) => {
-      const button = el('button', `button ${className} small`, label);
+    const actions = el('div', 'ms-asset-actions');
+    const menu = el('details', 'ms-overflow-menu');
+    const summary = el('summary', 'ms-tool-btn');
+    summary.title = '更多操作';
+    summary.setAttribute('aria-label', '更多操作');
+    summary.append(iconNode('more', { size: 16 }));
+    const pop = el('div', 'ms-overflow-pop');
+    pop.setAttribute('role', 'menu');
+    const addMenu = (label, handler, { danger = false, titleText = '' } = {}) => {
+      const button = el('button', `ms-overflow-item${danger ? ' ms-danger-text' : ''}`);
       button.type = 'button';
+      button.setAttribute('role', 'menuitem');
       if (titleText) button.title = titleText;
       button.disabled = busy;
-      button.addEventListener('click', handler);
-      actions.append(button);
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        menu.open = false;
+        handler();
+      });
+      pop.append(button);
     };
-    addAction('重新解析', 'secondary', () => ws.retryAsset(assetId), '从已校验原件重新解析并索引');
+    addMenu('重新解析', () => ws.retryAsset(assetId), { titleText: '从已校验原件重新解析并索引' });
     if (asset.storage_kind === 'external' && (asset.parse_status === 'pending' || !asset.available)) {
-      addAction('授权提取内容', 'secondary', () => ws.extractAsset(assetId), '显式授权读取外部引用文件');
+      addMenu('授权提取内容', () => ws.extractAsset(assetId), { titleText: '显式授权读取外部引用文件' });
     }
-    addAction('遗忘资料', 'ghost ms-danger-text', () => ws.forgetAsset(assetId), '遗忘派生数据并按选项移除托管原件');
+    addMenu('遗忘资料', () => ws.forgetAsset(assetId), { danger: true, titleText: '遗忘派生数据并按选项移除托管原件' });
+    menu.append(summary, pop);
+    actions.append(menu);
     titleWrap.append(actions);
     head.append(titleWrap);
     root.append(head);
@@ -109,7 +120,6 @@ export function renderAssetView(ws, host, assetId) {
     } else {
       paintExtractedFallback(detail, asset, root, '该资料类型没有内置原文阅读器，以下为已提取内容与来源。');
     }
-    paintAssetFooter(state, asset, detail, root);
   }
 
   function renderVisionControls(detail, asset, container, currentPage) {
@@ -117,7 +127,7 @@ export function renderAssetView(ws, host, assetId) {
     const models = detail.vision_models ?? [];
     const unavailable = detail.vision_unavailable_reason || '当前没有已验证支持图片输入的模型。';
     if (!models.length) {
-      section.append(el('div', 'ms-panel-note', `OCR / 视觉理解不可用：${unavailable} 请先在模型设置中配置支持视觉输入的模型。`));
+      section.append(el('div', 'ms-panel-note', `暂不可用：${unavailable}`));
       return section;
     }
     const row = el('div', 'ms-ocr-action-row');
@@ -171,10 +181,10 @@ export function renderAssetView(ws, host, assetId) {
       const questionRow = el('div', 'ms-ocr-action-row');
       questionRow.append(question, all);
       section.append(questionRow);
-      section.append(el('div', 'ms-panel-note', '确认后才会把页面图片发送给所选外部模型；结果始终标记为 model_derived，不会改写原件或替代原始提取文本。'));
+      section.append(el('div', 'ms-panel-note', '发送页面图片前会确认；结果由模型生成（model_derived），不替代原文。'));
     } else {
       section.append(question);
-      section.append(el('div', 'ms-panel-note', '确认后才会把图片发送给所选外部模型；结果始终标记为 model_derived，不会改写原件。'));
+      section.append(el('div', 'ms-panel-note', '发送图片前会确认；结果由模型生成（model_derived），不改写原件。'));
     }
     if (state.pendingTask) {
       const cancel = el('button', 'button ghost small', '取消当前视觉任务');
@@ -199,16 +209,9 @@ export function renderAssetView(ws, host, assetId) {
     if (analysis.page_number != null || analysis.page_identity) {
       head.append(el('span', 'ms-muted', visualPageLabel(analysis.page_identity, analysis.page_number)));
     }
-    head.append(el('span', 'ms-mono', `${analysis.provider}/${analysis.model}`));
+    head.append(el('span', 'ms-muted ms-small', formatTime(analysis.updated_at)));
     box.append(head);
-    const meta = el('div', 'ms-meta-row');
-    meta.append(
-      el('span', 'ms-muted', `校验 ${analysis.validation_status}`),
-      el('span', 'ms-muted', `run ${analysis.run_index} · attempt ${analysis.attempt}`),
-      el('span', 'ms-muted', formatTime(analysis.updated_at)),
-      analysis.question ? el('span', 'ms-muted', `问题：${analysis.question}`) : null,
-    );
-    box.append(meta);
+    if (analysis.question) box.append(el('div', 'ms-muted ms-small', `问题：${analysis.question}`));
     if (analysis.remote_result_unknown) {
       box.append(el('div', 'ms-banner ms-banner-warning', '此任务的远端结果未知：请求可能已发送但未收到可确认响应，未标记为成功。'));
     }
@@ -295,12 +298,23 @@ export function renderAssetView(ws, host, assetId) {
     return box;
   }
 
+  function comparisonToggle(ws, state) {
+    const compare = el('button', 'ms-tool-btn ms-compare-toggle' + (state.ocrOpen ? ' active' : ''), state.ocrOpen ? '收起对照' : '对照');
+    compare.type = 'button';
+    compare.setAttribute('aria-pressed', String(Boolean(state.ocrOpen)));
+    compare.title = '显示或隐藏提取文本与 OCR/视觉结果';
+    compare.addEventListener('click', () => {
+      state.ocrOpen = !state.ocrOpen;
+      ws.bumpActiveView();
+      ws.paintAll();
+    });
+    return compare;
+  }
+
   function renderSourcePanel(detail, asset, page) {
     const panel = el('aside', 'ms-ocr-panel');
     panel.dataset.role = 'source-ocr-panel';
-    panel.append(el('div', 'ms-eyebrow', 'SOURCE / OCR'));
     panel.append(el('h3', undefined, asset.asset_kind === 'pdf' ? `第 ${page} 页 · 原文与模型派生结果` : '原文与模型派生结果'));
-    panel.append(el('p', 'ms-muted ms-small', '左侧是真实原件渲染；此处提取文本来自原件文本层/解析器，OCR 与视觉理解结果标记为 model_derived，二者不混同。'));
     panel.append(renderVisionControls(detail, asset, panel, page));
     const analyses = detail.visual_analyses ?? [];
     const pageAnalyses = asset.asset_kind === 'pdf'
@@ -376,7 +390,7 @@ export function renderAssetView(ws, host, assetId) {
       paintExtractedFallback(detail, asset, root, 'PDF 原件超过 8 MB 预览上限，无法在应用内完整渲染。完整原件仍在 Vault 中，可查看提取文本与来源。');
       return;
     }
-    const layout = el('div', 'ms-asset-split');
+    const layout = el('div', `ms-asset-split${state.ocrOpen ? '' : ' ms-asset-single'}`);
     const main = el('div', 'ms-pdf-main');
     const page = Math.max(1, Number(state.page) || 1);
     const zoom = Math.max(0.5, Math.min(2.5, Number(state.zoom) || 1));
@@ -404,7 +418,8 @@ export function renderAssetView(ws, host, assetId) {
     zoomIn.setAttribute('aria-label', '放大 PDF');
     const fit = el('button', 'ms-tool-btn', '适应宽度');
     fit.type = 'button';
-    bar.append(prev, next, el('span', 'ms-sep'), pageInput, totalLabel, el('span', 'ms-grow'), zoomOut, zoomLabel, zoomIn, fit);
+    const compare = comparisonToggle(ws, state);
+    bar.append(prev, next, el('span', 'ms-sep'), pageInput, totalLabel, el('span', 'ms-grow'), zoomOut, zoomLabel, zoomIn, fit, compare);
     const stage = el('div', 'ms-pdf-stage');
     const canvas = el('canvas', 'ms-pdf-canvas');
     canvas.setAttribute('aria-label', `${asset.original_filename} PDF 页面`);
@@ -412,8 +427,9 @@ export function renderAssetView(ws, host, assetId) {
     const overlay = el('div', 'ms-pdf-overlay', '正在加载 PDF…');
     stage.append(overlay);
     main.append(bar, stage);
-    const sourceHost = el('div', 'ms-ocr-host');
-    layout.append(main, sourceHost);
+    const sourceHost = state.ocrOpen ? el('div', 'ms-ocr-host') : null;
+    layout.append(main);
+    if (sourceHost) layout.append(sourceHost);
     root.append(layout);
 
     let pageCount = 0;
@@ -422,7 +438,7 @@ export function renderAssetView(ws, host, assetId) {
     pdfController = controller;
 
     function paintSource() {
-      sourceHost.replaceChildren(renderSourcePanel(detail, asset, state.page));
+      if (sourceHost) sourceHost.replaceChildren(renderSourcePanel(detail, asset, state.page));
     }
     function updatePager() {
       pageInput.max = String(pageCount || 1);
@@ -524,7 +540,7 @@ export function renderAssetView(ws, host, assetId) {
       paintExtractedFallback(detail, asset, root, '图片原件超过 8 MB 预览上限，无法在应用内完整显示。');
       return;
     }
-    const layout = el('div', 'ms-asset-split');
+    const layout = el('div', `ms-asset-split${state.ocrOpen ? '' : ' ms-asset-single'}`);
     const main = el('div', 'ms-image-main');
     const bar = el('div', 'ms-pdf-bar');
     const zoomOut = el('button', 'ms-tool-btn', '−');
@@ -537,7 +553,8 @@ export function renderAssetView(ws, host, assetId) {
     const reset = el('button', 'ms-tool-btn', '适应窗口');
     reset.type = 'button';
     const dims = el('span', 'ms-muted ms-small');
-    bar.append(el('span', 'ms-muted ms-small', '拖动查看 · 滚轮/按钮缩放'), el('span', 'ms-grow'), dims, zoomOut, zoomLabel, zoomIn, reset);
+    const compare = comparisonToggle(ws, state);
+    bar.append(el('span', 'ms-grow'), dims, zoomOut, zoomLabel, zoomIn, reset, compare);
     const stage = el('div', 'ms-image-stage');
     const transform = el('div', 'ms-image-transform');
     const img = el('img', 'ms-image');
@@ -547,10 +564,11 @@ export function renderAssetView(ws, host, assetId) {
     transform.append(img);
     stage.append(transform);
     main.append(bar, stage);
-    const sourceHost = el('div', 'ms-ocr-host');
-    layout.append(main, sourceHost);
+    const sourceHost = state.ocrOpen ? el('div', 'ms-ocr-host') : null;
+    layout.append(main);
+    if (sourceHost) layout.append(sourceHost);
     root.append(layout);
-    sourceHost.replaceChildren(renderSourcePanel(detail, asset, null));
+    if (sourceHost) sourceHost.replaceChildren(renderSourcePanel(detail, asset, null));
 
     const zoomValue = () => Math.max(0.25, Math.min(4, Number(state.imageZoom) || 1));
     const offsetValue = () => ({ x: Number(state.imageX) || 0, y: Number(state.imageY) || 0 });
@@ -614,10 +632,6 @@ export function renderAssetView(ws, host, assetId) {
 
   function paintDocx(detail, asset, root) {
     const wrap = el('div', 'ms-reader-doc');
-    const eyebrow = el('div', 'ms-eyebrow', 'EXTRACTED CONTENT VIEW');
-    const title = el('h1', 'ms-doc-title', asset.original_filename);
-    const note = el('p', 'ms-muted ms-small', '提取内容视图：按 R4 提取顺序展示标题、段落与表格，不还原 Word 原始分页与版式。');
-    wrap.append(eyebrow, title, note);
     const chunks = [...(detail.chunks ?? [])].sort((left, right) => (left.paragraph_index ?? left.chunk_index) - (right.paragraph_index ?? right.chunk_index));
     if (!chunks.length) {
       wrap.append(el('div', 'ms-state', asset.parse_status === 'metadata_only' ? 'DOCX 仅保存了元数据，没有可显示的提取文本。' : '没有可显示的 DOCX 提取文本。'));
@@ -669,14 +683,11 @@ export function renderAssetView(ws, host, assetId) {
       wrap.append(body);
     }
     if (detail.chunks_truncated) wrap.append(el('div', 'ms-banner ms-banner-warning', `仅显示前 ${chunks.length} / ${detail.chunks_total} 个提取片段。`));
-    appendRelatedNodes(detail, root, wrap);
     root.append(wrap);
   }
 
   function paintText(detail, asset, root) {
     const wrap = el('div', 'ms-reader-doc ms-txt-doc');
-    wrap.append(el('div', 'ms-eyebrow', 'PLAIN TEXT'));
-    wrap.append(el('h1', 'ms-doc-title', asset.original_filename));
     const chunks = detail.chunks ?? [];
     const lineEntries = [];
     let lineNumber = 1;
@@ -760,26 +771,7 @@ export function renderAssetView(ws, host, assetId) {
       renderLines('');
     }
     if (detail.chunks_truncated) wrap.append(el('div', 'ms-banner ms-banner-warning', '提取文本已按有界片段截断显示。'));
-    appendRelatedNodes(detail, root, wrap);
     root.append(wrap);
-  }
-
-  function appendRelatedNodes(detail, root, container) {
-    if (!detail.related_nodes?.length) return;
-    const section = el('section', 'ms-related-section');
-    section.append(el('div', 'ms-panel-label', `相关知识节点（${detail.related_nodes.length}）`));
-    for (const item of detail.related_nodes) {
-      const row = el('button', 'ms-panel-item');
-      row.type = 'button';
-      row.append(iconNode('fileText', { size: 15 }));
-      const copy = el('div');
-      copy.append(el('div', 'ms-item-title', item.title || item.path));
-      copy.append(el('div', 'ms-item-desc', item.path));
-      row.append(copy);
-      row.addEventListener('click', () => ws.openNote(item.node_id));
-      section.append(row);
-    }
-    container.append(section);
   }
 
   function paintExtractedFallback(detail, asset, root, reason) {
@@ -807,43 +799,7 @@ export function renderAssetView(ws, host, assetId) {
       wrap.append(el('div', 'ms-panel-label', `模型派生结果（${analyses.length}）`));
       for (const analysis of analyses.slice(0, 24)) wrap.append(renderVisualRow(asset, analysis));
     }
-    appendRelatedNodes(detail, root, wrap);
     root.append(wrap);
-  }
-
-  function paintAssetFooter(state, asset, detail, root) {
-    const section = el('section', 'ms-asset-footer');
-    const card = el('div', 'ms-asset-proposal');
-    card.append(el('div', 'ms-panel-label', '根据资料生成知识提案'));
-    const row = el('div', 'ms-row');
-    const input = el('input', 'ms-input');
-    input.type = 'text';
-    input.placeholder = '可选：聚焦主题或关键词（只作为证据筛选，不改原件）';
-    input.setAttribute('aria-label', '资料提案聚焦主题');
-    input.value = state.proposalFocus || '';
-    input.addEventListener('input', () => { state.proposalFocus = input.value; });
-    const propose = el('button', 'button secondary small', state.proposalPending ? '正在生成提案…' : '生成知识提案');
-    propose.type = 'button';
-    propose.disabled = Boolean(ws.state.action) || Boolean(state.proposalPending) || !asset.chunk_count;
-    propose.title = asset.chunk_count ? '只发送有界提取片段，生成的结果进入待审批提案，不会自动写入 Vault' : '只有包含提取片段的资料才能生成知识提案';
-    propose.addEventListener('click', () => ws.proposeAsset(asset.asset_id, input.value.trim()));
-    if (state.proposalPending) input.disabled = true;
-    row.append(input, propose);
-    card.append(row);
-    card.append(el('p', 'ms-muted ms-small', '模型只能通过 Organizer 产生待审批提案；证据引用由宿主绑定到真实 Source/片段，提交仍由 Commit Authority 完成。'));
-    if (detail.metadata && typeof detail.metadata === 'object') {
-      const rows = [];
-      if (detail.metadata.page_count != null) rows.push(`PDF 页数 ${detail.metadata.page_count}`);
-      if (detail.metadata.width != null) rows.push(`图片 ${detail.metadata.width} × ${detail.metadata.height}（${detail.metadata.format ?? '-'}）`);
-      if (detail.metadata.tables != null) rows.push(`DOCX 段落 ${detail.metadata.paragraphs ?? '-'} · 表格 ${detail.metadata.tables ?? '-'}`);
-      if (detail.metadata.encoding) rows.push(`编码 ${detail.metadata.encoding}`);
-      if (rows.length) card.append(el('p', 'ms-muted ms-small', rows.join(' · ')));
-    }
-    if (detail.sources?.length || detail.related_nodes?.length) {
-      card.append(el('p', 'ms-muted ms-small', `来源 ${detail.sources?.length ?? 0} · 相关知识 ${detail.related_nodes?.length ?? 0} · 片段 ${detail.chunks_total ?? 0}`));
-    }
-    section.append(card);
-    root.append(section);
   }
 
   paint();

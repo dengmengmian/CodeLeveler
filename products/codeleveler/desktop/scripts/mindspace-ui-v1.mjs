@@ -268,7 +268,7 @@ async function resize(width, height) {
     const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().includes('/mindspace.html'));
     win?.setSize(size.width, size.height);
   }, { width, height });
-  await page.waitForFunction(expected => innerWidth === expected, width);
+  await page.waitForFunction(expected => innerWidth === expected.width && innerHeight === expected.height, { width, height });
   await sleep(260);
 }
 async function setTheme(mode) {
@@ -455,7 +455,7 @@ try {
       shellInRoot: document.querySelector('#mindspace-root > .ms-shell') !== null,
     };
   });
-  record('workspace_three_column_layout', layout.bodyClass.includes('ms-window') && layout.shellInRoot && layout.rail >= 55 && layout.explorer >= 220 && layout.workspace > 500 && layout.inspector >= 240, layout);
+  record('workspace_shell_layout', layout.bodyClass.includes('ms-window') && layout.shellInRoot && layout.rail >= 55 && layout.explorer >= 220 && layout.workspace > 500 && layout.inspector <= 1, layout);
   const railOrder = await page.locator('.ms-rail-items .ms-rail-btn').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
   record('graph_rail_position', railOrder[1] === 'MindSpace 工作区' && railOrder[2].startsWith('知识图谱'), railOrder);
   record('workspace_rail_label', (await page.locator('.ms-rail').getAttribute('aria-label')) === 'MindSpace 工作区导航');
@@ -480,6 +480,17 @@ try {
   const toolbarButtons = await page.locator('.ms-toolbar').innerText();
   record('redundant_actions_removed', underTitleButtons === 0 && toolbarButtons.includes('编辑') && !toolbarButtons.includes('局部图谱'), toolbarButtons);
   record('active_file_highlight', await (await explorerRow('产品架构')).evaluate(node => node.classList.contains('active')));
+  await page.waitForFunction(() => document.querySelector('.ms-inspector')?.getBoundingClientRect().width >= 240, null, { timeout: 5000 });
+  const noteLayout = await page.evaluate(() => {
+    const rail = document.querySelector('.ms-rail')?.getBoundingClientRect();
+    const explorer = document.querySelector('.ms-explorer')?.getBoundingClientRect();
+    const workspace = document.querySelector('.ms-workspace')?.getBoundingClientRect();
+    const inspector = document.querySelector('.ms-inspector')?.getBoundingClientRect();
+    return { rail: rail?.width, explorer: explorer?.width, workspace: workspace?.width, inspector: inspector?.width, width: innerWidth };
+  });
+  record('workspace_three_column_layout', noteLayout.rail >= 55 && noteLayout.explorer >= 220 && noteLayout.workspace > 500 && noteLayout.inspector >= 240, noteLayout);
+  const explorerNav = await page.locator('.ms-explorer-scroll').innerText();
+  record('explorer_navigation_duplicates_removed', !explorerNav.includes('知识首页') && !explorerNav.includes('待确认建议') && !explorerNav.includes('知识图谱'), explorerNav.slice(0, 120));
   await shot('v1-note-light-1280');
 
   await page.locator('.ms-doc-body .markdown-wikilink').filter({ hasText: 'Memory Engine' }).first().click();
@@ -531,6 +542,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.cm-content')?.innerText.includes('MARKER_UI_V1_EDIT'));
   await page.waitForFunction(() => document.querySelector('.ms-save-label.ms-save-dirty') && document.querySelector('.ms-tab.active .ms-tab-name')?.textContent.includes('●'));
   record('editor_dirty_state_visible', true);
+  await shot('v1-editor-light-1280');
   await clickTab('Memory Engine');
   await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-title')?.textContent.includes('Memory Engine'));
   await clickTab('产品架构');
@@ -648,9 +660,14 @@ try {
     return { width: canvas.width, height: canvas.height, dark, styleWidth: parseFloat(canvas.style.width), pageTotal: document.querySelector('.ms-page-total')?.textContent };
   });
   record('real_pdf_canvas_rendered', pdfInfo.width > 100 && pdfInfo.height > 100 && pdfInfo.dark > 20 && pdfInfo.pageTotal === '/ 2', pdfInfo);
+  record('pdf_default_focus_without_comparison_panel', (await page.locator('.ms-ocr-panel').count()) === 0 && (await page.locator('.ms-asset-split.ms-asset-single').count()) === 1);
+  await shot('v1-pdf-reader-light-1280');
+  await page.locator('.ms-asset-split .ms-compare-toggle').click();
+  await page.waitForSelector('.ms-ocr-panel');
+  await page.waitForFunction(() => document.querySelector('.ms-pdf-overlay')?.hidden, null, { timeout: 30000 });
   let pdfPanel = await page.locator('.ms-ocr-panel').innerText();
   record('pdf_original_extracted_comparison', pdfPanel.includes('第 1 页') && pdfPanel.includes('ALPHA_R4_PDF') && pdfPanel.includes('原文提取'), pdfPanel.slice(0, 200));
-  const widthBeforeZoom = pdfInfo.styleWidth;
+  const widthBeforeZoom = await page.evaluate(() => parseFloat(document.querySelector('.ms-pdf-canvas').style.width));
   await page.locator('.ms-pdf-bar .ms-tool-btn[aria-label="放大 PDF"]').click();
   await page.waitForFunction(before => parseFloat(document.querySelector('.ms-pdf-canvas').style.width) > before + 5, widthBeforeZoom, { timeout: 15000 });
   record('pdf_zoom', (await page.locator('.ms-zoom-label').innerText()) === '115%');
@@ -666,7 +683,8 @@ try {
   await page.locator('.ms-pdf-bar .ms-tool-btn[aria-label="上一页"]').click();
   await page.locator('.ms-pdf-bar .ms-tool-btn').filter({ hasText: '适应宽度' }).click();
   await page.waitForFunction(() => document.querySelector('.ms-zoom-label')?.textContent === '100%');
-  await shot('v1-pdf-reader-light-1280');
+  await page.waitForFunction(() => document.querySelector('.ms-pdf-overlay')?.hidden, null, { timeout: 30000 });
+  await shot('v1-pdf-comparison-light-1280');
 
   await importViaDialog(path.join(fixtures, 'diagram.png'));
   await page.waitForSelector('.ms-image');
@@ -675,6 +693,9 @@ try {
     return img && img.complete && img.naturalWidth === 64 && img.naturalHeight === 48;
   }, null, { timeout: 15000 });
   record('image_reader_original_preview', true);
+  record('image_default_focus_without_comparison_panel', (await page.locator('.ms-ocr-panel').count()) === 0);
+  await page.locator('.ms-asset-split .ms-compare-toggle').click();
+  await page.waitForSelector('.ms-ocr-panel');
   let imagePanel = await page.locator('.ms-ocr-panel').innerText();
   record('image_reader_ocr_empty_state', imagePanel.includes('尚未执行 OCR 或视觉理解'));
   await page.getByRole('button', { name: 'OCR 文字提取', exact: true }).click();
@@ -693,7 +714,7 @@ try {
 
   await importViaDialog(path.join(fixtures, 'plan.docx'));
   await page.waitForSelector('.ms-docx-body');
-  const docxText = await page.locator('.ms-reader-doc').innerText();
+  const docxText = await page.locator('.ms-asset-view').innerText();
   record('docx_extracted_content_view', docxText.includes('提取内容视图') && docxText.includes('季度发布计划') && docxText.includes('GAMMA_R4_DOCX') && (await page.locator('.ms-docx-table td').count()) >= 2, docxText.slice(0, 180));
   await importViaDialog(path.join(fixtures, 'notes-zh.txt'));
   await page.waitForSelector('.ms-txt-lines');
@@ -717,8 +738,10 @@ try {
   await clickTab('manual-zh.pdf');
   await page.waitForSelector('.ms-pdf-canvas');
   await page.waitForFunction(() => document.querySelector('.ms-pdf-overlay')?.hidden, null, { timeout: 30000 });
+  await page.locator('.ms-inspector-tab').filter({ hasText: '关联' }).click();
+  await page.waitForFunction(() => document.querySelector('.ms-asset-proposal button')?.textContent.includes('生成提案'), null, { timeout: 10000 });
   const beforeProposalRequests = proposalRequests;
-  await page.locator('.ms-asset-proposal button').filter({ hasText: '生成知识提案' }).click();
+  await page.locator('.ms-asset-proposal button').filter({ hasText: '生成提案' }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
     return banner.includes('资料知识提案');
@@ -733,15 +756,21 @@ try {
   await page.waitForSelector('.ms-review-view');
   await page.waitForFunction(() => document.querySelectorAll('.ms-review-row').length >= 1, null, { timeout: 20000 });
   const reviewRows = await page.locator('.ms-review-row').allInnerTexts();
-  record('review_center_pending_proposals', reviewRows.length >= 1 && reviewRows.some(text => text.includes('create_node')), reviewRows);
-  const createRow = page.locator('.ms-review-row').filter({ hasText: 'create_node' }).first();
+  record('review_center_pending_proposals', reviewRows.length >= 1 && reviewRows.some(text => text.includes('新建笔记')), reviewRows);
+  const reviewFilters = await page.evaluate(() => ({
+    selects: document.querySelectorAll('.ms-review-filters select').length,
+    buttons: document.querySelectorAll('.ms-review-filters button').length,
+    rowsHaveNull: [...document.querySelectorAll('.ms-review-row')].some(row => /null/.test(row.innerText)),
+  }));
+  record('review_list_simplified', reviewFilters.selects === 1 && reviewFilters.buttons === 0 && !reviewFilters.rowsHaveNull, reviewFilters);
+  const createRow = page.locator('.ms-review-row[data-kind="create_node"]').first();
   await createRow.click();
   await page.waitForFunction(() => {
     const detail = document.querySelector('.ms-review-detail');
     return detail && detail.innerText.includes('资料部署结论') && detail.innerText.includes('ALPHA_R4_PDF');
   }, null, { timeout: 20000 });
   const proposalDetailText = await page.locator('.ms-review-detail').innerText();
-  record('review_diff_and_evidence', proposalDetailText.includes('目标预览与内容 Diff') && proposalDetailText.includes('证据等级') && (await page.locator('.ms-diff-add').count()) >= 1);
+  record('review_diff_and_evidence', proposalDetailText.includes('变更差异') && proposalDetailText.includes('证据等级') && (await page.locator('.ms-diff-add').count()) >= 1);
   const openOriginal = page.locator('.ms-review-detail button').filter({ hasText: '打开原件' }).first();
   await openOriginal.click();
   await page.waitForFunction(() => document.querySelector('.ms-asset-title')?.textContent.includes('manual-zh.pdf') && document.querySelector('.ms-pdf-overlay')?.hidden, null, { timeout: 30000 });
@@ -764,10 +793,10 @@ try {
 
   // Relation proposal: approve + commit so the graph contains a real semantic edge.
   await page.locator('.ms-review-actions, .ms-action-row').waitFor().catch(() => {});
-  const relationRow = page.locator('.ms-review-row').filter({ hasText: 'create_relation' }).first();
+  const relationRow = page.locator('.ms-review-row[data-kind="create_relation"]').first();
   if (await relationRow.count()) {
     await relationRow.click();
-    await page.waitForFunction(() => document.querySelector('.ms-review-detail')?.innerText.includes('create_relation'), null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector('.ms-review-detail')?.innerText.includes('新增关系'), null, { timeout: 15000 });
     if (await page.locator('.ms-review-detail button').filter({ hasText: /^批准$/ }).count()) {
       await page.locator('.ms-review-detail button').filter({ hasText: /^批准$/ }).click();
       await page.waitForFunction(() => document.querySelector('.ms-review-detail')?.innerText.includes('已批准待应用'), null, { timeout: 20000 });
@@ -785,11 +814,11 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('资料部署结论')), null, { timeout: 20000 });
   await openNoteFromExplorer('资料部署结论');
   await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-title')?.textContent.includes('资料部署结论'), null, { timeout: 20000 });
-  const sourceCompare = page.locator('.ms-toolbar button').filter({ hasText: '对照来源' });
-  await sourceCompare.waitFor({ timeout: 10000 });
-  record('toolbar_source_compare_available', true);
+  const noteToolbarText = await page.locator('.ms-toolbar').innerText();
+  record('note_toolbar_read_actions_simplified', noteToolbarText.includes('编辑') && !noteToolbarText.includes('对照来源') && !noteToolbarText.includes('局部图谱'), noteToolbarText);
   await page.locator('.ms-inspector-tab').filter({ hasText: '来源' }).click();
   await page.waitForFunction(() => document.querySelector('.ms-inspector-scroll')?.innerText.includes('打开原件并对照'), null, { timeout: 10000 });
+  record('source_compare_in_inspector', true);
   await shot('v1-committed-note-source-1280');
 
   // 7. Graph: rail entry, global/local, filters, node select/open, zoom/pan, sources
@@ -799,6 +828,17 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.ms-gnode').length >= 3 && document.querySelector('.ms-gedge-semantic') && document.querySelector('.ms-gedge-wikilink'), null, { timeout: 20000 });
   const graphStats = await page.locator('.ms-graph-stats').innerText();
   record('global_graph_real_nodes_and_edges', graphStats.includes('节点') && (await page.locator('.ms-gedge-semantic').count()) >= 1 && (await page.locator('.ms-gedge-wikilink').count()) >= 1, graphStats);
+  const graphChrome = await page.evaluate(() => ({
+    headingPresent: Boolean(document.querySelector('.ms-graph-heading')),
+    helpOpen: document.querySelector('.ms-graph-help-menu')?.open === true,
+    helpPopoverVisible: Boolean(document.querySelector('.ms-graph-help-pop')?.offsetParent),
+    stats: document.querySelector('.ms-graph-stats')?.textContent ?? '',
+  }));
+  record('graph_chrome_simplified', !graphChrome.headingPresent && !graphChrome.helpOpen && !graphChrome.helpPopoverVisible && !graphChrome.stats.includes('真实 Node'), graphChrome);
+  await page.locator('.ms-graph-help-menu summary').click();
+  await page.waitForFunction(() => document.querySelector('.ms-graph-help-menu')?.open === true && Boolean(document.querySelector('.ms-graph-help-pop')?.offsetParent));
+  await page.locator('.ms-graph-help-menu summary').click();
+  record('graph_help_disclosure_accessible', await page.evaluate(() => document.querySelector('.ms-graph-help-menu')?.open === false));
   const railActive = await page.locator('.ms-rail-btn[aria-current="page"]').getAttribute('aria-label');
   record('graph_rail_highlighted', railActive?.startsWith('知识图谱') ?? false, railActive);
   await page.locator('.ms-gnode').filter({ hasText: 'Memory Engine' }).first().click();
@@ -843,7 +883,7 @@ try {
   record('inspector_local_graph_entry', true);
   await shot('v1-local-graph-light-1280');
   await page.locator('.ms-graph-toolbar .ms-segmented button').filter({ hasText: '全局' }).click();
-  await page.waitForFunction(() => document.querySelector('.ms-graph-heading')?.innerText.includes('全局关系') && document.querySelector('.ms-graph-toolbar .ms-segmented button.active')?.textContent.includes('全局'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.ms-graph-toolbar .ms-segmented button.active')?.textContent.includes('全局'), null, { timeout: 10000 });
   // Local graph of the committed source note shows explicit source edges.
   if (await page.locator('.ms-tab').filter({ hasText: '资料部署结论' }).count()) {
     await clickTab('资料部署结论');
@@ -1107,7 +1147,7 @@ try {
   await clickTab('产品架构');
   await page.waitForSelector('.ms-note-view .ms-doc-body');
   await page.locator('.ms-inspector-tab').filter({ hasText: '关联' }).click();
-  for (const [width, height] of [[1600, 900], [1280, 800], [960, 640]]) {
+  for (const [width, height] of [[1600, 1000], [1280, 800], [960, 600]]) {
     await resize(width, height);
     await setTheme('light');
     await sleep(240);
@@ -1138,7 +1178,7 @@ try {
   const globalScope = page.locator('.ms-graph-toolbar .ms-segmented button').filter({ hasText: '全局' });
   if (await globalScope.count() && !(await globalScope.evaluate(node => node.classList.contains('active')))) {
     await globalScope.click();
-    await page.waitForFunction(() => document.querySelector('.ms-graph-heading')?.innerText.includes('全局关系'), null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('.ms-graph-toolbar .ms-segmented button.active')?.textContent.includes('全局'), null, { timeout: 10000 });
   }
   await page.waitForFunction(() => document.querySelectorAll('.ms-gnode').length >= 3, null, { timeout: 15000 });
   await shot('v1-graph-light-1280');
