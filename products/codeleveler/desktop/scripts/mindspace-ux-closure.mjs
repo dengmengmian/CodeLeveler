@@ -576,11 +576,17 @@ async function runActiveClosure() {
     await fixture.page.locator('.ms-overflow-item').filter({ hasText: '重新解析' }).click();
     await fixture.page.waitForFunction(() => {
       const root = document.querySelector('.ms-asset-view');
-      const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-      return /原件不可用|原件当前不可验证|无法读取|permission|权限|失败/.test(`${root?.innerText ?? ''}\n${banner}`) && !root?.querySelector('.ms-state.ms-loading');
+      const visible = root?.innerText ?? '';
+      return visible.includes('无法访问该资料（权限不足）') && visible.includes('原件当前不可验证') && !root?.querySelector('.ms-state.ms-loading');
     }, null, { timeout: 30000 });
-    const revokedText = `${await fixture.page.locator('.ms-asset-view').innerText()}\n${await fixture.page.locator('.ms-banner').first().innerText()}`;
-    record('edge_external_permission_revoked', /原件不可用|原件当前不可验证|无法读取|permission|权限|失败/.test(revokedText), revokedText.slice(0, 240));
+    const revokedVisible = await fixture.page.locator('.ms-asset-view').innerText();
+    const revokedTech = await fixture.page.locator('.ms-asset-view .ms-tech-detail').allTextContents();
+    record('edge_external_permission_revoked',
+      revokedVisible.includes('无法访问该资料（权限不足）')
+        && !revokedVisible.includes('Permission denied (os error 13)')
+        && revokedTech.some(text => text.includes('Permission denied (os error 13)')),
+      { visible: revokedVisible.slice(0, 240), technical: revokedTech.map(text => text.slice(0, 160)) });
+    record('edge_permission_not_misreported_as_missing', !revokedVisible.includes('原始文件已移动或不可用'), revokedVisible.slice(0, 160));
     await shot(fixture, 'edge-external-permission-revoked-light-1280');
     await chmod(externalFile, 0o600);
     await unlink(externalFile);
@@ -588,10 +594,14 @@ async function runActiveClosure() {
     await fixture.page.locator('.ms-overflow-item').filter({ hasText: '重新解析' }).click();
     await fixture.page.waitForFunction(() => {
       const root = document.querySelector('.ms-asset-view');
-      const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-      return /原件不可用|原件当前不可验证|无法显示|无法读取|失败|不存在|missing/.test(`${root?.innerText ?? ''}\n${banner}`);
+      const visible = root?.innerText ?? '';
+      return visible.includes('原始文件已移动或不可用') && !root?.querySelector('.ms-state.ms-loading');
     }, null, { timeout: 30000 });
-    record('edge_missing_external_original', true);
+    const missingVisible = await fixture.page.locator('.ms-asset-view').innerText();
+    record('edge_missing_external_original',
+      missingVisible.includes('原始文件已移动或不可用')
+        && !/No such file|os error 2|Permission denied/.test(missingVisible),
+      missingVisible.slice(0, 240));
     await shot(fixture, 'edge-external-missing-light-1280');
 
     // 6. OCR failure state
@@ -605,9 +615,15 @@ async function runActiveClosure() {
     await consent.getByRole('button', { name: '确认发送', exact: true }).click();
     await fixture.page.waitForFunction(() => {
       const row = document.querySelector('.ms-visual-row');
-      return row && (row.dataset.status === 'failed' || /失败|error|failed/i.test(row.innerText));
+      return row && (row.dataset.status === 'failed' || row.dataset.status === 'cancelled' || row.dataset.status === 'interrupted') && row.innerText.includes('视觉服务拒绝了请求');
     }, null, { timeout: 60000 });
-    record('edge_ocr_failure_state', true, await fixture.page.locator('.ms-visual-row').innerText());
+    const ocrRowText = await fixture.page.locator('.ms-visual-row').innerText();
+    const ocrRowTech = await fixture.page.locator('.ms-visual-row .ms-tech-detail').allTextContents();
+    record('edge_ocr_failure_state',
+      ocrRowText.includes('视觉服务拒绝了请求')
+        && !ocrRowText.includes('ProviderUnavailable')
+        && ocrRowTech.some(text => text.includes('VISUAL_PROVIDER_REJECTED')),
+      { visible: ocrRowText.slice(0, 240), technical: ocrRowTech.map(text => text.slice(0, 160)) });
     failVision = false;
     await shot(fixture, 'edge-ocr-failure-light-1280');
 
@@ -805,7 +821,14 @@ async function runVisionAndScale() {
     await noVision.page.locator('.ms-asset-split .ms-compare-toggle').click();
     await noVision.page.waitForSelector('.ms-ocr-panel');
     const panel = await noVision.page.locator('.ms-ocr-panel').innerText();
-    record('edge_no_vision_model', panel.includes('暂不可用') && (await noVision.page.locator('.ms-ocr-actions button').count()) === 0, panel.slice(0, 200));
+    const noVisionTech = await noVision.page.locator('.ms-ocr-panel .ms-tech-detail').allTextContents();
+    record('edge_no_vision_model',
+      panel.includes('暂不可用')
+        && panel.includes('当前没有可用的视觉模型')
+        && !panel.includes('No configured provider/model')
+        && noVisionTech.some(text => text.includes('No configured provider/model'))
+        && (await noVision.page.locator('.ms-ocr-actions button').count()) === 0,
+      { visible: panel.slice(0, 200), technical: noVisionTech.map(text => text.slice(0, 160)) });
     await shot(noVision, 'edge-no-vision-light-1280');
   } finally { await cleanupFixture(noVision); }
 

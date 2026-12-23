@@ -204,6 +204,18 @@ pub(crate) fn vision_models_for_runtime(
     vision_models(&registry, default.as_ref())
 }
 
+pub(crate) fn vision_unavailable_code(
+    models: &[UiMindSpaceVisionModel],
+    reason: &Option<String>,
+) -> Option<&'static str> {
+    reason.as_ref()?;
+    Some(if models.is_empty() {
+        "NO_VISION_MODEL_CONFIGURED"
+    } else {
+        "DEFAULT_MODEL_NOT_VISION"
+    })
+}
+
 pub(crate) fn vision_models(
     registry: &ProviderRegistry,
     default: Option<&ModelRef>,
@@ -2895,5 +2907,31 @@ pub(crate) async fn recover_on_startup(app: &crate::Application, _model: &ModelR
             session_id: None,
         };
         spawn_visual_worker(ctx, task_id, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vision_unavailable_codes_follow_available_models() {
+        let model = UiMindSpaceVisionModel {
+            model_ref: "mock/mv".to_owned(),
+            provider: "mock".to_owned(),
+            model: "mv".to_owned(),
+            model_id: "mock-vision".to_owned(),
+            protocol: "openai_chat".to_owned(),
+            is_default: false,
+        };
+        assert_eq!(vision_unavailable_code(&[], &None), None);
+        assert_eq!(
+            vision_unavailable_code(&[], &Some("No configured provider/model route supports image input (vision).".to_owned())),
+            Some("NO_VISION_MODEL_CONFIGURED")
+        );
+        assert_eq!(
+            vision_unavailable_code(&[model], &Some("The current default model mock/m does not support image input.".to_owned())),
+            Some("DEFAULT_MODEL_NOT_VISION")
+        );
     }
 }

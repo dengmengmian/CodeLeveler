@@ -815,15 +815,54 @@ pub fn unique_source_ids(chunks: &[AssetChunk]) -> HashSet<String> {
     chunks.iter().map(|chunk| chunk.source_id.clone()).collect()
 }
 
-/// Detect a regular source file without following symlinks (platform-aware).
-pub fn open_source_for_streaming(path: &Path) -> Result<std::fs::File, String> {
+/// Structured reason a referenced source file cannot be opened or hashed.
+/// Keeping the I/O kind here lets callers distinguish permission failures from
+/// missing files without parsing the OS diagnostic text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceFileErrorKind {
+    NotFound,
+    PermissionDenied,
+    Symlink,
+    NotRegular,
+    TooLarge,
+    Unreadable,
+}
+
+#[derive(Debug)]
+struct SourceFileError {
+    kind: SourceFileErrorKind,
+    message: String,
+}
+
+impl SourceFileError {
+    fn io(context: &str, error: std::io::Error) -> Self {
+        let kind = match error.kind() {
+            std::io::ErrorKind::NotFound => SourceFileErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied => SourceFileErrorKind::PermissionDenied,
+            _ => SourceFileErrorKind::Unreadable,
+        };
+        Self {
+            kind,
+            message: format!("{context}: {error}"),
+        }
+    }
+
+    }
+
+fn open_source_for_streaming_classified(path: &Path) -> Result<std::fs::File, SourceFileError> {
     let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("source file is unreadable: {error}"))?;
+        .map_err(|error| SourceFileError::io("source file is unreadable", error))?;
     if metadata.file_type().is_symlink() {
-        return Err("source path is a symbolic link; refusing to follow it".to_owned());
+        return Err(SourceFileError {
+            kind: SourceFileErrorKind::Symlink,
+            message: "source path is a symbolic link; refusing to follow it".to_owned(),
+        });
     }
     if !metadata.is_file() {
-        return Err("source path is not a regular file".to_owned());
+        return Err(SourceFileError {
+            kind: SourceFileErrorKind::NotRegular,
+            message: "source path is not a regular file".to_owned(),
+        });
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -834,14 +873,22 @@ pub fn open_source_for_streaming(path: &Path) -> Result<std::fs::File, String> {
     }
     let file = options
         .open(path)
-        .map_err(|error| format!("source file cannot be opened: {error}"))?;
+        .map_err(|error| SourceFileError::io("source file cannot be opened", error))?;
     let opened = file
         .metadata()
-        .map_err(|error| format!("source metadata is unreadable: {error}"))?;
+        .map_err(|error| SourceFileError::io("source metadata is unreadable", error))?;
     if !opened.is_file() {
-        return Err("source path is not a regular file".to_owned());
+        return Err(SourceFileError {
+            kind: SourceFileErrorKind::NotRegular,
+            message: "source path is not a regular file".to_owned(),
+        });
     }
     Ok(file)
+}
+
+/// Detect a regular source file without following symlinks (platform-aware).
+pub fn open_source_for_streaming(path: &Path) -> Result<std::fs::File, String> {
+    open_source_for_streaming_classified(path).map_err(|error| error.message)
 }
 
 /// Read a bounded prefix of a regular file without following symlinks.
@@ -863,19 +910,29 @@ pub fn read_prefix(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
 
 /// Hash a regular file with a strict byte bound, never following symlinks.
 pub fn hash_file_bounded(path: &Path, max_bytes: u64) -> Result<(String, u64), String> {
-    let mut file = open_source_for_streaming(path)?;
+    hash_file_bounded_classified(path, max_bytes).map_err(|error| error.message)
+}
+
+fn hash_file_bounded_classified(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(String, u64), SourceFileError> {
+    let mut file = open_source_for_streaming_classified(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
         let read = std::io::Read::read(&mut file, &mut buffer)
-            .map_err(|error| format!("source file is unreadable: {error}"))?;
+            .map_err(|error| SourceFileError::io("source file is unreadable", error))?;
         if read == 0 {
             break;
         }
         total = total.saturating_add(read as u64);
         if total > max_bytes {
-            return Err(format!("file exceeds the {max_bytes} byte limit"));
+            return Err(SourceFileError {
+                kind: SourceFileErrorKind::TooLarge,
+                message: format!("file exceeds the {max_bytes} byte limit"),
+            });
         }
         hasher.update(&buffer[..read]);
     }
@@ -965,6 +1022,12 @@ pub fn inspect_asset_storage(
                     }
                 }
                 Err(error) => {
+                    let unavailable_kind = matches!(
+                        &error,
+                        leveler_memory::path_safety::PathSafetyError::Inspect { source, .. }
+                            | leveler_memory::path_safety::PathSafetyError::Io { source, .. }
+                            if source.kind() == std::io::ErrorKind::PermissionDenied
+                    );
                     let missing = matches!(
                         &error,
                         leveler_memory::path_safety::PathSafetyError::Inspect { source, .. }
@@ -976,6 +1039,12 @@ pub fn inspect_asset_storage(
                             "missing".to_owned(),
                             false,
                             Some("original file is missing from the Vault".to_owned()),
+                        )
+                    } else if unavailable_kind {
+                        (
+                            "permission_denied".to_owned(),
+                            false,
+                            Some(format!("original file is unreadable: {error}")),
                         )
                     } else {
                         (
@@ -996,7 +1065,7 @@ pub fn inspect_asset_storage(
                 );
             };
             let path = Path::new(path);
-            match hash_file_bounded(path, MAX_ASSET_BYTES) {
+            match hash_file_bounded_classified(path, MAX_ASSET_BYTES) {
                 Ok((actual, size)) if actual == asset.content_hash && size == asset.size_bytes => {
                     ("external_present".to_owned(), true, None)
                 }
@@ -1007,16 +1076,23 @@ pub fn inspect_asset_storage(
                         "external file changed since reference (current hash {actual})"
                     )),
                 ),
-                Err(error)
-                    if error.contains("symbolic link") || error.contains("not a regular") =>
-                {
-                    ("external_changed".to_owned(), false, Some(error))
+                Err(error) => {
+                    let state_code = match error.kind {
+                        SourceFileErrorKind::Symlink | SourceFileErrorKind::NotRegular => {
+                            "external_changed"
+                        }
+                        SourceFileErrorKind::NotFound => "external_missing",
+                        SourceFileErrorKind::PermissionDenied => "external_permission_denied",
+                        SourceFileErrorKind::TooLarge | SourceFileErrorKind::Unreadable => {
+                            "external_unreadable"
+                        }
+                    };
+                    (
+                        state_code.to_owned(),
+                        false,
+                        Some(format!("external file is unavailable: {}", error.message)),
+                    )
                 }
-                Err(error) => (
-                    "external_missing".to_owned(),
-                    false,
-                    Some(format!("external file is unavailable: {error}")),
-                ),
             }
         }
     }

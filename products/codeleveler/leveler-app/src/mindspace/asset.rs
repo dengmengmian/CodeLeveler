@@ -48,9 +48,13 @@ impl MindSpaceRuntime {
         detail.visual_analyses = super::visual::analysis_views(&opened.service, asset_id)?;
         let (models, default_model, unavailable_reason) =
             super::visual::vision_models_for_runtime(self);
+        let unavailable_code =
+            super::visual::vision_unavailable_code(&models, &unavailable_reason)
+                .map(str::to_owned);
         detail.vision_models = models;
         detail.default_vision_model = default_model;
         detail.vision_unavailable_reason = unavailable_reason;
+        detail.vision_unavailable_code = unavailable_code;
         Ok(detail)
     }
 

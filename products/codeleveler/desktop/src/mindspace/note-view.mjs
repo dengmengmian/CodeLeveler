@@ -5,6 +5,8 @@ import { el, iconNode } from '../ui.mjs';
 import { renderMarkdown } from '../markdown.mjs';
 import { createMarkdownEditorAdapter } from './editor-adapter.mjs';
 import { formatTime, stripMarkdownFrontmatter } from './store.mjs';
+import { localizeRuntimeError } from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
 
 function noteState(ws, nodeId) {
   let note = ws.state.notes[nodeId];
@@ -39,11 +41,13 @@ export function renderNoteView(ws, host, nodeId) {
       return;
     }
     if (!detail && note.error) {
+      const copy = localizeRuntimeError(note.error, { context: 'note' });
       article.append(el('div', 'ms-state ms-error'));
       article.lastChild.append(
         el('strong', undefined, '笔记不可用'),
-        el('p', undefined, note.error),
+        el('p', undefined, copy.message),
       );
+      appendTechnicalDetail(article.lastChild, copy.detail);
       const retry = el('button', 'button secondary small', '重新读取');
       retry.type = 'button';
       retry.addEventListener('click', () => ws.reloadNote(nodeId));
@@ -66,8 +70,11 @@ export function renderNoteView(ws, host, nodeId) {
     article.append(titleNode, sub);
 
     if (note.error) {
-      const banner = el('div', 'ms-banner ms-banner-warning', note.error);
+      const copy = localizeRuntimeError(note.error, { context: 'note' });
+      const banner = el('div', 'ms-banner ms-banner-warning');
       banner.setAttribute('role', 'status');
+      banner.append(el('span', 'ms-banner-text', copy.message));
+      appendTechnicalDetail(banner, copy.detail);
       article.append(banner);
     }
     if (note.externalChanged && note.dirty) {
@@ -166,7 +173,8 @@ export function renderNoteView(ws, host, nodeId) {
     const box = el('section', 'ms-conflict');
     box.setAttribute('role', 'alert');
     box.append(el('h3', undefined, '保存冲突：未覆盖任何一方内容'));
-    box.append(el('p', undefined, conflict.message || '笔记在此次编辑期间发生了变化。'));
+    box.append(el('p', undefined, conflict.message || '笔记在此次编辑期间发生了变化，未覆盖任何一方。'));
+    appendTechnicalDetail(box, conflict.detail);
     const compare = el('div', 'ms-conflict-compare');
     const left = el('div', 'ms-conflict-side');
     left.append(el('h4', undefined, '我的本地草稿'));

@@ -7,6 +7,8 @@ import {
   formatTime, issueKindLabel, issueStatusLabel, proposalStateLabel, proposalKindLabel,
   proposalRiskLabel, reviewActionLabel, shortId, toneForStatus, assetLocationLabel,
 } from './store.mjs';
+import { localizeRuntimeError } from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
 
 const PROPOSAL_FILTERS = [
   ['pending', '待确认'], ['approved', '已批准待应用'], ['applied', '已应用'],
@@ -120,7 +122,13 @@ export function renderReviewView(ws, host) {
   function renderProposalList(listPane, mainPane) {
     const list = el('div', 'ms-review-rows');
     if (state.proposalsLoading && !state.proposals.length) list.append(el('div', 'ms-state ms-loading', '正在读取提案…'));
-    if (state.proposalsError) list.append(el('div', 'ms-state ms-error', state.proposalsError));
+    if (state.proposalsError) {
+      const copy = localizeRuntimeError(state.proposalsError, { context: 'review' });
+      const box = el('div', 'ms-state ms-error');
+      box.append(el('p', undefined, copy.message));
+      appendTechnicalDetail(box, copy.detail);
+      list.append(box);
+    }
     if (!state.proposalsLoading && !state.proposals.length && !state.proposalsError) {
       list.append(el('div', 'ms-empty-small', `“${PROPOSAL_FILTERS.find(([id]) => id === state.filter)?.[1] ?? state.filter}”下没有提案。`));
     }
@@ -151,7 +159,13 @@ export function renderReviewView(ws, host) {
       pane.append(el('div', 'ms-state ms-loading', '正在读取提案详情…'));
       return pane;
     }
-    if (state.proposalError) pane.append(el('div', 'ms-banner ms-banner-error', state.proposalError));
+    if (state.proposalError) {
+      const copy = localizeRuntimeError(state.proposalError, { context: 'review' });
+      const banner = el('div', 'ms-banner ms-banner-error');
+      banner.append(el('span', 'ms-banner-text', copy.message));
+      appendTechnicalDetail(banner, copy.detail);
+      pane.append(banner);
+    }
     const detail = state.proposalDetail;
     if (!detail) {
       pane.append(el('div', 'ms-empty-small', '选择左侧提案查看差异、证据与审批操作。'));
@@ -199,7 +213,15 @@ export function renderReviewView(ws, host) {
       const applied = detail.commit.applied_at ? formatTime(detail.commit.applied_at) : '待应用';
       pane.append(el('div', 'ms-panel-note', `提交：${detail.commit.conflict ? '冲突' : (detail.commit.applied_at ? '已应用' : '处理中')} · ${applied}`));
     }
-    if (proposal.last_error) pane.append(el('div', 'ms-banner ms-banner-warning', `最近错误/冲突：${proposal.last_error}`));
+    if (proposal.last_error) {
+      const banner = el('div', 'ms-banner ms-banner-warning');
+      const message = proposal.has_conflict || proposal.state === 'conflicted'
+        ? '该提案因内容变化存在冲突，未覆盖任何一方；可重新评估或保留人工版本。'
+        : '该提案最近一次处理未成功，请查看技术信息。';
+      banner.append(el('span', 'ms-banner-text', message));
+      appendTechnicalDetail(banner, proposal.last_error);
+      pane.append(banner);
+    }
 
     const target = detail.target;
     if (target) {
@@ -212,7 +234,12 @@ export function renderReviewView(ws, host) {
       );
       if (!target.current_exists) targetMeta.append(badge('目标尚不存在', 'muted'));
       section.append(targetMeta);
-      if (target.conflict_reason) section.append(el('div', 'ms-banner ms-banner-warning', `冲突原因：${target.conflict_reason}`));
+      if (target.conflict_reason) {
+        const banner = el('div', 'ms-banner ms-banner-warning');
+        banner.append(el('span', 'ms-banner-text', '冲突原因：目标内容与提案基线不一致，已阻止覆盖。'));
+        appendTechnicalDetail(banner, target.conflict_reason);
+        section.append(banner);
+      }
       if (target.diff_truncated || target.preview_truncated) section.append(el('div', 'ms-banner ms-banner-warning', '预览或差异已截断；以下仅显示有界内容。'));
       if (target.diff?.length) {
         const diff = el('div', 'ms-diff');
@@ -368,7 +395,13 @@ export function renderReviewView(ws, host) {
   function renderIssueList(listPane, mainPane) {
     const list = el('div', 'ms-review-rows');
     if (state.issuesLoading && !state.issues.length) list.append(el('div', 'ms-state ms-loading', '正在读取待处理事项…'));
-    if (state.issuesError) list.append(el('div', 'ms-state ms-error', state.issuesError));
+    if (state.issuesError) {
+      const copy = localizeRuntimeError(state.issuesError, { context: 'review' });
+      const box = el('div', 'ms-state ms-error');
+      box.append(el('p', undefined, copy.message));
+      appendTechnicalDetail(box, copy.detail);
+      list.append(box);
+    }
     if (!state.issuesLoading && !state.issues.length && !state.issuesError) {
       list.append(el('div', 'ms-empty-small', `“${ISSUE_FILTERS.find(([id]) => id === state.issuesFilter)?.[1] ?? state.issuesFilter}”下没有待处理事项。`));
     }
@@ -397,7 +430,13 @@ export function renderReviewView(ws, host) {
       pane.append(el('div', 'ms-state ms-loading', '正在读取待处理详情…'));
       return pane;
     }
-    if (state.issueError) pane.append(el('div', 'ms-banner ms-banner-error', state.issueError));
+    if (state.issueError) {
+      const copy = localizeRuntimeError(state.issueError, { context: 'review' });
+      const banner = el('div', 'ms-banner ms-banner-error');
+      banner.append(el('span', 'ms-banner-text', copy.message));
+      appendTechnicalDetail(banner, copy.detail);
+      pane.append(banner);
+    }
     const detail = state.issueDetail;
     if (!detail) {
       pane.append(el('div', 'ms-empty-small', '选择左侧待处理事项查看原因、涉及知识与证据。'));

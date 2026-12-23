@@ -5,6 +5,10 @@
 //!   R5_SCALE_NODES=1000 R5_SCALE_OUT=/path/out.json \
 //!     cargo test -p leveler-mindspace --test r5_scale -- --ignored --nocapture
 //!
+//! Set `R5_SCALE_ROOT=/abs/path` to keep the generated Vault/state at that
+//! new directory (for a real UI acceptance fixture) instead of deleting the
+//! temporary dataset when the test exits.
+//!
 //! The dataset is deterministic (fixed seed and distribution) and every
 //! latency figure is measured from the public `MindSpaceService` API used by
 //! the product, not a private shortcut.
@@ -13,7 +17,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use leveler_mindspace::asset::{AssetChunk, ChunkOrigin, ParseStatus};
@@ -418,8 +422,24 @@ fn r5_scale_benchmark() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(1_000);
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+    let default_dir;
+    let root = match std::env::var("R5_SCALE_ROOT") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            let root = PathBuf::from(raw);
+            assert!(
+                !root.join("vault").exists() && !root.join("state").exists(),
+                "R5_SCALE_ROOT must point at a new directory without vault/state: {}",
+                root.display()
+            );
+            std::fs::create_dir_all(&root).unwrap();
+            root
+        }
+        _ => {
+            default_dir = tempfile::tempdir().unwrap();
+            default_dir.path().to_path_buf()
+        }
+    };
+    let mut config = MindSpaceConfig::for_paths(root.join("vault"), root.join("state"));
     config.enabled = true;
     // The product default scan guard is 10,000 files. A 20k stress probe can
     // explicitly raise the scan cap so the algorithmic scale result is
@@ -618,6 +638,18 @@ fn r5_scale_benchmark() {
 
     let report = serde_json::json!({
         "seed": SEED_LABEL,
+        "space_id": space.space_id,
+        "paths": {
+            "vault": config.vault_path.display().to_string(),
+            "state": config.state_path.display().to_string(),
+            "index_db": config.index_db_path().display().to_string(),
+        },
+        "state_counts": {
+            "nodes": service.state().count_nodes(&space.space_id).unwrap(),
+            "relations": service.state().list_relations(&space.space_id).unwrap().len(),
+            "sources": service.state().count_sources(&space.space_id).unwrap(),
+            "revisions": service.state().count_revisions(&space.space_id).unwrap(),
+        },
         "dataset": {
             "nodes": node_count,
             "relations": seeded.get("relations").copied().unwrap_or(0),

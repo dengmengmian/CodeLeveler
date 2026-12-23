@@ -11381,6 +11381,14 @@
             "$ref": "#/definitions/UiMindSpaceVisionModel"
           }
         },
+        "vision_unavailable_code": {
+          "description": "Stable machine code for why vision is unavailable when `models` is empty or the default route cannot send images. Clients localize from this code instead of matching the diagnostic reason text.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "vision_unavailable_reason": {
           "default": null,
           "type": [

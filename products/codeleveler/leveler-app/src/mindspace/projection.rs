@@ -1682,6 +1682,7 @@ pub(crate) fn read_asset(
         vision_models: Vec::new(),
         default_vision_model: None,
         vision_unavailable_reason: None,
+        vision_unavailable_code: None,
     })
 }
 

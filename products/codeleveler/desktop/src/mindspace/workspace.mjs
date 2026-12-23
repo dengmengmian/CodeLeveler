@@ -11,6 +11,11 @@ import { renderReviewView } from './review-view.mjs';
 import { renderHomeView } from './home-view.mjs';
 import { renderMaintenanceView } from './maintenance-view.mjs';
 import {
+  availabilityLabel, describeActionResult, localizeRuntimeError, parseStatusNotice,
+  visionUnavailableCopy, visualErrorCopy,
+} from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
+import {
   createTab, tabKeyFor, loadPersisted, savePersisted,
   buildDirectoryTree, sortDirectories, canonicalDirectoryLabel, formatCount, formatTime,
   formatBytes, shortId, toneForStatus, proposalStateLabel, proposalKindLabel, proposalRiskLabel, relationTypeLabel,
@@ -143,8 +148,8 @@ export function createMindspaceWorkspace(ctx) {
   function bumpView(key) {
     state.viewTokens[key] = (state.viewTokens[key] ?? 0) + 1;
   }
-  function setBanner(tone, text) {
-    state.banner = { tone, text };
+  function setBanner(tone, text, detail = null) {
+    state.banner = { tone, text, detail: detail || null };
   }
   function clearBanner() {
     state.banner = null;
@@ -318,7 +323,20 @@ export function createMindspaceWorkspace(ctx) {
       clearTimeout(timer);
       state.action = null;
       abortPending();
-      setBanner('error', `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；已刷新权威状态，请确认后再操作。`);
+      const friendly = localizeRuntimeError(error, { context: 'action' });
+      let text;
+      if (error?.kind === 'not_sent') {
+        text = `操作“${label}”：连接已中断，操作未发送；请重新连接后再试。`;
+      } else if (error?.kind === 'outcome_unknown') {
+        text = `操作“${label}”未确认：${friendly.message}`;
+      } else if (error?.kind === 'closed') {
+        text = `操作“${label}”未完成：应用正在关闭。`;
+      } else if (friendly.code) {
+        text = `操作“${label}”未完成：${friendly.message}`;
+      } else {
+        text = `操作“${label}”未完成，结果尚未确认；已刷新权威状态，请确认后再操作。`;
+      }
+      setBanner('error', text, friendly.detail);
       refreshStatus();
       bumpActiveView();
       paintAll();
@@ -332,10 +350,8 @@ export function createMindspaceWorkspace(ctx) {
     clearTimeout(pending.timer);
     state.action = null;
     const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
-    const tone = result.ok
-      ? (result.status === 'conflicted' ? 'warning' : 'success')
-      : (result.status === 'conflicted' ? 'warning' : 'error');
-    setBanner(tone, `${pending.label}：${result.message || result.status}`);
+    const summary = describeActionResult(pending.label, result);
+    setBanner(summary.tone, summary.message, summary.detail);
     try { pending.onResult?.(result, data); } catch (error) { console.error('mindspace action callback failed', error); }
     if (result.asset_id) refreshAssets();
     refreshStatus();
@@ -390,7 +406,10 @@ export function createMindspaceWorkspace(ctx) {
   function handleVisualUpdated(data) {
     if (!data.asset_id) return;
     const assetState = state.assets[data.asset_id];
-    if (data.error) setBanner('error', `视觉解析更新：${data.error}`);
+    if (data.error) {
+      const copy = localizeRuntimeError(data.error, { context: 'vision' });
+      setBanner('error', `视觉解析更新：${copy.message}`, copy.detail);
+    }
     if (!assetState) { paintAll(); return; }
     const detail = assetState.detail;
     if (!detail) { paintAll(); return; }
@@ -408,8 +427,19 @@ export function createMindspaceWorkspace(ctx) {
         assetState.pendingTask = null;
       }
       if (!['queued', 'running', 'waiting_consent', 'pending'].includes(analysis.status)) {
-        const toneValue = analysis.status === 'completed' ? 'success' : analysis.status === 'superseded' ? 'info' : 'error';
-        setBanner(toneValue, `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}：状态 ${analysis.status}${analysis.error_code ? ` (${analysis.error_code})` : ''}`);
+        const where = `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}`;
+        if (analysis.status === 'completed') {
+          const detail = [analysis.error_code, analysis.error_message].filter(Boolean).join(' · ');
+          setBanner('success', `${where}：已完成`, detail || null);
+        } else if (analysis.status === 'superseded') {
+          setBanner('info', `${where}：已取代`);
+        } else if (analysis.status === 'unknown_remote_result') {
+          const copy = visualErrorCopy(analysis.error_code || 'VISUAL_REMOTE_RESULT_UNKNOWN', analysis.error_message);
+          setBanner('warning', `${where}：${copy.message}`, copy.detail);
+        } else {
+          const copy = visualErrorCopy(analysis.error_code, analysis.error_message);
+          setBanner('error', `${where}：${copy.message}`, copy.detail);
+        }
         const assetId = data.asset_id;
         // Pull authoritative detail shortly after a terminal update so derived
         // source fields stay in sync; the event itself already updated the row.
@@ -424,9 +454,8 @@ export function createMindspaceWorkspace(ctx) {
     const assetState = state.assets[data.asset_id];
     if (assetState && assetState.proposalPending) assetState.proposalPending = null;
     const result = data.result ?? {};
-    setBanner(result.ok ? 'success' : 'error', result.ok
-      ? `资料知识提案：${result.message || '已接受'}`
-      : `资料知识提案失败：${result.message || '未知错误'}`);
+    const summary = describeActionResult('资料知识提案', result);
+    setBanner(summary.tone, summary.message, summary.detail);
     refreshSuggestions();
     if (state.activeKey === 'reviews') refreshProposals();
     if (state.assets[data.asset_id]) reloadAsset(data.asset_id);
@@ -436,9 +465,8 @@ export function createMindspaceWorkspace(ctx) {
   function handleProposalReassessmentFinished(data) {
     state.reviews.proposalReassessPending = null;
     const result = data.result ?? {};
-    setBanner(result.ok ? 'success' : 'error', result.ok
-      ? `提案重新评估：${result.message || '已完成'}`
-      : `提案重新评估失败：${result.message || '未知错误'}`);
+    const summary = describeActionResult('提案重新评估', result);
+    setBanner(summary.tone, summary.message, summary.detail);
     refreshSuggestions();
     if (state.activeKey === 'reviews') {
       refreshProposals();
@@ -450,9 +478,8 @@ export function createMindspaceWorkspace(ctx) {
 
   function handleIssueReassessmentFinished(data) {
     const result = data.result ?? {};
-    setBanner(result.ok ? 'success' : 'error', result.ok
-      ? `重新评估完成：${result.message || ''}`
-      : `重新评估失败：${result.message || '未知错误'}`);
+    const summary = describeActionResult('事项重新评估', result);
+    setBanner(summary.tone, summary.message, summary.detail);
     refreshSuggestions();
     if (state.activeKey === 'reviews') {
       refreshIssues();
@@ -937,7 +964,8 @@ export function createMindspaceWorkspace(ctx) {
         toast(result.status === 'unchanged' ? '内容未变化' : `已保存${result.revision_id ? ` · 修订 ${shortId(result.revision_id)}` : ''}`, { tone: 'success', holdMs: 2600 });
       } else if (result.status === 'conflicted') {
         note.conflict = {
-          message: result.message || result.reason || '笔记基线已过期',
+          message: '内容已发生变化，未覆盖任何一方；请基于最新内容处理。',
+          detail: [result.reason, result.message].filter(Boolean).join(' · ') || null,
           expectedHash: result.expected_hash || note.baseHash,
           actualHash: result.content_hash || null,
           actualRevisionId: result.actual_revision_id || null,
@@ -1084,7 +1112,8 @@ export function createMindspaceWorkspace(ctx) {
           bumpView(tabKeyFor('note', nodeId));
         } else if (result.status === 'conflicted') {
           note.conflict = {
-            message: result.message || result.reason || '恢复时发现基线已变化',
+            message: '内容已发生变化，未覆盖任何一方；请基于最新内容处理。',
+            detail: [result.reason, result.message].filter(Boolean).join(' · ') || null,
             expectedHash: result.expected_hash || node.content_hash,
             actualHash: result.content_hash || null,
             actualRevisionId: result.actual_revision_id || null,
@@ -1290,7 +1319,8 @@ export function createMindspaceWorkspace(ctx) {
     try {
       picked = await ctx.chooseAsset?.();
     } catch (error) {
-      setBanner('error', `无法选择文件：${error?.message ?? error}`);
+      const detail = String(error?.message ?? error ?? '').trim();
+      setBanner('error', '无法打开文件选择器，请重试。', detail || null);
       paintAll();
       return;
     }
@@ -1410,7 +1440,11 @@ export function createMindspaceWorkspace(ctx) {
     const models = detail.vision_models ?? [];
     const chosen = model || assetState.visualModel || detail.default_vision_model || models[0]?.model_ref;
     if (!chosen) {
-      setBanner('warning', `OCR / 视觉理解不可用：${detail.vision_unavailable_reason || '当前没有已验证支持图片输入的模型。'}`);
+      const copy = visionUnavailableCopy({
+        code: detail.vision_unavailable_code,
+        reason: detail.vision_unavailable_reason,
+      });
+      setBanner('warning', `OCR / 视觉理解不可用：${copy.message}`, copy.detail);
       paintAll();
       return;
     }
@@ -3151,14 +3185,17 @@ export function createMindspaceWorkspace(ctx) {
     if (!host) return;
     host.replaceChildren();
     const items = [];
-    if (state.banner) items.push({ tone: state.banner.tone, text: state.banner.text, close: true });
+    if (state.banner) items.push({ tone: state.banner.tone, text: state.banner.text, detail: state.banner.detail || null, close: true });
     if (!state.connected) items.push({ tone: 'warning', text: 'Runtime 连接已断开。当前显示的是最近一次权威状态；重新连接后会自动刷新，不会自动重放未知结果的操作。', action: () => ctx.reconnect?.() });
     if (!items.length) { host.hidden = true; return; }
     host.hidden = false;
     for (const item of items) {
       const banner = el('div', `ms-banner ms-banner-${item.tone}`);
       banner.setAttribute('role', item.tone === 'error' ? 'alert' : 'status');
-      banner.append(el('span', 'ms-banner-text', item.text));
+      const copy = el('div', 'ms-banner-copy');
+      copy.append(el('span', 'ms-banner-text', item.text));
+      appendTechnicalDetail(copy, item.detail);
+      banner.append(copy);
       if (item.action) {
         const retry = el('button', 'button secondary small', '重新连接');
         retry.type = 'button';
@@ -3477,9 +3514,15 @@ export function createMindspaceWorkspace(ctx) {
       el('div', 'ms-item-title', asset.original_filename),
       el('div', 'ms-item-desc', `${asset.asset_kind.toUpperCase()} · ${formatBytes(asset.size_bytes)}${asset.chunk_count ? ` · ${asset.chunk_count} 段` : ''}`),
     );
-    if (!asset.available) box.append(el('div', 'ms-error-line', `原件不可用 · ${asset.availability}`));
+    if (!asset.available) box.append(el('div', 'ms-error-line', `原件不可用 · ${availabilityLabel(asset.availability)}`));
     scroll.append(box);
-    if (asset.parse_error) scroll.append(el('div', 'ms-banner ms-banner-warning', asset.parse_error));
+    if (asset.parse_error || ['text_unavailable', 'failed', 'partial'].includes(asset.parse_status)) {
+      const notice = parseStatusNotice(asset);
+      const banner = el('div', `ms-banner ${notice.tone === 'error' ? 'ms-banner-error' : notice.tone === 'info' ? 'ms-banner-info' : 'ms-banner-warning'}`);
+      banner.append(el('span', 'ms-banner-text', notice.message));
+      appendTechnicalDetail(banner, notice.detail);
+      scroll.append(banner);
+    }
     scroll.append(panelLabel(`相关知识（${detail.related_nodes?.length ?? 0}）`));
     if (!detail.related_nodes?.length) scroll.append(el('div', 'ms-muted ms-small', '暂无关联笔记'));
     for (const node of detail.related_nodes ?? []) {
@@ -3559,6 +3602,7 @@ export function createMindspaceWorkspace(ctx) {
       ['导入时间', formatTime(asset.created_at)],
       ['更新时间', formatTime(asset.updated_at)],
       ['解析状态', asset.parse_status],
+      ['可用性代码', asset.availability],
       ['解析器', `${asset.parser_name || '-'} ${asset.parser_version || ''}`.trim()],
       ['存储', asset.storage_kind === 'external' ? '外部引用' : '托管原件'],
       ['内容哈希', asset.content_hash],
@@ -3729,7 +3773,7 @@ export function createMindspaceWorkspace(ctx) {
       else if (note?.detail) middle = '已保存';
     } else if (active?.type === 'asset') {
       const asset = state.assets[active.id]?.detail?.asset;
-      if (asset) middle = asset.available ? '原件可预览' : `原件不可用 · ${asset.availability}`;
+      if (asset) middle = asset.available ? '原件可预览' : `原件不可用 · ${availabilityLabel(asset.availability)}`;
     } else if (active?.type === 'graph') {
       middle = state.graph.scope === 'local' ? '局部' : '全局';
     } else if (active?.type === 'reviews') {
@@ -3819,6 +3863,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function close() {
     state.open = false;
+    if (state.resizeHandler) { window.removeEventListener('resize', state.resizeHandler); state.resizeHandler = null; }
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     if (state.paintTimer) { clearTimeout(state.paintTimer); state.paintTimer = null; }
     if (state.persistTimer) { clearTimeout(state.persistTimer); state.persistTimer = null; }
@@ -3844,6 +3889,18 @@ export function createMindspaceWorkspace(ctx) {
     }
     state.host = container;
     buildShell(container);
+    if (!state.resizeHandler) {
+      // Crossing the narrow breakpoint must re-evaluate the shell classes so a
+      // wide-layout inspector never turns into a stale overlay covering text.
+      state.resizeHandler = () => {
+        if (!state.open || !state.shell) return;
+        if (innerWidth > 1100) state.narrowInspectorShown = false;
+        applyShellClasses();
+        paintToolbar();
+        paintStatusbar();
+      };
+      window.addEventListener('resize', state.resizeHandler);
+    }
   }
 
   function resetForSessionChange() {

@@ -8,6 +8,11 @@ import {
   assetLocationLabel, formatBytes, formatTime, shortId, toneForStatus,
   visualKindLabel, visualPageLabel, visualStatusLabel,
 } from './store.mjs';
+import {
+  availabilityLabel, localizeRuntimeError, parseStatusLabel, parseStatusNotice,
+  visionUnavailableCopy, visualErrorCopy,
+} from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
 
 function dataUrl(mime, base64) {
   return `data:${mime || 'application/octet-stream'};base64,${base64}`;
@@ -20,6 +25,13 @@ function badge(text, tone = 'muted') {
 function readableError(error, fallback) {
   const text = String(error?.message ?? error ?? '').trim();
   return text || fallback;
+}
+
+function assetFailure(asset, raw) {
+  return localizeRuntimeError(
+    { availability: asset?.availability, message: raw },
+    { context: 'asset' },
+  );
 }
 
 export function renderAssetView(ws, host, assetId) {
@@ -44,8 +56,10 @@ export function renderAssetView(ws, host, assetId) {
       return;
     }
     if (!detail && state.error) {
+      const copy = localizeRuntimeError(state.error, { context: 'asset' });
       const box = el('div', 'ms-state ms-error');
-      box.append(el('strong', undefined, '资料不可用'), el('p', undefined, state.error));
+      box.append(el('strong', undefined, '资料不可用'), el('p', undefined, copy.message));
+      appendTechnicalDetail(box, copy.detail);
       const retry = el('button', 'button secondary small', '重新读取');
       retry.type = 'button';
       retry.addEventListener('click', () => ws.reloadAsset(assetId));
@@ -63,9 +77,9 @@ export function renderAssetView(ws, host, assetId) {
     const metaRow = el('div', 'ms-meta-row');
     metaRow.append(el('span', 'ms-muted', `${kindLabel} · ${formatBytes(asset.size_bytes)}${asset.chunk_count ? ` · ${asset.chunk_count} 段` : ''}`));
     if (asset.asset_kind === 'docx') metaRow.append(el('span', 'ms-chip ms-chip-muted', '提取内容视图'));
-    if (asset.parse_status && asset.parse_status !== 'parsed') metaRow.append(badge(asset.parse_status, toneForStatus(asset.parse_status)));
+    if (asset.parse_status && asset.parse_status !== 'parsed') metaRow.append(badge(parseStatusLabel(asset.parse_status), toneForStatus(asset.parse_status)));
     if (asset.storage_kind === 'external') metaRow.append(badge('外部引用', 'muted'));
-    if (!asset.available) metaRow.append(badge(`原件不可用 · ${asset.availability}`, 'error'));
+    if (!asset.available) metaRow.append(badge(`原件不可用 · ${availabilityLabel(asset.availability)}`, 'error'));
     titleWrap.append(metaRow);
     const busy = Boolean(ws.state.action);
     const actions = el('div', 'ms-asset-actions');
@@ -100,10 +114,27 @@ export function renderAssetView(ws, host, assetId) {
     head.append(titleWrap);
     root.append(head);
 
-    if (state.error) root.append(el('div', 'ms-banner ms-banner-error', `读取资料详情失败：${state.error}（以下是上次成功读取的内容）`));
-    if (asset.parse_error) root.append(el('div', 'ms-banner ms-banner-warning', `解析提示：${asset.parse_status} · ${asset.parse_error}`));
+    if (state.error) {
+      const copy = assetFailure(asset, state.error);
+      const banner = el('div', 'ms-banner ms-banner-error');
+      const text = el('span', 'ms-banner-text', `读取资料详情失败：${copy.message}（以下是上次成功读取的内容）`);
+      banner.append(text);
+      appendTechnicalDetail(banner, copy.detail);
+      root.append(banner);
+    }
+    if (asset.parse_error || ['text_unavailable', 'failed', 'partial'].includes(asset.parse_status)) {
+      const notice = parseStatusNotice(asset);
+      const banner = el('div', `ms-banner ${notice.tone === 'error' ? 'ms-banner-error' : notice.tone === 'info' ? 'ms-banner-info' : 'ms-banner-warning'}`);
+      banner.append(el('span', 'ms-banner-text', `解析提示：${notice.message}`));
+      appendTechnicalDetail(banner, notice.detail);
+      root.append(banner);
+    }
     if (!asset.available) {
-      root.append(el('div', 'ms-banner ms-banner-error', `原件当前不可验证（${asset.availability}）。下方仅展示已保存的提取内容与来源信息，不会冒充有效原件。`));
+      const copy = assetFailure(asset, null);
+      const banner = el('div', 'ms-banner ms-banner-error');
+      banner.append(el('span', 'ms-banner-text', `原件当前不可验证：${copy.message}。下方仅展示已保存的提取内容与来源信息，不会冒充有效原件。`));
+      appendTechnicalDetail(banner, `availability=${asset.availability}`);
+      root.append(banner);
     }
     if (detail.preview_mode === 'authorization_required') {
       root.append(el('div', 'ms-banner ms-banner-warning', '外部引用尚未授权提取内容：点击“授权提取内容”后才会读取并索引外部文件。'));
@@ -125,9 +156,13 @@ export function renderAssetView(ws, host, assetId) {
   function renderVisionControls(detail, asset, container, currentPage) {
     const section = el('section', 'ms-ocr-actions');
     const models = detail.vision_models ?? [];
-    const unavailable = detail.vision_unavailable_reason || '当前没有已验证支持图片输入的模型。';
     if (!models.length) {
-      section.append(el('div', 'ms-panel-note', `暂不可用：${unavailable}`));
+      const copy = visionUnavailableCopy({
+        code: detail.vision_unavailable_code,
+        reason: detail.vision_unavailable_reason,
+      });
+      section.append(el('div', 'ms-panel-note', `暂不可用：${copy.message}`));
+      appendTechnicalDetail(section, copy.detail);
       return section;
     }
     const row = el('div', 'ms-ocr-action-row');
@@ -216,7 +251,9 @@ export function renderAssetView(ws, host, assetId) {
       box.append(el('div', 'ms-banner ms-banner-warning', '此任务的远端结果未知：请求可能已发送但未收到可确认响应，未标记为成功。'));
     }
     if (analysis.error_code || analysis.error_message) {
-      box.append(el('div', 'ms-error-line', `${analysis.error_code || 'error'} · ${analysis.error_message || '分析失败'}`));
+      const copy = visualErrorCopy(analysis.error_code, analysis.error_message);
+      box.append(el('div', 'ms-error-line', copy.message));
+      appendTechnicalDetail(box, copy.detail);
     }
     const result = analysis.result;
     if (result) {
@@ -381,7 +418,7 @@ export function renderAssetView(ws, host, assetId) {
       const reason = detail.preview_mode === 'authorization_required'
         ? '外部引用尚未授权提取，无法读取真实现件。'
         : !asset.available
-          ? `原件不可用（${asset.availability}），无法打开真实 PDF。`
+          ? `原件不可用（${availabilityLabel(asset.availability)}），无法打开真实 PDF。`
           : 'Runtime 没有返回可预览的 PDF 原件字节。';
       paintExtractedFallback(detail, asset, root, reason);
       return;
@@ -470,7 +507,8 @@ export function renderAssetView(ws, host, assetId) {
         if (seq !== renderSeq || destroyed) return;
         stage.classList.remove('ms-loading');
         overlay.hidden = false;
-        overlay.textContent = `PDF 原件无法渲染：${readableError(error, '文件可能损坏或格式不受支持')}`;
+        overlay.replaceChildren(el('span', 'ms-banner-text', 'PDF 原件无法渲染：文件可能损坏或格式不受支持。'));
+        appendTechnicalDetail(overlay, readableError(error, ''));
         overlay.classList.add('ms-pdf-error');
         updatePager();
         paintSource();

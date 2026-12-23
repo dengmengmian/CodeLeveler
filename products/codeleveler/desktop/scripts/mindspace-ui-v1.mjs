@@ -560,7 +560,7 @@ try {
   await page.locator('.ms-toolbar button').filter({ hasText: /^保存修改$/ }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('保存笔记') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('保存笔记') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   await chatPage.waitForFunction(() => document.querySelector('#conversation')?.innerText.includes('FIXTURE_UI_V1_SLOW_DONE'), null, { timeout: 40000 });
   record('concurrent_chat_task_completed', true);
@@ -586,7 +586,7 @@ try {
   await page.locator('dialog.confirm-modal').getByRole('button', { name: '恢复', exact: true }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('恢复历史版本') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('恢复历史版本') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-body'), null, { timeout: 15000 });
   const vaultAfterRestore = await readFile(path.join(vault, noteArch), 'utf8');
@@ -633,7 +633,7 @@ try {
   await page.locator('.ms-toolbar button').filter({ hasText: /^保存修改$/ }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('保存笔记') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('保存笔记') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   const vaultAfterAdopt = await readFile(path.join(vault, noteArch), 'utf8');
   record('conflict_adopt_latest_then_save', vaultAfterAdopt.includes('ADOPT_DRAFT_TWO'));
@@ -961,7 +961,7 @@ try {
   await page.locator('.ms-toolbar button').filter({ hasText: /^保存修改$/ }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('保存笔记') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('保存笔记') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   record('reopened_draft_saved_through_authority', (await readFile(path.join(vault, noteArch), 'utf8')).includes('DRAFT_KEEP_ACROSS_WINDOW'));
   await page.locator('.ms-toolbar button').filter({ hasText: /^完成$/ }).click();
@@ -980,7 +980,7 @@ try {
   await page.locator('.ms-toolbar button').filter({ hasText: /^保存修改$/ }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('保存笔记') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('保存笔记') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   record('mindspace_works_after_chat_closed', (await readFile(path.join(vault, noteMemory), 'utf8')).includes('MINDSPACE_WORKS_WITHOUT_CHAT'));
   await page.locator('.ms-toolbar button').filter({ hasText: /^完成$/ }).click();
@@ -1094,7 +1094,7 @@ try {
   await page.locator('.ms-toolbar button').filter({ hasText: /^保存修改$/ }).click();
   await page.waitForFunction(() => {
     const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-    return banner.includes('保存笔记') && /applied|saved|restored|revert|new revision|unchanged/i.test(banner);
+    return banner.includes('保存笔记') && /已完成|内容未变化|已提交|此前已应用|已保存/.test(banner);
   }, null, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('.ms-save-label.ms-save-dirty'));
   const restoredSaved = await readFile(path.join(vault, noteArch), 'utf8');

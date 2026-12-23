@@ -91,22 +91,29 @@ const REVIEW_ACTION_LABELS = {
   resolve: '关闭', ignore: '忽略', reopen: '重新打开', reassess: '重新评估',
 };
 
+// Inactive-backend copy comes from structured status fields only; the raw
+// diagnostic reason is never parsed for routing.
 export function mindSpaceInactiveView(status) {
-  const reason = String(status?.reason ?? status?.error ?? '').trim();
-  if (status?.initialized === false && /not initialized|尚未初始化/i.test(reason)) {
-    return {
-      title: 'MindSpace 尚未初始化',
-      desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
-    };
-  }
   if (status?.backend === 'legacy_memory') {
     return { title: '当前使用 Legacy Memory', desc: '可在「备份与切换」中启用 MindSpace。' };
   }
   if (status?.backend === 'disabled') {
-    if (/rollout\s+is\s+off|rollout.*off/i.test(reason)) {
+    if (status?.enabled === false) {
       return { title: '知识空间已禁用', desc: 'Legacy Memory 与 MindSpace 均已关闭；可在「备份与切换」中启用。' };
     }
+    if (status?.initialized === false) {
+      return {
+        title: 'MindSpace 尚未初始化',
+        desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
+      };
+    }
     return { title: '知识空间已禁用', desc: '可在「备份与切换」中检查切换预检并启用 MindSpace。' };
+  }
+  if (status?.initialized === false) {
+    return {
+      title: 'MindSpace 尚未初始化',
+      desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
+    };
   }
   return { title: 'MindSpace 尚未初始化', desc: '可在「备份与切换」中检查初始化与切换预检。' };
 }

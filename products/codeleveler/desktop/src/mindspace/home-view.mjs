@@ -2,6 +2,8 @@
 // workspace. It never reads SQLite; every number comes from QueryMindSpace.
 import { el, iconNode } from '../ui.mjs';
 import { formatCount, formatTime, mindSpaceInactiveView } from './store.mjs';
+import { localizeRuntimeError } from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
 
 export function renderHomeView(ws, host) {
   const root = el('div', 'ms-home-view');
@@ -29,7 +31,9 @@ export function renderHomeView(ws, host) {
       const box = el('div', 'ms-state');
       box.append(el('strong', undefined, ws.state.statusError ? '知识空间状态不可用' : '正在读取知识空间…'));
       if (ws.state.statusError) {
-        box.append(el('p', undefined, ws.state.statusError));
+        const copy = localizeRuntimeError(ws.state.statusError, { context: 'query' });
+        box.append(el('p', undefined, copy.message));
+        appendTechnicalDetail(box, copy.detail);
         const retry = el('button', 'button secondary small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => ws.reloadStatus(true));
@@ -58,7 +62,13 @@ export function renderHomeView(ws, host) {
       root.append(box);
       return;
     }
-    if (status.error) root.append(el('div', 'ms-banner ms-banner-warning', status.error));
+    if (status.error) {
+      const copy = localizeRuntimeError(status.error, { context: 'query' });
+      const banner = el('div', 'ms-banner ms-banner-warning');
+      banner.append(el('span', 'ms-banner-text', `知识空间状态提示：${copy.message}。`));
+      appendTechnicalDetail(banner, copy.detail);
+      root.append(banner);
+    }
 
     const counts = status.counts ?? {};
     const recentCard = el('section', 'ms-home-card');
@@ -109,7 +119,12 @@ export function renderHomeView(ws, host) {
     const layout = el('div', 'ms-home-layout');
     layout.append(recentCard, overview);
     root.append(layout);
-    if (status.activity?.watcher_last_error) root.append(el('div', 'ms-banner ms-banner-warning', `文件监视：${status.activity.watcher_last_error}`));
+    if (status.activity?.watcher_last_error) {
+      const banner = el('div', 'ms-banner ms-banner-warning');
+      banner.append(el('span', 'ms-banner-text', '文件监视：文件监听暂时异常，外部修改可能延迟同步。'));
+      appendTechnicalDetail(banner, status.activity.watcher_last_error);
+      root.append(banner);
+    }
   }
 
   paint();

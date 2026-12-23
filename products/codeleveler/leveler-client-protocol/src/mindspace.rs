@@ -334,6 +334,11 @@ pub struct UiMindSpaceAssetDetail {
     pub default_vision_model: Option<String>,
     #[serde(default)]
     pub vision_unavailable_reason: Option<String>,
+    /// Stable machine code for why vision is unavailable when `models` is
+    /// empty or the default route cannot send images. Clients localize from
+    /// this code instead of matching the diagnostic reason text.
+    #[serde(default)]
+    pub vision_unavailable_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

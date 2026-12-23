@@ -1736,3 +1736,31 @@ fn assets_stay_isolated_between_spaces_sharing_one_state_database() {
             .is_empty()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn external_reference_permission_denied_is_distinct_from_missing() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fx = common::fixture();
+    let src = tempfile::tempdir().unwrap();
+    let service = common::service(&fx);
+    let now = now();
+    let external_path = write_source(&src, "locked-external.txt", b"locked external bytes\n");
+    let outcome = service
+        .import_asset_file(&external_path, AssetImportMode::ExternalReference, &now)
+        .unwrap();
+    let asset = outcome.asset;
+    let original = std::fs::metadata(&external_path).unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_mode(0o000);
+    std::fs::set_permissions(&external_path, locked).unwrap();
+    let (state_code, available, _detail) = service.inspect_asset(&asset);
+    std::fs::set_permissions(&external_path, original).unwrap();
+    assert!(!available, "permission-denied external file must be unavailable");
+    assert_eq!(state_code, "external_permission_denied", "permission error must not collapse into missing");
+    std::fs::remove_file(&external_path).unwrap();
+    let (missing_code, missing_available, _detail) = service.inspect_asset(&asset);
+    assert!(!missing_available);
+    assert_eq!(missing_code, "external_missing");
+}

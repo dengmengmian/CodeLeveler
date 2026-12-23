@@ -4100,6 +4100,7 @@ mod tests {
             vision_models: Vec::new(),
             default_vision_model: None,
             vision_unavailable_reason: None,
+            vision_unavailable_code: None,
         });
         let frame_text = rendered(&mut state, 110, 30);
         assert!(frame_text.contains("page 1"), "{frame_text}");
@@ -4211,6 +4212,7 @@ mod tests {
             }],
             default_vision_model: Some("deepseek/deepseek-flash".to_owned()),
             vision_unavailable_reason: None,
+            vision_unavailable_code: None,
         });
         let text = rendered(&mut state, 140, 45);
         assert!(text.contains("deepseek/deepseek-flash"), "{text}");

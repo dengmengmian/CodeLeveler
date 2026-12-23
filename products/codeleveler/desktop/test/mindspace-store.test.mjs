@@ -264,10 +264,12 @@ test('review labels localize runtime enum strings without inventing states', () 
   assert.equal(proposalKindLabel('future_kind'), 'future_kind');
 });
 
-test('inactive MindSpace copy turns backend reasons into concise next steps', () => {
-  const uninit = mindSpaceInactiveView({ backend: 'disabled', initialized: false, reason: 'MindSpace state is not initialized at /private/tmp/example' });
+test('inactive MindSpace copy uses structured status fields instead of matching reasons', () => {
+  const uninit = mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'MindSpace state is not initialized at /private/tmp/example' });
   assert.equal(uninit.title, 'MindSpace 尚未初始化');
   assert.ok(!uninit.desc.includes('/private/tmp'));
   assert.equal(mindSpaceInactiveView({ backend: 'legacy_memory', initialized: true }).title, '当前使用 Legacy Memory');
-  assert.match(mindSpaceInactiveView({ backend: 'disabled', reason: 'legacy memory rollout is off and MindSpace is disabled' }).desc, /均已关闭/);
+  assert.match(mindSpaceInactiveView({ backend: 'disabled', enabled: false, initialized: false }).desc, /均已关闭/);
+  // Reason text alone (even when it looks English) must not pick a state.
+  assert.equal(mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'legacy memory rollout is off and MindSpace is disabled' }).title, 'MindSpace 尚未初始化');
 });

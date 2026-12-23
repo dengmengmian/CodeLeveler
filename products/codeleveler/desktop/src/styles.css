@@ -5032,6 +5032,8 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
   font-size: 12px; line-height: 1.55; background: var(--bg-module); color: var(--text-primary);
 }
 .ms-banner-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ms-banner-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ms-banner-copy .ms-banner-text { display: block; }
 .ms-banner.ms-banner-success { background: color-mix(in srgb, var(--success) 12%, var(--bg-base)); }
 .ms-banner.ms-banner-warning { background: color-mix(in srgb, var(--warning) 14%, var(--bg-base)); }
 .ms-banner.ms-banner-error { background: color-mix(in srgb, var(--error) 10%, var(--bg-base)); color: var(--error); }
@@ -5041,6 +5043,14 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
   font-size: 15px; line-height: 1; flex: none;
 }
 .ms-banner-close:hover { background: var(--hover); color: var(--text-primary); }
+.ms-tech-details { margin-top: 4px; font-size: 11px; color: var(--text-secondary); }
+.ms-tech-details summary { cursor: pointer; color: var(--text-tertiary); user-select: none; }
+.ms-tech-detail {
+  margin: 5px 0 0; padding: 6px 8px; border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-base) 72%, transparent);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px; line-height: 1.45; max-height: 160px; overflow: auto; color: var(--text-secondary);
+}
 .ms-content { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .ms-statusbar {
   flex: none; min-height: 29px; padding: 0 16px; border-top: 1px solid var(--border-l2);

@@ -3,6 +3,8 @@
 // preload; no SQLite, Vault path or second runtime is accessed here.
 import { createKnowledgeSpace } from './knowledge.mjs';
 import { createMindspaceWorkspace } from './mindspace/workspace.mjs';
+import { localizeRuntimeError } from './mindspace/errors.mjs';
+import { appendTechnicalDetail } from './mindspace/error-view.mjs';
 import { commandEnvelope } from './state.mjs';
 import { connectionUsable } from './connection-state.mjs';
 
@@ -39,7 +41,11 @@ async function deliver(command) {
   if (!sessionId) throw new Error('还没有可用的会话；请在 CodeLeveler 主窗口打开或新建会话。');
   const envelope = commandEnvelope(sessionId, command, 0);
   const result = await api.deliver(envelope);
-  if (!result?.ok) throw new Error(result?.error?.message || 'Runtime 请求失败');
+  if (!result?.ok) {
+    const error = new Error(result?.error?.message || 'Runtime 请求失败');
+    error.kind = result?.error?.kind;
+    throw error;
+  }
   return result;
 }
 
@@ -124,8 +130,14 @@ async function initialize() {
 }
 initialize().catch(error => {
   console.error('MindSpace window initialization failed', error);
-  const box = document.createElement('pre');
+  const copy = localizeRuntimeError(error, { context: 'query' });
+  const box = document.createElement('div');
   box.style.cssText = 'padding:24px;white-space:pre-wrap;color:var(--error);font:13px var(--font-text);';
-  box.textContent = `MindSpace 初始化失败：${error?.message || error}`;
+  const title = document.createElement('strong');
+  title.textContent = 'MindSpace 初始化失败，请重新打开窗口。';
+  const detail = document.createElement('p');
+  detail.textContent = copy.message;
+  box.append(title, detail);
+  appendTechnicalDetail(box, copy.detail);
   host.replaceChildren(box);
 });

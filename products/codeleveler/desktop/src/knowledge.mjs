@@ -6,6 +6,33 @@
 // state.sqlite or writes Vault files directly.
 import { el, iconButton, toast, confirmDialog } from './ui.mjs';
 import { renderMarkdown } from './markdown.mjs';
+import { describeActionResult, localizeRuntimeError, visualErrorCopy } from './mindspace/errors.mjs';
+import { appendTechnicalDetail } from './mindspace/error-view.mjs';
+
+function errorLine(raw, context = 'maintenance') {
+  const copy = localizeRuntimeError(raw, { context });
+  const box = el('div', 'knowledge-error');
+  box.append(el('span', undefined, copy.message));
+  appendTechnicalDetail(box, copy.detail);
+  return box;
+}
+
+function transportActionBanner(label, error, suffix = '请刷新状态后确认。') {
+  const friendly = localizeRuntimeError(error, { context: 'action' });
+  let text;
+  if (error?.kind === 'not_sent') {
+    text = `操作“${label}”：连接已中断，操作未发送；请重新连接后再试。`;
+  } else if (error?.kind === 'outcome_unknown') {
+    text = `操作“${label}”未确认：${friendly.message}`;
+  } else if (error?.kind === 'closed') {
+    text = `操作“${label}”未完成：应用正在关闭。`;
+  } else if (friendly.code) {
+    text = `操作“${label}”未完成：${friendly.message}`;
+  } else {
+    text = `操作“${label}”未完成，结果尚未确认；${suffix}`;
+  }
+  return { tone: 'error', text, detail: friendly.detail };
+}
 
 const NODE_LIMIT = 200;
 const PROPOSAL_LIMIT = 100;
@@ -361,10 +388,7 @@ export function createKnowledgeSpace(ctx) {
       if (state.actionPending?.queryId !== queryId) return;
       clearTimeout(pending.timer);
       state.actionPending = null;
-      state.banner = {
-        tone: 'error',
-        text: `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；已刷新权威状态，请确认后再操作。`,
-      };
+      state.banner = transportActionBanner(label, error, '已刷新权威状态，请确认后再操作。');
       refreshStatus();
       refreshTab();
       repaint();
@@ -713,7 +737,11 @@ export function createKnowledgeSpace(ctx) {
     clearTimeout(pending.timer);
     state.maintenancePending = null;
     if (error || !outcome) {
-      state.banner = { tone: 'error', text: `${label}失败：${error ?? '未返回结果'}` };
+      state.banner = {
+        tone: 'error',
+        text: `${label}未完成，请查看技术信息。`,
+        detail: String(error ?? 'missing result'),
+      };
     } else {
       state.banner = { tone: 'success', text: `${label}完成` };
     }
@@ -750,10 +778,7 @@ export function createKnowledgeSpace(ctx) {
       if (state.maintenancePending?.queryId !== queryId) return;
       clearTimeout(timer);
       state.maintenancePending = null;
-      state.banner = {
-        tone: 'error',
-        text: `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；请刷新状态后确认。`,
-      };
+      state.banner = transportActionBanner(label, error);
       refreshStatus();
       refreshTab();
       repaint(true);
@@ -1310,31 +1335,25 @@ export function createKnowledgeSpace(ctx) {
       case 'mind_space_action_finished':
         handleActionFinished(data);
         break;
-      case 'mind_space_issue_reassessment_finished':
-        state.banner = {
-          tone: data.result?.ok ? 'success' : 'error',
-          text: data.result?.ok
-            ? `重新评估完成：${data.result.message ?? ''}`
-            : `重新评估失败：${data.result?.message ?? '未知错误'}`,
-        };
+      case 'mind_space_issue_reassessment_finished': {
+        const summary = describeActionResult('事项重新评估', data.result ?? {});
+        state.banner = { tone: summary.tone, text: summary.message, detail: summary.detail };
         refreshStatus();
         refreshIssues();
         if (state.selectedIssueId === data.issue_id) readIssue(data.issue_id);
         scheduleRepaint();
         break;
-      case 'mind_space_proposal_reassessment_finished':
+      }
+      case 'mind_space_proposal_reassessment_finished': {
         state.proposalReassessPending = null;
-        state.banner = {
-          tone: data.result?.ok ? 'success' : 'error',
-          text: data.result?.ok
-            ? `提案重新评估：${data.result.message ?? ''}`
-            : `提案重新评估失败：${data.result?.message ?? '未知错误'}`,
-        };
+        const summary = describeActionResult('提案重新评估', data.result ?? {});
+        state.banner = { tone: summary.tone, text: summary.message, detail: summary.detail };
         refreshStatus();
         refreshProposals();
         if (state.selectedProposalId) readProposal(state.selectedProposalId);
         scheduleRepaint();
         break;
+      }
       case 'mind_space_assets_loaded':
         if (data.query_id !== state.assetsQuery) return true;
         state.assetsQuery = null;
@@ -1375,20 +1394,17 @@ export function createKnowledgeSpace(ctx) {
         }
         scheduleRepaint();
         break;
-      case 'mind_space_asset_proposal_finished':
+      case 'mind_space_asset_proposal_finished': {
         if (state.assetProposalPending === data.asset_id) state.assetProposalPending = null;
-        state.banner = {
-          tone: data.result?.ok ? 'success' : 'error',
-          text: data.result?.ok
-            ? `资料知识提案：${data.result.message ?? ''}`
-            : `资料知识提案失败：${data.result?.message ?? '未知错误'}`,
-        };
+        const summary = describeActionResult('资料知识提案', data.result ?? {});
+        state.banner = { tone: summary.tone, text: summary.message, detail: summary.detail };
         refreshStatus();
         refreshProposals();
         refreshAssets();
         if (state.selectedAssetId === data.asset_id) readAsset(data.asset_id);
         scheduleRepaint();
         break;
+      }
       case 'mind_space_visual_analysis_updated':
         handleVisualAnalysisUpdate(data);
         break;
@@ -1504,10 +1520,8 @@ export function createKnowledgeSpace(ctx) {
     clearTimeout(pending.timer);
     const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
     state.actionPending = null;
-    state.banner = {
-      tone: result.ok ? (result.status === 'conflicted' ? 'warning' : 'success') : (result.status === 'conflicted' ? 'warning' : 'error'),
-      text: `${pending.label}：${result.message || result.status}`,
-    };
+    const summary = describeActionResult(pending.label, result);
+    state.banner = { tone: summary.tone, text: summary.message, detail: summary.detail };
     try {
       pending.onResult?.(result);
     } catch {
@@ -1710,7 +1724,8 @@ export function createKnowledgeSpace(ctx) {
     if (state.banner) {
       const banner = el('div', `knowledge-banner tone-${state.banner.tone}`);
       banner.setAttribute('role', state.banner.tone === 'error' ? 'alert' : 'status');
-      banner.textContent = state.banner.text;
+      banner.append(el('span', 'knowledge-banner-text', state.banner.text));
+      appendTechnicalDetail(banner, state.banner.detail);
       const close = el('button', 'knowledge-banner-close', '×');
       close.type = 'button';
       close.setAttribute('aria-label', '关闭提示');
@@ -1720,7 +1735,14 @@ export function createKnowledgeSpace(ctx) {
     }
     const status = state.status;
     if (!status) {
-      page.append(card('正在读取知识空间…', state.statusError ?? '等待运行时回答。'));
+      if (state.statusError) {
+        const copy = localizeRuntimeError(state.statusError, { context: 'query' });
+        const loadingCard = card('正在读取知识空间…', copy.message);
+        appendTechnicalDetail(loadingCard, copy.detail);
+        page.append(loadingCard);
+      } else {
+        page.append(card('正在读取知识空间…', '等待运行时回答。'));
+      }
       return page;
     }
     // When MindSpace is not the active backend (Legacy Memory or disabled) the
@@ -1863,8 +1885,10 @@ export function createKnowledgeSpace(ctx) {
     const wrap = el('div', 'knowledge-overview');
     wrap.append(spaceSelector(status));
     if (status.error) {
+      const copy = localizeRuntimeError(status.error, { context: 'query' });
       const banner = el('div', 'knowledge-banner tone-warning');
-      banner.textContent = status.error;
+      banner.append(el('span', undefined, copy.message));
+      appendTechnicalDetail(banner, copy.detail);
       wrap.append(banner);
     }
     const counts = status.counts ?? {};
@@ -2132,7 +2156,11 @@ export function createKnowledgeSpace(ctx) {
     try {
       picked = await window.desktop?.chooseMindspaceAsset?.();
     } catch (error) {
-      state.banner = { tone: 'error', text: `无法选择文件：${error?.message ?? error}` };
+      state.banner = {
+        tone: 'error',
+        text: '无法打开文件选择器，请重试。',
+        detail: String(error?.message ?? error ?? '').trim() || null,
+      };
       repaint(true);
       return;
     }
@@ -2289,7 +2317,8 @@ export function createKnowledgeSpace(ctx) {
     const analysis = data.analysis;
     if (!analysis) {
       if (data.error) {
-        state.banner = { tone: 'error', text: `视觉解析更新：${data.error}` };
+        const copy = localizeRuntimeError(data.error, { context: 'vision' });
+        state.banner = { tone: 'error', text: `视觉解析更新：${copy.message}`, detail: copy.detail };
         scheduleRepaint();
       }
       return;
@@ -2303,10 +2332,19 @@ export function createKnowledgeSpace(ctx) {
         || left.kind.localeCompare(right.kind)
         || left.run_index - right.run_index);
       if (analysis.status !== 'running' && analysis.status !== 'pending') {
-        state.banner = {
-          tone: analysis.status === 'completed' ? 'success' : (analysis.status === 'superseded' ? 'info' : 'error'),
-          text: `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}：${visualStatusLabel(analysis.status)}${analysis.error_code ? ` (${analysis.error_code})` : ''}`,
-        };
+        const where = `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}`;
+        if (analysis.status === 'completed') {
+          state.banner = { tone: 'success', text: `${where}：已完成` };
+        } else if (analysis.status === 'superseded') {
+          state.banner = { tone: 'info', text: `${where}：已取代` };
+        } else {
+          const copy = visualErrorCopy(analysis.error_code, analysis.error_message);
+          state.banner = {
+            tone: analysis.status === 'unknown_remote_result' ? 'warning' : 'error',
+            text: `${where}：${copy.message}`,
+            detail: copy.detail,
+          };
+        }
       }
       if (['completed', 'failed', 'cancelled', 'unknown_remote_result', 'interrupted'].includes(analysis.status)) {
         readAsset(data.asset_id);
@@ -4481,7 +4519,7 @@ export function createKnowledgeSpace(ctx) {
     head.append(toolbar);
     card.append(head);
     card.append(el('p', 'knowledge-muted', 'Agent 主任务与后台记忆（Capture / Dream / Vision）共用同一 Provider 用量账本；未配置定价的调用不显示金额。'));
-    if (state.usageError) card.append(el('div', 'knowledge-error', state.usageError));
+    if (state.usageError) card.append(errorLine(state.usageError));
     if (!state.usage) {
       if (!state.usageLoading) card.append(el('p', 'knowledge-muted', '尚未读取用量账本。'));
       wrap.append(card);
@@ -4614,7 +4652,7 @@ export function createKnowledgeSpace(ctx) {
     ]) {
       card.append(kvRow(label, value));
     }
-    if (state.cutoverError) card.append(el('div', 'knowledge-error', state.cutoverError));
+    if (state.cutoverError) card.append(errorLine(state.cutoverError));
     const view = state.cutoverView;
     if (!view && !state.cutoverLoading) {
       card.append(el('p', 'knowledge-muted', '尚未完成切换预检。'));
@@ -4700,7 +4738,7 @@ export function createKnowledgeSpace(ctx) {
     head.append(create);
     card.append(head);
     card.append(el('p', 'knowledge-muted', '备份使用 SQLite 在线快照与 manifest 哈希校验，保存到 MindSpace State 目录下的 backups/；恢复前会预检目标数据、磁盘空间与 Forget 复活风险，现有数据会移位保留（displaced）。'));
-    if (state.backupsError) card.append(el('div', 'knowledge-error', state.backupsError));
+    if (state.backupsError) card.append(errorLine(state.backupsError));
     if (state.backupsLoading && !state.backupsLoaded) {
       card.append(el('p', 'knowledge-muted', '正在读取备份列表…'));
     } else if (state.backupsLoaded && !state.backups.length) {
@@ -4782,7 +4820,7 @@ export function createKnowledgeSpace(ctx) {
       if (state.restoreLoading) {
         card.append(el('p', 'knowledge-muted', '正在执行恢复预检…'));
       } else if (state.restoreError) {
-        card.append(el('div', 'knowledge-error', state.restoreError));
+        card.append(errorLine(state.restoreError));
       } else if (state.restorePreflight) {
         const preflight = state.restorePreflight;
         card.append(metaRow(
@@ -4950,7 +4988,7 @@ export function createKnowledgeSpace(ctx) {
     });
     healthHead.append(runHealth);
     healthCard.append(healthHead);
-    if (state.healthError) healthCard.append(el('div', 'knowledge-error', state.healthError));
+    if (state.healthError) healthCard.append(errorLine(state.healthError));
     if (state.health) {
       const health = state.health;
       healthCard.append(el('div', 'knowledge-meta-row', undefined));

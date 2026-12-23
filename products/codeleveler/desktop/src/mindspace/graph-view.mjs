@@ -7,6 +7,8 @@ import {
   buildLocalGraph, edgeCategory, filterGraph, graphCacheKey, layoutGraph,
   nodeTypeLabel, relationTypeLabel, uniqueNodeTypes, uniqueRelationTypes, shortId,
 } from './store.mjs';
+import { localizeRuntimeError } from './errors.mjs';
+import { appendTechnicalDetail } from './error-view.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -187,8 +189,10 @@ export function renderGraphView(ws, host) {
       return;
     }
     if (state.error) {
+      const copy = localizeRuntimeError(state.error, { context: 'graph' });
       const box = el('div', 'ms-state ms-error');
-      box.append(el('strong', undefined, '知识图谱不可用'), el('p', undefined, state.error));
+      box.append(el('strong', undefined, '知识图谱不可用'), el('p', undefined, copy.message));
+      appendTechnicalDetail(box, copy.detail);
       const retry = el('button', 'button secondary small', '重试');
       retry.type = 'button';
       retry.addEventListener('click', () => ws.reloadGraph());
@@ -209,8 +213,10 @@ export function renderGraphView(ws, host) {
       }
       const info = ws.graphDetailInfo ? ws.graphDetailInfo(focusId) : { detail: state.details?.get?.(focusId) ?? null, error: null, loading: false };
       if (!info.detail && info.error) {
+        const copy = localizeRuntimeError(info.error, { context: 'graph' });
         const box = el('div', 'ms-state ms-error');
-        box.append(el('strong', undefined, '无法读取当前知识'), el('p', undefined, info.error));
+        box.append(el('strong', undefined, '无法读取当前知识'), el('p', undefined, copy.message));
+        appendTechnicalDetail(box, copy.detail);
         const retry = el('button', 'button secondary small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => ws.reloadGraphDetail(focusId));

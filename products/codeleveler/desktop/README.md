@@ -55,9 +55,18 @@ Markdown 编辑器由 `src/mindspace/editor-adapter.mjs` 封装本地打包的 C
 ```sh
 npm run build && npm run typecheck && npm run lint && npm test
 LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-ui-v1.mjs
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-ux-closure.mjs
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-attention-complete.mjs
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-final-visual.mjs
+# 先由 R5 scale benchmark 准备精确 10,000 节点数据集
+LEVELER_GRAPH10K_FIXTURE=/abs/path/to/prepared/home/mindspace \
+LEVELER_GRAPH10K_REPORT=/abs/path/to/scale-10000.json \
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-graph-10k.mjs
 ```
 
-脚本输出证据到 `docs/dev/mindspace-ui-v1/evidence/real-electron/`。该验收不访问真实 Provider、不修改现有 HOME 配置，覆盖独立窗口生命周期、两窗并发、Runtime 断线重连、CAS 冲突、真实 PDF/图片/DOCX/TXT、OCR 对照、全局/局部图谱、审核提交、R5.1 维护入口和响应式浅/深主题截图。
+当前正式入口就是以上五个独立窗口脚本：基础验收（独立窗口生命周期、两窗并发、Runtime 断线重连、CAS 冲突、真实 PDF/图片/DOCX/TXT、OCR 对照、全局/局部图谱、审核提交、R5.1 维护入口与响应式浅/深主题截图）、UX 边缘/维护闭环、Attention/Review 完整状态、10k 节点图谱和最终视觉矩阵。证据分别输出到 `docs/dev/mindspace-ui-v1/evidence/` 下的 `real-electron/`、`final-electron/`、`final-integration/attention/`、`final-integration/graph10k/` 与 `final-visual/`。这些验收不访问真实 Provider、不修改现有 HOME 配置。
+
+历史 R3/R4/R4.1/R5.1 脚本（`r3-mindspace-real.mjs`、`r4-mindspace-real.mjs`、`r41-mindspace-vision.mjs`、`r51-mindspace-desktop.mjs`、`r3-attention-desktop.mjs`、`r3-knowledge-fixture.mjs`、`r4-resource-fixture.mjs`）定位的是已退役的内嵌知识页面 DOM，保留为历史证据，不属于当前必跑入口；真实外部 Provider 与 Obsidian 的专项证据沿用 R5 Final 记录。
 
 ## 当前限制
 
