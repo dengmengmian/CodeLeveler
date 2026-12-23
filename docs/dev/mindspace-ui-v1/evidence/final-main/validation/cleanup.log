@@ -1,0 +1,56 @@
+=== before cleanup ===
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler                             a1f2d6d1 [main]
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r0                c78171b7 (detached HEAD)
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1             b8fed347 [mindspace-ui-v1]
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration c03bb6ed [mindspace-ui-v1-integration]
+* main
++ mindspace-ui-v1
++ mindspace-ui-v1-integration
+=== remove merged worktrees ===
+Deleted branch mindspace-ui-v1-integration (was c03bb6ed).
+Deleted branch mindspace-ui-v1 (was b8fed347).
+=== temp data ===
+=== after cleanup ===
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler              a1f2d6d1 [main]
+/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r0 c78171b7 (detached HEAD)
+* main a1f2d6d1 [origin/main: ahead 5] docs(mindspace): record visual signoff and final-main revalidation status
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/closure-evidence.json
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-external-missing-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-external-permission-revoked-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-large-graph-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-large-tabs-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-legacy-maintenance-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-no-vision-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-ocr-failure-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-unauthorized-space-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/edge-uninitialized-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-backup-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-reapply-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-restored-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/review-applied-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-electron/review-unknown-timeout-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-integration/attention/attention-conflict-detail-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-integration/attention/attention-conflict-proposal-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-integration/attention/attention-deferred-light-1280.png
+ M docs/dev/mindspace-ui-v1/evidence/final-integration/attention/attention-evidence.json
+ M docs/dev/mindspace-ui-v1/evidence/final-integration/attention/attention-reassessed-proposal-light-1280.png
+/tmp/leveler-011368bff028c64e
+/tmp/leveler-07a83125f1e07aed
+/tmp/leveler-09963487909b083c
+/tmp/leveler-0b3dab2820cc8204
+/tmp/leveler-0d1b66332e222a61
+/tmp/leveler-11870d91affeb642
+/tmp/leveler-144cbed62b75c5c4
+/tmp/leveler-14deae553a38d747
+/tmp/leveler-180365c40a2d62e3
+/tmp/leveler-182e2eaebf7a4f4b
+/tmp/leveler-1a58c57c7105c9b1
+/tmp/leveler-1ae677c6458d9f53
+/tmp/leveler-1c04c82d8dfd1492
+/tmp/leveler-1d61c0c8926ff9b1
+/tmp/leveler-1e6adc17c242cebb
+/tmp/leveler-1f0ce6d536a59e2f
+/tmp/leveler-223648d89c029b74
+/tmp/leveler-254a6a6cf88ba741
+/tmp/leveler-28c876e6cef7277d
+/tmp/leveler-29948a1be37086aa

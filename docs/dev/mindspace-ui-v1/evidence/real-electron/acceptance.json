@@ -1,8 +1,8 @@
 {
   "scope": "real Electron + bridge + Runtime + isolated HOME/Vault/workspace + test-only SSE provider",
-  "binary": "/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/target/debug/leveler",
-  "binary_version": "1.0.30 (94923d68946c)",
-  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
+  "binary": "/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/target/debug/leveler",
+  "binary_version": "1.0.30 (a1f2d6d1d98a)",
+  "runtime_head": "a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf",
   "passed": true,
   "checks": [
     {
@@ -121,8 +121,8 @@
       "detail": {
         "rail": 62,
         "explorer": 254,
-        "workspace": 1034.0859375,
-        "inspector": 249.9140625,
+        "workspace": 1033.8828125,
+        "inspector": 250.1171875,
         "width": 1600
       }
     },
@@ -205,7 +205,7 @@
       "passed": true,
       "detail": {
         "revisionRows": 2,
-        "current": "rev_01maht5nez3306fhvr6f59cz5j"
+        "current": "rev_01mahwsg3y8hh6ax3mq8g89g46"
       }
     },
     {
@@ -221,7 +221,7 @@
     {
       "name": "cas_conflict_reported_without_overwrite",
       "passed": true,
-      "detail": "保存冲突：未覆盖任何一方内容\n\n内容已发生变化，未覆盖任何一方；请基于最新内容处理。\n\n技术信息\n我的本地草稿\n---\nmkp_version: 1\nmkp_space: sp_01maht5h355z48zzsjctzcjwav\nmkp_"
+      "detail": "保存冲突：未覆盖任何一方内容\n\n内容已发生变化，未覆盖任何一方；请基于最新内容处理。\n\n技术信息\n我的本地草稿\n---\nmkp_version: 1\nmkp_space: sp_01mahwsbkce75d8nhewhq58b4w\nmkp_"
     },
     {
       "name": "conflict_keeps_local_draft",
@@ -257,7 +257,7 @@
     {
       "name": "pdf_original_extracted_comparison",
       "passed": true,
-      "detail": "第 1 页 · 原文与模型派生结果\nfixture / fixture-vision · 默认\nOCR 文字提取\n视觉理解\n识别全部页面…\n发送页面图片前会确认；结果由模型生成（model_derived），不替代原文。\n第 1 页尚无 OCR/视觉理解结果。\n提取文本（1）\n原文提取\n第 1 页\nchk_7c3x344r…\n部署手册 第一页 部署窗口\nALPHA_R4_PDF\n在\n2026\n年生"
+      "detail": "第 1 页 · 原文与模型派生结果\nfixture / fixture-vision · 默认\nOCR 文字提取\n视觉理解\n识别全部页面…\n发送页面图片前会确认；结果由模型生成（model_derived），不替代原文。\n第 1 页尚无 OCR/视觉理解结果。\n提取文本（1）\n原文提取\n第 1 页\nchk_7eyacn27…\n部署手册 第一页 部署窗口\nALPHA_R4_PDF\n在\n2026\n年生"
     },
     {
       "name": "pdf_zoom",
@@ -287,7 +287,7 @@
     {
       "name": "visual_consent_dialog",
       "passed": true,
-      "detail": "确认发送图片给外部模型？\n\n资料：diagram.png (ast_01maht5tc86965andfzgkapsk4)\n动作：OCR 文字提取（ocr）\nProvider / Model：fixture / fixture-vision\n发送内容：1 张页面图片；原始文件路径不会发送\n预计上传规模：约 0 KiB（估算，实际以渲染结果为准）\n预计 Token：3200\n预计费用（micro-U"
+      "detail": "确认发送图片给外部模型？\n\n资料：diagram.png (ast_01mahwsmxvs38k13xgsh1tw82d)\n动作：OCR 文字提取（ocr）\nProvider / Model：fixture / fixture-vision\n发送内容：1 张页面图片；原始文件路径不会发送\n预计上传规模：约 0 KiB（估算，实际以渲染结果为准）\n预计 Token：3200\n预计费用（micro-U"
     },
     {
       "name": "ocr_result_model_derived",
@@ -325,8 +325,8 @@
       "name": "review_center_pending_proposals",
       "passed": true,
       "detail": [
-        "待确认\n新建笔记 · 资料部署结论\n03-Knowledge/资料部署结论.md\n证据 1 · 12/24 00:01",
-        "待确认\n新增关系 · 产品架构\n01-Projects/CodeLeveler/产品架构.md\n证据 1 · 12/24 00:01"
+        "待确认\n新增关系 · 产品架构\n01-Projects/CodeLeveler/产品架构.md\n证据 1 · 12/24 00:47",
+        "待确认\n新建笔记 · 资料部署结论\n03-Knowledge/资料部署结论.md\n证据 1 · 12/24 00:47"
       ]
     },
     {
@@ -486,7 +486,7 @@
       "name": "single_shared_runtime_bridge",
       "passed": true,
       "detail": [
-        "78232 78225 /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/target/debug/leveler desktop-bridge"
+        "29248 29209 /Users/mengmian/Develop/app/dengmengmian/CodeLeveler/target/debug/leveler desktop-bridge"
       ]
     },
     {
@@ -693,7 +693,7 @@
     {
       "name": "restored_frontmatter_remains_valid",
       "passed": true,
-      "detail": "---\nmkp_version: 1\nmkp_space: sp_01maht5h355z48zzsjctzcjwav\nmkp_node: nd_01maht5h53fewgwcj207xt82fz\nmkp_type: note\nmkp_t"
+      "detail": "---\nmkp_version: 1\nmkp_space: sp_01mahwsbkce75d8nhewhq58b4w\nmkp_node: nd_01mahwsbnj4c25dwjnx0f8mxvn\nmkp_type: note\nmkp_t"
     },
     {
       "name": "maintenance_entry_tabs",

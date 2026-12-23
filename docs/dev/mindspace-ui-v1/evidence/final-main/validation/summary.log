@@ -1,0 +1,25 @@
+final_main_source_commit=a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf
+final_main_source_tree=f2ac3573c9440f3b2cd6f51940606cb09ce695d1
+dirty_status_count=0
+deepseek_env_present=no
+debug-build EXIT=0
+desktop-build EXIT=0
+desktop-typecheck EXIT=0
+desktop-lint EXIT=0
+desktop-unit EXIT=0
+arch-gate EXIT=0
+workspace-check EXIT=0
+rust-mindspace EXIT=0
+rust-protocol EXIT=0
+rust-app-mindspace EXIT=0
+rust-tui-mindspace EXIT=0
+rust-memory EXIT=0
+rust-agent EXIT=0
+clippy-workspace EXIT=0
+release-build EXIT=0
+acceptance EXIT=0
+closure EXIT=0
+attention EXIT=0
+graph10k EXIT=0
+visual EXIT=0
+ALL_DONE

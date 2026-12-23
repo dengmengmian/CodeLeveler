@@ -57,8 +57,8 @@
         "width": 1280,
         "height": 800,
         "rail": 62,
-        "explorer": 228.09375,
-        "workspace": 989.90625,
+        "explorer": 228.1015625,
+        "workspace": 989.8984375,
         "inspector": 0
       }
     },
@@ -132,7 +132,7 @@
       "name": "edge_ocr_failure_state",
       "passed": true,
       "detail": {
-        "visible": "OCR 文字提取\n失败\nmodel_derived\n图片\n12/24 00:02\n视觉服务拒绝了请求\n技术信息\n用量：1 次 · 输入 0 · 输出 0 · 0 ms · 费用未知\n重试",
+        "visible": "OCR 文字提取\n失败\nmodel_derived\n图片\n12/24 00:48\n视觉服务拒绝了请求\n技术信息\n用量：1 次 · 输入 0 · 输出 0 · 0 ms · 费用未知\n重试",
         "technical": [
           "VISUAL_PROVIDER_REJECTED · provider rejected the request: ProviderUnavailable: fixture vision failure"
         ]
@@ -141,7 +141,7 @@
     {
       "name": "closure_backup_created",
       "passed": true,
-      "detail": "bk_1798041752_5c447e82d573"
+      "detail": "bk_1798044499_15752bb28b84"
     },
     {
       "name": "closure_backup_verified",
@@ -157,8 +157,8 @@
       "name": "closure_restore_displaced_preserved",
       "passed": true,
       "detail": [
-        ".r5-pre-restore-state-op_01maht7njpjr0s8ws72wm9web1-state",
-        ".r5-pre-restore-vault-op_01maht7njpjr0s8ws72wm9web1-vault"
+        ".r5-pre-restore-state-op_01mahwvgerk7g2sv0z4xqrh9hz-state",
+        ".r5-pre-restore-vault-op_01mahwvgerk7g2sv0z4xqrh9hz-vault"
       ]
     },
     {
@@ -180,16 +180,16 @@
       "name": "edge_forget_asset",
       "passed": true,
       "detail": {
-        "before": "ast_01maht79jahdx5att4hjheyf4s",
+        "before": "ast_01mahwv48zm8jmcvcnn7rrqmcw",
         "after": [
-          "ast_01maht79h50j7vqxn9av8yg7ae",
-          "ast_01maht79k2kdep8jydbtst4y63",
-          "ast_01maht79kvkgytyzkbmy3xdjj7",
-          "ast_01maht79m9dajsjsw2vt9b451v",
-          "ast_01maht79n3jk67kqpdbe0r7142",
-          "ast_01maht79nyftv09drnrd9kdpzq",
-          "ast_01maht79pq6zxns3jvcpaedx53",
-          "ast_01maht79qgw831gqfc5t3f1zrj"
+          "ast_01mahwv47rsrs0p019eqwfdj32",
+          "ast_01mahwv49sta4wmzc1h87xsk7j",
+          "ast_01mahwv4akft7tkcmj2me1erjc",
+          "ast_01mahwv4b04t65pk43d30thbnz",
+          "ast_01mahwv4bvfbvjchkqy4mhfn1n",
+          "ast_01mahwv4cpmtgqepv1enhca65s",
+          "ast_01mahwv4denmnbqff292trbkz2",
+          "ast_01mahwv4e8vy89p37pgn7txj0q"
         ]
       }
     },
@@ -211,8 +211,8 @@
       "name": "bridge_reconnect_restored",
       "passed": true,
       "detail": {
-        "old": 91405,
-        "current": 4250
+        "old": 42224,
+        "current": 53419
       }
     },
     {
@@ -224,7 +224,7 @@
       "name": "edge_no_vision_model",
       "passed": true,
       "detail": {
-        "visible": "原文与模型派生结果\n暂不可用：当前没有可用的视觉模型；请先在设置中配置支持图片输入的模型。\n技术信息\n尚未执行 OCR 或视觉理解。\n提取文本（0）\n该资料没有文本提取片段。\n来源定位（1）\nobserved\nsrc_6hw1sq2w…\nimage · 原件",
+        "visible": "原文与模型派生结果\n暂不可用：当前没有可用的视觉模型；请先在设置中配置支持图片输入的模型。\n技术信息\n尚未执行 OCR 或视觉理解。\n提取文本（0）\n该资料没有文本提取片段。\n来源定位（1）\nobserved\nsrc_20chewcv…\nimage · 原件",
         "technical": [
           "No configured provider/model route supports image input (vision). Configure a vision-capable model or check the route protocol."
         ]
@@ -307,6 +307,6 @@
     ],
     "active": "completed"
   },
-  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
-  "binary_version": "1.0.30 (94923d68946c)"
+  "runtime_head": "a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf",
+  "binary_version": "1.0.30 (a1f2d6d1d98a)"
 }

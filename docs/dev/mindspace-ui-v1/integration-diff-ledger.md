@@ -12,7 +12,7 @@
 
 未使用 reset/rebase/force；未触碰 main 工作区；未触碰其他 worktree（`mindspace-r0`）与 `mindspace-ui-v1` 原分支/工作树；未删除/改写 R5 Final 或并行任务提交。
 
-**集成结果**：本地 main 已从 `3f80046d` 安全 fast-forward 到 `c03bb6edb459ccf16da96ae1df672c0f2efbdb84`（Tree `ac9b8a06337a2f41fd1073e69826bd0179464c35`），候选提交 `089a9999`、`94923d68`、`c03bb6ed` 全部进入本地 main；未 push（`origin/main` 仍为 `3f80046d`）。最终 main 首次复验发现审核轮询（列表无变化仍重绘）会重置滚动位置，追加最小修复 `f9ceefd4`（`workspace.mjs` 无变化跳过重绘 + 视觉检查跨轮询验证）进入本地 main；随后从 `f9ceefd4`（含 docs 提交）重新构建复验。其后仅追加 docs/evidence 收尾提交（非 `docs/dev/` 源码差异为 0）。候选 worktree/分支与 UI V1 worktree/已合入分支在确认无未集成提交后清理，见 `cleanup-report.md`。
+**集成结果**：本地 main 已从 `3f80046d` 安全 fast-forward 到 `c03bb6edb459ccf16da96ae1df672c0f2efbdb84`（Tree `ac9b8a06337a2f41fd1073e69826bd0179464c35`），候选提交 `089a9999`、`94923d68`、`c03bb6ed` 全部进入本地 main；未 push（`origin/main` 仍为 `3f80046d`）。最终 main 首次复验发现审核轮询（列表无变化仍重绘）会重置滚动位置，追加最小修复 `f9ceefd4`（`workspace.mjs` 无变化跳过重绘 + 视觉检查跨轮询验证）进入本地 main；随后从干净提交 `a1f2d6d1`（Tree `f2ac3573c9440f3b2cd6f51940606cb09ce695d1`，含修复与 docs 状态）重新构建复验全部 PASS（`1.0.30 (a1f2d6d1d98a)`；Debug SHA-256 `726a930b…`，Release SHA-256 `5118aaa0…`）。其后仅追加 docs/evidence 收尾提交（非 `docs/dev/` 源码差异为 0）。相对初始 main `3f80046d` 的源码 diff 为 32 文件 +2,881/−161。候选 worktree/分支与 UI V1 worktree/已合入分支在确认 clean 且已合入后清理，见 `cleanup-report.md`。
 
 ## 祖先继承核对
 

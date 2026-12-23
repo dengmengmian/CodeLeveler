@@ -41,9 +41,9 @@
           "edges": 239
         },
         "samples": [
-          118.9,
-          114.6,
-          111.5
+          114,
+          109.5,
+          108.8
         ]
       }
     },
@@ -113,16 +113,16 @@
         "toolbarRect": {
           "top": 129,
           "bottom": 210.09375,
-          "width": 735.109375
+          "width": 735.1875
         },
         "stageRect": {
           "top": 210.09375,
           "bottom": 721,
-          "width": 735.109375,
+          "width": 735.1875,
           "height": 510.90625
         },
         "lag": {
-          "maxLag_ms": 57.9,
+          "maxLag_ms": 48.6,
           "ticks": 3
         }
       }
@@ -203,7 +203,7 @@
       "name": "graph10k_desktop_responsive_after_graph",
       "passed": true,
       "detail": {
-        "responsiveness_ms": 2,
+        "responsiveness_ms": 1,
         "errors": []
       }
     },
@@ -235,96 +235,96 @@
   ],
   "errors": [],
   "timings_ms": {
-    "launch_to_first_assistant_reply": 1104,
-    "open_mindspace_window": 178,
+    "launch_to_first_assistant_reply": 1079,
+    "open_mindspace_window": 177,
     "typed_graph_query": [
-      118.9,
-      114.6,
-      111.5
+      114,
+      109.5,
+      108.8
     ],
-    "graph_first_render": 245,
-    "renderer_max_event_loop_lag": 57.9,
+    "graph_first_render": 237,
+    "renderer_max_event_loop_lag": 48.6,
     "filter_wikilink": 30,
-    "filter_all": 31,
+    "filter_all": 30,
     "graph_search": 9,
     "node_select": 5,
-    "node_jump": 83,
+    "node_jump": 70,
     "local_graph": 46,
-    "ui_responsiveness_after_graph": 2
+    "ui_responsiveness_after_graph": 1
   },
   "memory": {
     "before_graph": [
       {
         "type": "Browser",
-        "pid": 19476,
-        "memoryKB": 213584,
+        "pid": 67723,
+        "memoryKB": 212016,
         "cpuPercent": 0
       },
       {
         "type": "GPU",
-        "pid": 19488,
-        "memoryKB": 102672,
+        "pid": 67726,
+        "memoryKB": 102480,
         "cpuPercent": 0
       },
       {
         "type": "Utility",
-        "pid": 19489,
-        "memoryKB": 48304,
+        "pid": 67727,
+        "memoryKB": 48320,
         "cpuPercent": 0
       },
       {
         "type": "Tab",
-        "pid": 19491,
-        "memoryKB": 169680,
+        "pid": 67729,
+        "memoryKB": 170208,
         "cpuPercent": 0
       },
       {
         "type": "Tab",
-        "pid": 19789,
-        "memoryKB": 164576,
+        "pid": 68032,
+        "memoryKB": 165184,
         "cpuPercent": 0
       }
     ],
     "after_graph": [
       {
         "type": "Browser",
-        "pid": 19476,
-        "memoryKB": 225200,
-        "cpuPercent": 0.6449465517446247,
-        "idleWakeupsPerSecond": 33
+        "pid": 67723,
+        "memoryKB": 223216,
+        "cpuPercent": 0.6305121985609189,
+        "idleWakeupsPerSecond": 35
       },
       {
         "type": "GPU",
-        "pid": 19488,
-        "memoryKB": 127360,
-        "cpuPercent": 0.5965478497023202,
-        "idleWakeupsPerSecond": 204
+        "pid": 67726,
+        "memoryKB": 147568,
+        "cpuPercent": 0.7731589550573319,
+        "idleWakeupsPerSecond": 212
       },
       {
         "type": "Utility",
-        "pid": 19489,
-        "memoryKB": 48304,
+        "pid": 67727,
+        "memoryKB": 48320,
         "cpuPercent": 0,
         "idleWakeupsPerSecond": 0
       },
       {
         "type": "Tab",
-        "pid": 19491,
-        "memoryKB": 170880,
-        "cpuPercent": 0.04810323611689736,
-        "idleWakeupsPerSecond": 59
+        "pid": 67729,
+        "memoryKB": 171712,
+        "cpuPercent": 0.05503024920154775,
+        "idleWakeupsPerSecond": 63
       },
       {
         "type": "Tab",
-        "pid": 19789,
-        "memoryKB": 291792,
-        "cpuPercent": 2.6871241420896994,
-        "idleWakeupsPerSecond": 0
+        "pid": 68032,
+        "memoryKB": 292624,
+        "cpuPercent": 2.650587829926285,
+        "idleWakeupsPerSecond": 43
       }
     ],
     "renderer_js_heap": {
-      "usedJSHeapSize": 14129500,
-      "totalJSHeapSize": 30681788,
+      "usedJSHeapSize": 14872978,
+      "totalJSHeapSize": 30944626,
       "jsHeapSizeLimit": 4395630592
     }
   },
@@ -354,7 +354,7 @@
       "visual_ocr_chunks": 20
     },
     "index_db": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace/state/index.sqlite",
-    "index_sha256": "30cebce417fbbf5a69d130e37bb4444178d138dbbccffcf515b74d64e4667283",
+    "index_sha256": "c1d4b0392b1a249d585220f83684336a10198f41a6c6b16fa329c90c77eb7e61",
     "vault_files": 10011,
     "index_status": "ready",
     "cli_status": {
@@ -382,7 +382,7 @@
     },
     "query_samples": [
       {
-        "elapsed_ms": 118.9,
+        "elapsed_ms": 114,
         "meta": {
           "space_id": "sp_01mahqc1ts2s32wcj3cbjqgzw1",
           "node_limit": 240,
@@ -395,7 +395,7 @@
         }
       },
       {
-        "elapsed_ms": 114.6,
+        "elapsed_ms": 109.5,
         "meta": {
           "space_id": "sp_01mahqc1ts2s32wcj3cbjqgzw1",
           "node_limit": 240,
@@ -408,7 +408,7 @@
         }
       },
       {
-        "elapsed_ms": 111.5,
+        "elapsed_ms": 108.8,
         "meta": {
           "space_id": "sp_01mahqc1ts2s32wcj3cbjqgzw1",
           "node_limit": 240,
@@ -431,18 +431,18 @@
       "toolbarRect": {
         "top": 129,
         "bottom": 210.09375,
-        "width": 735.109375
+        "width": 735.1875
       },
       "stageRect": {
         "top": 210.09375,
         "bottom": 721,
-        "width": 735.109375,
+        "width": 735.1875,
         "height": 510.90625
       }
     }
   },
-  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
-  "binary_version": "1.0.30 (94923d68946c)",
+  "runtime_head": "a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf",
+  "binary_version": "1.0.30 (a1f2d6d1d98a)",
   "screenshots": [
     "graph-10k-light-1280.png"
   ]

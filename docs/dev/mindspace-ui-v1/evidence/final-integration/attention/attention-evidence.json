@@ -6,7 +6,7 @@
       "name": "attention_conflict_created_from_real_source",
       "passed": true,
       "detail": {
-        "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+        "issue_id": "iss_01mahwxzymxhwgtbn9gqqebeh9",
         "revision": 1,
         "sources": 1,
         "observations": 1
@@ -16,7 +16,7 @@
       "name": "attention_conflict_detail_shows_evidence_and_sources",
       "passed": true,
       "detail": {
-        "detail": "冲突 · 产品架构\n待处理\n更新于 12/24 00:03\n技术信息\nATTENTION_CONFLICT_REASON_需要人工处理\n涉及知识：\n产品架构\n打开笔记\n证据\narchived\n证据等级 observed\n打开原件\nDocument evidence from attn-conflict.txt (lines 1-1)\n资料观察 attn-conflict.txt ATTENTION_FIXTURE_TOKEN 记录。\ndocument · 原件 · text extracted from verif",
+        "detail": "冲突 · 产品架构\n待处理\n更新于 12/24 00:49\n技术信息\nATTENTION_CONFLICT_REASON_需要人工处理\n涉及知识：\n产品架构\n打开笔记\n证据\narchived\n证据等级 observed\n打开原件\nDocument evidence from attn-conflict.txt (lines 1-1)\n资料观察 attn-conflict.txt ATTENTION_FIXTURE_TOKEN 记录。\ndocument · 原件 · text extracted from verif",
         "techCollapsed": true
       }
     },
@@ -81,9 +81,9 @@
           "error_code": null,
           "expected_hash": null,
           "expected_revision_id": null,
-          "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "issue_id": "iss_01mahwxzymxhwgtbn9gqqebeh9",
           "issue_status": "ignored",
-          "message": "Attention item iss_01mahta3qv4mwc3h6z7jewbx9r is now ignored.",
+          "message": "Attention item iss_01mahwxzymxhwgtbn9gqqebeh9 is now ignored.",
           "migration": null,
           "node_id": null,
           "ok": true,
@@ -127,9 +127,9 @@
           "error_code": null,
           "expected_hash": null,
           "expected_revision_id": null,
-          "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "issue_id": "iss_01mahwxzymxhwgtbn9gqqebeh9",
           "issue_status": "ignored",
-          "message": "conflict: knowledge issue iss_01mahta3qv4mwc3h6z7jewbx9r revision 4 does not match expected 1",
+          "message": "conflict: knowledge issue iss_01mahwxzymxhwgtbn9gqqebeh9 revision 4 does not match expected 1",
           "migration": null,
           "node_id": null,
           "ok": false,
@@ -157,7 +157,7 @@
       "name": "attention_reassess_creates_pending_proposal",
       "passed": true,
       "detail": {
-        "proposal_id": "prop_01mahtaazbdpbgawkew2019z7c",
+        "proposal_id": "prop_01mahwy7ddxzbfh4yyynndqfer",
         "state": "pending"
       }
     },
@@ -167,7 +167,7 @@
       "detail": {
         "buttons": [
           "打开原件",
-          "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "iss_01mahwxzymxhwgtbn9gqqebeh9",
           "打开目标笔记",
           "批准",
           "拒绝",
@@ -180,7 +180,7 @@
       "name": "attention_proposal_approve_commit_applied",
       "passed": true,
       "detail": {
-        "proposal_id": "prop_01mahtaazbdpbgawkew2019z7c"
+        "proposal_id": "prop_01mahwy7ddxzbfh4yyynndqfer"
       }
     },
     {
@@ -215,10 +215,10 @@
       "name": "attention_unknown_not_auto_replayed",
       "passed": true,
       "detail": {
-        "proposal_id": "prop_01mahtarywm1g4zjvaf9qdprpe",
+        "proposal_id": "prop_01mahwyj763j5bryzcs9mkb32v",
         "bridge": {
-          "before": 8414,
-          "after": 18937
+          "before": 57442,
+          "after": 67230
         }
       }
     },
@@ -260,7 +260,7 @@
     "attention-unknown-timeout-light-1280.png"
   ],
   "errors": [],
-  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
-  "binary_version": "1.0.30 (94923d68946c)",
-  "space_id": "sp_01mahta126hf66qtp9h24rqyap"
+  "runtime_head": "a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf",
+  "binary_version": "1.0.30 (a1f2d6d1d98a)",
+  "space_id": "sp_01mahwxxepwps6vrs2fj1xveta"
 }

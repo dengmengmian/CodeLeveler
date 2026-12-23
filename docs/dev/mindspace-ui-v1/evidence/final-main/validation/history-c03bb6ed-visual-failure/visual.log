@@ -1,0 +1,1 @@
+[final-visual] FAIL: visual_review_actions_reachable_in_viewport failed: {"scrollInfo":{"main":{"scrollTop":568,"scrollHeight":1210,"clientHeight":642},"content":{"scrollTop":0,"scrollHeight":642,"clientHeight":642}},"actionsGeometry":{"mainScrollTop":0,"buttonTop":1163,"buttonBottom":1191,"innerHeight":800}}

@@ -68,4 +68,4 @@
 - Inspector「关联」页仍按语义关系 / 反向链接 / WIKILINK 三段展示同一关联笔记（内容冗余、非操作按钮）；保持现有设计未改，可据此决定是否列为后续优化。
 - 长 Diff 的待确认提案需要滚动审核主区域才能看到底部批准按钮（本轮截图 `review-actions-*` 展示滚动后状态）；按钮仍在审核详情内且可达，未重新设计固定操作栏。
 
-**`USER_VISUAL_SIGNOFF = PASS`**（用户确认通过，2026-12-24）。证据：`evidence/final-visual/visual-evidence.json`、`gallery.html`、`evidence/final-integration/visual.log`。
+**`USER_VISUAL_SIGNOFF = PASS`**（用户确认通过，2026-12-24）。最终 main 干净源码（`a1f2d6d1`，`1.0.30 (a1f2d6d1d98a)`）重跑 visual 15/15 PASS（40 图 + `gallery.html` 已用最终 main 输出更新，审核操作检查跨 5s 轮询验证滚动保持）。证据：`evidence/final-visual/visual-evidence.json`、`gallery.html`、`evidence/final-integration/visual.log`、`evidence/final-main/visual-evidence.json` + `visual.log`、首次失败证据 `evidence/final-main/validation/history-c03bb6ed-visual-failure/`。

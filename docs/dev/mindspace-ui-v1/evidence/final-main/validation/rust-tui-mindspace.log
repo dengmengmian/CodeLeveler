@@ -1,0 +1,31 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-project)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/products/codeleveler/leveler-update)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-native)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/domains/coding/leveler-tools)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler/products/codeleveler/leveler-tui)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.55s
+     Running unittests src/lib.rs (target/debug/deps/leveler_tui-2dbed49a86621139)
+
+running 10 tests
+test mindspace::tests::proposal_detail_keys_send_typed_commands_and_guard_double_actions ... ok
+test mindspace::tests::tail_queries_walks_status_lists_and_preview_with_correlation ... ok
+test reducer::history_replay_tests::maintenance_events_leave_the_tui_mindspace_state_untouched ... ok
+test mindspace::tests::timed_out_action_reports_unknown_and_never_fakes_success ... ok
+test mindspace::tests::narrow_layout_renders_list_without_panicking ... ok
+test mindspace::tests::asset_detail_renders_visual_status_result_usage_and_lineage ... ok
+test mindspace::tests::issue_detail_keys_resolve_reassess_and_show_correlated_errors ... ok
+test mindspace::tests::tabs_and_indicator_errors_are_visible ... ok
+test mindspace::tests::overlay_shows_mode_space_counts_and_markdown_preview ... ok
+test mindspace::tests::resources_tab_renders_assets_search_and_grounded_detail ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 2002 filtered out; finished in 0.02s
+

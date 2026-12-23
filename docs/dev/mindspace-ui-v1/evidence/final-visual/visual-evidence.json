@@ -200,7 +200,7 @@
           "width": 292,
           "height": 498
         },
-        "ocrRow": "OCR 文字提取\n已完成\nmodel_derived\n第 1 页\n12/24 00:05\n可见文字（模型派生）\nALPHA_R4_PDF 部署窗口 2026 年生效\n视觉描述（模型派生）\n文档扫描页，包含部署窗口与生效时间。\n文字区域\nALPHA_R4_PDF 部署窗口 2026 年生效\n结构化元素（模型派生）\ntext · ALPHA_R4_PDF · 部署窗口代号\n用量：1 次 · 输入 0 "
+        "ocrRow": "OCR 文字提取\n已完成\nmodel_derived\n第 1 页\n12/24 00:51\n可见文字（模型派生）\nALPHA_R4_PDF 部署窗口 2026 年生效\n视觉描述（模型派生）\n文档扫描页，包含部署窗口与生效时间。\n文字区域\nALPHA_R4_PDF 部署窗口 2026 年生效\n结构化元素（模型派生）\ntext · ALPHA_R4_PDF · 部署窗口代号\n用量：1 次 · 输入 0 "
       }
     },
     {
@@ -241,7 +241,7 @@
       "name": "visual_review_concise_with_related_context",
       "passed": true,
       "detail": {
-        "detail": "新增关系 · Memory Engine\n待确认\n需审批\n技术信息\n变更差异\n新增关系\n01-Projects/CodeLeveler/Memory Engine.md\n2\n2\nmkp_version: 1\n3\n3\nmkp_space: sp_01mahtcvv0994b0a251xs6hwwj\n4\n4\nmkp_node: nd_01mahtcvw99dxacez64sgevpxq\n5\n5\nmkp_type: note\n6\n6\nmkp_title: Memory Engine\n7\n7\nmkp_status: act",
+        "detail": "新增关系 · Memory Engine\n待确认\n需审批\n技术信息\n变更差异\n新增关系\n01-Projects/CodeLeveler/Memory Engine.md\n2\n2\nmkp_version: 1\n3\n3\nmkp_space: sp_01mahx0jz2sfxndcqse6jfjr5q\n4\n4\nmkp_node: nd_01mahx0k07te71ndgkqbfcj1mf\n5\n5\nmkp_type: note\n6\n6\nmkp_title: Memory Engine\n7\n7\nmkp_status: act",
         "techCollapsed": true,
         "refreshButtons": 0,
         "approveButtons": 1,
@@ -2991,7 +2991,7 @@
       }
     ]
   },
-  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
-  "binary_version": "1.0.30 (94923d68946c)",
-  "space_id": "sp_01mahtcvv0994b0a251xs6hwwj"
+  "runtime_head": "a1f2d6d1d98a5ad36c29ba657f9c5f74f45fdfdf",
+  "binary_version": "1.0.30 (a1f2d6d1d98a)",
+  "space_id": "sp_01mahx0jz2sfxndcqse6jfjr5q"
 }

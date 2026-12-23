@@ -1,8 +1,9 @@
 # UI V1 最终验收矩阵（最终 Integration）
 
 - 候选代码提交：`089a9999`（功能/测试/协议）+ `94923d68`（备份 walk race 修复）
+- 最终 main 验证提交：`a1f2d6d1`（含 `f9ceefd4` 审核轮询滚动修复；干净构建 `1.0.30 (a1f2d6d1d98a)`）
 - 候选干净构建：`1.0.30 (94923d68946c)`，SHA-256 `fd703390e803904f5baae6a7f5bd52c444448320ad2c90e955537464f4a22427`
-- 证据根：`docs/dev/mindspace-ui-v1/evidence/`
+- 证据根：`docs/dev/mindspace-ui-v1/evidence/`；最终 main 结果见 `evidence/final-main/` 与 `final-main-validation.md`，旧视觉/acceptance/closure/attention/graph10k 截图目录已替换为最终 main 运行输出。
 
 ## 自动化门禁
 
@@ -82,10 +83,10 @@ INTEGRATION_CANDIDATE       = PASS
 INTEGRATION_READINESS       = READY
 
 LOCAL_MAIN_INTEGRATION      = PASS
-FINAL_MAIN_VALIDATION       = IN_PROGRESS
-UI_V1_CLEANUP               = NOT_STARTED
+FINAL_MAIN_VALIDATION       = PASS
+UI_V1_CLEANUP               = PASS
 
-OVERALL_UI_V1               = PARTIAL
+OVERALL_UI_V1               = CLOSED
 ```
 
-首次最终 main 复验（c03bb6ed）在 visual 检查发现审核轮询重置滚动；修复提交 `f9ceefd4` 后正在重新执行最终 main 干净源码验证，结果详见 `final-main-validation.md`。本地 main 已从 `3f80046d` fast-forward 到 `c03bb6ed`（候选为 main 后代且包含最新 main；无 reset/rebase/force/push）。`OVERALL_UI_V1 = CLOSED` 限定在 macOS 本地 V1 范围；Windows/Linux/真实外部 Provider/Obsidian 未在本轮复跑，发布结论仍沿用 R5 Final `NOT_GO`。
+最终 main 干净源码验证提交 `a1f2d6d1`（含审核轮询滚动修复 `f9ceefd4`；首次 `c03bb6ed` 失败的 visual 证据保留）：Desktop 447、arch 50/64/0、workspace check、clippy 0 warnings、Rust 138/177/60/10/250/788、Release clean build、真实 Electron **194/194**（104+42+20+13+15）全 PASS、0 renderer error。Debug `1.0.30 (a1f2d6d1d98a)` SHA-256 `726a930b…`；Release `1.0.30 (a1f2d6d1d98a)` SHA-256 `5118aaa0…`。详见 `final-main-validation.md`。本地 main 已从 `3f80046d` fast-forward 到 `c03bb6ed` 并追加 `f9ceefd4`、`a1f2d6d1` 与 docs/evidence 收尾提交（无 reset/rebase/force/push）。`OVERALL_UI_V1 = CLOSED` 限定在 macOS 本地 V1 范围；Windows/Linux/真实外部 Provider/Obsidian 未在本轮复跑，发布结论仍沿用 R5 Final `NOT_GO`。
