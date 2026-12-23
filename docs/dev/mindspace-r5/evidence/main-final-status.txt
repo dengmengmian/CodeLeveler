@@ -1,0 +1,18 @@
+ M Cargo.lock
+ M products/codeleveler/leveler-tui/Cargo.toml
+ M products/codeleveler/leveler-tui/src/activity_stream.rs
+ M products/codeleveler/leveler-tui/src/conversation/build.rs
+ M products/codeleveler/leveler-tui/src/conversation/view.rs
+ M products/codeleveler/leveler-tui/src/conversation/viewport.rs
+ M products/codeleveler/leveler-tui/src/image_preview.rs
+ M products/codeleveler/leveler-tui/src/reducer/history_replay_tests.rs
+ M products/codeleveler/leveler-tui/src/reducer/mod.rs
+ M products/codeleveler/leveler-tui/src/reducer/runtime_apply.rs
+ M products/codeleveler/leveler-tui/src/render/mod.rs
+ M products/codeleveler/leveler-tui/src/render/transcript_lines.rs
+ M products/codeleveler/leveler-tui/src/run.rs
+ M products/codeleveler/leveler-tui/src/state.rs
+ M products/codeleveler/leveler-tui/src/tool_cell.rs
+ M products/codeleveler/leveler-tui/src/tool_result.rs
+ M products/codeleveler/leveler-tui/src/transcript.rs
+?? products/codeleveler/leveler-tui/src/image_preview/

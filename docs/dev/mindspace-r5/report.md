@@ -6,8 +6,8 @@ R5 已在独立分支 `mindspace-r5` 完成并验证本地 macOS 核心交付：
 
 - Branch：`mindspace-r5`；Worktree：`/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5`
 - 基线 main：`a93a781a5491a2c43d3f79906c06726e255d6bde`（R4.1 祖先全部验证）
-- 候选源码 Commit：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`，Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`
-- 最终 main 集成/验证与最终文档 Commit 见文末“最终 main”段。
+- 候选源码提交：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`）；R5 候选文档提交：`05101ac1a19e1e4aa1ea8e107f9b6c9b7f5b0299`（Tree `5509df03bdb186811a226b3b070c23aea4df3ad1`）。
+- 集成源码 Commit：`537f19672dd7cccecc81920cece8ca803ced7376`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`，merge 最新 main `22b5c558`，无冲突/保留并行任务提交）；最终 main 验证与清理见第 6 节。
 
 ## 1. 关键交付
 
@@ -128,12 +128,31 @@ R6_READINESS                 = BLOCKED
 14. 回滚：正常恢复 Legacy 路由且不删新旧数据；`mindspace_switch` 与 CLI cutover 测试证。
 15. 真实 Desktop/TUI/Provider/Obsidian：Provider/TUI PASS；Desktop BLOCKED；Obsidian NOT_TESTED。
 16. R3/R4/R4.1/Coding Agent 回归：核心 126 tests、App 7 targets、CLI 5 targets、clippy/arch/workspace check 通过；Coding loop 未改。
-17. R5 安全合入 main：见文末最终 main 段。
-18. 最终 main 干净构建/复验：见文末最终 main 段。
+17. R5 安全合入 main：是。合并最新 main `22b5c558`（`537f1967`，无冲突），本地 main fast-forward；并行任务 18 项未提交改动保留未覆盖（详见第 6 节）。
+18. 最终 main 干净构建/复验：是（独立干净 detached 副本、全新 target）：clean build/workspace check/arch/clippy/mindspace 126/CLI/真实 Provider 产品/TUI 复验 PASS；未在最终 main 重跑 Desktop/5k10k/视觉真实 Provider（候选分支已验），如实限定范围。
 19. R5 达到本地 V1 工程闭环：PARTIAL（非完整 READY，原因见 Gate）。
 20. 正式发布与 Windows/Linux 缺口：真实 Desktop/Obsidian、Windows/Linux、打包/Release、Anthropic/其他 Provider、账单对账、多日 dogfood、备份加密。
 21. R6 多用户/云端前置：身份/租户授权、远端同步冲突与 Forget 传播、密钥管理/加密、分布式备份、配额/审计、多平台/并发、可观测运维与产品迁移策略（详见 `r6-readiness.md`）。
 
-## 6. 最终 main（集成与验证后补记）
+## 6. 最终 main 集成与验证（2026-12-23）
 
-（见第二次文档提交/本文件末尾更新。）
+- 集成：主工作区在 R5 期间被并行任务推进到 `22b5c558`（CUA 光标/录屏提交）；R5 未覆盖/重置该提交，而是在专项分支 `git merge --no-ff main` 生成 `537f1967`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`），随后将本地 main fast-forward 到 `537f1967`；主工作区既有 18 项未提交并行改动（TUI/Cargo.lock）保持原内容未覆盖（验证：`evidence/main-dirty-before-ff.txt` / `main-final-status.txt`（两者逐字节一致）；R5 路径被物化供 main 树一致，未修改其内容）。
+- 最终 main 源码验证在独立干净副本 `/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify`（detached at `537f1967`，`git status` 干净，全新独立 target）执行；证据均位于 `evidence/final-main-*`：
+  - **Rust Clean Build**：`cargo build --offline --locked -p leveler-cli` PASS（2m27s，全新 target）；二进制 `target/debug/leveler` SHA-256 `56e003dcb7be509ba105dea4517d2fb7c89f9b259b997b1d16b53507a114b258`；`leveler --version` = `1.0.30 (537f19672dd7)`；rustc 1.90.0。
+  - **Workspace check**：`cargo check --offline --locked --workspace` PASS（1m06s，`final-main-workspace-check.log`）。
+  - **Architecture**：`./dev arch` PASS（50 packages / 64 rules / 0 ratchet，`final-main-arch.log`）。
+  - **Clippy**：受影响 3 crates `--all-targets -- -D warnings` PASS（`final-main-clippy.log`）。
+  - **MindSpace 全测试**：126 passed / 0 failed / 1 ignored（`final-main-mindspace-tests.log`）。
+  - **Usage aggregation 单测**：`summarize_by_kind` PASS（`final-main-usage-unit.log`）。
+  - **CLI**：`mindspace_r5_commands` 4、`mindspace_commands` 6、`mindspace_assets_commands` 2、`memory_commands` 4、`mindspace_visual_commands` 2 全 PASS（`final-main-cli-tests.log`）；`mindspace_cutover` 单测 4 PASS（`final-main-cutover-unit.log`）。
+  - **真实 Provider 产品闭环**：`mindspace_real_product`（真实 DeepSeek、真实 daemon/CLI/备份/恢复/Cutover rollback→apply/Usage lane）PASS 76.73s（`final-main-real-product.log`；本次真实账本：round 7 calls / 58,432 in / 1,534 out；memory_capture 1 / 1,825 / 253；memory_dream 1 / 3,174 / 221；`unmeasured=failed=0`，cost=None 因测试配置无 pricing）。
+  - **真实 TUI PTY**：15/15 checks、`passed=true`、`requests=2`（`final-main-tui.log`）。
+- 最终 main HEAD（含本次最终文档提交）以 `git rev-parse main` 为准；最终文档提交不改变产品代码/二进制（与 R4.1 收尾同方式）。未 Push、未 Tag、未 Release、未改动 `/opt/homebrew/bin/leveler`；`INSTALLED_VERSION_UPDATED = NO`。
+- 清理：临时验证 worktree 与专项 worktree 移除，保留 `mindspace-r5` 分支（已完全集成，无未集成提交）、正式报告与脱敏证据；主工作区其他任务文件未清理。`R5_CLEANUP = PASS`（本轮临时 worktree/临时 HOME 已清理；证据保留在 main 跟踪的 `docs/dev/mindspace-r5/`）。
+
+```text
+LOCAL_MAIN_INTEGRATION       = PASS
+FINAL_MAIN_VALIDATION        = PASS（范围见上：clean build/workspace check/arch/clippy/mindspace 126/CLI/真实 Provider 产品/TUI；不包含最终 main 上重跑 Desktop/App 全量/5k10k 基准/视觉真实 Provider，这些在候选分支验证）
+R5_CLEANUP                   = PASS
+INSTALLED_VERSION_UPDATED    = NO
+```

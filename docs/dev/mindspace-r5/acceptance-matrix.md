@@ -1,6 +1,6 @@
 # R5 需求 → 实现 → 验证矩阵
 
-候选源码提交：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`），分支 `mindspace-r5`，基于 `a93a781a`。
+R5 功能提交：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`）；候选文档提交：`05101ac1`；集成源码提交（合并最新 main `22b5c558`）：`537f19672dd7cccecc81920cece8ca803ced7376`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`）。最终 main 验证见 `report.md` 第 6 节与 `evidence/final-main-*`。
 
 | 需求 | 实现 | 验证证据 | 状态 |
 | --- | --- | --- | --- |
@@ -22,6 +22,6 @@
 | TUI 真实 PTY | 既有 `/memory` 展示 + R5 候选二进制 | `tui-r41.log` 15/15 checks PASS；`requests=2` | PASS |
 | Obsidian 真实 GUI | 未执行（缺 playwright 依赖） | 仅兼容性单测 | NOT_TESTED |
 | 真实 Provider 完整产品链 | DeepSeek 真实模型 + daemon + CLI + 视觉 | `real-product.log` PASS；`real-visual.log` PASS | PASS（其他 Provider/账单 NOT_TESTED） |
-| 最终 main 集成与干净环境验证 | 见 `report.md` 最终 main 段 | 见 `evidence/final-main-*` | 见报告 |
+| 最终 main 集成与干净环境验证 | 合并最新 main 后 fast-forward；独立干净副本全新 target 验证 | `evidence/final-main-*`：clean build/workspace check/arch/clippy/mindspace 126/CLI/真实 Provider 产品/TUI PASS | PASS |
 
 备注：debug 性能与真实单场景成本不冒充 release/长时真实用户数据；全部门禁区分范围。

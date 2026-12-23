@@ -1,0 +1,12 @@
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.41s
+     Running unittests src/main.rs (target/debug/deps/leveler-2851398b0cb87430)
+
+running 4 tests
+test mindspace_cutover::tests::invalid_config_blocks_cutover_without_editing_the_file ... ok
+test mindspace_cutover::tests::rollback_when_already_legacy_is_a_noop ... ok
+test mindspace_cutover::tests::cutover_preflight_blocks_active_leases_and_unfinished_intents ... ok
+test mindspace_cutover::tests::cutover_preflight_requires_ready_index_and_applies_atomically ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 304 filtered out; finished in 0.16s
+

@@ -25,11 +25,11 @@
 - 未 Push / Tag / Release / 创建 R6。
 - 未清理 main worktree 中其他任务 31 项未提交改动。
 
-## 提交计划（本地 branch）
+## 实际提交（本地，已集成 main）
 
-1. `feat(mindspace): add consistent backup and guarded restore`
-2. `feat(mindspace): add controlled legacy memory cutover and rollback`
-3. `feat(memory): add usage lane accounting and R5 regression tests`
-4. `docs(mindspace): record R5 closure report and evidence`
+1. `cfee61b4f2cbeb04e231b6d9d888be8971363c1f` — `feat(mindspace): add R5 consistent backup, cutover and usage accounting`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`，18 files +5450/-5）
+2. `05101ac1a19e1e4aa1ea8e107f9b6c9b7f5b0299` — `docs(mindspace): record R5 validation reports and evidence`（Tree `5509df03bdb186811a226b3b070c23aea4df3ad1`，40 files）
+3. `537f19672dd7cccecc81920cece8ca803ced7376` — `Merge main into mindspace-r5 before R5 integration`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`；第二父 `22b5c558`，无冲突）
+4. 最终文档收尾提交（main 末位；不改产品代码/二进制）见 `report.md` 第 6 节与 `git log main`。
 
-（最终 Commit/Tree/SHA 见 `report.md` 收尾段。）
+主工作区并行任务提交 `22b5c558` 保持为祖先；其 18 项未提交改动未被覆盖/清理。

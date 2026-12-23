@@ -1,0 +1,545 @@
+    Checking cfg-if v1.0.4
+    Checking memchr v2.8.2
+    Checking libc v0.2.186
+    Checking serde_core v1.0.228
+    Checking log v0.4.33
+    Checking typenum v1.20.1
+    Checking itoa v1.0.18
+    Checking smallvec v1.16.7
+    Checking bitflags v2.13.0
+    Checking pin-project-lite v0.2.19
+    Checking rand_core v0.10.1
+    Checking scopeguard v1.2.0
+    Checking once_cell v1.21.4
+    Checking bytes v1.12.0
+    Checking lock_api v0.4.14
+    Checking futures-core v0.3.32
+    Checking num-traits v0.2.19
+    Checking errno v0.3.14
+    Checking getrandom v0.4.3
+    Checking parking_lot_core v0.9.12
+    Checking hybrid-array v0.4.13
+    Checking mio v1.2.1
+    Checking socket2 v0.6.4
+    Checking signal-hook-registry v1.4.8
+    Checking zeroize v1.9.0
+    Checking parking_lot v0.12.5
+    Checking thiserror v2.0.18
+    Checking crypto-common v0.2.2
+    Checking core-foundation-sys v0.8.7
+    Checking block-buffer v0.12.1
+    Checking equivalent v1.0.2
+    Checking tokio v1.54.1
+    Checking allocator-api2 v0.2.21
+    Checking zmij v1.0.21
+    Checking futures-io v0.3.32
+    Checking block-padding v0.4.2
+    Checking futures-sink v0.3.32
+    Checking subtle v2.6.1
+    Checking slab v0.4.12
+    Checking inout v0.2.6
+    Checking futures-task v0.3.32
+    Checking futures-channel v0.3.32
+    Checking foldhash v0.2.0
+    Checking zerofrom v0.1.8
+    Checking cipher v0.5.2
+    Checking stable_deref_trait v1.2.1
+    Checking iana-time-zone v0.1.65
+    Checking generic-array v0.14.7
+    Checking futures-util v0.3.32
+    Checking zerocopy v0.8.53
+    Checking hashbrown v0.17.1
+    Checking yoke v0.8.3
+    Checking chacha20 v0.10.2
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking rand v0.10.2
+    Checking simd-adler32 v0.3.9
+    Checking digest v0.10.7
+    Checking tracing-core v0.1.36
+    Checking adler2 v2.0.1
+    Checking crc32fast v1.5.0
+    Checking zerovec v0.11.6
+    Checking cpufeatures v0.2.17
+    Checking miniz_oxide v0.8.9
+    Checking zlib-rs v0.6.10
+    Checking ryu v1.0.23
+    Checking tracing v0.1.44
+    Checking percent-encoding v2.3.2
+    Checking flate2 v1.1.9
+    Checking writeable v0.6.3
+    Checking litemap v0.8.2
+    Checking zerotrie v0.2.4
+    Checking getrandom v0.2.17
+    Checking tinystr v0.8.3
+    Checking potential_utf v0.1.5
+    Checking icu_properties_data v2.1.2
+    Checking icu_collections v2.1.1
+    Checking icu_normalizer_data v2.1.1
+    Checking serde v1.0.228
+    Checking serde_json v1.0.157
+    Checking uuid v1.23.4
+    Checking indexmap v2.14.0
+    Checking icu_locale_core v2.1.1
+    Checking chrono v0.4.45
+    Checking http v1.4.2
+    Checking form_urlencoded v1.2.3
+    Checking utf8_iter v1.0.4
+   Compiling heck v0.5.0
+    Checking base64 v0.22.1
+    Checking rustix v1.1.6
+    Checking sha2 v0.10.9
+    Checking regex-syntax v0.8.11
+    Checking aho-corasick v1.1.4
+    Checking icu_provider v2.1.1
+    Checking getrandom v0.3.4
+    Checking regex-automata v0.4.16
+    Checking httparse v1.10.1
+    Checking ipnet v2.12.0
+    Checking icu_normalizer v2.1.1
+    Checking icu_properties v2.1.2
+    Checking leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-core)
+    Checking bytemuck v1.25.0
+    Checking objc2-encode v4.1.0
+    Checking idna_adapter v1.2.1
+    Checking fs2 v0.4.3
+    Checking idna v1.1.0
+    Checking unsafe-libyaml v0.2.11
+    Checking fastrand v2.4.1
+    Checking crossbeam-utils v0.8.22
+    Checking url v2.5.9
+    Checking tempfile v3.27.0
+    Checking serde_yaml_ng v0.10.0
+   Compiling dunce v1.0.5
+    Checking objc2 v0.6.4
+    Checking futures-executor v0.3.32
+   Compiling aws-lc-sys v0.47.0
+    Checking http-body v1.0.1
+   Compiling siphasher v1.0.4
+    Checking objc2-core-foundation v0.3.2
+    Checking foldhash v0.1.5
+    Checking untrusted v0.9.0
+    Checking bit-vec v0.8.0
+    Checking ring v0.17.14
+    Checking bit-set v0.8.0
+    Checking hashbrown v0.15.5
+    Checking ref-cast v1.0.25
+    Checking fdeflate v0.3.7
+    Checking tokio-util v0.7.18
+   Compiling anyhow v1.0.103
+    Checking crossbeam-queue v0.3.13
+    Checking core-foundation v0.10.1
+    Checking rustls-pki-types v1.15.0
+    Checking num-integer v0.1.46
+    Checking tower-service v0.3.3
+    Checking data-encoding v2.11.0
+    Checking arrayvec v0.7.9
+    Checking ppv-lite86 v0.2.21
+    Checking ahash v0.8.12
+    Checking half v2.7.1
+    Checking zune-core v0.5.1
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-coding-core)
+    Checking zune-jpeg v0.5.15
+    Checking regex v1.13.1
+    Checking serde_urlencoded v0.7.1
+    Checking sha1 v0.10.6
+    Checking weezl v0.1.12
+    Checking try-lock v0.2.5
+    Checking borrow-or-share v0.2.4
+    Checking vsimd v0.8.0
+    Checking quick-error v2.0.1
+    Checking zune-core v0.4.12
+    Checking pxfm v0.1.30
+    Checking outref v0.5.2
+    Checking zune-jpeg v0.4.21
+    Checking want v0.3.1
+    Checking num-bigint v0.4.8
+    Checking http-body-util v0.1.3
+    Checking security-framework-sys v2.17.0
+    Checking sync_wrapper v1.0.2
+    Checking tower-layer v0.3.3
+    Checking lazy_static v1.5.0
+    Checking atomic-waker v1.1.2
+    Checking moxcms v0.7.11
+    Checking byteorder-lite v0.1.0
+    Checking fax v0.2.7
+    Checking color_quant v1.1.0
+    Checking httpdate v1.0.3
+    Checking image-webp v0.2.4
+    Checking gif v0.14.2
+    Checking hyper v1.10.1
+    Checking tiff v0.10.3
+    Checking num-rational v0.4.2
+    Checking security-framework v3.7.0
+    Checking num-iter v0.1.45
+    Checking png v0.18.1
+    Checking block2 v0.6.2
+    Checking futures v0.3.32
+    Checking num-complex v0.4.6
+    Checking static_assertions v1.1.0
+    Checking compression-core v0.4.32
+    Checking image v0.25.9
+    Checking objc2-foundation v0.3.2
+    Checking num v0.4.3
+    Checking hyper-util v0.1.20
+    Checking compression-codecs v0.4.38
+    Checking tower v0.5.3
+   Compiling uniffi_internal_macros v0.31.0
+    Checking either v1.16.0
+    Checking rand_core v0.6.4
+    Checking rand_chacha v0.3.1
+    Checking async-compression v0.4.42
+    Checking fraction v0.15.4
+    Checking leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-model)
+    Checking uuid-simd v0.8.0
+    Checking webpki-roots v1.0.11
+    Checking phf_shared v0.12.1
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+    Checking email_address v0.2.9
+    Checking bytecount v0.6.9
+   Compiling toml_write v0.1.2
+   Compiling winnow v0.7.15
+    Checking byteorder v1.5.0
+    Checking utf-8 v0.7.6
+    Checking num-cmp v0.1.0
+   Compiling toml_edit v0.22.27
+    Checking thiserror v1.0.69
+    Checking phf v0.12.1
+   Compiling uniffi_pipeline v0.31.0
+    Checking tower-http v0.6.11
+    Checking rand v0.8.6
+    Checking libsqlite3-sys v0.30.1
+   Compiling concurrent-queue v2.5.0
+    Checking io-lifetimes v2.0.4
+    Checking io-lifetimes v3.0.1
+    Checking semver v1.0.28
+    Checking bstr v1.13.0
+   Compiling crc-catalog v2.5.0
+   Compiling strsim v0.11.1
+   Compiling fnv v1.0.7
+   Compiling parking v2.2.1
+    Checking cmov v0.5.4
+    Checking dyn-clone v1.0.20
+   Compiling darling_core v0.20.11
+   Compiling event-listener v5.4.1
+    Checking ctutils v0.4.8
+   Compiling crc v3.4.0
+    Checking globset v0.4.19
+    Checking io-extras v0.19.0
+    Checking fs-set-times v0.20.3
+   Compiling uniffi_meta v0.31.0
+   Compiling tokio-stream v0.1.18
+   Compiling futures-intrusive v0.5.0
+    Checking chrono-tz v0.10.4
+    Checking objc-sys v0.3.5
+   Compiling hashlink v0.10.0
+    Checking native-tls v0.2.18
+    Checking camino v1.2.6
+   Compiling spin v0.9.9
+    Checking fluent-uri v0.4.1
+    Checking async-compat v0.2.5
+   Compiling toml v0.8.23
+    Checking cargo-platform v0.1.9
+    Checking hashbrown v0.16.1
+    Checking ciborium-io v0.2.2
+    Checking ambient-authority v0.0.2
+    Checking micromap v0.3.0
+    Checking maybe-owned v0.3.4
+   Compiling sqlx-core v0.8.6
+    Checking cap-primitives v4.0.3
+    Checking referencing v0.46.10
+   Compiling uniffi_macros v0.31.0
+    Checking ciborium-ll v0.2.2
+    Checking cargo_metadata v0.19.2
+    Checking uniffi_core v0.31.0
+   Compiling flume v0.11.1
+    Checking nix v0.29.0
+    Checking objc2 v0.5.2
+    Checking rquickjs-sys v0.14.0
+    Checking unicode-general-category v1.1.0
+   Compiling darling_macro v0.20.11
+    Checking objc2-core-image v0.3.2
+    Checking objc2-cloud-kit v0.3.2
+    Checking objc2-quartz-core v0.3.2
+    Checking objc2-core-data v0.3.2
+    Checking universal-hash v0.6.1
+   Compiling atoi v2.0.0
+   Compiling regorus v0.10.2
+    Checking fancy-regex v0.18.0
+    Checking objc2-core-video v0.3.2
+    Checking objc2-core-text v0.3.2
+    Checking objc2-core-graphics v0.3.2
+    Checking jsonschema-regex v0.46.10
+    Checking leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-coding-grants)
+    Checking cobs v0.3.0
+    Checking postcard v1.1.3
+    Checking objc2-app-kit v0.3.2
+    Checking jsonschema v0.46.10
+    Checking uniffi v0.31.0
+    Checking poly1305 v0.9.1
+   Compiling darling v0.20.11
+    Checking rquickjs-core v0.14.0
+    Checking block2 v0.5.1
+    Checking schemars v1.2.3
+    Checking ciborium v0.2.2
+   Compiling sqlx-sqlite v0.8.6
+    Checking msvc_spectre_libs v0.1.3
+    Checking cap-std v4.0.3
+    Checking tungstenite v0.24.0
+    Checking tokio-native-tls v0.3.1
+    Checking zstd-sys v2.2.0+zstd.1.6.0
+    Checking serde_yaml v0.9.34+deprecated
+    Checking rand_core v0.9.5
+    Checking hmac v0.12.1
+    Checking aead v0.6.1
+    Checking time-core v0.1.9
+    Checking lru v0.18.1
+    Checking num-conv v0.2.2
+    Checking spin v0.10.1
+    Checking arrayref v0.3.9
+    Checking deranged v0.5.9
+    Checking powerfmt v0.2.1
+    Checking strict-num v0.1.1
+    Checking tiny-skia-path v0.11.4
+    Checking time v0.3.55
+    Checking chacha20poly1305 v0.11.0
+    Checking hkdf v0.12.4
+    Checking rand_chacha v0.9.0
+    Checking rquickjs v0.14.0
+    Checking zstd-safe v7.4.2
+    Checking tokio-tungstenite v0.24.0
+    Checking cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cua-driver-contract)
+    Checking coset v0.4.2
+    Checking objc2-foundation v0.2.2
+   Compiling sqlx-macros-core v0.8.6
+    Checking doom-fish-utils v0.3.2
+   Compiling phf_shared v0.13.1
+    Checking fearless_simd v0.3.0
+    Checking leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-lifecycle)
+    Checking foreign-types-shared v0.3.1
+    Checking ttf-parser v0.21.1
+    Checking same-file v1.0.6
+    Checking foreign-types v0.5.0
+    Checking walkdir v2.5.0
+    Checking fontdue v0.9.3
+   Compiling phf_generator v0.13.1
+    Checking apple-cf v0.9.3
+    Checking zstd v0.13.6
+   Compiling sqlx-macros v0.8.6
+    Checking rand v0.9.5
+    Checking tiny-skia v0.11.4
+    Checking apple-metal v0.6.0
+    Checking tree-sitter-language v0.1.7
+   Compiling tree-sitter v0.25.10
+    Checking kurbo v0.12.0
+    Checking core-graphics-types v0.2.0
+    Checking cua-cursor-motion v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cua-cursor-motion)
+    Checking const-oid v0.10.2
+    Checking digest v0.11.3
+    Checking screencapturekit v8.0.1
+    Checking core-graphics v0.24.0
+    Checking sqlx v0.8.6
+   Compiling phf_macros v0.13.1
+    Checking objc2-quartz-core v0.2.2
+    Checking objc2-app-kit v0.2.2
+    Checking leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-extensions)
+    Checking font-types v0.11.3
+    Checking color v0.3.3
+    Checking cpufeatures v0.3.0
+    Checking streaming-iterator v0.1.9
+    Checking linebender_resource_handle v0.1.1
+    Checking hayro-ccitt v0.2.0
+    Checking leveler-win-confine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-win-confine)
+    Checking bitflags v1.3.2
+    Checking hayro-jbig2 v0.1.0
+    Checking png v0.17.16
+    Checking peniko v0.5.0
+    Checking read-fonts v0.37.0
+    Checking phf v0.13.1
+    Checking leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-definition-trust)
+    Checking tree-sitter-bash v0.25.1
+    Checking hayro-jpeg2000 v0.2.0
+    Checking fluent-uri v0.3.2
+    Checking hashbrown v0.14.5
+    Checking rustc-hash v2.1.3
+    Checking leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-execution)
+    Checking hayro-syntax v0.5.0
+    Checking skrifa v0.40.0
+    Checking referencing v0.26.2
+    Checking hashlink v0.9.1
+    Checking hayro-font v0.4.0
+    Checking vello_common v0.0.5
+    Checking crossbeam-epoch v0.9.20
+    Checking sha2 v0.11.0
+    Checking leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-coding-workflow)
+   Compiling derive_builder_core v0.20.2
+    Checking fancy-regex v0.14.0
+    Checking tinyvec_macros v0.1.1
+    Checking constant_time_eq v0.4.2
+    Checking fallible-streaming-iterator v0.1.9
+    Checking fallible-iterator v0.3.0
+    Checking blake3 v1.8.7
+    Checking tinyvec v1.11.0
+    Checking rusqlite v0.32.1
+   Compiling derive_builder_macro v0.20.2
+    Checking leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-skills)
+    Checking crossbeam-deque v0.8.7
+    Checking vello_cpu v0.0.5
+    Checking hayro-interpret v0.5.0
+    Checking leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-os-helper)
+    Checking cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cua-driver-core)
+    Checking fast_image_resize v5.5.0
+    Checking leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-runtime-storage)
+    Checking cfb v0.7.3
+    Checking tungstenite v0.26.2
+    Checking leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-context)
+   Compiling strum_macros v0.27.2
+    Checking encoding_rs v0.8.35
+    Checking base64 v0.23.1
+    Checking alloc-no-stdlib v2.0.4
+    Checking alloc-stdlib v0.2.4
+    Checking leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-memory)
+    Checking clipboard-rs v0.3.5
+    Checking async-stream v0.3.6
+    Checking hayro v0.5.0
+    Checking leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-coding-context)
+    Checking tokio-tungstenite v0.26.2
+    Checking infer v0.16.0
+    Checking strum v0.27.2
+    Checking ignore v0.4.31
+    Checking derive_builder v0.20.2
+    Checking schemars v0.8.22
+    Checking unicode-normalization v0.1.25
+    Checking leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-client-protocol)
+    Checking leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-agent-core)
+    Checking sse-stream v0.2.6
+    Checking leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-project)
+    Checking cpubits v0.1.1
+    Checking unicode-bidi v0.3.18
+    Checking unicode-properties v0.1.4
+    Checking leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-lsp)
+    Checking stringprep v0.1.5
+    Checking leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-storage)
+    Checking aes v0.9.4
+    Checking croner v3.0.1
+    Checking leveler-media v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-media)
+    Checking leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-native)
+    Checking leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-protocol)
+    Checking brotli-decompressor v5.0.3
+    Checking signal-hook v0.3.18
+    Checking md-5 v0.11.0
+    Checking leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-foreign-session)
+    Checking cbc v0.2.1
+    Checking ecb v0.2.1
+    Checking nom v8.0.0
+    Checking unicode-width v0.2.0
+    Checking utf8parse v0.2.2
+    Checking similar v2.7.0
+    Checking weezl v0.2.1
+    Checking rangemap v1.10.0
+    Checking anstyle-parse v1.0.0
+    Checking signal-hook-mio v0.2.5
+    Checking lopdf v0.48.0
+    Checking leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-triggers)
+    Checking rustix v0.38.44
+    Checking arboard v3.6.1
+    Checking castaway v0.2.4
+   Compiling strum_macros v0.26.4
+    Checking itertools v0.13.0
+    Checking objc2-core-services v0.3.2
+    Checking zip v6.0.0
+    Checking notify-types v2.2.0
+    Checking quick-xml v0.41.0
+    Checking anstyle v1.0.14
+    Checking is_terminal_polyfill v1.70.2
+    Checking unicode-width v0.1.14
+    Checking mime v0.3.17
+    Checking anstyle-query v1.1.5
+    Checking colorchoice v1.0.5
+    Checking unicode-segmentation v1.13.3
+   Compiling instability v0.3.10
+    Checking anstream v1.0.0
+    Checking unicode-truncate v1.1.0
+    Checking strum v0.26.3
+    Checking notify v8.2.2
+    Checking compact_str v0.8.2
+    Checking crossterm v0.28.1 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/crossterm)
+    Checking leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-vcs)
+    Checking tungstenite v0.29.0
+    Checking lru v0.12.5
+    Checking fancy-regex v0.16.2
+    Checking bincode v1.3.3
+    Checking cassowary v0.3.0
+    Checking clap_lex v1.1.0
+   Compiling cap-fs-ext v4.0.3
+    Checking tokio-tungstenite v0.29.0
+    Checking clap_builder v4.6.0
+    Checking syntect v5.3.0
+    Checking ratatui v0.29.0
+    Checking multer v3.1.0
+    Checking leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-mindspace)
+    Checking axum-core v0.5.6
+    Checking base64-simd v0.8.0
+   Compiling clap_derive v4.6.1
+    Checking serde_path_to_error v0.1.20
+    Checking filetime v0.2.29
+    Checking icy_sixel v0.1.3
+    Checking unicode-linebreak v0.1.5
+    Checking matchit v0.8.4
+    Checking smawk v0.3.3
+    Checking unicase v2.9.0
+    Checking textwrap v0.16.2
+    Checking pulldown-cmark v0.12.2
+    Checking axum v0.8.9
+    Checking two-face v0.5.2+bat-0.26.1
+    Checking clap v4.6.1
+    Checking tar v0.4.46
+    Checking sharded-slab v0.1.7
+    Checking matchers v0.2.0
+    Checking ratatui-image v8.0.2
+    Checking tracing-serde v0.2.0
+    Checking tracing-log v0.2.0
+    Checking thread_local v1.1.9
+   Compiling leveler-computer-use v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/leveler-computer-use)
+    Checking nu-ansi-term v0.50.3
+    Checking clap_complete v4.6.8
+    Checking tracing-subscriber v0.3.23
+    Checking console v0.15.11
+    Checking leveler-eval v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-eval)
+    Checking dispatch2 v0.3.1
+    Checking xtask v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/tools/xtask)
+    Checking leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/tools/leveler-test-support)
+    Checking leveler-win-local-ipc v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-win-local-ipc)
+    Checking leveler-linux-confine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-linux-confine)
+    Checking cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cursor-overlay)
+    Checking platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/platform-macos)
+    Checking leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-local-transport)
+    Checking leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-schedule)
+   Compiling aws-lc-rs v1.19.0
+   Compiling rustls v0.23.46
+    Checking rustls-webpki v0.103.16
+    Checking tokio-rustls v0.26.4
+    Checking rustls-platform-verifier v0.7.1
+    Checking hyper-rustls v0.27.9
+    Checking reqwest v0.12.28
+    Checking reqwest v0.13.5
+    Checking rmcp v3.9.0
+    Checking jsonschema v0.26.2
+    Checking leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-browser)
+    Checking leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-provider)
+    Checking leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-update)
+    Checking leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-tui)
+    Checking leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-model-catalog)
+    Checking leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/runtime/leveler-engine-core)
+    Checking cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cua-driver-sdk)
+    Checking leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-engine)
+    Checking leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/capabilities/leveler-cua)
+    Checking cua-driver-host v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/vendor/cua-driver/rust/crates/cua-driver-host)
+    Checking leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-tools)
+    Checking leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/domains/coding/leveler-agent)
+    Checking leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 06s
