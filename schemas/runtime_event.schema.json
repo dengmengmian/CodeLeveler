@@ -4453,6 +4453,334 @@
           ]
         }
       }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpaceBackups`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "list": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceBackupList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_backups_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::CreateMindSpaceBackup`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceBackupCreateResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_backup_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::VerifyMindSpaceBackup`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceBackupVerifyReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_backup_verify_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::PreviewMindSpaceRestore`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preflight": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceRestorePreflight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_restore_preflight_loaded"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ApplyMindSpaceRestore`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceRestoreOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_restore_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpaceCutover`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_cutover_loaded"
+          ]
+        },
+        "view": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceCutoverView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::ApplyMindSpaceCutover`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceCutoverOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_cutover_finished"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Result of [`crate::ClientCommand::QueryMindSpaceUsage`].",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_usage_loaded"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     }
   ],
   "definitions": {
@@ -10711,6 +11039,334 @@
               ]
             }
           }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpaceBackups`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "list": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceBackupList"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_backups_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::CreateMindSpaceBackup`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceBackupCreateResult"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_backup_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::VerifyMindSpaceBackup`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "report": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceBackupVerifyReport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_backup_verify_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::PreviewMindSpaceRestore`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preflight": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceRestorePreflight"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_restore_preflight_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ApplyMindSpaceRestore`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceRestoreOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_restore_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpaceCutover`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_cutover_loaded"
+              ]
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceCutoverView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::ApplyMindSpaceCutover`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceCutoverOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_cutover_finished"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Result of [`crate::ClientCommand::QueryMindSpaceUsage`].",
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_usage_loaded"
+              ]
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceUsage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -15551,6 +16207,209 @@
         }
       }
     },
+    "UiMindSpaceBackupCreateResult": {
+      "description": "Settled result of creating one backup. `backup_path` and `manifest_checksum` identify exactly what was written.",
+      "type": "object",
+      "required": [
+        "backup_id",
+        "backup_path",
+        "created_at",
+        "external_references",
+        "file_count",
+        "manifest_checksum",
+        "space_id",
+        "state_nodes",
+        "state_proposals",
+        "state_revisions",
+        "state_tombstones",
+        "total_bytes"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "backup_path": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "external_references": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "file_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "manifest_checksum": {
+          "type": "string"
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "state_nodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state_proposals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state_revisions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state_tombstones": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceBackupList": {
+      "type": "object",
+      "required": [
+        "backup_root"
+      ],
+      "properties": {
+        "backup_root": {
+          "type": "string"
+        },
+        "backups": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceBackupSummary"
+          }
+        }
+      }
+    },
+    "UiMindSpaceBackupSummary": {
+      "description": "One consistent backup directory as listed by the host. Derived from the manifest; the client never reads the backup tree itself.",
+      "type": "object",
+      "required": [
+        "backup_id",
+        "created_at",
+        "file_count",
+        "format_version",
+        "space_id",
+        "state_schema_version",
+        "total_bytes"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "file_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "format_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "state_schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceBackupVerifyReport": {
+      "type": "object",
+      "required": [
+        "backup_id",
+        "checksum_ok",
+        "declared_files",
+        "format_supported",
+        "manifest_present",
+        "schema_supported",
+        "state_db_ok",
+        "state_space_present",
+        "total_bytes",
+        "valid",
+        "verified_files"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "checksum_ok": {
+          "type": "boolean"
+        },
+        "declared_files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "errors": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "format_supported": {
+          "type": "boolean"
+        },
+        "manifest_present": {
+          "type": "boolean"
+        },
+        "schema_supported": {
+          "type": "boolean"
+        },
+        "state_db_ok": {
+          "type": "boolean"
+        },
+        "state_space_present": {
+          "type": "boolean"
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "verified_files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "UiMindSpaceCounts": {
       "type": "object",
       "properties": {
@@ -15652,6 +16511,323 @@
         }
       }
     },
+    "UiMindSpaceCutoverDirection": {
+      "description": "Which backend the user asks to switch to.",
+      "type": "string",
+      "enum": [
+        "to_mind_space",
+        "to_legacy"
+      ]
+    },
+    "UiMindSpaceCutoverOutcome": {
+      "type": "object",
+      "required": [
+        "backend_from",
+        "backend_to",
+        "config_hash_after",
+        "config_hash_before",
+        "config_path",
+        "direction",
+        "legacy_data_preserved",
+        "mindspace_data_preserved",
+        "status"
+      ],
+      "properties": {
+        "backend_from": {
+          "type": "string"
+        },
+        "backend_to": {
+          "type": "string"
+        },
+        "config_hash_after": {
+          "type": "string"
+        },
+        "config_hash_before": {
+          "type": "string"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/definitions/UiMindSpaceCutoverDirection"
+        },
+        "journal_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "legacy_data_preserved": {
+          "type": "boolean"
+        },
+        "mindspace_data_preserved": {
+          "type": "boolean"
+        },
+        "space_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "`applied`, `already_applied`, `rolled_back` or `already_legacy`.",
+          "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceCutoverPreflight": {
+      "description": "Read-only switch preflight. `blockers` explain why the switch cannot proceed; `legacy_data_preserved` and `mindspace_data_preserved` state the contract that neither backend's data is moved or deleted.",
+      "type": "object",
+      "required": [
+        "active_scope_leases",
+        "already_in_target",
+        "asset_imports_in_flight",
+        "config_path",
+        "config_valid",
+        "critical_commit_intents",
+        "current_backend",
+        "direction",
+        "legacy_data_preserved",
+        "legacy_memory_dir",
+        "legacy_memory_present",
+        "legacy_rollout",
+        "mindspace_data_preserved",
+        "mindspace_initialized",
+        "ok",
+        "pending_adoptions",
+        "pending_commit_intents",
+        "pending_observations",
+        "pending_proposals",
+        "pending_tombstones",
+        "requested_backend",
+        "rollback_path_available",
+        "visual_in_flight"
+      ],
+      "properties": {
+        "active_scope_leases": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "already_in_target": {
+          "type": "boolean"
+        },
+        "asset_imports_in_flight": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "blockers": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "config_valid": {
+          "type": "boolean"
+        },
+        "critical_commit_intents": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "current_backend": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/definitions/UiMindSpaceCutoverDirection"
+        },
+        "index_status": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "legacy_data_preserved": {
+          "type": "boolean"
+        },
+        "legacy_memory_dir": {
+          "type": "string"
+        },
+        "legacy_memory_present": {
+          "type": "boolean"
+        },
+        "legacy_rollout": {
+          "type": "string"
+        },
+        "mindspace_data_preserved": {
+          "type": "boolean"
+        },
+        "mindspace_initialized": {
+          "type": "boolean"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "pending_adoptions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_commit_intents": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_observations": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_proposals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_tombstones": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "requested_backend": {
+          "type": "string"
+        },
+        "rollback_path_available": {
+          "type": "boolean"
+        },
+        "space_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_schema_version": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "vault_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visual_in_flight": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceCutoverStatus": {
+      "type": "object",
+      "required": [
+        "backend",
+        "config_path",
+        "legacy_memory_dir",
+        "legacy_memory_present",
+        "legacy_rollout",
+        "mindspace_enabled"
+      ],
+      "properties": {
+        "backend": {
+          "description": "`legacy_memory`, `mindspace` or `disabled`.",
+          "type": "string"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "legacy_memory_dir": {
+          "type": "string"
+        },
+        "legacy_memory_present": {
+          "type": "boolean"
+        },
+        "legacy_rollout": {
+          "type": "string"
+        },
+        "mindspace_enabled": {
+          "type": "boolean"
+        },
+        "reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "space_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vault_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceCutoverView": {
+      "type": "object",
+      "required": [
+        "preflight",
+        "status"
+      ],
+      "properties": {
+        "preflight": {
+          "$ref": "#/definitions/UiMindSpaceCutoverPreflight"
+        },
+        "status": {
+          "$ref": "#/definitions/UiMindSpaceCutoverStatus"
+        }
+      }
+    },
     "UiMindSpaceDiffLine": {
       "type": "object",
       "required": [
@@ -15708,6 +16884,36 @@
         "system": {
           "default": false,
           "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceForgetRevivalRisk": {
+      "type": "object",
+      "required": [
+        "matched_by",
+        "target_id",
+        "target_kind",
+        "tombstone_id"
+      ],
+      "properties": {
+        "matched_by": {
+          "type": "string"
+        },
+        "target_id": {
+          "type": "string"
+        },
+        "target_kind": {
+          "type": "string"
+        },
+        "target_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tombstone_id": {
+          "type": "string"
         }
       }
     },
@@ -17060,6 +18266,145 @@
         }
       }
     },
+    "UiMindSpaceRestoreOutcome": {
+      "type": "object",
+      "required": [
+        "backup_id",
+        "restored_bytes",
+        "restored_files",
+        "space_id",
+        "state_db_ok",
+        "state_space_present"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "displaced_state": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displaced_vault": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forget_revival_overridden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "restored_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "restored_files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "state_db_ok": {
+          "type": "boolean"
+        },
+        "state_space_present": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "UiMindSpaceRestorePreflight": {
+      "type": "object",
+      "required": [
+        "backup_id",
+        "ok",
+        "replace_existing",
+        "required_bytes",
+        "space_id",
+        "target_state_path",
+        "target_state_present",
+        "target_vault_nonempty",
+        "target_vault_path"
+      ],
+      "properties": {
+        "available_bytes": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "backup_id": {
+          "type": "string"
+        },
+        "blockers": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "forget_revival_risks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceForgetRevivalRisk"
+          }
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "post_backup_forget_unknown": {
+          "default": false,
+          "type": "boolean"
+        },
+        "replace_existing": {
+          "type": "boolean"
+        },
+        "required_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "space_id": {
+          "type": "string"
+        },
+        "target_state_path": {
+          "type": "string"
+        },
+        "target_state_present": {
+          "type": "boolean"
+        },
+        "target_vault_nonempty": {
+          "type": "boolean"
+        },
+        "target_vault_path": {
+          "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "UiMindSpaceRevision": {
       "type": "object",
       "required": [
@@ -17460,6 +18805,222 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "UiMindSpaceUsage": {
+      "type": "object",
+      "required": [
+        "generated_at",
+        "ledger_present",
+        "total"
+      ],
+      "properties": {
+        "by_model": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceUsageGroup"
+          }
+        },
+        "by_provider": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceUsageGroup"
+          }
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "lanes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceUsageLane"
+          }
+        },
+        "ledger_present": {
+          "type": "boolean"
+        },
+        "since": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "$ref": "#/definitions/UiMindSpaceUsageLane"
+        },
+        "until": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UiMindSpaceUsageGroup": {
+      "description": "Aggregation grouped by provider or model.",
+      "type": "object",
+      "required": [
+        "failed_requests",
+        "input_tokens",
+        "key",
+        "output_tokens",
+        "priced_requests",
+        "requests",
+        "unmeasured_requests"
+      ],
+      "properties": {
+        "cached_input_tokens": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "cost_usd_micros": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "failed_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "key": {
+          "type": "string"
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "priced_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reasoning_tokens": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unmeasured_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UiMindSpaceUsageLane": {
+      "description": "One provider-usage lane (or total / breakdown row).",
+      "type": "object",
+      "required": [
+        "failed_requests",
+        "input_tokens",
+        "kind",
+        "output_tokens",
+        "priced_requests",
+        "requests",
+        "retries",
+        "total_latency_ms",
+        "unmeasured_requests"
+      ],
+      "properties": {
+        "cached_input_tokens": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "cost_usd_micros": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "failed_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "priced_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reasoning_tokens": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "retries": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_latency_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unmeasured_requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

@@ -709,7 +709,6 @@ async fn run_asset_proposal_inner(
                 }
                 claimed.push(ClaimedObservationInfo {
                     relative_path: format!("asset/{asset_id}/{}", chunk.chunk_id),
-                    source_id: Some(chunk.source_id.clone()),
                     observation,
                 });
             }

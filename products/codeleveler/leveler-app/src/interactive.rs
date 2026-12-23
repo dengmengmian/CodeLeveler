@@ -13008,6 +13008,259 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     });
                 Ok(())
             }
+            ClientCommand::QueryMindSpaceBackups {
+                session_id,
+                query_id,
+                space_id,
+            } => {
+                let outcome = match mindspace_optional_space(&space_id) {
+                    Ok(_) => {
+                        let app = self.app.clone();
+                        tokio::task::spawn_blocking(move || app.mindspace().list_backups())
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(format!("MindSpace backup list task failed: {error}"))
+                            })
+                    }
+                    Err(error) => Err(error),
+                };
+                let (list, error) = match outcome {
+                    Ok(list) => (Some(Box::new(list)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceBackupsLoaded {
+                        query_id,
+                        list,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::CreateMindSpaceBackup {
+                session_id,
+                query_id,
+                space_id,
+            } => {
+                let outcome = match mindspace_optional_space(&space_id) {
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().create_backup(space.as_deref())
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(format!("MindSpace backup task failed: {error}"))
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                let (result, error) = match outcome {
+                    Ok(result) => (Some(Box::new(result)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceBackupFinished {
+                        query_id,
+                        result,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::VerifyMindSpaceBackup {
+                session_id,
+                query_id,
+                space_id,
+                backup_id,
+            } => {
+                let outcome = match mindspace_optional_space(&space_id) {
+                    Ok(_) => {
+                        let app = self.app.clone();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().verify_backup(&backup_id)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(format!("MindSpace backup verify task failed: {error}"))
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                let (report, error) = match outcome {
+                    Ok(report) => (Some(Box::new(report)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceBackupVerifyFinished {
+                        query_id,
+                        report,
+                        error,
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::PreviewMindSpaceRestore {
+                session_id,
+                query_id,
+                space_id,
+                backup_id,
+                replace_existing,
+                allow_forget_revival,
+            } => {
+                let outcome = match mindspace_optional_space(&space_id) {
+                    Ok(_) => {
+                        let app = self.app.clone();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().restore_preflight(
+                                &backup_id,
+                                replace_existing,
+                                allow_forget_revival,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(format!("MindSpace restore preflight task failed: {error}"))
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                let (preflight, error) = match outcome {
+                    Ok(preflight) => (Some(Box::new(preflight)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self.events_for(&session_id).send(
+                    RuntimeEvent::MindSpaceRestorePreflightLoaded {
+                        query_id,
+                        preflight,
+                        error,
+                    },
+                );
+                Ok(())
+            }
+            ClientCommand::ApplyMindSpaceRestore {
+                session_id,
+                query_id,
+                space_id,
+                backup_id,
+                replace_existing,
+                allow_forget_revival,
+            } => {
+                let outcome = if self.active.load().0 > 0 {
+                    Err(
+                        "restore is blocked while a turn is running; finish or stop it first"
+                            .to_owned(),
+                    )
+                } else {
+                    match mindspace_optional_space(&space_id) {
+                        Ok(_) => {
+                            self.app
+                                .mindspace()
+                                .apply_restore(&backup_id, replace_existing, allow_forget_revival)
+                                .await
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
+                let (outcome, error) = match outcome {
+                    Ok(outcome) => (Some(Box::new(outcome)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceRestoreFinished {
+                        query_id,
+                        outcome,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::QueryMindSpaceCutover {
+                session_id,
+                query_id,
+                direction,
+            } => {
+                let direction = match direction {
+                    leveler_client_protocol::UiMindSpaceCutoverDirection::ToMindSpace => {
+                        crate::mindspace::cutover::CutoverDirection::ToMindSpace
+                    }
+                    leveler_client_protocol::UiMindSpaceCutoverDirection::ToLegacy => {
+                        crate::mindspace::cutover::CutoverDirection::ToLegacy
+                    }
+                };
+                let app = self.app.clone();
+                let outcome =
+                    tokio::task::spawn_blocking(move || app.mindspace().cutover_view(direction))
+                        .await
+                        .unwrap_or_else(|error| {
+                            Err(format!("MindSpace cutover status task failed: {error}"))
+                        });
+                let (view, error) = match outcome {
+                    Ok(view) => (Some(Box::new(view)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceCutoverLoaded {
+                        query_id,
+                        view,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::ApplyMindSpaceCutover {
+                session_id,
+                query_id,
+                direction,
+            } => {
+                let direction = match direction {
+                    leveler_client_protocol::UiMindSpaceCutoverDirection::ToMindSpace => {
+                        crate::mindspace::cutover::CutoverDirection::ToMindSpace
+                    }
+                    leveler_client_protocol::UiMindSpaceCutoverDirection::ToLegacy => {
+                        crate::mindspace::cutover::CutoverDirection::ToLegacy
+                    }
+                };
+                let outcome = if self.active.load().0 > 0 {
+                    Err("backend switch is blocked while a turn is running; finish or stop it first"
+                        .to_owned())
+                } else {
+                    self.app.mindspace().apply_cutover(direction).await
+                };
+                let (outcome, error) = match outcome {
+                    Ok(outcome) => (Some(Box::new(outcome)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceCutoverFinished {
+                        query_id,
+                        outcome,
+                        error,
+                    });
+                Ok(())
+            }
+            ClientCommand::QueryMindSpaceUsage {
+                session_id,
+                query_id,
+                since,
+                until,
+            } => {
+                let outcome =
+                    crate::mindspace::maintenance::usage_summary(&self.app, since, until).await;
+                let (usage, error) = match outcome {
+                    Ok(usage) => (Some(Box::new(usage)), None),
+                    Err(error) => (None, Some(error)),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceUsageLoaded {
+                        query_id,
+                        usage,
+                        error,
+                    });
+                Ok(())
+            }
             ClientCommand::RunMemoryDream {
                 session_id,
                 query_id,

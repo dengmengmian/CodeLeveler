@@ -44,6 +44,8 @@ mod mcp_service;
 mod media_gc;
 pub mod memory;
 pub(crate) mod mindspace;
+/// Controlled Legacy Memory <-> MindSpace backend cutover shared by CLI and Runtime.
+pub use mindspace::cutover;
 pub mod model_resolver;
 pub mod observability;
 mod parallel;

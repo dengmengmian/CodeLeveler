@@ -2173,7 +2173,15 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         | RuntimeEvent::MindSpaceAssetLoaded { .. }
         | RuntimeEvent::MindSpaceAssetSearchLoaded { .. }
         | RuntimeEvent::MindSpaceAssetProposalFinished { .. }
-        | RuntimeEvent::MindSpaceVisualAnalysisUpdated { .. }) => {
+        | RuntimeEvent::MindSpaceVisualAnalysisUpdated { .. }
+        | RuntimeEvent::MindSpaceBackupsLoaded { .. }
+        | RuntimeEvent::MindSpaceBackupFinished { .. }
+        | RuntimeEvent::MindSpaceBackupVerifyFinished { .. }
+        | RuntimeEvent::MindSpaceRestorePreflightLoaded { .. }
+        | RuntimeEvent::MindSpaceRestoreFinished { .. }
+        | RuntimeEvent::MindSpaceCutoverLoaded { .. }
+        | RuntimeEvent::MindSpaceCutoverFinished { .. }
+        | RuntimeEvent::MindSpaceUsageLoaded { .. }) => {
             crate::mindspace::apply_runtime_event(state, event);
         }
     }

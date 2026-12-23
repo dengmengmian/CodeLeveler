@@ -1,5 +1,5 @@
 const {SNAPSHOT_VERSIONED_COMMANDS}=require('./command-policy.gen.cjs');
-const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell','query_mind_space','list_mind_space_nodes','read_mind_space_node','read_mind_space_revision','search_mind_space','query_mind_space_graph','list_mind_space_proposals','read_mind_space_proposal','decide_mind_space_proposal','commit_mind_space_proposal','list_mind_space_issues','read_mind_space_issue','decide_mind_space_issue','reassess_mind_space_issue','create_mind_space_note','update_mind_space_note','restore_mind_space_revision','set_mind_space_auto_commit','query_mind_space_health','preview_mind_space_layout_migration','apply_mind_space_layout_migration','reassess_mind_space_proposal','list_mind_space_assets','read_mind_space_asset','search_mind_space_assets','import_mind_space_asset','retry_mind_space_asset','extract_mind_space_asset','forget_mind_space_asset','propose_mind_space_asset','request_mind_space_visual_analysis','consent_mind_space_visual_analysis','cancel_mind_space_visual_analysis']);
+const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell','query_mind_space','list_mind_space_nodes','read_mind_space_node','read_mind_space_revision','search_mind_space','query_mind_space_graph','list_mind_space_proposals','read_mind_space_proposal','decide_mind_space_proposal','commit_mind_space_proposal','list_mind_space_issues','read_mind_space_issue','decide_mind_space_issue','reassess_mind_space_issue','create_mind_space_note','update_mind_space_note','restore_mind_space_revision','set_mind_space_auto_commit','query_mind_space_health','preview_mind_space_layout_migration','apply_mind_space_layout_migration','reassess_mind_space_proposal','list_mind_space_assets','read_mind_space_asset','search_mind_space_assets','import_mind_space_asset','retry_mind_space_asset','extract_mind_space_asset','forget_mind_space_asset','propose_mind_space_asset','request_mind_space_visual_analysis','consent_mind_space_visual_analysis','cancel_mind_space_visual_analysis','query_mind_space_backups','create_mind_space_backup','verify_mind_space_backup','preview_mind_space_restore','apply_mind_space_restore','query_mind_space_cutover','apply_mind_space_cutover','query_mind_space_usage']);
 const decisions=new Set(['approve_once','approve_session','approve_always','deny']);
 const {validRef}=require('./attachment-ingress.cjs');
 function string(value,max=256){return typeof value==='string'&&value.length>0&&value.length<=max;}
@@ -154,6 +154,10 @@ function msBase(command,required,optional=[]){
     && nonblank(command.session_id)&&msQueryId(command)
     && msOptional(command,'space_id',msId);
 }
+function msNoSpaceBase(command,required,optional=[]){
+  return msKeys(command,['type','session_id','query_id',...required],optional)
+    && nonblank(command.session_id)&&msQueryId(command);
+}
 function msFilter(value){return string(value,32)&&/^[a-z0-9_]+$/.test(value);}
 function msDirectory(value){return string(value,512)&&!/[\u0000-\u001f\u007f]/.test(value);}
 function msFilename(value){return typeof value==='string'&&value.trim().length>0&&[...value].length<=80&&utf8Bytes(value)<=512&&!/[\u0000-\u001f\u007f]/.test(value);}
@@ -161,6 +165,8 @@ function msReason(value){return typeof value==='string'&&[...value].length<=2000
 function msAssetPath(value){return typeof value==='string'&&value.trim().length>0&&value.length<=4096&&utf8Bytes(value)<=4096&&!/[\u0000-\u001f\u007f]/.test(value)&&/^(\/|[A-Za-z]:[\\/])/.test(value);}
 function msAssetId(value){return typeof value==='string'&&msId(value);}
 function msVisualTaskId(value){return typeof value==='string'&&/^vst_[0-9a-z]{26}$/.test(value);}
+function msBackupId(value){return typeof value==='string'&&/^[A-Za-z0-9_-]{1,96}$/.test(value);}
+function msTimestamp(value){return typeof value==='string'&&value.length<=64&&!/[\u0000-\u001f\u007f]/.test(value)&&!Number.isNaN(Date.parse(value));}
 function msVisualPages(value){
   if(!Array.isArray(value)||value.length<1||value.length>200)return false;
   const seen=new Set();
@@ -310,6 +316,26 @@ function validMindspaceCommand(command){
       return msBase(command,['asset_id'],['task_id'])
         && msAssetId(command.asset_id)
         && msOptional(command,'task_id',msVisualTaskId);
+    case 'query_mind_space_backups':
+      return msBase(command,[],[]);
+    case 'create_mind_space_backup':
+      return msBase(command,[],[]);
+    case 'verify_mind_space_backup':
+      return msBase(command,['backup_id'],[])&&msBackupId(command.backup_id);
+    case 'preview_mind_space_restore':
+    case 'apply_mind_space_restore':
+      return msBase(command,['backup_id'],['replace_existing','allow_forget_revival'])
+        && msBackupId(command.backup_id)
+        && msOptional(command,'replace_existing',value=>typeof value==='boolean')
+        && msOptional(command,'allow_forget_revival',value=>typeof value==='boolean');
+    case 'query_mind_space_cutover':
+    case 'apply_mind_space_cutover':
+      return msNoSpaceBase(command,['direction'],[])
+        && ['to_mind_space','to_legacy'].includes(command.direction);
+    case 'query_mind_space_usage':
+      return msNoSpaceBase(command,[],['since','until'])
+        && msOptional(command,'since',msTimestamp)
+        && msOptional(command,'until',msTimestamp);
     default:
       return false;
   }
@@ -318,7 +344,7 @@ function validateEnvelope(envelope,authorizeAttachment){
   if(!envelope||!string(envelope.command_id)||!string(envelope.session_id)||typeof envelope.issued_at!=='string'||!Number.isFinite(Date.parse(envelope.issued_at)))throw new Error('Invalid command envelope');
   const command=envelope.command;
   if(!command||!allowed.has(command.type))throw new Error('Unsupported Desktop command');
-  if(command.type.startsWith('query_mind_space')||command.type.startsWith('list_mind_space')||command.type.startsWith('read_mind_space')||command.type.startsWith('search_mind_space')||command.type.startsWith('decide_mind_space')||command.type.startsWith('commit_mind_space')||command.type.startsWith('reassess_mind_space')||command.type.startsWith('create_mind_space')||command.type.startsWith('update_mind_space')||command.type.startsWith('restore_mind_space')||command.type.startsWith('set_mind_space')||command.type.startsWith('preview_mind_space')||command.type.startsWith('apply_mind_space')||command.type.startsWith('import_mind_space')||command.type.startsWith('retry_mind_space')||command.type.startsWith('extract_mind_space')||command.type.startsWith('forget_mind_space')||command.type.startsWith('propose_mind_space')||command.type.startsWith('request_mind_space_visual')||command.type.startsWith('consent_mind_space_visual')||command.type.startsWith('cancel_mind_space_visual')){
+  if(command.type.startsWith('query_mind_space')||command.type.startsWith('list_mind_space')||command.type.startsWith('read_mind_space')||command.type.startsWith('search_mind_space')||command.type.startsWith('decide_mind_space')||command.type.startsWith('commit_mind_space')||command.type.startsWith('reassess_mind_space')||command.type.startsWith('create_mind_space')||command.type.startsWith('update_mind_space')||command.type.startsWith('restore_mind_space')||command.type.startsWith('set_mind_space')||command.type.startsWith('preview_mind_space')||command.type.startsWith('apply_mind_space')||command.type.startsWith('import_mind_space')||command.type.startsWith('retry_mind_space')||command.type.startsWith('extract_mind_space')||command.type.startsWith('forget_mind_space')||command.type.startsWith('propose_mind_space')||command.type.startsWith('request_mind_space_visual')||command.type.startsWith('consent_mind_space_visual')||command.type.startsWith('cancel_mind_space_visual')||command.type.startsWith('verify_mind_space')){
     if(!validMindspaceCommand(command)||command.session_id!==envelope.session_id)throw new Error('Invalid MindSpace command');
   }
   if(SNAPSHOT_VERSIONED_COMMANDS.includes(command.type)?(!Number.isSafeInteger(envelope.expected_version)||envelope.expected_version<0):envelope.expected_version!==null)throw new Error('Invalid snapshot version');

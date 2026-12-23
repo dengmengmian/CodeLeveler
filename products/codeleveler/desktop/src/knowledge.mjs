@@ -23,8 +23,72 @@ const TABS = [
   ['approvals', '审批中心'],
   ['attention', '待处理'],
   ['graph', '知识图谱'],
+  ['usage', 'Token 与成本'],
+  ['maintenance', '备份与切换'],
   ['settings', '设置与健康'],
 ];
+
+const LANE_LABELS = {
+  round: 'Agent 主任务',
+  memory_capture: 'Capture 记忆捕获',
+  memory_dream: 'Dream / Organizer 整理',
+  mindspace_visual: 'Vision / OCR 理解',
+  mindspace_asset_proposal: '资料证据提案',
+  compaction: '上下文压缩',
+  prompt_suggestion: '提示建议',
+  away_summary: '离开摘要',
+  semantic_recap: '语义回顾',
+  side_question: '旁问',
+  advisory: '建议',
+};
+
+const CUTOVER_TARGET_LABELS = {
+  mindspace: 'MindSpace',
+  legacy_memory: 'Legacy Memory',
+  disabled: '已禁用',
+};
+
+const USAGE_RANGES = [
+  ['today', '今天'],
+  ['7d', '最近 7 天'],
+  ['30d', '最近 30 天'],
+  ['all', '全部'],
+];
+
+function formatBytes(value) {
+  const bytes = Number(value ?? 0);
+  if (!Number.isFinite(bytes)) return '-';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatCount(value) {
+  const number = Number(value ?? 0);
+  if (!Number.isFinite(number)) return '-';
+  return number.toLocaleString('zh-CN');
+}
+
+function formatCostMicros(micros, pricedRequests, requests) {
+  if (micros == null) {
+    return Number(requests ?? 0) > 0 ? '未知（未配置定价或未计价）' : '—';
+  }
+  const usd = Number(micros) / 1_000_000;
+  const text = `约 $${usd.toFixed(usd >= 1 ? 2 : 4)}（${formatCount(micros)} micro-USD）`;
+  return Number(pricedRequests ?? 0) < Number(requests ?? 0) && Number(requests ?? 0) > 0
+    ? `${text}，仅含已计价 ${formatCount(pricedRequests)}/${formatCount(requests)} 次请求`
+    : text;
+}
+
+function usageRangeWindow(range) {
+  if (range === 'all') return {};
+  const daysAgo = range === 'today' ? 0 : range === '30d' ? 29 : 6;
+  const now = new Date();
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 0, 0, 0, 0);
+  const until = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  return { since: since.toISOString(), until: until.toISOString() };
+}
 
 const PROPOSAL_FILTERS = [
   ['pending', '待确认'],
@@ -189,6 +253,34 @@ export function createKnowledgeSpace(ctx) {
       actionPending: null,
       proposalReassessPending: null,
       banner: null,
+      // R5.1 maintenance: backups, restore, cutover and provider usage.
+      backups: [],
+      backupsLoaded: false,
+      backupsLoading: false,
+      backupsError: null,
+      backupsQuery: null,
+      backupVerify: null,
+      backupVerifyQuery: null,
+      restoreBackupId: null,
+      restoreReplace: false,
+      restoreAllowForget: false,
+      restorePreflight: null,
+      restoreQuery: null,
+      restoreLoading: false,
+      restoreError: null,
+      restoreOutcome: null,
+      cutoverView: null,
+      cutoverQuery: null,
+      cutoverLoading: false,
+      cutoverError: null,
+      cutoverOutcome: null,
+      cutoverNeedsRefresh: false,
+      maintenancePending: null,
+      usage: null,
+      usageQuery: null,
+      usageLoading: false,
+      usageError: null,
+      usageRange: '7d',
     };
   }
 
@@ -612,6 +704,273 @@ export function createKnowledgeSpace(ctx) {
     state.layoutQuery = queryId;
   }
 
+  // ------------------------------------------------------------- maintenance & usage
+
+  function settleMaintenance(kind, queryId, outcome, error, label, onSettled) {
+    const pending = state.maintenancePending;
+    if (!pending || pending.queryId !== queryId || pending.kind !== kind) return false;
+    clearTimeout(pending.timer);
+    state.maintenancePending = null;
+    if (error || !outcome) {
+      state.banner = { tone: 'error', text: `${label}失败：${error ?? '未返回结果'}` };
+    } else {
+      state.banner = { tone: 'success', text: `${label}完成` };
+    }
+    try { onSettled?.(outcome, error ?? null); } catch { /* presentation must not break settlement */ }
+    refreshStatus();
+    if (kind !== 'cutover') refreshTab();
+    repaint(true);
+    return true;
+  }
+
+  function runMaintenance(command, label, kind, onSettled, timeoutMs = 120000) {
+    if (state.maintenancePending) {
+      toast('上一个维护操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return false;
+    }
+    const sid = sessionId();
+    if (!sid) return false;
+    const queryId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      if (state.maintenancePending?.queryId !== queryId) return;
+      state.maintenancePending = null;
+      state.banner = {
+        tone: 'warning',
+        text: `操作“${label}”的结果未知：未在限定时间内收到运行时答复。请刷新权威状态确认；系统不会自动重放该操作。`,
+      };
+      refreshStatus();
+      refreshTab();
+      repaint(true);
+    }, timeoutMs);
+    state.maintenancePending = { queryId, label, kind, timer, onSettled };
+    state.banner = null;
+    repaint(true);
+    ctx.deliver({ ...command, session_id: sid, query_id: queryId }).catch(error => {
+      if (state.maintenancePending?.queryId !== queryId) return;
+      clearTimeout(timer);
+      state.maintenancePending = null;
+      state.banner = {
+        tone: 'error',
+        text: `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；请刷新状态后确认。`,
+      };
+      refreshStatus();
+      refreshTab();
+      repaint(true);
+    });
+    return true;
+  }
+
+  function refreshBackups() {
+    if (!sessionId() || state.backupsQuery) return;
+    state.backupsLoading = true;
+    state.backupsError = null;
+    state.backupsQuery = sendQuery(
+      { type: 'query_mind_space_backups', ...spaceField() },
+      error => {
+        state.backupsQuery = null;
+        state.backupsLoading = false;
+        state.backupsError = error ?? '未收到备份列表（结果未知）';
+        repaint(true);
+      },
+    );
+  }
+
+  function createBackup() {
+    runMaintenance(
+      { type: 'create_mind_space_backup', ...spaceField() },
+      '创建备份',
+      'backup_create',
+      result => {
+        state.backupVerify = null;
+        if (result) {
+          state.banner = {
+            tone: 'success',
+            text: `备份已创建：${result.backup_id}（${formatCount(result.file_count)} 个文件，${formatBytes(result.total_bytes)}）`,
+          };
+        }
+      },
+    );
+  }
+
+  function verifyBackup(backupId) {
+    if (!sessionId() || state.backupVerifyQuery) return;
+    state.backupVerify = { backup_id: backupId, loading: true };
+    state.backupVerifyQuery = sendQuery(
+      { type: 'verify_mind_space_backup', backup_id: backupId, ...spaceField() },
+      error => {
+        state.backupVerifyQuery = null;
+        state.backupVerify = { backup_id: backupId, loading: false, error: error ?? '未收到校验结果（结果未知）' };
+        repaint(true);
+      },
+    );
+  }
+
+  function previewRestore(backupId, options = {}) {
+    if (!sessionId()) return;
+    if (options.replace !== undefined) state.restoreReplace = options.replace;
+    if (options.allowForget !== undefined) state.restoreAllowForget = options.allowForget;
+    if (state.restoreQuery) {
+      finishQuery(state.restoreQuery);
+      state.restoreQuery = null;
+    }
+    state.restoreBackupId = backupId;
+    state.restoreLoading = true;
+    state.restoreError = null;
+    state.restorePreflight = null;
+    state.restoreOutcome = null;
+    const queryId = crypto.randomUUID();
+    trackQuery(queryId, error => {
+      state.restoreQuery = null;
+      state.restoreLoading = false;
+      state.restoreError = error ?? '未收到恢复预检（结果未知）';
+      repaint(true);
+    });
+    state.restoreQuery = queryId;
+    ctx.deliver({
+      type: 'preview_mind_space_restore',
+      session_id: sessionId(),
+      query_id: queryId,
+      backup_id: backupId,
+      replace_existing: state.restoreReplace,
+      allow_forget_revival: state.restoreAllowForget,
+      ...spaceField(),
+    }).catch(error => {
+      if (state.restoreQuery !== queryId) return;
+      finishQuery(queryId);
+      state.restoreQuery = null;
+      state.restoreLoading = false;
+      state.restoreError = error?.message ?? '发送恢复预检失败（结果未知）';
+      repaint(true);
+    });
+  }
+
+  function applyRestore() {
+    const preflight = state.restorePreflight;
+    if (!preflight || !preflight.ok || !preflight.backup_id) return;
+    if (state.maintenancePending) {
+      toast('上一个维护操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    const risks = preflight.forget_revival_risks ?? [];
+    const lines = [
+      `将使用备份 ${preflight.backup_id} 恢复 Space ${preflight.space_id}。`,
+      `目标 Vault：${preflight.target_vault_path}`,
+      `目标 State：${preflight.target_state_path}`,
+      preflight.target_vault_nonempty || preflight.target_state_present
+        ? '现有 Vault/State 会被移位保留（displaced），不会直接删除；请确认可在恢复后人工核对。'
+        : '当前目标目录为空，无需移位。',
+      risks.length
+        ? `警告：恢复会重新引入 ${risks.length} 个已遗忘（Forget）条目；仅在显式勾选允许时继续。`
+        : '恢复不会绕过 Forget 记录。',
+      '恢复完成后会重建派生索引；长任务期间请勿关闭应用。',
+    ];
+    confirmDialog({
+      title: '确认恢复 MindSpace 备份',
+      body: lines.join('\n'),
+      confirm: '确认恢复',
+      cancel: '取消',
+      danger: true,
+    }).then(ok => {
+      if (!ok) return;
+      runMaintenance(
+        {
+          type: 'apply_mind_space_restore',
+          backup_id: preflight.backup_id,
+          replace_existing: state.restoreReplace,
+          allow_forget_revival: state.restoreAllowForget,
+          ...spaceField(),
+        },
+        '恢复备份',
+        'restore',
+        (outcome, error) => {
+          if (outcome) state.restoreOutcome = { ...outcome, error: null };
+          else state.restoreOutcome = { error: error ?? '恢复失败' };
+          state.restorePreflight = null;
+          state.restoreLoading = false;
+        },
+        300000,
+      );
+    });
+  }
+
+  function currentCutoverDirection() {
+    return state.status?.backend === 'mindspace' ? 'to_legacy' : 'to_mind_space';
+  }
+
+  function refreshCutover() {
+    if (!sessionId() || state.cutoverQuery) return;
+    state.cutoverLoading = true;
+    state.cutoverError = null;
+    const queryId = sendQuery(
+      { type: 'query_mind_space_cutover', direction: currentCutoverDirection() },
+      error => {
+        state.cutoverQuery = null;
+        state.cutoverLoading = false;
+        state.cutoverError = error ?? '未收到后端切换预检（结果未知）';
+        repaint(true);
+      },
+    );
+    state.cutoverQuery = queryId;
+  }
+
+  function applyCutover() {
+    const view = state.cutoverView;
+    if (!view || !view.preflight?.ok) return;
+    if (state.maintenancePending) {
+      toast('上一个维护操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    const direction = view.preflight.direction ?? currentCutoverDirection();
+    const enabling = direction === 'to_mind_space';
+    const preflight = view.preflight;
+    const lines = [
+      enabling
+        ? '将启用 MindSpace 作为当前知识后端（[mindspace].enabled = true）。'
+        : '将回滚到 Legacy Memory 后端（[mindspace].enabled = false）。',
+      `当前后端：${CUTOVER_TARGET_LABELS[preflight.current_backend] ?? preflight.current_backend} → 目标后端：${CUTOVER_TARGET_LABELS[preflight.requested_backend] ?? preflight.requested_backend}`,
+      `Legacy Memory 数据目录保留：${preflight.legacy_memory_dir}（存在：${preflight.legacy_memory_present ? '是' : '否'}）`,
+      '只修改 [mindspace].enabled 开关；不迁移、不删除任一后端的数据。MindSpace Vault/State 与 Legacy 数据都会保留。',
+      enabling
+        ? '启用后新的会话会使用 MindSpace 进行 Capture/Dream/Recall；可随时回滚。'
+        : '回滚后新的会话恢复使用 Legacy Memory；MindSpace 数据保持不变，可再次启用。',
+      '请在操作前确认没有正在运行的对话轮次。',
+    ];
+    confirmDialog({
+      title: enabling ? '启用 MindSpace 后端' : '回滚到 Legacy Memory',
+      body: lines.join('\n'),
+      confirm: enabling ? '启用 MindSpace' : '回滚到 Legacy Memory',
+      cancel: '取消',
+      danger: !enabling,
+    }).then(ok => {
+      if (!ok) return;
+      runMaintenance(
+        { type: 'apply_mind_space_cutover', direction },
+        enabling ? '启用 MindSpace' : '回滚到 Legacy Memory',
+        'cutover',
+        (outcome, error) => {
+          state.cutoverOutcome = outcome ? { ...outcome, error: null } : { error: error ?? '切换失败' };
+          state.cutoverNeedsRefresh = true;
+        },
+      );
+    });
+  }
+
+  function refreshUsage() {
+    if (!sessionId() || state.usageQuery) return;
+    state.usageLoading = true;
+    state.usageError = null;
+    const window = usageRangeWindow(state.usageRange);
+    const command = { type: 'query_mind_space_usage' };
+    if (window.since) command.since = window.since;
+    if (window.until) command.until = window.until;
+    state.usageQuery = sendQuery(command, error => {
+      state.usageQuery = null;
+      state.usageLoading = false;
+      state.usageError = error ?? '未收到用量统计（结果未知）';
+      repaint(true);
+    });
+  }
+
   function refreshTab() {
     switch (state.tab) {
       case 'overview':
@@ -636,6 +995,13 @@ export function createKnowledgeSpace(ctx) {
         break;
       case 'graph':
         refreshGraph();
+        break;
+      case 'usage':
+        refreshUsage();
+        break;
+      case 'maintenance':
+        refreshBackups();
+        if (!state.cutoverNeedsRefresh) refreshCutover();
         break;
       case 'settings':
         refreshHealth();
@@ -682,6 +1048,10 @@ export function createKnowledgeSpace(ctx) {
 
   function resetForSession() {
     clearQueryTimers();
+    if (state.maintenancePending) {
+      clearTimeout(state.maintenancePending.timer);
+      state.maintenancePending = null;
+    }
     const keepOpen = state.open;
     Object.assign(state, emptyState());
     state.open = keepOpen;
@@ -691,7 +1061,7 @@ export function createKnowledgeSpace(ctx) {
 
   function poll() {
     if (!state.open || document.hidden || !sessionId()) return;
-    if (state.actionPending) return;
+    if (state.actionPending || state.maintenancePending) return;
     if (state.statusQuery || state.statusLoading) return;
     const typing = document.activeElement && host?.contains(document.activeElement)
       && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
@@ -761,8 +1131,21 @@ export function createKnowledgeSpace(ctx) {
         state.badgeStatus = state.status;
         updateBadge(state.status);
       }
+      const active = state.status?.backend === 'mindspace' && state.status?.initialized;
+      let switched = false;
+      if (!active && !['maintenance', 'usage'].includes(state.tab)) {
+        state.tab = 'maintenance';
+        switched = true;
+      }
       if (state.open) {
-        refreshTab();
+        if (state.cutoverNeedsRefresh) {
+          state.cutoverNeedsRefresh = false;
+          refreshCutover();
+        } else if (switched || !['overview', 'usage', 'maintenance'].includes(state.tab)) {
+          // The overview renders from the status that just arrived; re-running
+          // it here would issue another status query on every answer.
+          refreshTab();
+        }
         scheduleRepaint();
       }
       return true;
@@ -1008,6 +1391,106 @@ export function createKnowledgeSpace(ctx) {
       case 'mind_space_visual_analysis_updated':
         handleVisualAnalysisUpdate(data);
         break;
+      case 'mind_space_backups_loaded':
+        if (data.query_id !== state.backupsQuery) return true;
+        state.backupsQuery = null;
+        state.backupsLoading = false;
+        state.backupsLoaded = true;
+        if (data.error || !data.list) {
+          state.backupsError = data.error ?? '备份列表不可用';
+        } else {
+          state.backups = data.list.backups ?? [];
+          state.backupsError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_backup_finished':
+        if (state.maintenancePending?.kind === 'backup_create'
+          && state.maintenancePending.queryId === data.query_id) {
+          if (!settleMaintenance('backup_create', data.query_id, data.result, data.error, '创建备份', result => {
+            state.backupVerify = null;
+            if (result) {
+              state.banner = {
+                tone: 'success',
+                text: `备份已创建：${result.backup_id}（${formatCount(result.file_count)} 个文件，${formatBytes(result.total_bytes)}）`,
+              };
+            }
+          })) return true;
+        }
+        break;
+      case 'mind_space_backup_verify_finished':
+        if (data.query_id !== state.backupVerifyQuery) return true;
+        state.backupVerifyQuery = null;
+        if (data.error || !data.report) {
+          state.backupVerify = {
+            backup_id: state.backupVerify?.backup_id ?? '',
+            loading: false,
+            error: data.error ?? '校验失败（未返回报告）',
+          };
+        } else {
+          state.backupVerify = { backup_id: data.report.backup_id, loading: false, report: data.report };
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_restore_preflight_loaded':
+        if (data.query_id !== state.restoreQuery) return true;
+        state.restoreQuery = null;
+        state.restoreLoading = false;
+        if (data.error || !data.preflight) {
+          state.restoreError = data.error ?? '恢复预检不可用';
+          state.restorePreflight = null;
+        } else {
+          state.restorePreflight = data.preflight;
+          state.restoreError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_restore_finished':
+        if (state.maintenancePending?.kind === 'restore'
+          && state.maintenancePending.queryId === data.query_id) {
+          if (!settleMaintenance('restore', data.query_id, data.outcome, data.error, '恢复备份', (outcome, error) => {
+            state.restoreOutcome = outcome ? { ...outcome, error: null } : { error: error ?? '恢复失败' };
+            state.restorePreflight = null;
+            state.restoreLoading = false;
+            state.backupVerify = null;
+          })) return true;
+        }
+        break;
+      case 'mind_space_cutover_loaded':
+        if (data.query_id !== state.cutoverQuery) return true;
+        state.cutoverQuery = null;
+        state.cutoverLoading = false;
+        if (data.error || !data.view) {
+          state.cutoverError = data.error ?? '后端切换预检不可用';
+          state.cutoverView = null;
+        } else {
+          state.cutoverView = data.view;
+          state.cutoverError = null;
+        }
+        scheduleRepaint();
+        break;
+      case 'mind_space_cutover_finished':
+        if (state.maintenancePending?.kind === 'cutover'
+          && state.maintenancePending.queryId === data.query_id) {
+          if (!settleMaintenance('cutover', data.query_id, data.outcome, data.error, state.maintenancePending.label, (outcome, error) => {
+            state.cutoverOutcome = outcome ? { ...outcome, error: null } : { error: error ?? '切换失败' };
+            state.cutoverNeedsRefresh = true;
+          })) return true;
+        }
+        break;
+      case 'mind_space_usage_loaded':
+        if (data.query_id !== state.usageQuery) return true;
+        state.usageQuery = null;
+        state.usageLoading = false;
+        if (data.error || !data.usage) {
+          state.usageError = data.error ?? '用量统计不可用';
+          state.usage = null;
+        } else {
+          state.usage = data.usage;
+          state.usageError = null;
+        }
+        scheduleRepaint();
+        break;
       default:
         break;
     }
@@ -1131,7 +1614,7 @@ export function createKnowledgeSpace(ctx) {
     const copy = el('div');
     copy.append(
       el('h1', undefined, '知识空间'),
-      el('p', undefined, 'MindSpace 个人与项目知识：笔记、提案审批、待处理事项、关系图谱与健康状态'),
+      el('p', undefined, 'MindSpace 个人与项目知识：笔记、提案审批、待处理事项、关系图谱、Token 成本、备份与后端切换'),
     );
     const actions = el('div', 'settings-actions');
     const refresh = iconButton('refresh', '刷新', {
@@ -1169,20 +1652,21 @@ export function createKnowledgeSpace(ctx) {
       page.append(banner);
     }
     const status = state.status;
-    if (status?.error && !status.initialized) {
-      page.append(renderUnavailable(status));
+    if (!status) {
+      page.append(card('正在读取知识空间…', state.statusError ?? '等待运行时回答。'));
       return page;
     }
-    if (status && status.backend !== 'mindspace' && status.backend !== 'disabled') {
-      page.append(renderUnavailable(status, status.reason));
-    }
-    if (status && status.backend === 'disabled') {
-      page.append(renderUnavailable(status));
-    }
+    // When MindSpace is not the active backend (Legacy Memory or disabled) the
+    // page still exposes the maintenance and usage tabs so a person can
+    // inspect the switch preflight, backups and costs and enable MindSpace
+    // without leaving the Desktop.
+    const active = status.backend === 'mindspace' && status.initialized;
+    const tabsAvailable = active ? TABS : [['maintenance', '备份与切换'], ['usage', 'Token 与成本']];
+    if (!tabsAvailable.some(([id]) => id === state.tab)) state.tab = tabsAvailable[0][0];
 
     const tabs = el('div', 'entry-tabs knowledge-tabs');
     tabs.setAttribute('role', 'tablist');
-    for (const [id, label] of TABS) {
+    for (const [id, label] of tabsAvailable) {
       const button = el('button', 'entry-tab', label);
       button.type = 'button';
       button.setAttribute('role', 'tab');
@@ -1214,11 +1698,6 @@ export function createKnowledgeSpace(ctx) {
     }
     page.append(tabs);
 
-    if (!status || !status.initialized) {
-      page.append(card('正在读取知识空间…', state.statusError ?? '等待运行时回答。'));
-      return page;
-    }
-
     switch (state.tab) {
       case 'overview':
         page.append(renderOverview(status));
@@ -1237,6 +1716,12 @@ export function createKnowledgeSpace(ctx) {
         break;
       case 'graph':
         page.append(renderGraph(status));
+        break;
+      case 'usage':
+        page.append(renderUsage());
+        break;
+      case 'maintenance':
+        page.append(renderMaintenance(status));
         break;
       case 'settings':
         page.append(renderSettings(status));
@@ -1261,15 +1746,6 @@ export function createKnowledgeSpace(ctx) {
     else if (body instanceof Node) node.append(body);
     else node.append(el('p', undefined, String(body)));
     return node;
-  }
-
-  function renderUnavailable(status, extra) {
-    const cardNode = el('div', 'entry-card knowledge-unavailable');
-    cardNode.append(el('h2', undefined, '知识空间不可用'));
-    cardNode.append(el('p', undefined, status?.error || extra || status?.reason || 'MindSpace 未启用或尚未初始化。'));
-    cardNode.append(el('p', undefined, '在 ~/.leveler/config.toml 的 [mindspace] 中启用并配置 vault_path / state_path 后，运行 `leveler mindspace init` 初始化 Space；客户端不会自行创建 Vault 或状态数据库。'));
-    if (status?.backend) cardNode.append(el('p', 'knowledge-muted', `当前后端：${status.backend}`));
-    return cardNode;
   }
 
   function spaceSelector(status) {
@@ -3873,6 +4349,429 @@ export function createKnowledgeSpace(ctx) {
       positions.set(node.node_id, { x: xs[i], y: ys[i], degree: degree.get(node.node_id) ?? 0 });
     });
     return { positions };
+  }
+
+  // ------------------------------------------------------------- usage & maintenance
+
+  function metaRow(...children) {
+    const row = el('div', 'knowledge-meta-row');
+    for (const child of children) row.append(child);
+    return row;
+  }
+
+  function dataTable(headers, rows) {
+    const table = el('div', 'knowledge-data-table');
+    const head = el('div', 'knowledge-data-row knowledge-data-head');
+    for (const header of headers) {
+      const [label, numeric] = Array.isArray(header) ? header : [header, false];
+      head.append(el('span', `knowledge-data-cell${numeric ? ' numeric' : ''}`, label));
+    }
+    table.append(head);
+    for (const row of rows) {
+      const line = el('div', 'knowledge-data-row');
+      for (const cell of row) {
+        if (cell instanceof Node) line.append(cell);
+        else line.append(el('span', 'knowledge-data-cell', cell == null ? '-' : String(cell)));
+      }
+      table.append(line);
+    }
+    return table;
+  }
+
+  function kvRow(label, value) {
+    const row = el('div', 'knowledge-kv');
+    row.append(el('span', 'knowledge-kv-label', label), el('span', 'knowledge-kv-value', String(value)));
+    return row;
+  }
+
+  function renderUsage() {
+    const wrap = el('div', 'knowledge-maintenance');
+    const card = el('div', 'entry-card knowledge-card');
+    const head = el('div', 'knowledge-card-head');
+    head.append(el('h2', undefined, 'Token 与成本'));
+    const toolbar = el('div', 'knowledge-toolbar');
+    const select = el('select', 'knowledge-select');
+    select.setAttribute('aria-label', '用量时间范围');
+    for (const [id, label] of USAGE_RANGES) {
+      const option = el('option', undefined, label);
+      option.value = id;
+      option.selected = state.usageRange === id;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      state.usageRange = select.value;
+      refreshUsage();
+      repaint(true);
+    });
+    const refresh = el('button', 'button secondary small', state.usageLoading ? '读取中…' : '刷新用量');
+    refresh.type = 'button';
+    refresh.disabled = state.usageLoading || !!state.usageQuery;
+    refresh.addEventListener('click', () => { refreshUsage(); repaint(true); });
+    toolbar.append(el('span', 'knowledge-field-label', '时间范围'), select, refresh);
+    head.append(toolbar);
+    card.append(head);
+    card.append(el('p', 'knowledge-muted', 'Agent 主任务与后台记忆（Capture / Dream / Vision）共用同一 Provider 用量账本；未配置定价的调用不显示金额。'));
+    if (state.usageError) card.append(el('div', 'knowledge-error', state.usageError));
+    if (!state.usage) {
+      if (!state.usageLoading) card.append(el('p', 'knowledge-muted', '尚未读取用量账本。'));
+      wrap.append(card);
+      return wrap;
+    }
+    const usage = state.usage;
+    if (!usage.ledger_present) {
+      card.append(el('div', 'knowledge-warning', '本机尚未找到会话账本数据库；没有可展示的模型请求记录。'));
+    }
+    for (const [label, value] of [
+      ['统计生成时间', formatTime(usage.generated_at)],
+      ['时间范围开始', usage.since ? formatTime(usage.since) : '不限'],
+      ['时间范围结束', usage.until ? formatTime(usage.until) : '现在'],
+      ['账本是否存在', usage.ledger_present ? '是' : '否'],
+    ]) {
+      card.append(kvRow(label, value));
+    }
+    const total = usage.total ?? {};
+    const cached = total.cached_input_tokens;
+    const freshInput = cached == null
+      ? '未知（无缓存计量）'
+      : formatCount(Math.max(0, Number(total.input_tokens ?? 0) - Number(cached)));
+    const totals = el('div', 'knowledge-usage-total');
+    for (const [label, value] of [
+      ['请求次数', formatCount(total.requests)],
+      ['输入 Token', formatCount(total.input_tokens)],
+      ['Fresh Input Token', freshInput],
+      ['输出 Token', formatCount(total.output_tokens)],
+      ['缓存输入 Token', cached == null ? '未知' : formatCount(cached)],
+      ['推理 Output Token', total.reasoning_tokens == null ? '未知' : formatCount(total.reasoning_tokens)],
+      ['预估费用', formatCostMicros(total.cost_usd_micros, total.priced_requests, total.requests)],
+      ['失败 / 未计量请求', `${formatCount(total.failed_requests)} / ${formatCount(total.unmeasured_requests)}`],
+      ['重试次数', formatCount(total.retries)],
+      ['累计请求耗时', `${formatCount(total.total_latency_ms)} ms`],
+    ]) {
+      const tile = el('div', 'knowledge-stat');
+      tile.append(el('span', 'knowledge-stat-label', label), el('span', 'knowledge-stat-value', value));
+      totals.append(tile);
+    }
+    card.append(totals);
+    if (total.cost_usd_micros != null) {
+      card.append(el('p', 'knowledge-muted', '费用为按配置的模型定价对已计价请求的估算，不是 Provider 实际账单；缓存折扣、计费阶梯与海外税费可能不同。'));
+    } else if (Number(total.requests ?? 0) > 0) {
+      card.append(el('p', 'knowledge-muted', '未配置模型定价或没有任何已计价请求，因此费用显示为未知，而不是零成本。'));
+    }
+
+    const lanes = usage.lanes ?? [];
+    card.append(el('h3', undefined, '按调用通道（Lane）'));
+    if (!lanes.length) {
+      card.append(el('p', 'knowledge-muted', '该时间范围内没有模型请求记录。'));
+    } else {
+      card.append(dataTable(
+        ['通道', ['请求', true], ['输入', true], ['输出', true], ['缓存输入', true], ['推理', true], ['费用', true], ['失败/未计量', true], ['重试', true]],
+        lanes.map(lane => [
+          `${LANE_LABELS[lane.kind] ?? lane.kind}（${lane.kind}）`,
+          formatCount(lane.requests),
+          formatCount(lane.input_tokens),
+          formatCount(lane.output_tokens),
+          lane.cached_input_tokens == null ? '未知' : formatCount(lane.cached_input_tokens),
+          lane.reasoning_tokens == null ? '未知' : formatCount(lane.reasoning_tokens),
+          formatCostMicros(lane.cost_usd_micros, lane.priced_requests, lane.requests),
+          `${formatCount(lane.failed_requests)} / ${formatCount(lane.unmeasured_requests)}`,
+          formatCount(lane.retries),
+        ]),
+      ));
+    }
+
+    const providers = usage.by_provider ?? [];
+    if (providers.length) {
+      card.append(el('h3', undefined, '按 Provider'));
+      card.append(dataTable(
+        ['Provider', ['请求', true], ['输入', true], ['输出', true], ['缓存输入', true], ['推理', true], ['费用', true], ['已计价', true]],
+        providers.map(group => [
+          group.key,
+          formatCount(group.requests),
+          formatCount(group.input_tokens),
+          formatCount(group.output_tokens),
+          group.cached_input_tokens == null ? '未知' : formatCount(group.cached_input_tokens),
+          group.reasoning_tokens == null ? '未知' : formatCount(group.reasoning_tokens),
+          formatCostMicros(group.cost_usd_micros, group.priced_requests, group.requests),
+          formatCount(group.priced_requests),
+        ]),
+      ));
+    }
+    const models = usage.by_model ?? [];
+    if (models.length) {
+      card.append(el('h3', undefined, '按 Model'));
+      card.append(dataTable(
+        ['Model', ['请求', true], ['输入', true], ['输出', true], ['缓存输入', true], ['推理', true], ['费用', true]],
+        models.map(group => [
+          group.key,
+          formatCount(group.requests),
+          formatCount(group.input_tokens),
+          formatCount(group.output_tokens),
+          group.cached_input_tokens == null ? '未知' : formatCount(group.cached_input_tokens),
+          group.reasoning_tokens == null ? '未知' : formatCount(group.reasoning_tokens),
+          formatCostMicros(group.cost_usd_micros, group.priced_requests, group.requests),
+        ]),
+      ));
+    }
+    wrap.append(card);
+    return wrap;
+  }
+
+  function renderCutover(status) {
+    const card = el('div', 'entry-card knowledge-card');
+    const head = el('div', 'knowledge-card-head');
+    head.append(el('h2', undefined, '记忆后端切换'));
+    const refresh = el('button', 'button secondary small', state.cutoverLoading ? '预检中…' : '重新预检');
+    refresh.type = 'button';
+    refresh.disabled = state.cutoverLoading || !!state.cutoverQuery || !!state.maintenancePending;
+    refresh.addEventListener('click', () => { refreshCutover(); repaint(true); });
+    head.append(refresh);
+    card.append(head);
+    card.append(el('p', 'knowledge-muted', '在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。'));
+    const route = state.cutoverView?.status ?? {};
+    const backend = route.backend ?? status.backend;
+    const switchEnabled = route.mindspace_enabled ?? status.enabled;
+    const reason = route.reason ?? status.reason;
+    if (backend !== 'mindspace' || !status.initialized) {
+      card.append(el('div', 'knowledge-warning', `当前知识后端：${CUTOVER_TARGET_LABELS[backend] ?? backend}${reason ? `（${reason}）` : ''}。启用前可先查看下方预检与阻断原因；未启用时不会写入 MindSpace。`));
+    }
+    for (const [label, value] of [
+      ['当前生效后端', `${CUTOVER_TARGET_LABELS[backend] ?? backend}（${backend}）`],
+      ['MindSpace 开关', switchEnabled ? '已开启' : '关闭'],
+      ['Legacy Memory 目录', route.legacy_memory_dir || '-'],
+      ['Vault 路径', route.vault_path || status.vault_path || status.active_space?.vault_path || '-'],
+      ['State 路径', route.state_path || status.state_path || '-'],
+      ['Space', route.space_id || status.selected_space_id || status.active_space_id || status.active_space?.space_id || '-'],
+    ]) {
+      card.append(kvRow(label, value));
+    }
+    if (state.cutoverError) card.append(el('div', 'knowledge-error', state.cutoverError));
+    const view = state.cutoverView;
+    if (!view && !state.cutoverLoading) {
+      card.append(el('p', 'knowledge-muted', '尚未完成切换预检。'));
+    }
+    if (view) {
+      const preflight = view.preflight ?? {};
+      const enabling = (preflight.direction ?? 'to_mind_space') === 'to_mind_space';
+      const cutoverStatus = view.status ?? {};
+      card.append(el('h3', undefined, enabling ? '启用 MindSpace 预检' : '回滚到 Legacy Memory 预检'));
+      card.append(metaRow(
+        badge(preflight.ok ? '预检通过' : '预检阻断', preflight.ok ? 'success' : 'error'),
+        el('span', 'knowledge-muted', `${CUTOVER_TARGET_LABELS[preflight.current_backend] ?? preflight.current_backend} → ${CUTOVER_TARGET_LABELS[preflight.requested_backend] ?? preflight.requested_backend}${preflight.already_in_target ? '（已在目标状态）' : ''}`),
+      ));
+      for (const [label, value] of [
+        ['配置文件', preflight.config_path || cutoverStatus.config_path || '-'],
+        ['配置有效', preflight.config_valid ? '是' : '否'],
+        ['MindSpace 已初始化', preflight.mindspace_initialized ? '是' : '否'],
+        ['索引状态', preflight.index_status || '-'],
+        ['State Schema', preflight.state_schema_version ?? '-'],
+        ['待确认提案', formatCount(preflight.pending_proposals)],
+        ['待导入观测', formatCount(preflight.pending_observations)],
+        ['未完成 Commit Intent', `${formatCount(preflight.pending_commit_intents)}（critical ${formatCount(preflight.critical_commit_intents)}）`],
+        ['待处理 Tombstone / Adoption', `${formatCount(preflight.pending_tombstones)} / ${formatCount(preflight.pending_adoptions)}`],
+        ['进行中的视觉分析 / 资料导入', `${formatCount(preflight.visual_in_flight)} / ${formatCount(preflight.asset_imports_in_flight)}`],
+        ['活跃 Scope Lease', formatCount(preflight.active_scope_leases)],
+        ['Legacy 数据保留', `${preflight.legacy_data_preserved ? '保留' : '未知'} · 目录 ${preflight.legacy_memory_dir || '-'}（存在：${preflight.legacy_memory_present ? '是' : '否'}）`],
+        ['MindSpace 数据保留', preflight.mindspace_data_preserved ? '保留' : '未知'],
+        ['回滚路径可用', preflight.rollback_path_available ? '是' : '否'],
+      ]) {
+        card.append(kvRow(label, value));
+      }
+      for (const blocker of preflight.blockers ?? []) {
+        card.append(el('div', 'knowledge-error', `阻断：${blocker}`));
+      }
+      for (const warning of preflight.warnings ?? []) {
+        card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+      }
+      const pending = state.maintenancePending?.kind === 'cutover';
+      const apply = el('button', `button ${enabling ? 'primary' : 'danger'} small`,
+        pending ? `${state.maintenancePending.label}中…` : enabling ? '启用 MindSpace' : '回滚到 Legacy Memory');
+      apply.type = 'button';
+      apply.disabled = !!pending || !preflight.ok;
+      if (!preflight.ok) apply.title = '预检存在阻断项，无法切换。';
+      apply.addEventListener('click', () => applyCutover());
+      card.append(apply);
+    }
+    if (state.cutoverOutcome) {
+      card.append(el('h3', undefined, '最近一次切换结果'));
+      const outcome = state.cutoverOutcome;
+      if (outcome.error) {
+        card.append(el('div', 'knowledge-error', `切换未完成：${outcome.error}`));
+      } else {
+        card.append(metaRow(
+          badge(outcome.status || 'unknown', outcome.status === 'failed' ? 'error' : 'success'),
+          el('span', 'knowledge-muted', `${CUTOVER_TARGET_LABELS[outcome.backend_from] ?? outcome.backend_from} → ${CUTOVER_TARGET_LABELS[outcome.backend_to] ?? outcome.backend_to}`),
+        ));
+        for (const [label, value] of [
+          ['配置文件', outcome.config_path || '-'],
+          ['配置哈希', `${outcome.config_hash_before || '-'} → ${outcome.config_hash_after || '-'}`],
+          ['切换日志', outcome.journal_path || '-'],
+          ['Legacy 数据保留', outcome.legacy_data_preserved ? '是' : '否'],
+          ['MindSpace 数据保留', outcome.mindspace_data_preserved ? '是' : '否'],
+        ]) {
+          card.append(kvRow(label, value));
+        }
+        for (const warning of outcome.warnings ?? []) {
+          card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+        }
+      }
+    }
+    return card;
+  }
+
+  function renderBackups() {
+    const card = el('div', 'entry-card knowledge-card');
+    const head = el('div', 'knowledge-card-head');
+    head.append(el('h2', undefined, '一致备份与恢复'));
+    const create = el('button', 'button primary small',
+      state.maintenancePending?.kind === 'backup_create' ? '正在创建备份…' : '创建备份');
+    create.type = 'button';
+    create.disabled = !!state.maintenancePending || state.backupsLoading;
+    create.addEventListener('click', () => createBackup());
+    head.append(create);
+    card.append(head);
+    card.append(el('p', 'knowledge-muted', '备份使用 SQLite 在线快照与 manifest 哈希校验，保存到 MindSpace State 目录下的 backups/；恢复前会预检目标数据、磁盘空间与 Forget 复活风险，现有数据会移位保留（displaced）。'));
+    if (state.backupsError) card.append(el('div', 'knowledge-error', state.backupsError));
+    if (state.backupsLoading && !state.backupsLoaded) {
+      card.append(el('p', 'knowledge-muted', '正在读取备份列表…'));
+    } else if (state.backupsLoaded && !state.backups.length) {
+      card.append(el('p', 'knowledge-muted', '尚未创建任何备份。'));
+    }
+    if (state.backups.length) {
+      const rows = state.backups.map(backup => {
+        const actions = el('div', 'knowledge-data-actions');
+        const verify = el('button', 'button secondary small', state.backupVerify?.loading && state.backupVerify.backup_id === backup.backup_id ? '校验中…' : '校验');
+        verify.type = 'button';
+        verify.disabled = !!state.backupVerifyQuery || !!state.maintenancePending;
+        verify.addEventListener('click', () => { verifyBackup(backup.backup_id); repaint(true); });
+        const restore = el('button', 'button secondary small', '恢复预检');
+        restore.type = 'button';
+        restore.disabled = !!state.maintenancePending || state.restoreLoading;
+        restore.addEventListener('click', () => { previewRestore(backup.backup_id); repaint(true); });
+        actions.append(verify, restore);
+        return [
+          backup.backup_id,
+          backup.space_id,
+          formatTime(backup.created_at),
+          `${formatCount(backup.file_count)} / ${formatBytes(backup.total_bytes)}`,
+          `v${backup.format_version} / schema ${backup.state_schema_version}`,
+          actions,
+        ];
+      });
+      card.append(dataTable(['Backup', 'Space', '创建时间', ['文件 / 大小', true], '格式', '操作'], rows));
+    }
+    if (state.backupVerify) {
+      const verify = state.backupVerify;
+      card.append(el('h3', undefined, `备份校验：${verify.backup_id}`));
+      if (verify.loading) card.append(el('p', 'knowledge-muted', '正在校验 manifest、文件哈希与 State 数据库…'));
+      else if (verify.error) card.append(el('div', 'knowledge-error', verify.error));
+      else if (verify.report) {
+        const report = verify.report;
+        card.append(metaRow(
+          badge(report.valid ? '完整有效' : '校验失败', report.valid ? 'success' : 'error'),
+          el('span', 'knowledge-muted', `文件 ${formatCount(report.verified_files)}/${formatCount(report.declared_files)} · ${formatBytes(report.total_bytes)}`),
+        ));
+        for (const [label, value] of [
+          ['Manifest 存在', report.manifest_present ? '是' : '否'],
+          ['Manifest 校验和', report.checksum_ok ? '通过' : '失败'],
+          ['备份格式受支持', report.format_supported ? '是' : '否'],
+          ['Schema 受支持', report.schema_supported ? '是' : '否'],
+          ['State 数据库完整', report.state_db_ok ? '是' : '否'],
+          ['State 包含目标 Space', report.state_space_present ? '是' : '否'],
+        ]) card.append(kvRow(label, value));
+        for (const error of report.errors ?? []) card.append(el('div', 'knowledge-error', `错误：${error}`));
+        for (const warning of report.warnings ?? []) card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+      }
+    }
+    if (state.restoreBackupId) {
+      card.append(el('h3', undefined, `恢复预检：${state.restoreBackupId}`));
+      const replaceRow = el('label', 'knowledge-checkbox-row');
+      const replaceInput = el('input');
+      replaceInput.type = 'checkbox';
+      replaceInput.checked = state.restoreReplace;
+      replaceInput.disabled = !!state.maintenancePending || state.restoreLoading;
+      replaceInput.addEventListener('change', () => {
+        previewRestore(state.restoreBackupId, { replace: replaceInput.checked });
+        repaint(true);
+      });
+      replaceRow.append(replaceInput, el('span', undefined, '替换/移位现有 Vault 与 State（现有数据会保留为 displaced 目录，不会删除）'));
+      card.append(replaceRow);
+      const risks = state.restorePreflight?.forget_revival_risks ?? [];
+      if (risks.length) {
+        const allowRow = el('label', 'knowledge-checkbox-row');
+        const allowInput = el('input');
+        allowInput.type = 'checkbox';
+        allowInput.checked = state.restoreAllowForget;
+        allowInput.disabled = !!state.maintenancePending || state.restoreLoading;
+        allowInput.addEventListener('change', () => {
+          previewRestore(state.restoreBackupId, { allowForget: allowInput.checked });
+          repaint(true);
+        });
+        allowRow.append(allowInput, el('span', undefined, `显式允许恢复 ${risks.length} 个已遗忘（Forget）条目`));
+        card.append(allowRow);
+      }
+      if (state.restoreLoading) {
+        card.append(el('p', 'knowledge-muted', '正在执行恢复预检…'));
+      } else if (state.restoreError) {
+        card.append(el('div', 'knowledge-error', state.restoreError));
+      } else if (state.restorePreflight) {
+        const preflight = state.restorePreflight;
+        card.append(metaRow(
+          badge(preflight.ok ? '可恢复' : '预检阻断', preflight.ok ? 'success' : 'error'),
+          el('span', 'knowledge-muted', `Space ${preflight.space_id} · 需要 ${formatBytes(preflight.required_bytes)}${preflight.available_bytes == null ? ' · 可用空间未知' : ` · 可用 ${formatBytes(preflight.available_bytes)}`}`),
+        ));
+        for (const [label, value] of [
+          ['目标 Vault', preflight.target_vault_path],
+          ['目标 State', preflight.target_state_path],
+          ['目标 Vault 非空', preflight.target_vault_nonempty ? '是' : '否'],
+          ['目标 State 已存在', preflight.target_state_present ? '是' : '否'],
+          ['替换现有数据', preflight.replace_existing ? '是（displaced 保留）' : '否'],
+          ['恢复备份后的 Forget 无法从当前离线目标确认', preflight.post_backup_forget_unknown ? '是（已提示）' : '否'],
+          ['Forget 复活风险', `${risks.length} 项`],
+        ]) card.append(kvRow(label, value));
+        for (const risk of risks) {
+          card.append(el('div', 'knowledge-warning', `Forget 复活风险：${risk.target_kind} ${risk.target_id}${risk.target_path ? `（${risk.target_path}）` : ''} · ${risk.matched_by}`));
+        }
+        for (const blocker of preflight.blockers ?? []) card.append(el('div', 'knowledge-error', `阻断：${blocker}`));
+        for (const warning of preflight.warnings ?? []) card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+        const pending = state.maintenancePending?.kind === 'restore';
+        const apply = el('button', 'button danger small', pending ? '正在恢复…' : '恢复备份并重建索引');
+        apply.type = 'button';
+        apply.disabled = !!pending || !preflight.ok;
+        if (!preflight.ok) apply.title = '恢复预检存在阻断项。';
+        apply.addEventListener('click', () => applyRestore());
+        card.append(apply);
+      }
+    }
+    if (state.restoreOutcome) {
+      card.append(el('h3', undefined, '最近一次恢复结果'));
+      const outcome = state.restoreOutcome;
+      if (outcome.error) card.append(el('div', 'knowledge-error', `恢复未完成：${outcome.error}`));
+      else {
+        card.append(metaRow(
+          badge('恢复完成', 'success'),
+          el('span', 'knowledge-muted', `Backup ${outcome.backup_id} · Space ${outcome.space_id}`),
+        ));
+        for (const [label, value] of [
+          ['恢复文件数', formatCount(outcome.restored_files)],
+          ['恢复字节数', formatBytes(outcome.restored_bytes)],
+          ['State 数据库完整', outcome.state_db_ok ? '是' : '否'],
+          ['State 含目标 Space', outcome.state_space_present ? '是' : '否'],
+          ['displaced Vault（保留）', outcome.displaced_vault || '无（目标原本为空）'],
+          ['displaced State（保留）', outcome.displaced_state || '无（目标原本为空）'],
+          ['Forget 复活覆盖', outcome.forget_revival_overridden ? '是（用户显式允许）' : '否'],
+        ]) card.append(kvRow(label, value));
+        for (const warning of outcome.warnings ?? []) {
+          card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+        }
+      }
+    }
+    return card;
+  }
+
+  function renderMaintenance(status) {
+    const wrap = el('div', 'knowledge-maintenance');
+    wrap.append(renderCutover(status), renderBackups());
+    return wrap;
   }
 
   // ------------------------------------------------------------- settings & health

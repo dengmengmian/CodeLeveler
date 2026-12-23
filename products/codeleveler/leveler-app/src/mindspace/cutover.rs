@@ -20,8 +20,6 @@ use leveler_mindspace::{MindSpaceConfig, MindSpaceService, StateStore};
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::cli::MindspacePaths;
-
 pub const CUTOVER_JOURNAL_SCHEMA: &str = "mindspace-cutover-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +209,7 @@ fn read_route_config(config_path: &Path, home_root: &Path) -> ParsedRouteConfig 
         }
     };
     let valid = parse_error.is_none()
-        && match leveler_app::GlobalConfig::from_toml_str(&text) {
+        && match crate::GlobalConfig::from_toml_str(&text) {
             Ok(_) => true,
             Err(error) => {
                 parse_error = Some(format!("global config is invalid: {error}"));
@@ -282,7 +280,7 @@ fn workspace_binding_key(workspace: Option<&Path>) -> Option<String> {
     workspace.map(|workspace| {
         format!(
             "codeleveler:{}",
-            leveler_app::memory::workspace::workspace_dir_name(workspace)
+            crate::memory::workspace::workspace_dir_name(workspace)
         )
     })
 }
@@ -514,22 +512,8 @@ fn preflight_with_paths(
     home_root: &Path,
     workspace: Option<&Path>,
     direction: CutoverDirection,
-    paths: Option<&MindspacePaths>,
 ) -> CutoverPreflight {
-    let mut config = read_route_config(config_path, home_root);
-    if let Some(paths) = paths {
-        // Explicit diagnostic overrides apply only to inspection; they never
-        // change the persisted config write path.
-        if paths.vault.is_some() {
-            config.vault_path = paths.vault.clone();
-        }
-        if paths.state.is_some() {
-            config.state_path = paths.state.clone();
-        }
-        if paths.space.is_some() {
-            config.space_id = paths.space.clone();
-        }
-    }
+    let config = read_route_config(config_path, home_root);
     let mut blockers = Vec::new();
     let mut warnings = Vec::new();
     if !config.valid {
@@ -764,9 +748,8 @@ pub fn cutover_preflight(
     home_root: &Path,
     workspace: Option<&Path>,
     direction: CutoverDirection,
-    paths: Option<&MindspacePaths>,
 ) -> CutoverPreflight {
-    preflight_with_paths(config_path, home_root, workspace, direction, paths)
+    preflight_with_paths(config_path, home_root, workspace, direction)
 }
 
 fn atomic_hash(text: &str) -> String {
@@ -777,12 +760,12 @@ fn atomic_hash(text: &str) -> String {
 
 fn toggle_config_enabled(config_path: &Path, enabled: bool) -> Result<(), String> {
     let mut saw_existing = false;
-    let result = leveler_app::provider_config::update_at(
+    let result = crate::provider_config::update_at(
         config_path,
         |text| {
             saw_existing = true;
             let mut doc: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
-                leveler_app::provider_config::ProviderConfigError::Rejected(format!(
+                crate::provider_config::ProviderConfigError::Rejected(format!(
                     "global config is not valid TOML: {error}"
                 ))
             })?;
@@ -791,7 +774,7 @@ fn toggle_config_enabled(config_path: &Path, enabled: bool) -> Result<(), String
                 .entry("mindspace")
                 .or_insert_with(|| Item::Table(Table::new()));
             let Some(table) = table.as_table_mut() else {
-                return Err(leveler_app::provider_config::ProviderConfigError::Rejected(
+                return Err(crate::provider_config::ProviderConfigError::Rejected(
                     "[mindspace] must be a TOML table".to_owned(),
                 ));
             };
@@ -799,10 +782,10 @@ fn toggle_config_enabled(config_path: &Path, enabled: bool) -> Result<(), String
             Ok(((), doc.to_string()))
         },
         |candidate| {
-            leveler_app::GlobalConfig::from_toml_str(candidate)
+            crate::GlobalConfig::from_toml_str(candidate)
                 .map(|_| ())
                 .map_err(|error| {
-                    leveler_app::provider_config::ProviderConfigError::Rejected(error.to_string())
+                    crate::provider_config::ProviderConfigError::Rejected(error.to_string())
                 })
         },
     );
@@ -849,9 +832,8 @@ fn apply_with_paths(
     home_root: &Path,
     workspace: Option<&Path>,
     direction: CutoverDirection,
-    paths: Option<&MindspacePaths>,
 ) -> Result<CutoverOutcome, String> {
-    let preflight = preflight_with_paths(config_path, home_root, workspace, direction, paths);
+    let preflight = preflight_with_paths(config_path, home_root, workspace, direction);
     if !preflight.ok {
         return Err(format!(
             "{} preflight blocked: {}",
@@ -923,14 +905,12 @@ pub fn cutover_apply(
     config_path: &Path,
     home_root: &Path,
     workspace: Option<&Path>,
-    paths: Option<&MindspacePaths>,
 ) -> Result<CutoverOutcome, String> {
     apply_with_paths(
         config_path,
         home_root,
         workspace,
         CutoverDirection::ToMindSpace,
-        paths,
     )
 }
 
@@ -938,14 +918,12 @@ pub fn rollback_apply(
     config_path: &Path,
     home_root: &Path,
     workspace: Option<&Path>,
-    paths: Option<&MindspacePaths>,
 ) -> Result<CutoverOutcome, String> {
     apply_with_paths(
         config_path,
         home_root,
         workspace,
         CutoverDirection::ToLegacy,
-        paths,
     )
 }
 
@@ -1047,13 +1025,7 @@ mod tests {
         let space = init_space(&config, "Cutover", SpaceKind::Personal).unwrap();
         let config_path = write_config(&home, &vault, &state, &space.space_id);
         // Index is not built yet: preflight must block.
-        let blocked = cutover_preflight(
-            &config_path,
-            &home,
-            None,
-            CutoverDirection::ToMindSpace,
-            None,
-        );
+        let blocked = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(!blocked.ok, "{blocked:?}");
         assert!(
             blocked
@@ -1069,13 +1041,7 @@ mod tests {
             .unwrap()
             .reconcile()
             .unwrap();
-        let preflight = cutover_preflight(
-            &config_path,
-            &home,
-            None,
-            CutoverDirection::ToMindSpace,
-            None,
-        );
+        let preflight = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(preflight.ok, "{preflight:?}");
         assert_eq!(preflight.current_backend, "legacy_memory");
         assert_eq!(preflight.requested_backend, "mindspace");
@@ -1084,7 +1050,7 @@ mod tests {
         std::fs::create_dir_all(home.join("memory")).unwrap();
         std::fs::write(home.join("memory/topics.md"), "legacy keep\n").unwrap();
         let before_text = std::fs::read_to_string(&config_path).unwrap();
-        let outcome = cutover_apply(&config_path, &home, None, None).unwrap();
+        let outcome = cutover_apply(&config_path, &home, None).unwrap();
         assert_eq!(outcome.status, "applied");
         assert_eq!(outcome.backend_from, "legacy_memory");
         assert_eq!(outcome.backend_to, "mindspace");
@@ -1115,13 +1081,13 @@ mod tests {
         assert!(status.mindspace_enabled);
 
         // Repeated apply is idempotent and does not rewrite the file.
-        let repeated = cutover_apply(&config_path, &home, None, None).unwrap();
+        let repeated = cutover_apply(&config_path, &home, None).unwrap();
         assert_eq!(repeated.status, "already_applied");
         assert_eq!(repeated.config_hash_after, outcome.config_hash_after);
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), after_text);
 
         // Rollback switches back to legacy without deleting either backend.
-        let rollback = rollback_apply(&config_path, &home, None, None).unwrap();
+        let rollback = rollback_apply(&config_path, &home, None).unwrap();
         assert_eq!(rollback.status, "rolled_back");
         assert_eq!(rollback.backend_to, "legacy_memory");
         assert_eq!(
@@ -1155,13 +1121,7 @@ mod tests {
                 std::time::Duration::from_secs(60),
             )
             .unwrap();
-        let blocked = cutover_preflight(
-            &config_path,
-            &home,
-            None,
-            CutoverDirection::ToMindSpace,
-            None,
-        );
+        let blocked = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(!blocked.ok);
         assert_eq!(blocked.active_scope_leases, 1, "{blocked:?}");
         assert!(
@@ -1193,13 +1153,7 @@ mod tests {
                 updated_at: now_text,
             })
             .unwrap();
-        let blocked = cutover_preflight(
-            &config_path,
-            &home,
-            None,
-            CutoverDirection::ToMindSpace,
-            None,
-        );
+        let blocked = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(!blocked.ok);
         assert!(blocked.pending_commit_intents >= 1, "{blocked:?}");
         assert!(blocked.blockers.iter().any(|b| b.contains("commit intent")));
@@ -1213,15 +1167,9 @@ mod tests {
         let config_path = home.join("config.toml");
         let broken = "[mindspace\nenabled = true\n";
         std::fs::write(&config_path, broken).unwrap();
-        let preflight = cutover_preflight(
-            &config_path,
-            &home,
-            None,
-            CutoverDirection::ToMindSpace,
-            None,
-        );
+        let preflight = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(!preflight.ok);
-        let err = cutover_apply(&config_path, &home, None, None).unwrap_err();
+        let err = cutover_apply(&config_path, &home, None).unwrap_err();
         assert!(err.contains("preflight blocked"), "{err}");
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), broken);
     }
@@ -1232,7 +1180,7 @@ mod tests {
         let (config_path, _config, _space_id) = ready_space(dir.path());
         let home = dir.path().join("home");
         let before = std::fs::read_to_string(&config_path).unwrap();
-        let outcome = rollback_apply(&config_path, &home, None, None).unwrap();
+        let outcome = rollback_apply(&config_path, &home, None).unwrap();
         assert_eq!(outcome.status, "already_legacy");
         assert_eq!(outcome.config_hash_before, outcome.config_hash_after);
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);

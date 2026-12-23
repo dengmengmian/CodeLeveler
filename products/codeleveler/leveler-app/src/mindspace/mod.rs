@@ -10,7 +10,9 @@
 
 mod access;
 pub(crate) mod asset;
+pub mod cutover;
 mod dream;
+pub(crate) mod maintenance;
 mod observation;
 mod organizer;
 #[cfg(test)]
@@ -1341,7 +1343,6 @@ impl MindSpaceRuntime {
                         }
                         claimed.push(dream::ClaimedObservationInfo {
                             relative_path: relative,
-                            source_id: stored.source_id.clone(),
                             observation: stored,
                         });
                     }
@@ -1484,7 +1485,6 @@ impl MindSpaceRuntime {
                     {
                         claimed.push(dream::ClaimedObservationInfo {
                             relative_path: relative,
-                            source_id: stored.source_id.clone(),
                             observation: stored,
                         });
                     }

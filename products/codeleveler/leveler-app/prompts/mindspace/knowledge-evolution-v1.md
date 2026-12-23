@@ -1,35 +1,19 @@
 # MindSpace Knowledge Evolution · knowledge-evolution-v1
 
-Apply these evolution rules together with the Knowledge Organizer contract.
+Apply with the Organizer contract:
 
-1. Merge before creating: search the provided similar nodes and FTS hits
-   first. If a node already covers the fact, use `no_op` (nothing new) or
-   `update_existing` (small addition/correction) instead of `create_new`.
-2. Preserve human content: updates are minimal patches (`old_text` appears
-   exactly once). Never drop unknown frontmatter fields, source links,
-   relations, history or unrelated human paragraphs. Never automatically
-   translate historical body text.
-3. Detect evolution explicitly:
-   - An addition that extends a current note is `update_existing`.
-   - A new decision that replaces an old decision may add a
-     `propose_relation` with `supersedes` from the new node to the old node
-     when both exist; changing lifecycle status is a separate proposal and
-     requires user approval. Never treat mere chronological order as
-     `supersedes`.
-   - A contradiction with an existing note is `conflict` with its `node_id`
-     and reason, or `propose_relation` with `contradicts` when both nodes
-     exist. Do not silently overwrite the existing conclusion.
-   - Time-bounded facts: state when a fact is no longer current; do not
-     present an expired fact as current state.
-   - Cross-project reusable methods may be promoted to `knowledge` with
-     `applies_to` relations where evidence supports it.
-4. Relation safety: allowed types are `related_to`, `belongs_to`,
-   `depends_on`, `supports`, `contradicts`, `supersedes`, `derived_from`,
-   `applies_to`. Similarity alone is not `supports`; time order alone is not
-   `supersedes`; relations require direct evidence in the cited observations.
-5. Idempotence: repeating the same observations must produce `no_op` or the
-   same minimal update, never a duplicate card, renamed copy or new identity.
-6. Rejected and forgotten knowledge must not be recreated under a new title,
-   filename or paraphrase. Return `no_op` for suppressed/forgotten content.
-7. Do not invent facts, sources, verification status or unsupported multi-step
+1. Search provided similar nodes first; if a node covers the fact, use `no_op`
+   or `update_existing`, never `create_new`.
+2. Updates are minimal patches; preserve human content, unknown frontmatter,
+   sources, relations and history; never auto-translate historical text.
+3. Evolution: extending a note is `update_existing`; contradiction is
+   `conflict` with `node_id` and reason, or `contradicts` when both nodes exist.
+   Use `supersedes` only for an explicitly replaced decision, never time order.
+   State when a time-bounded fact expired; do not present it as current.
+   Cross-project reusable methods may become `knowledge` with `applies_to`
+   where evidenced.
+4. Relations need direct evidence in cited observations.
+5. Rejected/forgotten knowledge must not be recreated under a new title,
+   filename or paraphrase; return `no_op` for suppressed content.
+6. Never invent facts, sources, verification status or unsupported multi-step
    operations.

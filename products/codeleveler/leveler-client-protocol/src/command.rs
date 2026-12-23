@@ -1394,6 +1394,94 @@ pub enum ClientCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task_id: Option<String>,
     },
+    /// List consistent MindSpace backups under the configured Space. Read-only.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceBackupsLoaded`].
+    QueryMindSpaceBackups {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
+    /// Create one consistent backup of the selected Space. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceBackupFinished`].
+    CreateMindSpaceBackup {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+    },
+    /// Verify one backup's manifest, file hashes and state database. Read-only.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceBackupVerifyFinished`].
+    VerifyMindSpaceBackup {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        backup_id: String,
+    },
+    /// Read-only restore preflight. Never writes. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceRestorePreflightLoaded`].
+    PreviewMindSpaceRestore {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        backup_id: String,
+        #[serde(default)]
+        replace_existing: bool,
+        #[serde(default)]
+        allow_forget_revival: bool,
+    },
+    /// Apply a restore after re-running the same preflight. The target Vault
+    /// and state are displaced and retained, never deleted. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceRestoreFinished`].
+    ApplyMindSpaceRestore {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        backup_id: String,
+        #[serde(default)]
+        replace_existing: bool,
+        #[serde(default)]
+        allow_forget_revival: bool,
+    },
+    /// Read the active knowledge backend route and the preflight for
+    /// switching in `direction`. Read-only. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceCutoverLoaded`].
+    QueryMindSpaceCutover {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        direction: crate::UiMindSpaceCutoverDirection,
+    },
+    /// Apply the backend switch in `direction`: enable MindSpace or roll back
+    /// to Legacy Memory. Only `[mindspace].enabled` changes; neither backend's
+    /// data is moved or deleted. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceCutoverFinished`].
+    ApplyMindSpaceCutover {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        direction: crate::UiMindSpaceCutoverDirection,
+    },
+    /// Read provider token usage from the one durable `model_requests` ledger,
+    /// aggregated by call lane plus provider/model. Read-only. Answered by
+    /// [`crate::RuntimeEvent::MindSpaceUsageLoaded`].
+    QueryMindSpaceUsage {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
+    },
 }
 
 /// Commands replacing a user-selected setting require an observed snapshot version.
@@ -1567,6 +1655,14 @@ impl ClientCommand {
             | ClientCommand::RequestMindSpaceVisualAnalysis { session_id, .. }
             | ClientCommand::ConsentMindSpaceVisualAnalysis { session_id, .. }
             | ClientCommand::CancelMindSpaceVisualAnalysis { session_id, .. }
+            | ClientCommand::QueryMindSpaceBackups { session_id, .. }
+            | ClientCommand::CreateMindSpaceBackup { session_id, .. }
+            | ClientCommand::VerifyMindSpaceBackup { session_id, .. }
+            | ClientCommand::PreviewMindSpaceRestore { session_id, .. }
+            | ClientCommand::ApplyMindSpaceRestore { session_id, .. }
+            | ClientCommand::QueryMindSpaceCutover { session_id, .. }
+            | ClientCommand::ApplyMindSpaceCutover { session_id, .. }
+            | ClientCommand::QueryMindSpaceUsage { session_id, .. }
             | ClientCommand::QueryContext { session_id, .. } => Some(session_id),
             ClientCommand::QueryGlobalTasks { requester_session_id, .. }
             | ClientCommand::QueryDiagnostics {

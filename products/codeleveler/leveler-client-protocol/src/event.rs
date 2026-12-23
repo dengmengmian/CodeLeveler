@@ -1578,6 +1578,78 @@ pub enum RuntimeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Result of [`crate::ClientCommand::QueryMindSpaceBackups`].
+    MindSpaceBackupsLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list: Option<Box<crate::UiMindSpaceBackupList>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::CreateMindSpaceBackup`].
+    MindSpaceBackupFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Box<crate::UiMindSpaceBackupCreateResult>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::VerifyMindSpaceBackup`].
+    MindSpaceBackupVerifyFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<Box<crate::UiMindSpaceBackupVerifyReport>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::PreviewMindSpaceRestore`].
+    MindSpaceRestorePreflightLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preflight: Option<Box<crate::UiMindSpaceRestorePreflight>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ApplyMindSpaceRestore`].
+    MindSpaceRestoreFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<Box<crate::UiMindSpaceRestoreOutcome>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::QueryMindSpaceCutover`].
+    MindSpaceCutoverLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Box<crate::UiMindSpaceCutoverView>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::ApplyMindSpaceCutover`].
+    MindSpaceCutoverFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<Box<crate::UiMindSpaceCutoverOutcome>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Result of [`crate::ClientCommand::QueryMindSpaceUsage`].
+    MindSpaceUsageLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Box<crate::UiMindSpaceUsage>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 /// The current contents and controls of an undelivered input.

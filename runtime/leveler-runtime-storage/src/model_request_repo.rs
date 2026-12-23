@@ -351,6 +351,42 @@ pub struct ModelUsageKindSummary {
     pub total_latency_ms: u64,
 }
 
+/// Aggregation grouped by provider or model, from the same ledger rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsageGroupSummary {
+    /// Provider key or provider-side model id this group aggregates.
+    pub key: String,
+    /// Recorded calls in this group, retries included.
+    pub requests: u64,
+    /// Calls whose provider reported no usage (`0/0` tokens).
+    pub unmeasured_requests: u64,
+    /// Calls that ended with an `error_kind`.
+    pub failed_requests: u64,
+    /// Calls carrying a configured price.
+    pub priced_requests: u64,
+    /// Provider-reported prompt tokens.
+    pub input_tokens: u64,
+    /// Provider-reported completion tokens.
+    pub output_tokens: u64,
+    /// `None` when no grouped row measured cached input.
+    pub cached_input_tokens: Option<u64>,
+    /// `None` when no grouped row measured reasoning output.
+    pub reasoning_tokens: Option<u64>,
+    /// `None` when no grouped row carried configured pricing.
+    pub cost_usd_micros: Option<u64>,
+}
+
+/// Filtered ledger aggregation: call lanes plus provider/model breakdowns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsageSummary {
+    /// Per-lane totals (`round`, `memory_capture`, ...).
+    pub lanes: Vec<ModelUsageKindSummary>,
+    /// Totals grouped by configured provider key.
+    pub by_provider: Vec<ModelUsageGroupSummary>,
+    /// Totals grouped by provider-side model id.
+    pub by_model: Vec<ModelUsageGroupSummary>,
+}
+
 #[derive(sqlx::FromRow)]
 struct KindAggregateRow {
     kind: String,
@@ -832,6 +868,188 @@ impl<'a> ModelRequestRepository<'a> {
                 .saturating_add(row.total_latency_ms.max(0) as u64);
         }
         Ok(merged.into_values().collect())
+    }
+
+    /// Aggregate provider-reported usage by call lane with an optional
+    /// `[since, until)` completion-time window and provider/model breakdowns.
+    /// The same SQL columns drive every number; no presentation layer adds
+    /// token arithmetic of its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if any ledger query fails.
+    pub async fn summarize_usage(
+        &self,
+        since: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<ModelUsageSummary, StorageError> {
+        let rows: Vec<KindAggregateRow> = sqlx::query_as(
+            "SELECT kind, \
+             COUNT(*) AS requests, \
+             SUM(CASE WHEN input_tokens = 0 AND output_tokens = 0 THEN 1 ELSE 0 END) AS unmeasured_requests, \
+             SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END) AS failed_requests, \
+             SUM(CASE WHEN cost_usd_micros IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests, \
+             COALESCE(SUM(input_tokens), 0) AS input_tokens, \
+             COALESCE(SUM(output_tokens), 0) AS output_tokens, \
+             COALESCE(SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN cached_input_tokens ELSE 0 END), 0) AS cached_input_tokens, \
+             SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS cached_measured, \
+             COALESCE(SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN reasoning_tokens ELSE 0 END), 0) AS reasoning_tokens, \
+             SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN 1 ELSE 0 END) AS reasoning_measured, \
+             COALESCE(SUM(cost_usd_micros), 0) AS cost_usd_micros, \
+             COALESCE(SUM(retry_count), 0) AS retries, \
+             COALESCE(SUM(latency_ms), 0) AS total_latency_ms \
+             FROM model_requests \
+             WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
+             GROUP BY kind ORDER BY kind",
+        )
+        .bind(since)
+        .bind(until)
+        .fetch_all(self.db.pool())
+        .await?;
+        let group_rows: Vec<GroupAggregateRow> = sqlx::query_as(
+            "SELECT provider AS key, \
+             COUNT(*) AS requests, \
+             SUM(CASE WHEN input_tokens = 0 AND output_tokens = 0 THEN 1 ELSE 0 END) AS unmeasured_requests, \
+             SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END) AS failed_requests, \
+             SUM(CASE WHEN cost_usd_micros IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests, \
+             COALESCE(SUM(input_tokens), 0) AS input_tokens, \
+             COALESCE(SUM(output_tokens), 0) AS output_tokens, \
+             COALESCE(SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN cached_input_tokens ELSE 0 END), 0) AS cached_input_tokens, \
+             SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS cached_measured, \
+             COALESCE(SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN reasoning_tokens ELSE 0 END), 0) AS reasoning_tokens, \
+             SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN 1 ELSE 0 END) AS reasoning_measured, \
+             COALESCE(SUM(cost_usd_micros), 0) AS cost_usd_micros \
+             FROM model_requests \
+             WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
+             GROUP BY provider ORDER BY requests DESC, key",
+        )
+        .bind(since)
+        .bind(until)
+        .fetch_all(self.db.pool())
+        .await?;
+        let by_provider = group_rows
+            .into_iter()
+            .map(GroupAggregateRow::into_summary)
+            .collect();
+        let model_rows: Vec<GroupAggregateRow> = sqlx::query_as(
+            "SELECT model AS key, \
+             COUNT(*) AS requests, \
+             SUM(CASE WHEN input_tokens = 0 AND output_tokens = 0 THEN 1 ELSE 0 END) AS unmeasured_requests, \
+             SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END) AS failed_requests, \
+             SUM(CASE WHEN cost_usd_micros IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests, \
+             COALESCE(SUM(input_tokens), 0) AS input_tokens, \
+             COALESCE(SUM(output_tokens), 0) AS output_tokens, \
+             COALESCE(SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN cached_input_tokens ELSE 0 END), 0) AS cached_input_tokens, \
+             SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS cached_measured, \
+             COALESCE(SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN reasoning_tokens ELSE 0 END), 0) AS reasoning_tokens, \
+             SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN 1 ELSE 0 END) AS reasoning_measured, \
+             COALESCE(SUM(cost_usd_micros), 0) AS cost_usd_micros \
+             FROM model_requests \
+             WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) \
+             GROUP BY model ORDER BY requests DESC, key",
+        )
+        .bind(since)
+        .bind(until)
+        .fetch_all(self.db.pool())
+        .await?;
+        let by_model = model_rows
+            .into_iter()
+            .map(GroupAggregateRow::into_summary)
+            .collect();
+        let mut merged: std::collections::BTreeMap<&'static str, ModelUsageKindSummary> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let kind = ModelCallKind::from_stored(&row.kind).as_str();
+            let entry = merged.entry(kind).or_insert_with(|| ModelUsageKindSummary {
+                kind: kind.to_owned(),
+                requests: 0,
+                unmeasured_requests: 0,
+                failed_requests: 0,
+                priced_requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cached_input_tokens: None,
+                reasoning_tokens: None,
+                cost_usd_micros: None,
+                retries: 0,
+                total_latency_ms: 0,
+            });
+            entry.requests = entry.requests.saturating_add(row.requests.max(0) as u64);
+            entry.unmeasured_requests = entry
+                .unmeasured_requests
+                .saturating_add(row.unmeasured_requests.max(0) as u64);
+            entry.failed_requests = entry
+                .failed_requests
+                .saturating_add(row.failed_requests.max(0) as u64);
+            entry.priced_requests = entry
+                .priced_requests
+                .saturating_add(row.priced_requests.max(0) as u64);
+            entry.input_tokens = entry
+                .input_tokens
+                .saturating_add(row.input_tokens.max(0) as u64);
+            entry.output_tokens = entry
+                .output_tokens
+                .saturating_add(row.output_tokens.max(0) as u64);
+            if row.cached_measured > 0 {
+                let total = entry.cached_input_tokens.unwrap_or(0);
+                entry.cached_input_tokens =
+                    Some(total.saturating_add(row.cached_input_tokens.max(0) as u64));
+            }
+            if row.reasoning_measured > 0 {
+                let total = entry.reasoning_tokens.unwrap_or(0);
+                entry.reasoning_tokens =
+                    Some(total.saturating_add(row.reasoning_tokens.max(0) as u64));
+            }
+            if row.priced_requests > 0 {
+                let total = entry.cost_usd_micros.unwrap_or(0);
+                entry.cost_usd_micros =
+                    Some(total.saturating_add(row.cost_usd_micros.max(0) as u64));
+            }
+            entry.retries = entry.retries.saturating_add(row.retries.max(0) as u64);
+            entry.total_latency_ms = entry
+                .total_latency_ms
+                .saturating_add(row.total_latency_ms.max(0) as u64);
+        }
+        Ok(ModelUsageSummary {
+            lanes: merged.into_values().collect(),
+            by_provider,
+            by_model,
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct GroupAggregateRow {
+    key: String,
+    requests: i64,
+    unmeasured_requests: i64,
+    failed_requests: i64,
+    priced_requests: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_input_tokens: i64,
+    cached_measured: i64,
+    reasoning_tokens: i64,
+    reasoning_measured: i64,
+    cost_usd_micros: i64,
+}
+
+impl GroupAggregateRow {
+    fn into_summary(self) -> ModelUsageGroupSummary {
+        ModelUsageGroupSummary {
+            key: self.key,
+            requests: self.requests.max(0) as u64,
+            unmeasured_requests: self.unmeasured_requests.max(0) as u64,
+            failed_requests: self.failed_requests.max(0) as u64,
+            priced_requests: self.priced_requests.max(0) as u64,
+            input_tokens: self.input_tokens.max(0) as u64,
+            output_tokens: self.output_tokens.max(0) as u64,
+            cached_input_tokens: (self.cached_measured > 0)
+                .then(|| self.cached_input_tokens.max(0) as u64),
+            reasoning_tokens: (self.reasoning_measured > 0)
+                .then(|| self.reasoning_tokens.max(0) as u64),
+            cost_usd_micros: (self.priced_requests > 0).then(|| self.cost_usd_micros.max(0) as u64),
+        }
     }
 }
 
@@ -1555,6 +1773,62 @@ mod tests {
         let legacy = loaded.iter().find(|row| row.id == "legacy-turn").unwrap();
         assert_eq!(legacy.turn_id, None);
     }
+    #[tokio::test]
+    async fn summarize_usage_filters_window_and_groups_provider_and_model() {
+        let (db, session) = seeded().await;
+        let repo = ModelRequestRepository::new(&db);
+        let mut early = record("r-early", &session);
+        early.created_at = "2026-01-01T00:00:00Z".parse().unwrap();
+        early.provider = "other".into();
+        early.model = "other-model".into();
+        early.kind = ModelCallKind::MemoryCapture;
+        early.cached_input_tokens = None;
+        early.reasoning_tokens = None;
+        early.cost_usd_micros = None;
+        let mut late = record("r-late", &session);
+        late.created_at = "2026-01-02T00:00:00Z".parse().unwrap();
+        late.kind = ModelCallKind::MemoryDream;
+        repo.insert(&early).await.unwrap();
+        repo.insert(&late).await.unwrap();
+
+        let all = repo.summarize_usage(None, None).await.unwrap();
+        assert_eq!(all.lanes.len(), 2);
+        assert_eq!(
+            all.by_provider
+                .iter()
+                .map(|group| (group.key.as_str(), group.requests))
+                .collect::<Vec<_>>(),
+            vec![("deepseek", 1), ("other", 1)]
+        );
+        assert_eq!(
+            all.by_model
+                .iter()
+                .map(|group| (group.key.as_str(), group.requests))
+                .collect::<Vec<_>>(),
+            vec![("deepseek-v4-flash", 1), ("other-model", 1)]
+        );
+
+        let cutoff = "2026-01-02T00:00:00+00:00";
+        let filtered = repo.summarize_usage(Some(cutoff), None).await.unwrap();
+        assert_eq!(filtered.lanes.len(), 1);
+        assert_eq!(filtered.lanes[0].kind, "memory_dream");
+        assert_eq!(filtered.by_provider.len(), 1);
+        assert_eq!(filtered.by_provider[0].key, "deepseek");
+        assert_eq!(filtered.by_provider[0].requests, 1);
+        assert_eq!(filtered.by_provider[0].cost_usd_micros, Some(1_234));
+        let before = repo
+            .summarize_usage(None, Some("2026-01-02T00:00:00+00:00"))
+            .await
+            .unwrap();
+        assert_eq!(before.lanes.len(), 1);
+        let lane = &before.lanes[0];
+        assert_eq!(lane.kind, "memory_capture");
+        assert_eq!(lane.cached_input_tokens, None);
+        assert_eq!(lane.reasoning_tokens, None);
+        assert_eq!(lane.cost_usd_micros, None);
+        assert_eq!(before.by_provider[0].priced_requests, 0);
+    }
+
     #[tokio::test]
     async fn summarize_by_kind_separates_lanes_and_usage_measurement() {
         let (db, session) = seeded().await;

@@ -151,6 +151,28 @@ leveler mindspace migrate-layout --apply --vault /绝对路径/vault --state /�
 Vault 会被识别为冲突并保留用户字节。Full 权限下的 shell 命令仍由正常 OS
 沙箱/权限边界约束。
 
+维护操作在 CLI 与 Desktop 复用同一运行时权威：
+
+- 一致备份与恢复：`leveler mindspace backup create|list|verify|restore` 在
+  `<state>/backups` 下写入 SQLite 在线快照与文件哈希 manifest。恢复提供只读预检
+  （现有目标数据、Space 身份、磁盘空间、哈希校验、Forget 复活风险），经 staging
+  哈希校验后应用；目标 Vault/State 会被移位保留（displaced）而不是删除，并重建
+  派生索引。Desktop 在「知识空间 → 备份与切换」提供相同操作，即使当前后端为
+  Legacy Memory 也可进入。
+- 受控后端切换：`leveler mindspace cutover preflight|apply|rollback|status` 只原子
+  修改全局配置的 `[mindspace].enabled`（保留注释与其他表），写入无正文日志；存在
+  活跃 scope lease、未完成 intent、tombstone 或进行中的视觉/导入任务时阻断。两个
+  后端的数据均不迁移、不删除。Desktop 的「备份与切换」面板复用同一预检、确认与
+  回滚路径。
+- Token 用量与成本：`leveler mindspace usage [--json]` 与 Desktop「知识空间 →
+  Token 与成本」按调用通道（`round`、`memory_capture`、`memory_dream`、
+  `mindspace_visual` 等）聚合持久化 `model_requests` 账本，支持 RFC 3339
+  `since`/`until` 时间范围与 Provider/Model 分组。费用只按已计价行估算；未配置
+  定价时显示为未知，不会显示为零成本。账本只保存用量元数据，不保存提示词或响应正文。
+
+首次创建 Space（`leveler mindspace init`）与编辑 `[mindspace]` 配置仍需显式
+CLI/配置文件步骤；Desktop 负责日常知识操作、备份恢复、用量查看与后端切换。
+
 ## 数据位置
 
 记忆文件保存在 CodeLeveler 的数据目录里，独立于 Git 工作区。
