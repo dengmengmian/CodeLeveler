@@ -518,7 +518,7 @@ pub(crate) async fn run(
     );
     match command {
         BrowserCommand::List { json } | BrowserCommand::Rescan { json } => {
-            browser.refresh_discovery();
+            // `view_for_browser` owns the single fresh discovery pass.
             let view = browser_config::view_for_browser(&config_file, &env, &browser)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
