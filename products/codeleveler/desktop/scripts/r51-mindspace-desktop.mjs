@@ -321,16 +321,20 @@ try {
         await new Promise(resolve => setTimeout(resolve, 700));
         const detailText = await page.locator('.knowledge-proposal-detail').innerText();
         if (!detailText.includes(codename)) continue;
+        // An applied relation proposal's evidence can quote another fact that
+        // mentions this codename. Only actionable proposals (pending approve
+        // or approved-awaiting-commit) count for this commit step.
+        const approve = page.locator('.knowledge-proposal-detail').getByRole('button', { name: '批准', exact: true });
+        const commit = page.locator('.knowledge-proposal-detail').getByRole('button', { name: '提交应用', exact: true });
+        if ((await approve.count()) === 0 && (await commit.count()) === 0) continue;
         found = true;
         assert.match(detailText, /目标预览与内容 Diff/);
         assert.match(detailText, /evidence:/);
-        const approve = page.locator('.knowledge-proposal-detail').getByRole('button', { name: '批准', exact: true });
         if (await approve.count()) {
           await approve.click();
           await page.waitForFunction(() => !!document.querySelector('.knowledge-proposal-detail')?.innerText.match(/提交应用|已应用|已拒绝|冲突/), null, { timeout: 30000 });
           await new Promise(resolve => setTimeout(resolve, 400));
         }
-        const commit = page.locator('.knowledge-proposal-detail').getByRole('button', { name: '提交应用', exact: true });
         if (await commit.count()) {
           await commit.click();
           await page.waitForFunction(() => {
