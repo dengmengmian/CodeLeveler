@@ -78,7 +78,6 @@ pub(crate) struct StoredProposal {
 pub(crate) struct ClaimedObservationInfo {
     pub relative_path: String,
     pub observation: Observation,
-    pub source_id: Option<String>,
 }
 
 /// Ask the model for a structured organizer plan. Retries only schema/tool-call

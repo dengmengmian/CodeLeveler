@@ -162,7 +162,6 @@ fn prepare_sample(sample: &Value) -> SampleEnv {
     service.state().insert_observation(&observation).unwrap();
     let claimed = ClaimedObservationInfo {
         relative_path: "observations/_inbox/eval.md".into(),
-        source_id: Some(source_id),
         observation,
     };
     SampleEnv {
@@ -837,6 +836,8 @@ struct DecisionMetrics {
     latency_ms_max: u64,
     filename_language_ok: usize,
     filename_quality_ok: usize,
+    cached_input_tokens: u64,
+    reasoning_tokens: u64,
     create_proposals: usize,
     path_english_ok: usize,
     path_policy_count: usize,
@@ -846,6 +847,8 @@ impl DecisionMetrics {
     fn record_tokens(&mut self, usage: &leveler_model::TokenUsage, latency_ms: u64) {
         self.input_tokens += usage.input_tokens;
         self.output_tokens += usage.output_tokens;
+        self.cached_input_tokens += usage.cached_input_tokens;
+        self.reasoning_tokens += usage.reasoning_tokens.unwrap_or(0);
         self.latency_ms_total += latency_ms;
         self.latency_ms_max = self.latency_ms_max.max(latency_ms);
     }
@@ -872,12 +875,16 @@ struct SampleOutcome {
     new_proposals: usize,
     new_path: Option<String>,
     new_tokens: (u64, u64, u64),
+    new_cached_input_tokens: u64,
+    new_reasoning_tokens: u64,
     old_raw_decision: Option<String>,
     old_effective_decision: Option<String>,
     old_error: Option<String>,
     old_proposals: usize,
     old_path: Option<String>,
     old_tokens: (u64, u64, u64),
+    old_cached_input_tokens: u64,
+    old_reasoning_tokens: u64,
     new_filename_language_ok: bool,
     new_filename_quality_ok: bool,
     old_filename_language_ok: bool,
@@ -975,6 +982,8 @@ async fn evaluate_sample(
     {
         Ok((arguments, usage, latency_ms)) => {
             outcome.new_tokens = (usage.input_tokens, usage.output_tokens, latency_ms);
+            outcome.new_cached_input_tokens = usage.cached_input_tokens;
+            outcome.new_reasoning_tokens = usage.reasoning_tokens.unwrap_or(0);
             match serde_json::from_value::<organizer::RawOrganizerPlan>(arguments) {
                 Ok(raw) => {
                     // Record raw decision before gates for attempt metrics.
@@ -1107,6 +1116,8 @@ async fn evaluate_sample(
     {
         Ok((arguments, usage, latency_ms)) => {
             outcome.old_tokens = (usage.input_tokens, usage.output_tokens, latency_ms);
+            outcome.old_cached_input_tokens = usage.cached_input_tokens;
+            outcome.old_reasoning_tokens = usage.reasoning_tokens.unwrap_or(0);
             let proposals = arguments["proposals"]
                 .as_array()
                 .cloned()
@@ -1213,9 +1224,9 @@ fn aggregate(outcomes: &[SampleOutcome], use_new: bool) -> Value {
                 &leveler_model::TokenUsage {
                     input_tokens: o.new_tokens.0,
                     output_tokens: o.new_tokens.1,
-                    cached_input_tokens: 0,
+                    cached_input_tokens: o.new_cached_input_tokens,
                     cache_creation_input_tokens: 0,
-                    reasoning_tokens: None,
+                    reasoning_tokens: Some(o.new_reasoning_tokens),
                 },
                 o.new_tokens.2,
             );
@@ -1224,9 +1235,9 @@ fn aggregate(outcomes: &[SampleOutcome], use_new: bool) -> Value {
                 &leveler_model::TokenUsage {
                     input_tokens: o.old_tokens.0,
                     output_tokens: o.old_tokens.1,
-                    cached_input_tokens: 0,
+                    cached_input_tokens: o.old_cached_input_tokens,
                     cache_creation_input_tokens: 0,
-                    reasoning_tokens: None,
+                    reasoning_tokens: Some(o.old_reasoning_tokens),
                 },
                 o.old_tokens.2,
             );
@@ -1341,6 +1352,9 @@ fn aggregate(outcomes: &[SampleOutcome], use_new: bool) -> Value {
         "path_english_policy_pct": pct(m.path_english_ok, m.path_policy_count),
         "input_tokens_total": m.input_tokens,
         "output_tokens_total": m.output_tokens,
+        "cached_input_tokens_total": m.cached_input_tokens,
+        "fresh_input_tokens_total": m.input_tokens.saturating_sub(m.cached_input_tokens),
+        "reasoning_tokens_total": m.reasoning_tokens,
         "avg_input_tokens_per_sample": (m.input_tokens as f64 / samples * 10.0).round() / 10.0,
         "avg_output_tokens_per_sample": (m.output_tokens as f64 / samples * 10.0).round() / 10.0,
         "avg_latency_ms": (m.latency_ms_total as f64 / samples * 10.0).round() / 10.0,
@@ -1494,4 +1508,77 @@ async fn real_provider_organizer_ab_evaluation() {
 async fn real_provider_organizer_smoke_zh_en() {
     let summary = real_eval_inner(Some(4)).await;
     println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+}
+
+/// Deterministic prompt/request composition measurement over the 124-sample
+/// corpus. Reports the shared estimator's token accounting for the fixed
+/// system prompt, tool schema and per-sample payload, plus the legacy R2
+/// pipeline comparison. No provider call is made.
+#[test]
+fn organizer_prompt_cost_composition_measurement() {
+    use leveler_model::{TokenEstimate, ToolDefinition};
+    let samples = corpus()["samples"].as_array().cloned().unwrap_or_default();
+    let new_system = organizer::system_prompt();
+    let new_tool = ToolDefinition {
+        name: dream::DREAM_TOOL_NAME.to_owned(),
+        description: "Record structured MindSpace knowledge organization decisions for claimed observations (knowledge-organizer-v1).".to_owned(),
+        input_schema: organizer::tool_schema(),
+    };
+    let old_tool = ToolDefinition {
+        name: dream::DREAM_TOOL_NAME.to_owned(),
+        description: "Record structured MindSpace knowledge organization decisions for claimed observations (knowledge-organizer-v1).".to_owned(),
+        input_schema: legacy_schema(),
+    };
+    let mut new_system_est = TokenEstimate::new();
+    new_system_est.add_text(&new_system);
+    new_system_est.add_tool_definition(&new_tool);
+    let mut old_system_est = TokenEstimate::new();
+    old_system_est.add_text(LEGACY_R2_SYSTEM_PROMPT);
+    old_system_est.add_tool_definition(&old_tool);
+    let mut new_payload_est = TokenEstimate::new();
+    let mut old_payload_est = TokenEstimate::new();
+    let mut payload_bytes = 0usize;
+    let mut old_payload_bytes = 0usize;
+    let mut observation_chars = 0usize;
+    let mut existing_chars = 0usize;
+    for sample in &samples {
+        let env = prepare_sample(sample);
+        let language = sample_language(sample);
+        let payload = organizer::build_payload(
+            &env.service,
+            &SessionId::new("eval-session"),
+            std::slice::from_ref(&env.claimed),
+            language,
+        )
+        .expect("payload");
+        payload_bytes += payload.len();
+        new_payload_est.add_text(&payload);
+        let old = legacy_payload(&env, sample);
+        old_payload_bytes += old.len();
+        old_payload_est.add_text(&old);
+        observation_chars += env.claimed.observation.statement.len();
+        existing_chars += env.existing_contents.iter().map(String::len).sum::<usize>();
+        for node in sample["existing_nodes"].as_array().into_iter().flatten() {
+            observation_chars += node["title"].as_str().unwrap_or("").len();
+        }
+    }
+    let count = samples.len() as u64;
+    let report = serde_json::json!({
+        "samples": count,
+        "new_system_prompt_bytes": new_system.len(),
+        "new_system_bytes_estimate_tokens": new_system_est.tokens(),
+        "new_payload_bytes_total": payload_bytes,
+        "new_payload_avg_bytes": payload_bytes as u64 / count,
+        "new_payload_estimate_tokens_avg": new_payload_est.tokens() / count,
+        "new_fixed_plus_payload_estimate_tokens_avg": (new_system_est.tokens() + new_payload_est.tokens()) / count,
+        "legacy_system_prompt_bytes": LEGACY_R2_SYSTEM_PROMPT.len(),
+        "legacy_system_bytes_estimate_tokens": old_system_est.tokens(),
+        "legacy_payload_bytes_total": old_payload_bytes,
+        "legacy_payload_avg_bytes": old_payload_bytes as u64 / count,
+        "legacy_payload_estimate_tokens_avg": old_payload_est.tokens() / count,
+        "legacy_fixed_plus_payload_estimate_tokens_avg": (old_system_est.tokens() + old_payload_est.tokens()) / count,
+        "observation_statement_chars_total": observation_chars,
+        "existing_node_content_chars_total": existing_chars,
+    });
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }

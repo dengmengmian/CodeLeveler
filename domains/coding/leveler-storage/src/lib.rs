@@ -92,8 +92,9 @@ pub use leveler_runtime_storage::{
     TurnStore, TurnTerminalCommit,
 };
 pub use leveler_runtime_storage::{
-    ModelCallKind, ModelRequestRecord, ModelRequestRepository, ScopedModelRequest,
-    SessionUsageReconciliation, SessionUsageTotals,
+    ModelCallKind, ModelRequestRecord, ModelRequestRepository, ModelUsageGroupSummary,
+    ModelUsageKindSummary, ModelUsageSummary, ScopedModelRequest, SessionUsageReconciliation,
+    SessionUsageTotals,
 };
 pub use leveler_runtime_storage::{
     SessionInputMutation, SessionInputRecord, SessionInputRepository, SessionInputState,

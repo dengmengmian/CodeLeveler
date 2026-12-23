@@ -1356,6 +1356,46 @@ async fn recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chinese_natural_language_query_recalls_topic_after_generic_prefix() {
+    let harness = harness(vec![]).await;
+    let marker = "R51-FALLBACK-CODE-7721";
+    let path = harness.vault_file("03-知识/发布说明约定.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "# 发布说明约定\n\n- 发布说明的固定验收代号是 `{marker}`。\n- 文档标题统一使用中文。\n"
+        ),
+    )
+    .unwrap();
+    harness.service().reconcile().unwrap();
+
+    let second = harness
+        .app
+        .create_session(&harness.model, "chinese recall fallback")
+        .await
+        .unwrap();
+    harness.server.push(text_response("plain answer")).await;
+    harness.server.push(noop_capture()).await;
+    harness
+        .submit(
+            &second,
+            "本项目当前生效的发布说明固定验收代号是什么？请只给出当前代号。",
+        )
+        .await;
+    harness.wait_for_capture(&second).await;
+    let bodies = harness.server.request_bodies().await;
+    let briefed = bodies
+        .iter()
+        .find(|body| body.contains("MindSpace knowledge recall"))
+        .expect("Chinese natural-language query must produce a recall brief");
+    assert!(
+        briefed.contains(marker) && briefed.contains("03-知识/发布说明约定.md"),
+        "topic terms later in the sentence must reach the brief: {briefed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_tools_cannot_directly_write_managed_vault_even_in_full_access() {
     let harness = harness(vec![]).await;
     let target = harness.vault_file("03-知识/model-write.md");
@@ -1495,9 +1535,7 @@ where
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip() {
-    use leveler_client_protocol::{
-        UiMindSpaceIssueAction, UiMindSpaceProposalAction,
-    };
+    use leveler_client_protocol::{UiMindSpaceIssueAction, UiMindSpaceProposalAction};
     let harness = harness(vec![]).await;
     let session = harness.session.clone();
 
@@ -1523,7 +1561,10 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
     assert_eq!(status.backend, "mindspace");
     assert!(status.initialized, "{status:?}");
     assert!(status.error.is_none(), "{status:?}");
-    assert_eq!(status.active_space_id.as_deref(), Some(harness.space_id.as_str()));
+    assert_eq!(
+        status.active_space_id.as_deref(),
+        Some(harness.space_id.as_str())
+    );
 
     // Create a user note through the typed authority.
     let query_id = leveler_client_protocol::CommandId::generate();
@@ -1807,7 +1848,11 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
     };
     assert!(error.is_none(), "{error:?}");
     let page = page.expect("issue page");
-    assert!(page.items.iter().any(|item| item.issue_id == issue.issue_id));
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.issue_id == issue.issue_id)
+    );
 
     let query_id = leveler_client_protocol::CommandId::generate();
     harness
@@ -1828,7 +1873,10 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
         unreachable!()
     };
     let detail = detail.expect("issue detail");
-    assert_eq!(detail.observations[0].statement, "The deployment schedule is uncertain.");
+    assert_eq!(
+        detail.observations[0].statement,
+        "The deployment schedule is uncertain."
+    );
     assert_eq!(detail.sources[0].source_id, source_id);
     assert_eq!(detail.sources[0].evidence_level, "claimed");
 
@@ -1952,18 +2000,29 @@ async fn r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing() 
         .state()
         .list_knowledge_issues(&harness.space_id, None, None)
         .unwrap();
-    assert_eq!(issues.len(), 2, "no_op must not become pending work: {issues:?}");
-    assert!(issues.iter().any(|issue| issue.kind == leveler_mindspace::state::IssueKind::Defer));
+    assert_eq!(
+        issues.len(),
+        2,
+        "no_op must not become pending work: {issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.kind == leveler_mindspace::state::IssueKind::Defer)
+    );
     let conflict = issues
         .iter()
         .find(|issue| issue.kind == leveler_mindspace::state::IssueKind::Conflict)
         .expect("conflict issue");
     assert_eq!(conflict.node_id.as_deref(), Some(existing_node_id.as_str()));
-    assert_eq!(conflict.reason.as_deref(), Some("contradicts the existing rule"));
+    assert_eq!(
+        conflict.reason.as_deref(),
+        Some("contradicts the existing rule")
+    );
 
     // Reopen state from disk: both attention items persisted.
-    let reopened = leveler_mindspace::StateStore::open_existing(&harness.ms_config.state_db_path())
-        .unwrap();
+    let reopened =
+        leveler_mindspace::StateStore::open_existing(&harness.ms_config.state_db_path()).unwrap();
     assert_eq!(
         reopened
             .list_knowledge_issues(&harness.space_id, None, None)
@@ -2126,7 +2185,9 @@ async fn r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creat
             "evidence": [evidence_path]
         }])))
         .await;
-    harness.submit(&harness.session, "remember this inbox rule").await;
+    harness
+        .submit(&harness.session, "remember this inbox rule")
+        .await;
     harness.wait_for_dream(&harness.session).await;
 
     let service = harness.service();
@@ -2187,7 +2248,10 @@ async fn r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creat
         matches!(event, RuntimeEvent::MindSpaceProposalLoaded { query_id: Some(id), .. } if id == &detail_query)
     })
     .await;
-    let RuntimeEvent::MindSpaceProposalLoaded { proposal, error, .. } = event else {
+    let RuntimeEvent::MindSpaceProposalLoaded {
+        proposal, error, ..
+    } = event
+    else {
         unreachable!()
     };
     assert!(error.is_none(), "{error:?}");
@@ -2378,11 +2442,9 @@ async fn r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal()
 
     // 3. The human edits the note before commit -> commit conflicts, no overwrite.
     let node = service.get_node(&node_id).unwrap();
-    let edited = String::from_utf8(
-        service.vault().read_node_file(&node.path).unwrap().0,
-    )
-    .unwrap()
-    .replace("Original body.", "Human edited body.");
+    let edited = String::from_utf8(service.vault().read_node_file(&node.path).unwrap().0)
+        .unwrap()
+        .replace("Original body.", "Human edited body.");
     let query_id = leveler_client_protocol::CommandId::generate();
     harness
         .client
@@ -2428,7 +2490,11 @@ async fn r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal()
     assert_eq!(result.status, "conflicted", "{result:?}");
     assert!(!result.ok);
     let note_file = harness.vault_file("03-Knowledge/conflict-note.md");
-    assert!(std::fs::read_to_string(&note_file).unwrap().contains("Human edited body."));
+    assert!(
+        std::fs::read_to_string(&note_file)
+            .unwrap()
+            .contains("Human edited body.")
+    );
     let conflicted = service
         .state()
         .get_proposal(&harness.space_id, &proposal.proposal_id)
@@ -2494,8 +2560,16 @@ async fn r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal()
         .unwrap()
         .unwrap();
     assert_eq!(old.state, ProposalState::Rejected);
-    assert!(std::fs::read_to_string(&note_file).unwrap().contains("Human edited body."));
-    assert!(!std::fs::read_to_string(&note_file).unwrap().contains("with AI detail"));
+    assert!(
+        std::fs::read_to_string(&note_file)
+            .unwrap()
+            .contains("Human edited body.")
+    );
+    assert!(
+        !std::fs::read_to_string(&note_file)
+            .unwrap()
+            .contains("with AI detail")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

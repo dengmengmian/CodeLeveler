@@ -791,16 +791,15 @@ pub async fn cmd_mindspace(
             MindspaceCutoverCommand::Preflight { rollback, json } => {
                 let config_path = layout.home().config_file();
                 let direction = if rollback {
-                    crate::mindspace_cutover::CutoverDirection::ToLegacy
+                    leveler_app::cutover::CutoverDirection::ToLegacy
                 } else {
-                    crate::mindspace_cutover::CutoverDirection::ToMindSpace
+                    leveler_app::cutover::CutoverDirection::ToMindSpace
                 };
-                let report = crate::mindspace_cutover::cutover_preflight(
+                let report = leveler_app::cutover::cutover_preflight(
                     &config_path,
                     layout.home().root(),
                     layout.primary_workspace(),
                     direction,
-                    None,
                 );
                 if json {
                     print_json(&report)?;
@@ -859,11 +858,10 @@ pub async fn cmd_mindspace(
             }
             MindspaceCutoverCommand::Apply { json } => {
                 let config_path = layout.home().config_file();
-                match crate::mindspace_cutover::cutover_apply(
+                match leveler_app::cutover::cutover_apply(
                     &config_path,
                     layout.home().root(),
                     layout.primary_workspace(),
-                    None,
                 ) {
                     Ok(outcome) => {
                         if json {
@@ -899,11 +897,10 @@ pub async fn cmd_mindspace(
             }
             MindspaceCutoverCommand::Rollback { json } => {
                 let config_path = layout.home().config_file();
-                match crate::mindspace_cutover::rollback_apply(
+                match leveler_app::cutover::rollback_apply(
                     &config_path,
                     layout.home().root(),
                     layout.primary_workspace(),
-                    None,
                 ) {
                     Ok(outcome) => {
                         if json {
@@ -939,7 +936,7 @@ pub async fn cmd_mindspace(
             }
             MindspaceCutoverCommand::Status { json } => {
                 let config_path = layout.home().config_file();
-                let status = crate::mindspace_cutover::backend_status(
+                let status = leveler_app::cutover::backend_status(
                     &config_path,
                     layout.home().root(),
                     layout.primary_workspace(),

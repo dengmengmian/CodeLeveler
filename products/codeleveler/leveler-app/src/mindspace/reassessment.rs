@@ -24,11 +24,7 @@ pub(crate) async fn run_issue_reassessment(
     requested_space: Option<String>,
     issue_id: String,
     operation_id: String,
-) -> (
-    IssueStatus,
-    Vec<String>,
-    Option<String>,
-) {
+) -> (IssueStatus, Vec<String>, Option<String>) {
     match run_inner(
         app.clone(),
         session_id,
@@ -40,13 +36,7 @@ pub(crate) async fn run_issue_reassessment(
     {
         Ok((status, proposals)) => (status, proposals, None),
         Err(error) => {
-            let status = fail_issue(
-                &app,
-                requested_space.as_deref(),
-                &issue_id,
-                &error,
-            )
-            .await;
+            let status = fail_issue(&app, requested_space.as_deref(), &issue_id, &error).await;
             (status, Vec::new(), Some(error))
         }
     }
@@ -63,7 +53,10 @@ async fn fail_issue(
     let issue_id = issue_id.to_owned();
     let error = error.to_owned();
     tokio::task::spawn_blocking(move || {
-        let opened = match app.mindspace().open_service_for_space(requested_space.as_deref()) {
+        let opened = match app
+            .mindspace()
+            .open_service_for_space(requested_space.as_deref())
+        {
             Ok(opened) => opened,
             Err(_) => return IssueStatus::Open,
         };
@@ -89,12 +82,7 @@ struct ActiveAttempt {
 
 fn deterministic_proposal_operation(operation_id: &str, index: usize) -> Option<String> {
     let seed = format!("{operation_id}:{index}");
-    leveler_mindspace::ids::deterministic_id(
-        "op",
-        "mkp-dream-proposal-op-v1",
-        seed.as_bytes(),
-    )
-    .ok()
+    leveler_mindspace::ids::deterministic_id("op", "mkp-dream-proposal-op-v1", seed.as_bytes()).ok()
 }
 
 async fn run_inner(
@@ -112,7 +100,9 @@ async fn run_inner(
         let operation_id = operation_id.clone();
         let session_id = session_id.clone();
         tokio::task::spawn_blocking(move || -> Result<ActiveAttempt, String> {
-            let opened = app.mindspace().open_service_for_space(requested_space.as_deref())?;
+            let opened = app
+                .mindspace()
+                .open_service_for_space(requested_space.as_deref())?;
             let space_id = opened.service.space().space_id.clone();
             let issue = opened
                 .service
@@ -160,16 +150,14 @@ async fn run_inner(
                 }
                 claimed.push(ClaimedObservationInfo {
                     relative_path: format!("reassessment/{observation_id}"),
-                    source_id: observation.source_id.clone(),
                     observation,
                 });
             }
             if claimed.is_empty() {
                 return Err("issue has no usable persisted evidence observations".to_owned());
             }
-            let language = Language::resolve(
-                app.config_manager().snapshot().loaded.lang.as_deref(),
-            );
+            let language =
+                Language::resolve(app.config_manager().snapshot().loaded.lang.as_deref());
             let _ = session_id;
             Ok(ActiveAttempt {
                 claimed,
@@ -219,7 +207,9 @@ async fn run_inner(
         let claimed = prepared.claimed.clone();
         let language = prepared.language;
         tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let opened = app.mindspace().open_service_for_space(requested_space.as_deref())?;
+            let opened = app
+                .mindspace()
+                .open_service_for_space(requested_space.as_deref())?;
             organizer::build_payload(&opened.service, &session_id, &claimed, language)
         })
         .await
@@ -323,7 +313,9 @@ async fn finish_issue(
     let detail = detail.clone();
     let now = now_utc_rfc3339();
     tokio::task::spawn_blocking(move || -> Result<IssueStatus, String> {
-        let opened = app.mindspace().open_service_for_space(requested_space.as_deref())?;
+        let opened = app
+            .mindspace()
+            .open_service_for_space(requested_space.as_deref())?;
         let space_id = opened.service.space().space_id.clone();
         let updated = opened
             .service
@@ -356,10 +348,7 @@ pub(crate) fn reassessment_result_event(
         query_id,
         issue_id: issue_id.to_owned(),
         result: Box::new(r3::issue_reassessment_result(
-            issue_id,
-            status,
-            proposals,
-            error,
+            issue_id, status, proposals, error,
         )),
     }
 }
@@ -408,7 +397,9 @@ async fn run_proposal_inner(
         let operation_id = operation_id.clone();
         let expected_content_hash = expected_content_hash.clone();
         tokio::task::spawn_blocking(move || -> Result<Prepared, String> {
-            let opened = app.mindspace().open_service_for_space(requested_space.as_deref())?;
+            let opened = app
+                .mindspace()
+                .open_service_for_space(requested_space.as_deref())?;
             let space_id = opened.service.space().space_id.clone();
             let proposal = opened
                 .service
@@ -472,7 +463,6 @@ async fn run_proposal_inner(
                 }
                 claimed.push(ClaimedObservationInfo {
                     relative_path: format!("reassessment/{observation_id}"),
-                    source_id: observation.source_id.clone(),
                     observation,
                 });
             }
@@ -556,13 +546,12 @@ async fn run_proposal_inner(
                 language,
                 &now,
             )?;
-            let applied = dream::apply_stored_plan_with_override(
-                &opened.service,
-                &plan,
-                &now,
-                true,
-            )?;
-            if opened.service.auto_commit_low_auto_enabled().unwrap_or(false)
+            let applied =
+                dream::apply_stored_plan_with_override(&opened.service, &plan, &now, true)?;
+            if opened
+                .service
+                .auto_commit_low_auto_enabled()
+                .unwrap_or(false)
                 && !applied.proposal_ids.is_empty()
                 && let Err(error) = opened.service.auto_commit_low_auto(16, &now)
             {
@@ -610,12 +599,9 @@ async fn reject_superseded(
             .state()
             .get_proposal(&space_id, &proposal_id)
             .map_err(|error| error.to_string())?;
-        if current
-            .as_ref()
-            .is_some_and(|proposal| {
-                proposal.state == leveler_mindspace::model::ProposalState::Conflicted
-            })
-        {
+        if current.as_ref().is_some_and(|proposal| {
+            proposal.state == leveler_mindspace::model::ProposalState::Conflicted
+        }) {
             let _ = leveler_mindspace::proposal::decide_proposal(
                 opened.service.state(),
                 &space_id,

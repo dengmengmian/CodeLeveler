@@ -1150,3 +1150,279 @@ pub enum UiMindSpaceProposalAction {
 
 /// Correlation key shared by MindSpace queries and actions.
 pub type MindSpaceQueryId = Option<CommandId>;
+
+/// One consistent backup directory as listed by the host. Derived from the
+/// manifest; the client never reads the backup tree itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceBackupSummary {
+    pub backup_id: String,
+    pub space_id: String,
+    pub created_at: String,
+    pub format_version: u32,
+    pub state_schema_version: u32,
+    pub file_count: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceBackupList {
+    pub backup_root: String,
+    #[serde(default)]
+    pub backups: Vec<UiMindSpaceBackupSummary>,
+}
+
+/// Settled result of creating one backup. `backup_path` and
+/// `manifest_checksum` identify exactly what was written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceBackupCreateResult {
+    pub backup_id: String,
+    pub backup_path: String,
+    pub space_id: String,
+    pub created_at: String,
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub state_nodes: u64,
+    pub state_revisions: u64,
+    pub state_proposals: u64,
+    pub state_tombstones: u64,
+    pub external_references: u64,
+    pub manifest_checksum: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceBackupVerifyReport {
+    pub backup_id: String,
+    pub valid: bool,
+    pub manifest_present: bool,
+    pub checksum_ok: bool,
+    pub format_supported: bool,
+    pub schema_supported: bool,
+    pub declared_files: u64,
+    pub verified_files: u64,
+    pub total_bytes: u64,
+    pub state_db_ok: bool,
+    pub state_space_present: bool,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceForgetRevivalRisk {
+    pub tombstone_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub target_path: Option<String>,
+    pub matched_by: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceRestorePreflight {
+    pub ok: bool,
+    pub backup_id: String,
+    pub space_id: String,
+    pub target_vault_path: String,
+    pub target_state_path: String,
+    pub required_bytes: u64,
+    #[serde(default)]
+    pub available_bytes: Option<u64>,
+    pub target_vault_nonempty: bool,
+    pub target_state_present: bool,
+    pub replace_existing: bool,
+    #[serde(default)]
+    pub forget_revival_risks: Vec<UiMindSpaceForgetRevivalRisk>,
+    #[serde(default)]
+    pub post_backup_forget_unknown: bool,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceRestoreOutcome {
+    pub backup_id: String,
+    pub space_id: String,
+    pub restored_files: u64,
+    pub restored_bytes: u64,
+    pub state_space_present: bool,
+    pub state_db_ok: bool,
+    #[serde(default)]
+    pub displaced_vault: Option<String>,
+    #[serde(default)]
+    pub displaced_state: Option<String>,
+    #[serde(default)]
+    pub forget_revival_overridden: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Which backend the user asks to switch to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiMindSpaceCutoverDirection {
+    #[default]
+    ToMindSpace,
+    ToLegacy,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceCutoverStatus {
+    pub config_path: String,
+    /// `legacy_memory`, `mindspace` or `disabled`.
+    pub backend: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub mindspace_enabled: bool,
+    pub legacy_rollout: String,
+    #[serde(default)]
+    pub vault_path: Option<String>,
+    #[serde(default)]
+    pub state_path: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    pub legacy_memory_dir: String,
+    pub legacy_memory_present: bool,
+}
+
+/// Read-only switch preflight. `blockers` explain why the switch cannot
+/// proceed; `legacy_data_preserved` and `mindspace_data_preserved` state the
+/// contract that neither backend's data is moved or deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceCutoverPreflight {
+    pub direction: UiMindSpaceCutoverDirection,
+    pub ok: bool,
+    pub current_backend: String,
+    pub requested_backend: String,
+    pub already_in_target: bool,
+    pub config_path: String,
+    pub config_valid: bool,
+    #[serde(default)]
+    pub vault_path: Option<String>,
+    #[serde(default)]
+    pub state_path: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    pub mindspace_initialized: bool,
+    #[serde(default)]
+    pub state_schema_version: Option<u32>,
+    #[serde(default)]
+    pub index_status: Option<String>,
+    pub pending_proposals: u64,
+    pub pending_observations: u64,
+    pub pending_commit_intents: u64,
+    pub critical_commit_intents: u64,
+    pub pending_tombstones: u64,
+    pub pending_adoptions: u64,
+    pub visual_in_flight: u64,
+    pub asset_imports_in_flight: u64,
+    pub active_scope_leases: u64,
+    pub legacy_memory_dir: String,
+    pub legacy_memory_present: bool,
+    pub legacy_rollout: String,
+    pub legacy_data_preserved: bool,
+    pub mindspace_data_preserved: bool,
+    pub rollback_path_available: bool,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceCutoverOutcome {
+    pub direction: UiMindSpaceCutoverDirection,
+    /// `applied`, `already_applied`, `rolled_back` or `already_legacy`.
+    pub status: String,
+    pub backend_from: String,
+    pub backend_to: String,
+    pub config_path: String,
+    pub config_hash_before: String,
+    pub config_hash_after: String,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub journal_path: Option<String>,
+    pub legacy_data_preserved: bool,
+    pub mindspace_data_preserved: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceCutoverView {
+    pub status: UiMindSpaceCutoverStatus,
+    pub preflight: UiMindSpaceCutoverPreflight,
+}
+
+/// One provider-usage lane (or total / breakdown row).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceUsageLane {
+    pub kind: String,
+    pub requests: u64,
+    pub unmeasured_requests: u64,
+    pub failed_requests: u64,
+    pub priced_requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd_micros: Option<u64>,
+    pub retries: u64,
+    pub total_latency_ms: u64,
+}
+
+/// Aggregation grouped by provider or model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceUsageGroup {
+    pub key: String,
+    pub requests: u64,
+    pub unmeasured_requests: u64,
+    pub failed_requests: u64,
+    pub priced_requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default)]
+    pub cost_usd_micros: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceUsage {
+    pub generated_at: String,
+    pub ledger_present: bool,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    pub total: UiMindSpaceUsageLane,
+    #[serde(default)]
+    pub lanes: Vec<UiMindSpaceUsageLane>,
+    #[serde(default)]
+    pub by_provider: Vec<UiMindSpaceUsageGroup>,
+    #[serde(default)]
+    pub by_model: Vec<UiMindSpaceUsageGroup>,
+}

@@ -719,6 +719,47 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && task_id
                 .as_ref()
                 .is_none_or(|value| leveler_mindspace::ids::validate_id("vst", value).is_ok()) => {}
+        ClientCommand::QueryMindSpaceBackups {
+            query_id, space_id, ..
+        } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
+        ClientCommand::CreateMindSpaceBackup {
+            query_id, space_id, ..
+        } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}
+        ClientCommand::VerifyMindSpaceBackup {
+            query_id,
+            space_id,
+            backup_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_backup_id(backup_id) => {}
+        ClientCommand::PreviewMindSpaceRestore {
+            query_id,
+            space_id,
+            backup_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_backup_id(backup_id) => {}
+        ClientCommand::ApplyMindSpaceRestore {
+            query_id,
+            space_id,
+            backup_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_backup_id(backup_id) => {}
+        ClientCommand::QueryMindSpaceCutover { query_id, .. }
+        | ClientCommand::ApplyMindSpaceCutover { query_id, .. }
+            if valid_desktop_query_id(query_id) => {}
+        ClientCommand::QueryMindSpaceUsage {
+            query_id,
+            since,
+            until,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_timestamp(since)
+            && valid_mindspace_timestamp(until) => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {
@@ -729,6 +770,22 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
 
 fn valid_desktop_query_id(id: &Option<leveler_core::CommandId>) -> bool {
     id.as_ref().is_some_and(valid_desktop_command_id)
+}
+
+fn valid_mindspace_backup_id(value: &str) -> bool {
+    (1..=96).contains(&value.len())
+        && !value.starts_with('.')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn valid_mindspace_timestamp(value: &Option<String>) -> bool {
+    value.as_ref().is_none_or(|text| {
+        text.len() <= 64
+            && !text.chars().any(char::is_control)
+            && chrono::DateTime::parse_from_rfc3339(text).is_ok()
+    })
 }
 
 fn valid_mindspace_id(value: &str) -> bool {

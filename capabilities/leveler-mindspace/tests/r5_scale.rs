@@ -421,6 +421,14 @@ fn r5_scale_benchmark() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
     config.enabled = true;
+    // The product default scan guard is 10,000 files. A 20k stress probe can
+    // explicitly raise the scan cap so the algorithmic scale result is
+    // measured separately from the default bounded-truncation behavior.
+    if let Ok(raw) = std::env::var("R5_SCALE_MAX_SCAN_FILES") {
+        config.max_scan_files = raw
+            .parse()
+            .expect("R5_SCALE_MAX_SCAN_FILES must be a positive integer");
+    }
     let space = init_space(&config, "R5 Scale", SpaceKind::Personal).unwrap();
     if config.vault_path.join("Home.md").exists() {
         std::fs::remove_file(config.vault_path.join("Home.md")).unwrap();
@@ -662,6 +670,7 @@ fn r5_scale_benchmark() {
             "arch": std::env::consts::ARCH,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "code_version": env!("CARGO_PKG_VERSION"),
+            "max_scan_files": config.max_scan_files,
         }
     });
     let text = serde_json::to_string_pretty(&report).unwrap();

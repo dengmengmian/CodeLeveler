@@ -130,6 +130,34 @@ through proposals and commit authority. Human Vault edits are detected as
 conflicts and preserved. Full-access shell commands are still governed by the
 normal OS sandbox/permission boundary.
 
+Maintenance uses the same runtime authority from the CLI or the Desktop:
+
+- Consistent backup and restore: `leveler mindspace backup create|list|verify|restore`
+  writes an online SQLite snapshot plus a manifest of file hashes under
+  `<state>/backups`. Restore exposes a read-only preflight (existing target data,
+  Space identity, disk space, hash verification and Forget-revival risks), stages
+  and hash-verifies the payload, preserves displaced Vault/state beside the target
+  instead of deleting it, and rebuilds the derived index. The Desktop exposes the
+  same actions under 知识空间 → 备份与切换, which stays reachable while Legacy
+  Memory is the active backend.
+- Controlled backend switch: `leveler mindspace cutover preflight|apply|rollback|status`
+  changes only `[mindspace].enabled` in the global config (atomic write preserving
+  comments and unrelated tables), records a content-free journal, and blocks while
+  active scope leases, unfinished intents, tombstones or in-flight visual/import
+  work exist. Neither backend's data is migrated or deleted. The Desktop's
+  备份与切换 panel runs the same preflight, confirmation and rollback path.
+- Token usage and cost: `leveler mindspace usage [--json]` and Desktop
+  知识空间 → Token 与成本 aggregate the durable `model_requests` ledger by lane
+  (`round`, `memory_capture`, `memory_dream`, `mindspace_visual`, ...) with
+  optional RFC 3339 `since`/`until` bounds and Provider/Model breakdowns. Cost is
+  estimated only from priced rows; without configured pricing it is shown as
+  unknown, never as zero. The ledger stores usage metadata, not prompt or
+  response text.
+
+First-time Space initialization (`leveler mindspace init`) and editing the
+`[mindspace]` configuration remain explicit CLI/config steps; the Desktop drives
+daily knowledge work, backup/restore, usage inspection and backend switching.
+
 ## Where it lives
 
 Everything is under the CodeLeveler home, never in the repository:

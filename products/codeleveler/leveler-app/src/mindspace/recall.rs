@@ -148,6 +148,41 @@ fn stopword(token: &str) -> bool {
     )
 }
 
+/// Bounded fallback terms for natural-language recall queries. The FTS
+/// builder joins tokens with `AND`, so a conversational prompt containing any
+/// word absent from the stored note fails as a whole. Chinese text expands
+/// into bigrams; taking only the first few tokens lets a generic prefix
+/// ("本项目当前生效的…") crowd out the topic terms later in the sentence.
+/// Sample evenly across the whole token list instead, keeping the query
+/// bounded regardless of prompt length.
+const MAX_RECALL_FALLBACK_TERMS: usize = 24;
+
+fn recall_fallback_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for token in leveler_memory::tokenize_query(query) {
+        let cleaned = token.trim().to_owned();
+        if cleaned.is_empty() || (cleaned.is_ascii() && (cleaned.len() < 2 || stopword(&cleaned))) {
+            continue;
+        }
+        if !terms.contains(&cleaned) {
+            terms.push(cleaned);
+        }
+    }
+    if terms.len() <= MAX_RECALL_FALLBACK_TERMS {
+        return terms;
+    }
+    let last = terms.len() - 1;
+    let mut sampled = Vec::with_capacity(MAX_RECALL_FALLBACK_TERMS);
+    for slot in 0..MAX_RECALL_FALLBACK_TERMS {
+        let index = slot * last / (MAX_RECALL_FALLBACK_TERMS - 1);
+        let term = terms[index].clone();
+        if sampled.last() != Some(&term) {
+            sampled.push(term);
+        }
+    }
+    sampled
+}
+
 /// R2 recall query planning: R1 search joins every token with `AND`, which is
 /// right for explicit search but rejects a natural-language prompt containing
 /// any word absent from the stored note. Try the full prompt first, then
@@ -165,19 +200,7 @@ fn recall_with_fallback(
     if !first.items.is_empty() {
         return Ok(first);
     }
-    let mut terms: Vec<String> = Vec::new();
-    for token in leveler_memory::tokenize_query(query) {
-        let cleaned = token.trim().to_owned();
-        if cleaned.is_empty() || (cleaned.is_ascii() && (cleaned.len() < 2 || stopword(&cleaned))) {
-            continue;
-        }
-        if !terms.contains(&cleaned) {
-            terms.push(cleaned);
-        }
-        if terms.len() >= 6 {
-            break;
-        }
-    }
+    let terms = recall_fallback_terms(query);
     if terms.len() <= 1 {
         return Ok(first);
     }
@@ -249,19 +272,7 @@ fn recall_assets_with_fallback(
             })
             .collect();
     }
-    let mut terms: Vec<String> = Vec::new();
-    for token in leveler_memory::tokenize_query(query) {
-        let cleaned = token.trim().to_owned();
-        if cleaned.is_empty() || (cleaned.is_ascii() && (cleaned.len() < 2 || stopword(&cleaned))) {
-            continue;
-        }
-        if !terms.contains(&cleaned) {
-            terms.push(cleaned);
-        }
-        if terms.len() >= 6 {
-            break;
-        }
-    }
+    let terms = recall_fallback_terms(query);
     if terms.len() <= 1 {
         return Vec::new();
     }

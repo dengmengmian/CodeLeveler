@@ -468,3 +468,33 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
    {type:'cancel_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',task_id:'not-a-task'},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
 });
+
+test('desktop maintenance commands validate backup, restore, cutover and usage fields',()=>{
+ const base={session_id:'s1',query_id:'q1'};
+ for(const command of [
+  {type:'query_mind_space_backups',...base},
+  {type:'create_mind_space_backup',...base},
+  {type:'verify_mind_space_backup',...base,backup_id:'bk_1-abc'},
+  {type:'preview_mind_space_restore',...base,backup_id:'bk_1-abc',replace_existing:true,allow_forget_revival:false},
+  {type:'apply_mind_space_restore',...base,backup_id:'bk_1-abc',replace_existing:true,allow_forget_revival:false},
+  {type:'query_mind_space_cutover',...base,direction:'to_legacy'},
+  {type:'apply_mind_space_cutover',...base,direction:'to_mind_space'},
+  {type:'query_mind_space_usage',...base,since:'2026-01-01T00:00:00.000Z',until:'2026-01-02T00:00:00.000Z'},
+  {type:'query_mind_space_usage',...base},
+ ])assert.doesNotThrow(()=>security.validateEnvelope(envelope(command)),JSON.stringify(command));
+ for(const bad of [
+  {type:'verify_mind_space_backup',...base},
+  {type:'verify_mind_space_backup',...base,backup_id:'..'},
+  {type:'verify_mind_space_backup',...base,backup_id:'bk/a'},
+  {type:'create_mind_space_backup',...base,extra:true},
+  {type:'preview_mind_space_restore',...base,backup_id:'bk_1',replace_existing:'yes'},
+  {type:'apply_mind_space_restore',...base,backup_id:'bk_1',allow_forget_revival:1},
+  {type:'query_mind_space_cutover',...base,direction:'full_access'},
+  {type:'apply_mind_space_cutover',...base,direction:null},
+  {type:'apply_mind_space_cutover',...base},
+  {type:'query_mind_space_usage',...base,since:'not-a-date'},
+  {type:'query_mind_space_usage',...base,until:42},
+  {type:'query_mind_space_usage',...base,space_id:'sp_1'},
+  {type:'apply_mind_space_cutover',...base,direction:'to_legacy',space_id:'sp_1'},
+ ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
+});
