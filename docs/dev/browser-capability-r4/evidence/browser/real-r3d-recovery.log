@@ -1,0 +1,13 @@
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+    Finished `release` profile [optimized] target(s) in 7.28s
+     Running tests/r3d_recovery.rs (target/release/deps/r3d_recovery-57061e2a359c915b)
+
+running 5 tests
+test r3d_cross_process_profile_lock_and_sigkill_release ... ok
+test r3d_host_crash_orphan_guard_reaps_browser_and_ephemeral_profile ... ok
+test r3d_lock_holder_child ... ok
+test r3d_orphan_host_child ... ok
+test r3d_session_environment_selection_persists_and_is_revalidated ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.05s
+

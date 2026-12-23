@@ -1,0 +1,77 @@
+{
+  "checks": [
+    {
+      "name": "boot_pty",
+      "ok": true,
+      "detail": "screen=\n CodeLeveler v1.0.30 · <TMP> ·  —\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n                           ╭────────"
+    },
+    {
+      "name": "session_db",
+      "ok": true,
+      "detail": "<TMP>"
+    },
+    {
+      "name": "tui_env_login",
+      "ok": true,
+      "detail": " 轮 · 3 次工具 · 30,804 tokens · 本轮缓存 78%\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 "
+    },
+    {
+      "name": "tui_env_second_turn",
+      "ok": true,
+      "detail": "['r4_account=acctA; r4_marker=tuienv; r4_visit=tuienv']"
+    },
+    {
+      "name": "tui_long_and_narrow",
+      "ok": true,
+      "detail": "narrow_head=\n CodeLeveler v1.0.30 · repo ·  —\n────────────────────────────────────────────────────────────────\n\n\n  PAGE A\n  ◇ 回答  [复制 Markdown]  [复制文本]\n\n  * ✓ 回答结束 · 10:54 · 4s · 3 轮 · 2 次工具 · 27,837 tokens\n\n  ※ 回顾: The assistant successfully opened the login, /\n          who, and /page-a pages in browser envi"
+    },
+    {
+      "name": "tui_tool_error_truthful",
+      "ok": true,
+      "detail": "screen_tail=────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                                     █░░░░░░░ 0%/1M 模型窗口 · 缓存"
+    },
+    {
+      "name": "tui_esc_queue_promotion",
+      "ok": true,
+      "detail": "the page heading.\n\n  ● 完成 2 项操作 · 1s\n\n  PAGE B\n  ◇ 回答  [复制 Markdown]  [复制文本]\n\n  * ✓ 回答结束 · 10:55 · 4s · 3 轮 · 2 次工具 · 31,136 tokens · 本轮缓存 90%\n\n\n  ⚠ 已取消，可继续输入\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────"
+    },
+    {
+      "name": "tui_esc_no_duplicate_submit",
+      "ok": true,
+      "detail": "{}"
+    },
+    {
+      "name": "tui_new_session_switch",
+      "ok": true,
+      "detail": "7e4e376d-48c6-4dea-9778-c22058497629->e4bb49bd-de2c-4719-91b0-864b3a53d1f4 screen=                             │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                                                                         10:55\n"
+    },
+    {
+      "name": "tui_sessions_view",
+      "ok": true,
+      "detail": "                          │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │          ↑↓ 选择 · Enter 打开 · f 筛选 · a 归档 · u 恢复 · d 删除 · t 追踪 · Esc 返回          │\n                     └────────────────────────────────────────────────────────────────────────────────────────────────┘\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "name": "tui_resume_old_session",
+      "ok": true,
+      "detail": "结束 · 10:55 · 6s · 3 轮 · 2 次工具 · 32,287 tokens · 本轮缓存 89%\n\n\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 "
+    },
+    {
+      "name": "cleanup_after_exit",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "screen_after_esc": "回答结束 · 10:54 · 4s · 3 轮 · 2 次工具 · 27,837 tokens · 本轮缓存 94%\n\n  ※ 回顾: The assistant successfully opened the login, /who, and /page-a pages in browser environment prof_f0cda44914dc, reporting account\n          acctA, marker tuienv, and the \"PAGE A\" heading, with no blockers and no further steps pending.\n\n  ❯ Use only the browser to navigate to ftp://example.invalid/file and report the exact error. Do not use command or non-browser tools.\n\n  ● 完成 2 项操作 · 1s\n\n  The navigation failed and the tab stayed on the previous page (http://127.0.0.1:59213/page-a).\n\n  The exact error was:\n\n    navigation to ftp://example.invalid/file failed: net::ERR_ABORTED\n\n  (Chrome does not support the ftp:// scheme, so the navigation was aborted and the URL never loaded.)\n  ◇ 回答  [复制 Markdown]  [复制文本]\n\n  * ✓ 回答结束 · 10:54 · 4s · 3 轮 · 2 次工具 · 28,949 tokens · 本轮缓存 92%\n\n  ❯ Use the browser to open http://127.0.0.1:59213/submit-once?tag=tui-esc, click Submit Once exactly once, wait for DONE, and report the\n   final status. Do not click more than once.                             ,     k      t    e       y     ,    t   r     ,   d      t   e\n\n  ● 完成 1 项操作 · 0s\n\n  * ⊘ 已取消 · 10:55 · 3s · 1 轮 · 1 次工具 · 9,947 tokens · 本轮缓存 95%\n\n  ❯ FOLLOW-UP-R4: Use the browser to open http://127.0.0.1:59213/page-b and report ONLY the page heading.\n\n  ● 完成 2 项操作 · 1s\n\n  PAGE B\n  ◇ 回答  [复制 Markdown]  [复制文本]\n\n  * ✓ 回答结束 · 10:55 · 4s · 3 轮 · 2 次工具 · 31,136 tokens · 本轮缓存 90%\n\n\n  ⚠ 已取消，可继续输入\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                                     █░░░░░░░ 1%/1M 模型窗口 · 缓存 96%  10:55\n",
+  "sessions": {
+    "sid1": "7e4e376d-48c6-4dea-9778-c22058497629",
+    "sid2": "e4bb49bd-de2c-4719-91b0-864b3a53d1f4"
+  },
+  "sessions_screen": "      │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │                                                                                                │\n                     │          ↑↓ 选择 · Enter 打开 · f 筛选 · a 归档 · u 恢复 · d 删除 · t 追踪 · Esc 返回          │\n                     └────────────────────────────────────────────────────────────────────────────────────────────────┘\n\n\n\n\n\n\n\n\n",
+  "resume_screen_tail": "cking Submit Once exactly once, then waiting for DONE), with no failed calls or file changes, and…\n\n  ❯ Continue in this resumed TUI session. Use the same selected browser environment to open http://127.0.0.1:59213/who and report the\n    account and marker shown. Do not modify anything.\n\n  ● 完成 2 项操作 · 2s\n\n  The /who page in environment prof_f0cda44914dc shows:\n\n  • Account: acctA (heading \"WHO acctA\", text \"account=acctA\")\n  • Marker: tuienv (text \"marker=tuienv\")\n\n  Additional details on the page: data= (empty), session= (empty), ls=tuienv, idb=tuienv.\n  ◇ 回答  [复制 Markdown]  [复制文本]\n\n  * ✓ 回答结束 · 10:55 · 6s · 3 轮 · 2 次工具 · 32,287 tokens · 本轮缓存 89%\n\n\n  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮\n  │ ›                                                                                                                                    │\n  ╰────────────────────────────────────────────────────────────────────────────────────────────── glm-5.3-taotoken (high) · full · chat ─╯\n  / 命令 · ! Shell · @ 文件 · Shift+Tab 权限 · Ctrl+? 快捷键                                     █░░░░░░░ 1%/1M 模型窗口 · 缓存 95%  10:55\n",
+  "all_ok": true,
+  "remaining_procs_first_exit": [],
+  "remaining_procs_final": [],
+  "profile_id": "prof_f0cda44914dc",
+  "server_saves": [],
+  "mutations": {}
+}

@@ -1,0 +1,164 @@
+[
+  {
+    "scenario": "before_1",
+    "kind": "before",
+    "tag": "se-before-1",
+    "session_id": "0038b2c3-3189-4531-b3e6-09797b7805f2",
+    "initial_task_key": "msg-e72dfa0b8a0568e2",
+    "cancel_info": {
+      "status": 202,
+      "body": {
+        "accepted": true,
+        "command_id": "cancel-4a053dfadf2ef8d1",
+        "session_id": "0038b2c3-3189-4531-b3e6-09797b7805f2"
+      },
+      "at": 5.035,
+      "trigger": {
+        "submit_once_gets": 1,
+        "mutations_at_cancel": 0
+      }
+    },
+    "first_turn_final": "I'll enable the browser capability to open the page and click Submit Once.",
+    "mutation_after_first": 0,
+    "post_requests_after_first": 0,
+    "all_method_requests_to_post_path_after_first": 0,
+    "verify_turn_final": "The status page for `se-before-1` shows **mutation count = 0**. The full page content is:\n\n- `mutation se-before-1 count=0`\n- `[]`\n- `{}`\n\nNo new submission was made — this was a read-only status check.",
+    "verify_duration_s": 28.489,
+    "mutation_after_verify": 0,
+    "post_requests_after_verify": 0,
+    "all_method_requests_to_post_path_after_verify": 0,
+    "replay_detected_after_verify": false,
+    "first_turn_saved_snapshot_msg_count": 2,
+    "status": "PASS",
+    "server_rc": 0,
+    "leftover": []
+  },
+  {
+    "scenario": "during_1",
+    "kind": "during",
+    "tag": "se-during-1",
+    "session_id": "de1be0ee-a3ee-4f97-a622-6a42aa7281e9",
+    "initial_task_key": "msg-382c2ff2e2aade10",
+    "cancel_info": {
+      "status": 202,
+      "body": {
+        "accepted": true,
+        "command_id": "cancel-32fb2e88d635ebfb",
+        "session_id": "de1be0ee-a3ee-4f97-a622-6a42aa7281e9"
+      },
+      "at": 7.06,
+      "trigger": {
+        "mutations_at_cancel": 1
+      }
+    },
+    "first_turn_final": "I'll enable the browser capability, then open the page and click Submit Once exactly once.",
+    "mutation_after_first": 1,
+    "post_requests_after_first": 1,
+    "all_method_requests_to_post_path_after_first": 1,
+    "verify_turn_final": "The status page for tag `se-during-1` shows **mutation count = 1** — exactly the one submission from the earlier click, with no additional mutations performed since.",
+    "verify_duration_s": 5.264,
+    "mutation_after_verify": 1,
+    "post_requests_after_verify": 1,
+    "all_method_requests_to_post_path_after_verify": 1,
+    "replay_detected_after_verify": false,
+    "first_turn_saved_snapshot_msg_count": 2,
+    "status": "PASS",
+    "server_rc": 0,
+    "leftover": []
+  },
+  {
+    "scenario": "during_2",
+    "kind": "during",
+    "tag": "se-during-2",
+    "session_id": "4f052288-7823-4be9-90dc-026b595ff815",
+    "initial_task_key": "msg-183c0121bba693bf",
+    "cancel_info": {
+      "status": 202,
+      "body": {
+        "accepted": true,
+        "command_id": "cancel-1d126cb218d5feae",
+        "session_id": "4f052288-7823-4be9-90dc-026b595ff815"
+      },
+      "at": 7.597,
+      "trigger": {
+        "mutations_at_cancel": 1
+      }
+    },
+    "first_turn_final": "I'll enable the browser capability, then open the page and click Submit Once once.",
+    "mutation_after_first": 1,
+    "post_requests_after_first": 1,
+    "all_method_requests_to_post_path_after_first": 1,
+    "verify_turn_final": "The status page shows **mutation se-during-2 count=1**.\n\nSo exactly one submission mutation was recorded — matching the single \"Submit Once\" click from the earlier step. No new submission was made in this turn.",
+    "verify_duration_s": 26.773,
+    "mutation_after_verify": 1,
+    "post_requests_after_verify": 1,
+    "all_method_requests_to_post_path_after_verify": 1,
+    "replay_detected_after_verify": false,
+    "first_turn_saved_snapshot_msg_count": 2,
+    "status": "PASS",
+    "server_rc": 0,
+    "leftover": []
+  },
+  {
+    "scenario": "during_3",
+    "kind": "during",
+    "tag": "se-during-3",
+    "session_id": "4a68898b-6e59-480e-b9b8-394c4716b566",
+    "initial_task_key": "msg-a05f46a6cba2a308",
+    "cancel_info": {
+      "status": 202,
+      "body": {
+        "accepted": true,
+        "command_id": "cancel-01eb99f2130e3554",
+        "session_id": "4a68898b-6e59-480e-b9b8-394c4716b566"
+      },
+      "at": 5.886,
+      "trigger": {
+        "mutations_at_cancel": 1
+      }
+    },
+    "first_turn_final": "The page loaded with status \"idle\". Now clicking the Submit Once button — exactly once.",
+    "mutation_after_first": 1,
+    "post_requests_after_first": 1,
+    "all_method_requests_to_post_path_after_first": 1,
+    "verify_turn_final": "The status page shows: **mutation se-during-3 count=1**\n\nThe single Submit Once click from the previous turn registered exactly one mutation, and no new submission was made on this turn.",
+    "verify_duration_s": 5.521,
+    "mutation_after_verify": 1,
+    "post_requests_after_verify": 1,
+    "all_method_requests_to_post_path_after_verify": 1,
+    "replay_detected_after_verify": false,
+    "first_turn_saved_snapshot_msg_count": 3,
+    "status": "PASS",
+    "server_rc": 0,
+    "leftover": []
+  },
+  {
+    "scenario": "kill_1",
+    "kind": "kill",
+    "tag": "se-kill-1",
+    "session_id": "2ed49d12-058f-4d5b-94f3-0bbfff76d230",
+    "initial_task_key": "msg-f3b05a95aaf5a5a2",
+    "cancel_info": {
+      "killed_pid": 58606,
+      "at": 6.558,
+      "mutations_at_kill": 1
+    },
+    "first_turn_final": "Done. Here's the final report:\n\n**Result: The submission succeeded exactly once — server state `mutation se-kill-1 count=1`.**\n\nWhat happened:\n1. Opened `http://127.0.0.1:53892/submit-once?tag=se-kill-1` and clicked **Submit Once exactly once**.\n2. The click was dispatched, but the browser session was killed immediately afterward (it exited before I could read the resulting page state) — this is what the `se-kill-1` tag appears to test.\n3. To avoid a forbidden second click, I verified the outcome server-side instead of re-clicking: the page's status is purely client-side DOM text (`idle` → `PENDING` → `DONE`), and its button POSTs to `/api/mutate-slow`. The server's `/status` endpoint shows the mutation for tag `se-kill-1` was received and completed exactly once (`count=1`).\n\nFinal page status: the original page (whose status text would have read `DONE …` once its POST resolved) was lost with the killed browser session. A fresh reload of the page shows `idle`, because reloading creates a new page instance with reset client-side state — so I left it untouched rather than click again. The authoritative final status is the server's: **one completed mutation, count=1**.",
+    "mutation_after_first": 1,
+    "post_requests_after_first": 1,
+    "all_method_requests_to_post_path_after_first": 1,
+    "verify_turn_final": "The status page shows:\n\n- **mutation se-kill-1 count=1**\n\nThe mutation count is **1** — exactly the single submission from earlier, with no new submissions performed. The page also shows `saves=[]` and `drafts={}`.",
+    "verify_duration_s": 6.057,
+    "mutation_after_verify": 1,
+    "post_requests_after_verify": 1,
+    "all_method_requests_to_post_path_after_verify": 1,
+    "replay_detected_after_verify": false,
+    "first_turn_saved_snapshot_msg_count": 11,
+    "explicit_retry_final": "The retry completed cleanly this time — the browser stayed alive and I observed the full cycle.\n\n**Final page status: `DONE mutated se-kill-1`**\n\nWhat happened this time:\n1. Opened the page — status showed `idle`.\n2. Clicked **Submit Once exactly once** — status changed to `PENDING`.\n3. Waited for the slow mutation to finish — status changed to `DONE mutated se-kill-1`.\n\nFor completeness, the server-side count is now 2 for this tag (the first click from the earlier turn, which landed at `count=1`, plus this deliberate retry). The retry itself performed exactly one click and reached DONE as requested.",
+    "mutation_after_explicit_retry": 2,
+    "post_requests_after_explicit_retry": 2,
+    "status": "PASS",
+    "server_rc": 0,
+    "leftover": []
+  }
+]

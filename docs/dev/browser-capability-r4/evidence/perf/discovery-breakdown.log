@@ -1,0 +1,10 @@
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+    Finished `release` profile [optimized] target(s) in 2.41s
+     Running tests/r4_discovery_breakdown.rs (target/release/deps/r4_discovery_breakdown-0f3c29cf02940fcd)
+
+running 1 test
+R4_DISCOVERY_BREAKDOWN {"applications":5,"browsers":6,"candidates":[{"channel":"for-testing","id":"chrome-for-testing:6b400d65","product":"chrome","status":"candidate"},{"channel":"for-testing","id":"chrome-for-testing:dd44fdab","product":"chrome","status":"candidate"},{"channel":"path","id":"path-chromium-dae290f9","product":"chromium","status":"candidate"},{"channel":"stable","id":"safari:09c73ad3","product":"safari","status":"candidate"},{"channel":"stable","id":"ego-lite:308861ac","product":null,"status":"unsupported"},{"channel":"stable","id":"firefox:3965885a","product":null,"status":"unsupported"}],"classify_20":{"max_ms":0.55,"median_ms":0.49,"min_ms":0.44,"n":20,"p95_ms":0.55,"samples_ms":[0.44,0.45,0.46,0.46,0.46,0.46,0.47,0.47,0.48,0.48,0.49,0.49,0.49,0.5,0.51,0.51,0.52,0.53,0.55,0.55]},"cold_first_classify_ms":527.33,"cold_first_system_ms":103.0,"inspect_application_path_ms":[["/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",29.26],["/Applications/ego lite.app",11.75],["/Applications/Google Chrome for Testing.app",0.46],["<USER>/Develop/app/deng<USER>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app",0.41],["/Applications/Firefox Developer Edition.app",31.57]],"os_input_20":{"max_ms":90.84,"median_ms":76.24,"min_ms":73.86,"n":20,"p95_ms":89.08,"samples_ms":[73.86,73.96,74.53,75.09,75.23,75.31,75.62,75.75,76.07,76.11,76.36,76.49,76.66,76.94,78.17,79.08,86.82,87.79,89.08,90.84]},"platform":"macos","total_discover_all_20":{"max_ms":79.76,"median_ms":75.67,"min_ms":74.16,"n":20,"p95_ms":78.85,"samples_ms":[74.16,74.48,74.54,74.74,74.95,75.27,75.41,75.53,75.54,75.66,75.68,76.14,76.23,76.46,76.95,77.19,77.55,78.25,78.85,79.76]}}
+test r4_macos_discovery_breakdown ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.28s
+

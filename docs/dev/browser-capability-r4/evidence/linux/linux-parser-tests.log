@@ -1,0 +1,19 @@
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s
+     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)
+
+running 1 test
+test discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 112 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)
+
+running 3 tests
+test platform::tests::desktop_entry_parses_exec_quotes_field_codes_and_tryexec ... ok
+test discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok
+test discover::tests::user_desktop_entry_is_unverified_and_not_auto_selected ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 110 filtered out; finished in 0.00s
+

@@ -1,0 +1,5 @@
+
+> leveler-desktop@0.1.0 build
+> node scripts/gen-command-policy.mjs --check && node scripts/check.mjs
+
+Desktop JavaScript syntax check passed (native modules need no bundler).

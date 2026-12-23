@@ -484,6 +484,16 @@ impl Browser {
     /// A live session and its tabs are untouched; subsequent selection uses
     /// the new default/manual list.
     pub fn set_configuration(&self, config: BrowserConfiguration) {
+        if *self
+            .config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == config
+        {
+            // The same configuration generation is not a rescan request;
+            // explicit refresh/rescan boundaries own OS rediscovery.
+            return;
+        }
         *self
             .config
             .write()
@@ -5234,5 +5244,52 @@ mod tests {
         let two = two.expect("second click");
         assert_eq!(one.new_tab, Some(TabId::new("p1")));
         assert_eq!(two.new_tab, Some(TabId::new("p2")));
+    }
+
+    #[test]
+    fn unchanged_configuration_does_not_rescan_discovery() {
+        let (root, env) = capability_fixture_env("same-config");
+        let exe = capability_fake_exe(&root, "bin/my-chromium");
+        let config = BrowserConfiguration {
+            default: Some("open-browser".into()),
+            custom: vec![crate::CustomBrowser {
+                id: "open-browser".into(),
+                name: "My Chromium".into(),
+                executable: exe.clone(),
+                application_path: None,
+            }],
+        };
+        let browser = Browser::new_with_discovery_and_config(
+            env,
+            root.join("profile"),
+            config.clone(),
+            DiscoveryInput::default(),
+        );
+        assert!(
+            browser
+                .discovery_snapshot()
+                .find("open-browser")
+                .is_some_and(|b| b.status == CandidateStatus::Candidate)
+        );
+        // The same configuration generation is not a rescan request: an
+        // explicit refresh remains the authority for filesystem changes.
+        std::fs::remove_file(&exe).unwrap();
+        browser.set_configuration(config);
+        assert!(
+            browser
+                .discovery_snapshot()
+                .find("open-browser")
+                .is_some_and(|b| b.status == CandidateStatus::Candidate),
+            "setting the same configuration must not trigger a second discovery scan"
+        );
+        browser.refresh_discovery();
+        assert!(matches!(
+            browser
+                .discovery_snapshot()
+                .find("open-browser")
+                .map(|b| b.status),
+            Some(CandidateStatus::Invalid)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

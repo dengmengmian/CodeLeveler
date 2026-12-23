@@ -1,0 +1,149 @@
+{
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "version": "1.0.30 (f564963bb263)"
+  },
+  "safari": {
+    "safaridriver_version": "Included with Safari 27.2 (22625.2.8.11.9)",
+    "remote_automation_pref_readonly": {
+      "rc": 1,
+      "out": "",
+      "err": "Error: Domain 'com.apple.Safari' not found."
+    },
+    "existing_safari_safaridriver_lines_before": 2,
+    "validation": "NOT_TESTED",
+    "reason": "existing user Safari/safaridriver processes observed; Remote Automation setting not read/modified and product never launches Safari automatically; WebDriver opt-in/capability contract covered by deterministic tests only"
+  },
+  "ego": {
+    "discovered": [
+      {
+        "id": "ego-lite:308861ac",
+        "label": "ego lite",
+        "product": null,
+        "channel": "stable",
+        "version": "0.6.5.39",
+        "source": "launch_services",
+        "path": "/Applications/ego lite.app",
+        "state": "unsupported",
+        "available": false,
+        "launch_verified": false,
+        "auto_eligible": false,
+        "is_os_default": false,
+        "protocol_hint": "unknown",
+        "trust": "registered",
+        "reason": "ego-browser is used through its Skill; native external CDP is not supported",
+        "signature": "valid",
+        "publisher": "JGQLC6YQYJ",
+        "identity_auto_trusted": false,
+        "identity_reason": "candidate is not statically usable",
+        "verification": {
+          "state": "unverified",
+          "kind": null,
+          "message": "ego-browser is used through its Skill; native external CDP is not supported",
+          "protocol": null,
+          "version": null,
+          "capabilities": [],
+          "via_live_session": null
+        }
+      }
+    ],
+    "explicit_test_rc": 1,
+    "explicit_test_out": "FAILED ego-lite:308861ac [not_found] browser backend unavailable: browser candidate `ego-lite:308861ac` is explicitly requested, and candidate `ego-lite:308861ac` (ego lite) is not usable: ego-browser is used through its Skill; native external CDP is not supported; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]\n",
+    "user_ego_process_lines_before": 4,
+    "user_ego_process_lines_after": 4,
+    "user_process_count_unchanged": true,
+    "skill_independent": "product has no native backend or enum; requires manual explicit custom candidate for generic CDP only"
+  },
+  "linux": {
+    "uname": {
+      "rc": 0,
+      "out": "Darwin <HOST> 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:56 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6041 arm64",
+      "err": ""
+    },
+    "virtualization_tools": {
+      "docker": "/usr/local/bin/docker",
+      "podman": null,
+      "colima": null,
+      "limactl": null,
+      "multipass": null,
+      "qemu-system-aarch64": null,
+      "prlctl": null,
+      "VBoxManage": null,
+      "virsh": null,
+      "tart": null,
+      "utmctl": "/opt/homebrew/bin/utmctl"
+    },
+    "utm_vms": {
+      "rc": 0,
+      "out": "UUID                                 Status   Name",
+      "err": ""
+    },
+    "docker_daemon": {
+      "rc": 1,
+      "out": "Client:\n Version:    28.5.1\n Context:    desktop-linux\n Debug Mode: false\n Plugins:\n  ai: Docker AI Agent - Ask Gordon (Docker Inc.)\n    Version:  v1.9.11\n    Path:     <USER>/.docker/cli-plugins/docker-ai\n  buildx: Docker Buildx (Docker Inc.)\n    Version:  v0.29.1-desktop.1\n    Path:     <USER>/.docker/cli-plugins/docker-buildx\n  compose: Docker Compose (Docker Inc.)\n    Version:  v2.40.2-desktop.1\n    Path:     <USER>/.docker/cli-plugins/docker-compose\n  debug: Get a shell into any image or container (Docker Inc.)\n    Version:  0.0.45\n    Path:     <USER>/.docker/cli-plugins/docker-debug\n  desktop: Docker Desktop commands (Docker Inc.)\n    Version:  v0.2.0\n    Path:     <USER>/.docker/cli-plugins/docker-desktop\n  extension: Manages Docker extensions (Docker Inc.)\n    Version:  v0.2.31\n    Path:     <USER>/.docker/cli-plugins/docker-extension\n  init: Creates Docker-related starter files for your project (Docker Inc.)\n    Version:  v1.4.0\n    Path:     <USER>/.docker/cli-plugins/docker-init\n  mcp: Docker MCP Plugin (Docker Inc.)\n    Version:  v0.24.0\n    Path:     <USER>/.docker/cli-plugins/docker-mcp\n  model: Docker Model Runner (Docker Inc.)\n    Version:  v0.1.45\n    Path:     <USER>/.docker/cli-plugins/docker-model\n  offload: Docker Offload (Docker Inc.)\n    Version:  v0.5.1\n    Path:     <USER>/.docker/cli-plugins/docker-offload\n  sandbox: Docker Sandbox (Docker Inc.)\n    Version:  v0.3.1\n    Path:     <USER>/.docker/cli-plugins/docker-sandbox\n  sbom: View the packaged-based Software Bill Of Materials (SBOM) for an image (Anchore Inc.)\n    Version:  0.6.0\n    Path:     <USER>/.docker/cli-plugins/docker-sbom\n  scout: Docker Scout (Docker Inc.)\n    Version:  v1.18.3\n    Path:     <USER>/.docker/cli-plugins/docker-scout\n\nServer:",
+      "err": "Cannot connect to the Docker daemon at unix://<USER>/.docker/run/docker.sock. Is the docker daemon running?"
+    },
+    "rustup_targets": {
+      "rc": 0,
+      "out": "aarch64-apple-darwin\naarch64-unknown-linux-gnu\nx86_64-pc-windows-gnu\nx86_64-pc-windows-msvc\nx86_64-unknown-linux-gnu",
+      "err": ""
+    },
+    "linux_parser_tests": "   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s\n     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)\n\nrunning 1 test\ntest discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 112 filtered out; finished in 0.00s\n\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running unittests src/lib.rs (target/debug/deps/leveler_browser-761a8c846fad41bd)\n\nrunning 3 tests\ntest platform::tests::desktop_entry_parses_exec_quotes_field_codes_and_tryexec ... ok\ntest discover::tests::linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable ... ok\ntest discover::tests::user_desktop_entry_is_unverified_and_not_auto_selected ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 110 filtered out; finished in 0.00s\n\n",
+    "cross_check": {
+      "command": "cargo check -p leveler-browser --target x86_64-unknown-linux-gnu",
+      "result": "FAILED environment: missing x86_64-linux-gnu-gcc cross C compiler (cc-rs); not a product-code failure"
+    },
+    "status": "LINUX_REAL_VALIDATION = DEFERRED (no authorized real Linux VM/bare-metal environment detected; no container substitute); Linux desktop-entry parsers deterministic tests pass; cross check blocked by missing host cross compiler"
+  },
+  "architecture": {
+    "source_files": {},
+    "browser_src_product_coupling_hits": [
+      {
+        "file": "capabilities/leveler-browser/src/cdp.rs",
+        "line": 2026,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/session.rs",
+        "line": 1,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/backend.rs",
+        "line": 1,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/backend.rs",
+        "line": 5,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/backend.rs",
+        "line": 17,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/lib.rs",
+        "line": 1,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/lib.rs",
+        "line": 27,
+        "pattern": "CodeLeveler"
+      },
+      {
+        "file": "capabilities/leveler-browser/src/webdriver.rs",
+        "line": 49,
+        "pattern": "CodeLeveler"
+      }
+    ],
+    "normal_dependency_roots": [
+      "leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)",
+      "leveler-core v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/runtime/leveler-core)"
+    ],
+    "inverse_dependents": "leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)\n"
+  }
+}

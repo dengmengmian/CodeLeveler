@@ -154,6 +154,17 @@ pub fn view_for_browser(
     browser: &leveler_browser::Browser,
 ) -> Result<BrowserSettingsView, BrowserSettingsError> {
     browser.refresh_discovery();
+    view_for_browser_snapshot(path, env, browser)
+}
+
+/// Project the current in-process discovery snapshot without rescanning.
+/// Callers that own an explicit rescan boundary (CLI list/rescan, Desktop
+/// Refresh, config hot-apply) refresh exactly once before projecting.
+pub fn view_for_browser_snapshot(
+    path: &Path,
+    env: &leveler_core::EnvSnapshot,
+    browser: &leveler_browser::Browser,
+) -> Result<BrowserSettingsView, BrowserSettingsError> {
     let report = browser.discovery_snapshot();
     view_with_report(path, env, &report, Some(browser))
 }

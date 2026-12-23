@@ -227,7 +227,7 @@ leveler browser profiles enable-legacy --project <project-key> --browser chrome 
 
 修改显示名称不会改变稳定 id（`prof_…`）。受管理数据位于 `<home>/browser/`，由真实 OS 文件锁保证独占；同一持久环境在 CLI、Desktop 和 Agent 会话之间只能有一个持有者，第二个使用者会收到 `ProfileBusy`，且不会关闭已有浏览器。移除配置不会删除数据（包括旧版项目 Profile）；显式删除数据必须带 `--confirm`，且不会触碰旧版目录。历史项目 Profile 原位保留，不会被自动导入、复制或改名；`enable-legacy` 只是显式引用原目录。
 
-模型工具面仍只有 `browser_tab`、`browser_act`、`browser_inspect` 三个原生工具。`browser_tab` 允许可选 `environment` 参数，值为上述列表中的 Host 颁发环境 id（绝不是路径），用于为当前会话选择已配置环境；省略时沿用会话当前或默认环境。默认环境是临时隔离环境，普通用户无需配置。会产页面副作用的动作如实报告结果：派发前拒绝为 `outcome: not_sent`，派发后取消、超时或断线为 `outcome: unknown`；动作成功只表示输入已派发，不代表页面或服务端业务完成。Runtime 不会自动重放结果未知的非幂等动作，重试前应先核实页面或服务端状态。
+模型工具面仍只有 `browser_tab`、`browser_act`、`browser_inspect` 三个原生工具。`browser_tab` 允许可选 `environment` 参数，值为上述列表中的 Host 颁发环境 id（绝不是路径），用于为当前会话选择已配置环境；省略时沿用会话当前或默认环境。仅 `browser_tab` 接收 `environment`；`browser_act` 与 `browser_inspect` 作用于当前活动环境/标签页，不接收该参数。默认环境是临时隔离环境，普通用户无需配置。会产页面副作用的动作如实报告结果：派发前拒绝为 `outcome: not_sent`，派发后取消、超时或断线为 `outcome: unknown`；动作成功只表示输入已派发，不代表页面或服务端业务完成。Runtime 不会自动重放结果未知的非幂等动作，重试前应先核实页面或服务端状态。
 
 网页搜索需单独配置，与对话模型无关。在 `~/.leveler/config.toml` 中添加：
 

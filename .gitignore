@@ -166,3 +166,19 @@ leveler-chat-*.md
 !/docs/dev/browser-capability-r3/evidence/*/*.log
 !/docs/dev/browser-capability-r3/evidence/*/*.txt
 !/docs/dev/browser-capability-r3/evidence/*/*.png
+# Browser Capability R4 (final macOS qualification, real product evidence and
+# sanitized reports): keep structured evidence, small logs and acceptance
+# screenshots; no browser binaries, profiles, cookies, keys or raw user data.
+!/docs/dev/browser-capability-r4/
+!/docs/dev/browser-capability-r4/*.md
+!/docs/dev/browser-capability-r4/*.html
+!/docs/dev/browser-capability-r4/evidence/
+!/docs/dev/browser-capability-r4/evidence/*.json
+!/docs/dev/browser-capability-r4/evidence/*.log
+!/docs/dev/browser-capability-r4/evidence/*.txt
+!/docs/dev/browser-capability-r4/evidence/*/
+!/docs/dev/browser-capability-r4/evidence/*/*.json
+!/docs/dev/browser-capability-r4/evidence/*/*.log
+!/docs/dev/browser-capability-r4/evidence/*/*.txt
+!/docs/dev/browser-capability-r4/evidence/*/*.png
+!/docs/dev/browser-capability-r4/evidence/*/*.jsonl
