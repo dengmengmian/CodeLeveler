@@ -56,4 +56,17 @@
 
 ## 最终二进制身份
 
-（由 release 构建后在同一 docs-only 身份提交中填写）
+| 项 | 值 |
+| --- | --- |
+| 构建源码提交 | `ff00c2de2b9129a0c2445018a601a487ed0bc339`（R5.1 报告/证据提交；Tree `85708e9c3fb68376ce1bcc39dce2e9b8e02269ef`；产品树与验收提交 `8d54bd97` 相同） |
+| 构建时工作区 | clean（`git status --porcelain=v1` 为空；`--offline --locked`） |
+| 构建命令 | `CARGO_TARGET_DIR=/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/target cargo build --release --offline --locked -p leveler-cli` |
+| 构建耗时 | 3m01s（复用已编译依赖的 clean rebuild；首次完整重建 10m21s 因未跟踪日志使版本带 `-dirty`，已废弃并重跑） |
+| 版本 | `1.0.30 (ff00c2de2b91)`（无 dirty 标记） |
+| 大小 | 107,465,920 bytes |
+| SHA-256 | `82a2806bf944cc3efe2213a223dedff61aa8bc5b14fe9a73d7ee60af4e935ca5` |
+| 构建时路径 | `/Users/mengmian/Develop/app/CodeLeveler-r5-1-integration/target/release/leveler`（集成 worktree 清理后不存在） |
+| 稳定副本 | `/Users/mengmian/Develop/app/CodeLeveler-r5-1-final/leveler`（同 SHA-256、同 version） |
+| 原始日志 | `evidence/final-integration/release-build.log`；首次废弃日志 `release-build-attempt1-dirty.log` |
+
+说明：验收用 debug 二进制在提交前的候选工作区构建（当时存在未跟踪验收日志与本地 node_modules 链接，`--version` 带 `-dirty`）；仅用于功能验收，不作为最终身份。最终身份以本表在已提交 clean 源码 `ff00c2de` 上重建的 release 二进制为准。本身份补记提交仅修改 `docs/dev/mindspace-r5-1/`，不改变产品树；最终 main HEAD/Tree 见最终答复与 `git log -1`。

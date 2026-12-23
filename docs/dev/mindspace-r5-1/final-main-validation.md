@@ -15,7 +15,7 @@
 | 验收提交 | `8d54bd978e475ba057e296cbe7563bbe74f10772` / Tree `3707fd8192f7c642b05b82f821f73453cd0ea27b` |
 | R5.1 原始候选 | `b625916be36debc546eede6385f48995728d6f33`（`git merge-base --is-ancestor b625916b 8d54bd97` 成功） |
 | 集成 merge commit | `e518fcb90a9c44bfd9c5b3883cc88b3fec039c65`（parents `ecd7f5ca` + `b625916b`） |
-| 最终文档提交 | 本报告/证据及二进制身份记录提交（docs-only；`git log -1` 为最终 main HEAD/Tree，见最终汇报） |
+| 最终文档/身份提交 | D1 `ff00c2de2b9129a0c2445018a601a487ed0bc339`（Tree `85708e9c3fb68376ce1bcc39dce2e9b8e02269ef`，报告/证据）→ 本身份补记提交（docs-only；最终 HEAD/Tree 见最终答复与 `git log -1`） |
 | 是否推送 | **否**（本地 main 领先 `origin/main`；未 push/tag/release） |
 
 最终 main 提交历史（线性）：
@@ -32,7 +32,7 @@ b625916b test(desktop): select actionable MindSpace proposals during acceptance
 ## 产品树一致性
 
 - `8d54bd97` → 最终 main 的 diff **仅** `docs/dev/mindspace-r5-1/`（报告/证据/二进制身份记录），不修改任何产品、协议、schema、构建或测试文件。
-- 验收使用的 release 二进制在干净工作区从 product+reports 提交构建；精确提交、Tree、版本、SHA-256、大小见 `final-provenance.md` 的最终身份段。
+- 验收使用的 release 二进制在干净工作区从 `ff00c2de`（产品树与 `8d54bd97` 相同）构建：版本 `1.0.30 (ff00c2de2b91)`、107,465,920 bytes、SHA-256 `82a2806bf944cc3efe2213a223dedff61aa8bc5b14fe9a73d7ee60af4e935ca5`；稳定副本 `/Users/mengmian/Develop/app/CodeLeveler-r5-1-final/leveler`；详见 `final-provenance.md`。
 - 主工作区 `git status --porcelain=v1` 最终为空。
 
 ## 最终提交源码验收覆盖

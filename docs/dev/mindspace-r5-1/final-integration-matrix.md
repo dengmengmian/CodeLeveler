@@ -52,4 +52,4 @@
 | Desktop unit test | PASS 422 | `desktop-unit.log` |
 | Desktop lint / typecheck / build | PASS / PASS / PASS | `desktop-lint-typecheck-build.log` |
 | Debug build（验收用） | PASS；sha/version 见 `debug-build.log` | `debug-build.log` |
-| Release build（最终身份） | 见 `final-provenance.md` / `release-build.log` | `release-build.log` |
+| Release build（最终身份） | PASS | clean 源码 `ff00c2de` 构建：`1.0.30 (ff00c2de2b91)`，SHA-256 `82a2806b…`；`release-build.log` / `final-provenance.md` |
