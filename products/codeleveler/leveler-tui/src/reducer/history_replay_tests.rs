@@ -2779,3 +2779,58 @@ fn tool_images_paint_pixels_only_for_capable_terminals() {
         assert!(crate::image_preview::take_cleanup(&mut s).is_empty());
     }
 }
+
+#[test]
+fn maintenance_events_leave_the_tui_mindspace_state_untouched() {
+    let mut s = state();
+    let pending = CommandId::new("pending-status");
+    s.mindspace.status_query = Some(pending.clone());
+    let events = [
+        RuntimeEvent::MindSpaceBackupsLoaded {
+            query_id: Some(CommandId::new("backups")),
+            list: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceBackupFinished {
+            query_id: Some(CommandId::new("backup")),
+            result: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceBackupVerifyFinished {
+            query_id: Some(CommandId::new("verify")),
+            report: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceRestorePreflightLoaded {
+            query_id: Some(CommandId::new("preflight")),
+            preflight: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceRestoreFinished {
+            query_id: Some(CommandId::new("restore")),
+            outcome: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceCutoverLoaded {
+            query_id: Some(CommandId::new("cutover")),
+            view: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceCutoverFinished {
+            query_id: Some(CommandId::new("cutover-apply")),
+            outcome: None,
+            error: Some("maintenance unavailable".into()),
+        },
+        RuntimeEvent::MindSpaceUsageLoaded {
+            query_id: Some(CommandId::new("usage")),
+            usage: None,
+            error: Some("maintenance unavailable".into()),
+        },
+    ];
+    for event in events {
+        reduce(&mut s, Action::Runtime(event));
+    }
+    assert_eq!(s.mindspace.status_query, Some(pending));
+    assert!(s.transcript.items().is_empty());
+    assert!(s.notification.is_none());
+}
