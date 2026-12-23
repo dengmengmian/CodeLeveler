@@ -99,7 +99,6 @@ const evidence = {
 const errors = [];
 let app;
 let page;
-let consentShotIndex = 0;
 const mark = label => console.error(`[r41-real] ${label}`);
 const shot = name => page.screenshot({ path: path.join(output, `${name}.png`) });
 const sha256 = data => createHash('sha256').update(data).digest('hex');
@@ -140,7 +139,7 @@ const waitCompletedVisual = async (needle) => {
     return cards.some(card => card.innerText.includes('分析完成') && card.innerText.includes(text));
   }, needle, { timeout: 240000 });
 };
-const confirmVisualConsent = async () => {
+const confirmVisualConsent = async label => {
   const dialog = page.locator('.confirm-modal');
   await dialog.waitFor({ state: 'visible', timeout: 30000 });
   const text = await dialog.innerText();
@@ -149,8 +148,7 @@ const confirmVisualConsent = async () => {
   assert.match(text, /预计上传规模/i, text);
   assert.match(text, /估算|费用/i, text);
   assert.match(text, /model_derived|不可信数据/i, text);
-  consentShotIndex += 1;
-  await shot(`r41-consent-${consentShotIndex}`);
+  await shot(`r41-consent-${label}`);
   return text;
 };
 
@@ -192,7 +190,7 @@ try {
   const imgOk = await page.locator('.knowledge-asset-preview img.knowledge-asset-image').evaluate(img => img.complete && img.naturalWidth > 0);
   assert.ok(imgOk, 'original image preview did not render');
   await page.getByRole('button', { name: '提取图片文字', exact: true }).click();
-  const consentText = await confirmVisualConsent();
+  const consentText = await confirmVisualConsent('1-image');
   evidence.consent_dialog_shown = true;
   evidence.consent_dialog_mentions_model = /deepseek/.test(consentText);
   await page.locator('.confirm-modal button.primary').click();
@@ -316,7 +314,7 @@ try {
   const pageInput = page.locator('.knowledge-asset-visual input[aria-label="PDF 页面范围"]');
   await pageInput.fill('1');
   await page.getByRole('button', { name: '提取扫描文字', exact: true }).click();
-  await confirmVisualConsent();
+  await confirmVisualConsent('2-scan');
   await page.locator('.confirm-modal button.primary').click();
   mark('scan-consent-confirmed');
   await waitCompletedVisual('ALPHA_R4_PDF');
@@ -353,7 +351,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.knowledge-asset-detail')?.innerText.includes('页面文字样本.png'), null, { timeout: 30000 });
   await page.locator('.knowledge-asset-visual input[aria-label="视觉理解问题"]').fill('这张页面图片主要写了什么？');
   await page.getByRole('button', { name: '理解图片内容', exact: true }).click();
-  await confirmVisualConsent();
+  await confirmVisualConsent('3-understand');
   await page.locator('.confirm-modal button.primary').click();
   mark('understand-consent-confirmed');
   await page.waitForFunction(() => {

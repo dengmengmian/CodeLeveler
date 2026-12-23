@@ -1,0 +1,49 @@
+[r3-fixture] launch
+[r3-fixture] launched
+[r3-fixture] add-workspace-clicked
+[r3-fixture] group-visible
+[r3-fixture] session-clicked
+[r3-fixture] session-ready
+[r3-fixture] nav-clicked
+[r3-fixture] stats-visible
+[r3-fixture] overview-done
+[r3-fixture] notes-tab
+[r3-fixture] new-note-dialog
+[r3-fixture] note-created
+[r3-fixture] create-edit
+[r3-fixture] revision-restored
+[r3-fixture] conflict-ok
+[r3-fixture] search-ok
+[r3-fixture] graph-ok
+[r3-fixture] settings-ok
+[r3-fixture] remember-ok
+[r3-fixture] nav-clicked
+[r3-fixture] stats-visible
+[r3-fixture] reload-ok
+[r3-fixture] runtime-loss-recovered
+[r3-fixture] bridge-loss-recovered
+{
+  "scope": "fixture provider, isolated HOME/Vault, real Electron+bridge+Runtime",
+  "space_id": "sp_01mag7h91qz6pcvwgfn7vmd46h",
+  "passed": true,
+  "session_ready": true,
+  "overview": true,
+  "create_edit": true,
+  "revision_restore": true,
+  "conflict_no_overwrite": true,
+  "search": true,
+  "graph": {
+    "nodes": 4,
+    "wikilink_edges": 1,
+    "filter": "wikilink"
+  },
+  "settings_health_layout": {
+    "health_plan": true,
+    "layout_apply": true
+  },
+  "remember": "00-Inbox/R3 记住验收 REMEMBER_1797988594208.md",
+  "reload_persistence": true,
+  "runtime_loss_recovered": true,
+  "bridge_loss_recovered": true,
+  "page_errors": []
+}

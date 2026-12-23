@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_62sa6tv01ecn53p3ydck81qrxa",
-      "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+      "analysis_id": "vsa_3e7gpwhwc2xyy29g7va6byjgrx",
+      "asset_id": "ast_01mag7bfd2h4jtmzdmc4y1c991",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_2f5psc82wp2y8smpxjs5pkkrza"
+        "chk_2a968wfm0wwjb767bxprg75k13"
       ],
-      "completed_at": "2026-12-23T00:36:07Z",
+      "completed_at": "2026-12-23T01:13:26Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:01Z",
+      "created_at": "2026-12-23T01:13:20Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -35,7 +35,7 @@
       "remote_result_unknown": false,
       "request_dispatched": true,
       "result": {
-        "answer": "表格标题：季度发布计划\n\n列标题（共4列）：项目、负责人、状态、完成率\n\n逐行内容：\n第1行（表头）：项目 | 负责人 | 状态 | 完成率\n第2行：资料迁移 | 林晓 | 已完成 | 100%\n第3行：视觉解析 | 陈墨 | 进行中 | 65%\n第4行：回归验收 | 周岚 | 未开始 | 0%\n\n各列含义：项目=任务名称；负责人=责任人姓名；状态=当前进度状态；完成率=百分比进度。",
+        "answer": "表格标题为“季度发布计划”。表格共4列，列标题依次为：项目、负责人、状态、完成率。\n\n逐行内容如下：\n第1行（表头）：项目 | 负责人 | 状态 | 完成率\n第2行：资料迁移 | 林晓 | 已完成 | 100%\n第3行：视觉解析 | 陈墨 | 进行中 | 65%\n第4行：回归验收 | 周岚 | 未开始 | 0%\n\n各列含义：项目=任务名称；负责人=对应人员；状态=当前进度状态；完成率=百分比进度。",
         "elements": [
           {
             "detail": "季度发布计划（左上角黑色粗体）",
@@ -43,56 +43,65 @@
             "label": "标题"
           },
           {
-            "detail": "4列×4行（含表头）。表头：项目、负责人、状态、完成率。数据行：资料迁移/林晓/已完成/100%；视觉解析/陈墨/进行中/65%；回归验收/周岚/未开始/0%。",
+            "detail": "4列×4行（含表头）。表头行蓝底白字：项目、负责人、状态、完成率。数据行3行，浅灰/白交替底色，细灰边框。",
             "kind": "table",
             "label": "季度发布计划表"
           },
           {
-            "detail": "项目、负责人、状态、完成率（蓝底白字）",
+            "detail": "项目 | 负责人 | 状态 | 完成率",
             "kind": "text",
             "label": "表头单元格"
           },
           {
-            "detail": "资料迁移、林晓、已完成、100%、视觉解析、陈墨、进行中、65%、回归验收、周岚、未开始、0%",
+            "detail": "资料迁移 | 林晓 | 已完成 | 100%",
             "kind": "text",
-            "label": "数据单元格"
+            "label": "数据行1"
+          },
+          {
+            "detail": "视觉解析 | 陈墨 | 进行中 | 65%",
+            "kind": "text",
+            "label": "数据行2"
+          },
+          {
+            "detail": "回归验收 | 周岚 | 未开始 | 0%",
+            "kind": "text",
+            "label": "数据行3"
           }
         ],
         "has_readable_text": true,
         "interpretations": [
-          "这是一张季度发布计划的进度跟踪表，共3个任务项，按完成率从高到低排列（100%、65%、0%）。",
-          "状态与完成率对应：已完成=100%，进行中=65%，未开始=0%。",
-          "表格采用蓝色表头、浅色交替行底纹的简洁演示文稿风格。"
+          "这是一张季度发布计划进度表，共3个任务项，分别处于已完成、进行中、未开始三种状态，完成率与状态一致（100%、65%、0%）。",
+          "表格为4列结构：项目、负责人、状态、完成率，表头为蓝底白字，数据行采用浅色交替底纹。"
         ],
         "text_regions": [
           "左上角标题：季度发布计划",
-          "表头行：项目 | 负责人 | 状态 | 完成率",
-          "第1数据行：资料迁移 | 林晓 | 已完成 | 100%",
-          "第2数据行：视觉解析 | 陈墨 | 进行中 | 65%",
-          "第3数据行：回归验收 | 周岚 | 未开始 | 0%"
+          "表头行：项目、负责人、状态、完成率",
+          "第1数据行：资料迁移、林晓、已完成、100%",
+          "第2数据行：视觉解析、陈墨、进行中、65%",
+          "第3数据行：回归验收、周岚、未开始、0%"
         ],
         "unknowns": [],
         "unreadable_regions": [],
-        "visible_text": "季度发布计划\n\n项目 | 负责人 | 状态 | 完成率\n资料迁移 | 林晓 | 已完成 | 100%\n视觉解析 | 陈墨 | 进行中 | 65%\n回归验收 | 周岚 | 未开始 | 0%",
-        "visual_description": "白色背景的幻灯片式页面。左上角为黑色粗体标题“季度发布计划”。页面中部偏下是一张4列4行（含表头）的表格：表头行为深蓝色底、白色粗体文字，依次为“项目”“负责人”“状态”“完成率”；下方三行数据为浅灰/白色交替底纹、黑色文字，带细灰色边框。表格横向几乎占满画面宽度，右侧边缘贴近画面右边界。"
+        "visible_text": "季度发布计划\n\n项目\t负责人\t状态\t完成率\n资料迁移\t林晓\t已完成\t100%\n视觉解析\t陈墨\t进行中\t65%\n回归验收\t周岚\t未开始\t0%",
+        "visual_description": "白色背景的幻灯片式页面。左上角为黑色粗体标题“季度发布计划”。页面中部偏下是一张4列4行（含表头）的表格：表头行为深蓝色底、白色粗体文字，依次为“项目”“负责人”“状态”“完成率”；下方三行数据为浅灰/白色交替底色，黑色文字，带细灰色边框。表格横向几乎占满画面宽度，右侧边缘贴近画面右边界。"
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_7kg8wtr8k56wr30ypgr7d6vdv6"
+        "src_4tnzgfdbppenaw70yzsyjnv4nr"
       ],
       "status": "completed",
-      "task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
-      "updated_at": "2026-12-23T00:36:07Z",
+      "task_id": "vst_7fa9r8g1edj22112pg2he0zp56",
+      "updated_at": "2026-12-23T01:13:26Z",
       "usage": {
         "cache_creation_input_tokens": 0,
         "cached_input_tokens": 1024,
-        "estimated_cost_usd_micros": 384,
+        "estimated_cost_usd_micros": 387,
         "input_tokens": 1156,
-        "latency_ms": 6200,
-        "output_tokens": 804,
+        "latency_ms": 6227,
+        "output_tokens": 815,
         "requests": 1,
-        "total_tokens": 1960
+        "total_tokens": 1971
       },
       "validation_status": "model_derived"
     }
@@ -102,7 +111,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+    "asset_id": "ast_01mag7bfd2h4jtmzdmc4y1c991",
     "asset_parse_status": "metadata_only",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -118,7 +127,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3637frwmzz82fzwmye6a2aw3fn",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_7fa9r8g1edj22112pg2he0zp56",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -132,12 +141,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_62sa6tv01ecn53p3ydck81qrxa"
+      "vsa_3e7gpwhwc2xyy29g7va6byjgrx"
     ],
     "visual_consent": {
       "action_description": "将把「table.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "table.png",
-      "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+      "asset_id": "ast_01mag7bfd2h4jtmzdmc4y1c991",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -148,10 +157,10 @@
       "page_count": 1,
       "page_numbers": [],
       "provider": "deepseek",
-      "task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
+      "task_id": "vst_7fa9r8g1edj22112pg2he0zp56",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
+    "visual_task_id": "vst_7fa9r8g1edj22112pg2he0zp56",
     "warnings": []
   },
   "_returncode": 0,

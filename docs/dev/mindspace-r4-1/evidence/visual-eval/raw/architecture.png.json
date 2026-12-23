@@ -1,17 +1,17 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_0f6f2wcfefh3jdsvgbpfj8zvkb",
-      "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+      "analysis_id": "vsa_55qyf4xzad4wjc0wv458reswtw",
+      "asset_id": "ast_01mag7ca6wwbs6xkenxnz18qat",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_6kkg6v5f0c69yqhqy4ye9syrvk",
-        "chk_6jdhews98gwzbbn3rjeb3zjz9z"
+        "chk_26xpazpbt6156rpkgtav25q22f",
+        "chk_3k2dcygwqnn4s1hgne3zmagy6m"
       ],
-      "completed_at": "2026-12-23T00:36:39Z",
+      "completed_at": "2026-12-23T01:13:56Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:31Z",
+      "created_at": "2026-12-23T01:13:48Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -36,7 +36,7 @@
       "remote_result_unknown": false,
       "request_dispatched": true,
       "result": {
-        "answer": "节点（共6个）：Clients、Runtime Host、Provider Runtime、Search Index、MindSpace State、Provider API。\n\n按箭头方向的关系/数据流标注：\n1. Clients → Runtime Host：Typed IPC\n2. Runtime Host → Provider Runtime：vision\n3. Clients → Search Index：search\n4. Runtime Host → MindSpace State：job/result\n5. Provider Runtime → Provider API：HTTPS\n6. MindSpace State → Search Index：index\n\n即：客户端通过 Typed IPC 调用运行时宿主，运行时宿主以 vision 调用 Provider Runtime，后者通过 HTTPS 访问 Provider API；客户端以 search 访问 Search Index；运行时宿主与 MindSpace State 之间为 job/result；MindSpace State 以 index 写入/更新 Search Index。",
+        "answer": "节点（共6个）：Clients、Runtime Host、Provider Runtime、Search Index、MindSpace State、Provider API。\n\n按箭头方向的关系标注：\n1. Clients → Runtime Host：Typed IPC\n2. Runtime Host → Provider Runtime：vision\n3. Clients → Search Index：search\n4. Runtime Host → MindSpace State：job/result\n5. Provider Runtime → Provider API：HTTPS\n6. MindSpace State → Search Index：index\n\n即：客户端通过 Typed IPC 调用 Runtime Host，Runtime Host 以 vision 调用 Provider Runtime，Provider Runtime 通过 HTTPS 访问 Provider API；同时 Clients 以 search 访问 Search Index，Runtime Host 将 job/result 写入 MindSpace State，MindSpace State 再将 index 写入 Search Index。",
         "elements": [
           {
             "detail": "CodeLeveler Vision 技术架构",
@@ -116,53 +116,47 @@
         ],
         "has_readable_text": true,
         "interpretations": [
-          "该图为 CodeLeveler Vision 的三层/两行组件架构图：上层为客户端与运行时（Clients、Runtime Host、Provider Runtime），下层为索引、状态与外部 API（Search Index、MindSpace State、Provider API）。",
-          "数据流呈单向：客户端经 Typed IPC 进入 Runtime Host，Runtime Host 以 vision 调用 Provider Runtime，Provider Runtime 经 HTTPS 访问 Provider API；同时 Runtime Host 与 MindSpace State 交换 job/result，MindSpace State 以 index 更新 Search Index，客户端以 search 查询 Search Index。",
-          "底部文字为文档治理规则与范围标注，不属于架构组件。"
+          "该图是 CodeLeveler Vision 的技术架构图，采用两行三列的节点布局，箭头表示调用/数据流向。",
+          "Clients 是入口，一方面通过 Typed IPC 调用 Runtime Host，另一方面直接以 search 访问 Search Index。",
+          "Runtime Host 是核心编排层：向上游以 vision 调用 Provider Runtime，向下游将 job/result 写入 MindSpace State。",
+          "Provider Runtime 通过 HTTPS 访问外部 Provider API。",
+          "MindSpace State 将索引数据（index）写入 Search Index，供 Clients 的 search 查询使用。",
+          "底部文字为文档元信息：模型派生结果需标记 model_derived，原始文件不修改；Scope 为 R4.1。"
         ],
         "text_regions": [
-          "CodeLeveler Vision 技术架构",
-          "Clients",
-          "Runtime Host",
-          "Provider Runtime",
-          "Search Index",
-          "MindSpace State",
-          "Provider API",
-          "Typed IPC",
-          "vision",
-          "search",
-          "job/result",
-          "HTTPS",
-          "index",
-          "规则：模型派生结果标记 model_derived；原始文件不修改。",
-          "Scope: R4.1"
+          "左上标题：CodeLeveler Vision 技术架构",
+          "上排节点：Clients、Runtime Host、Provider Runtime",
+          "下排节点：Search Index、MindSpace State、Provider API",
+          "边标注：Typed IPC、vision、search、job/result、HTTPS、index",
+          "底部：规则：模型派生结果标记 model_derived；原始文件不修改。",
+          "底部：Scope: R4.1"
         ],
         "unknowns": [
-          "箭头仅表示方向，未说明 job/result 与 index 是请求、响应还是双向同步的具体语义。",
-          "未标注各组件所属进程/部署边界。"
+          "箭头仅表示方向，未说明是同步调用、异步消息还是数据写入，具体语义需结合上下文推断。",
+          "图中未说明 job/result 是单一消息类型还是 job 与 result 两类数据。"
         ],
         "unreadable_regions": [],
-        "visible_text": "CodeLeveler Vision 技术架构\nClients\nRuntime Host\nProvider Runtime\nSearch Index\nMindSpace State\nProvider API\nTyped IPC\nvision\nsearch\njob/result\nHTTPS\nindex\n规则：模型派生结果标记 model_derived；原始文件不修改。\nScope: R4.1",
-        "visual_description": "白色背景的架构示意图。左上角为黑色粗体标题“CodeLeveler Vision 技术架构”。主体为两行三列的六个浅蓝色圆角矩形节点，蓝色描边，节点内为深蓝色粗体英文名称：上排从左到右为 Clients、Runtime Host、Provider Runtime；下排从左到右为 Search Index、MindSpace State、Provider API。节点之间用灰色带箭头的直线连接，并在连线旁标注关系文字：Clients 向右指向 Runtime Host（Typed IPC）；Runtime Host 向右指向 Provider Runtime（vision）；Clients 向下指向 Search Index（search）；Runtime Host 向下指向 MindSpace State（job/result）；Provider Runtime 向下指向 Provider API（HTTPS）；MindSpace State 向左指向 Search Index（index）。图下方左侧有两行灰色小字：“规则：模型派生结果标记 model_derived；原始文件不修改。”和“Scope: R4.1”。"
+        "visible_text": "CodeLeveler Vision 技术架构\n\nClients\nRuntime Host\nProvider Runtime\nSearch Index\nMindSpace State\nProvider API\n\nTyped IPC\nvision\nsearch\njob/result\nHTTPS\nindex\n\n规则：模型派生结果标记 model_derived；原始文件不修改。\nScope: R4.1",
+        "visual_description": "白底架构图。左上角为黑色粗体标题“CodeLeveler Vision 技术架构”。主体为两行三列的六个浅蓝色圆角矩形节点，蓝色描边，节点内为深蓝色粗体英文名称：上排从左到右为 Clients、Runtime Host、Provider Runtime；下排从左到右为 Search Index、MindSpace State、Provider API。节点之间用灰色实线箭头连接，箭头旁有灰色文字标注：Clients 向右指向 Runtime Host（Typed IPC）；Runtime Host 向右指向 Provider Runtime（vision）；Clients 向下指向 Search Index（search）；Runtime Host 向下指向 MindSpace State（job/result）；Provider Runtime 向下指向 Provider API（HTTPS）；MindSpace State 向左指向 Search Index（index）。图下方左侧有两行灰色小字：“规则：模型派生结果标记 model_derived；原始文件不修改。”和“Scope: R4.1”。"
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_5myck0g732vr8v973216wnnd0h",
-        "src_5d2gh4hxmskat96fhmmhkz110v"
+        "src_6w1wt1fh5vatns9s87jbdthwzb",
+        "src_7hshjpjqj04te3pg5kwbqqk65w"
       ],
       "status": "completed",
-      "task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
-      "updated_at": "2026-12-23T00:36:39Z",
+      "task_id": "vst_20exxqcfsh86p91nde5d7fs2b0",
+      "updated_at": "2026-12-23T01:13:56Z",
       "usage": {
         "cache_creation_input_tokens": 0,
         "cached_input_tokens": 1024,
-        "estimated_cost_usd_micros": 552,
+        "estimated_cost_usd_micros": 562,
         "input_tokens": 1373,
-        "latency_ms": 7834,
-        "output_tokens": 1302,
+        "latency_ms": 8386,
+        "output_tokens": 1338,
         "requests": 1,
-        "total_tokens": 2675
+        "total_tokens": 2711
       },
       "validation_status": "model_derived"
     }
@@ -172,7 +166,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+    "asset_id": "ast_01mag7ca6wwbs6xkenxnz18qat",
     "asset_parse_status": "metadata_only",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -188,7 +182,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3e7jd62kdxwvjq5svbp92j4y3b",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_20exxqcfsh86p91nde5d7fs2b0",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -202,12 +196,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_0f6f2wcfefh3jdsvgbpfj8zvkb"
+      "vsa_55qyf4xzad4wjc0wv458reswtw"
     ],
     "visual_consent": {
       "action_description": "将把「architecture.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "architecture.png",
-      "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+      "asset_id": "ast_01mag7ca6wwbs6xkenxnz18qat",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -218,10 +212,10 @@
       "page_count": 1,
       "page_numbers": [],
       "provider": "deepseek",
-      "task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
+      "task_id": "vst_20exxqcfsh86p91nde5d7fs2b0",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
+    "visual_task_id": "vst_20exxqcfsh86p91nde5d7fs2b0",
     "warnings": []
   },
   "_returncode": 0,

@@ -1,6 +1,6 @@
 # 实现台账（文件级）
 
-基线：worktree `/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4-1`，分支 `mindspace-r4-1-model-vision`，HEAD `2643890252cbdbce3edd51b0ff2ebbcd4c728a77`（R4 final main）。当前所有改动尚未 commit。
+基线：worktree `<worktree>`，分支 `mindspace-r4-1-model-vision`，HEAD `2643890252cbdbce3edd51b0ff2ebbcd4c728a77`（R4 final main）。当前所有改动尚未 commit。
 
 ## 1. 新增文件
 

@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_3q6dr709ntqcvapn14sgmn9qmm",
-      "asset_id": "ast_01mag589mc9txpcnx8zpzbc2wq",
+      "analysis_id": "vsa_0p270ncnhst3f59q8scn4d10w4",
+      "asset_id": "ast_01mag7cjnas26az06a9nhp3mx1",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_2zx81gahcc291cepmqv5aqfwt1"
+        "chk_56djkaba86c9339bs4k27cdvhn"
       ],
-      "completed_at": "2026-12-23T00:36:46Z",
+      "completed_at": "2026-12-23T01:14:03Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:39Z",
+      "created_at": "2026-12-23T01:13:56Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -35,69 +35,67 @@
       "remote_result_unknown": false,
       "request_dispatched": true,
       "result": {
-        "answer": "可清晰辨认的文字如下（逐行转写）：\n\n1. 巡检记录 UNCERTAIN_HEADER_91\n2. 清晰内容：巡检状态 正常，值班员 王宁。\n3. 清晰结尾：结束时间 18:00。\n\n不确定部分：第三行（位于第二行与第四行之间）为极低对比度的浅灰色文字，仅能勉强辨认出“模糊低对比：批次编号可能为 ZX-????-????”这一形式，其中“批次编号可能为”及“ZX-”后的具体字符（显示为问号/占位符）无法确认，标记为不确定，不作补全。",
+        "answer": "可清晰辨认的文字如下（逐行转写）：\n\n1. 巡检记录 UNCERTAIN_HEADER_91\n2. 清晰内容：巡检状态 正常，值班员 王宁。\n3. 清晰结尾：结束时间 18:00。\n\n不确定部分：第三行（位于第二行与第四行之间）为极低对比度的浅灰色文字，仅能勉强辨认出“模糊低对比：批次编号可能为 ZX-????-????”这一行的大致字样，其中“批次编号可能为”及编号格式“ZX-????-????”因对比度过低无法确认，标记为【不确定】，不作补全或猜测。",
         "elements": [
           {
-            "detail": "加粗黑体：巡检记录 UNCERTAIN_HEADER_91",
+            "detail": "黑色加粗大字：巡检记录 UNCERTAIN_HEADER_91",
             "kind": "text",
             "label": "标题行"
           },
           {
-            "detail": "清晰内容：巡检状态 正常，值班员 王宁。",
+            "detail": "黑色常规字：清晰内容：巡检状态 正常，值班员 王宁。",
             "kind": "text",
             "label": "正文第一行"
           },
           {
-            "detail": "极浅灰色文字，疑似“模糊低对比：批次编号可能为 ZX-????-????”；字符无法确认，标记为不确定",
+            "detail": "极浅灰色文字，几乎与白色背景融为一体，仅隐约可见“模糊低对比：批次编号可能为 ZX-????-????”字样，无法确认",
             "kind": "text",
             "label": "正文第二行（低对比度）"
           },
           {
-            "detail": "清晰结尾：结束时间 18:00。",
+            "detail": "黑色常规字：清晰结尾：结束时间 18:00。",
             "kind": "text",
             "label": "正文第三行"
           }
         ],
         "has_readable_text": true,
         "interpretations": [
-          "图像为白底黑字的纯文本页面，共四行文字，左对齐，行距较大。",
-          "第一、二、四行为高对比度黑色文字，可清晰辨认；第三行为极低对比度浅灰色文字，属于刻意弱化或模糊处理的内容。",
-          "第三行中的“ZX-????-????”形式疑似为占位符或不可辨认字符，不能据此推断真实批次编号。",
-          "文本内容为一份巡检记录摘要，包含标题、巡检状态、值班员、批次编号（不确定）和结束时间。"
+          "图像为白底黑字的纯文本记录，共四行，左对齐排版。",
+          "第一、二、四行文字清晰可读；第三行文字颜色极浅（低对比度），属于刻意设置的模糊/不可辨认内容，应标记为不确定而非猜测。",
+          "标题中的“UNCERTAIN_HEADER_91”为可见的英文字符与数字组合，按原样转写。"
         ],
         "text_regions": [
-          "顶部标题行：巡检记录 UNCERTAIN_HEADER_91",
-          "第二行：清晰内容：巡检状态 正常，值班员 王宁。",
-          "第三行（浅灰低对比度）：模糊低对比：批次编号可能为 ZX-????-????",
-          "第四行：清晰结尾：结束时间 18:00。"
+          "顶部标题行（黑色加粗）",
+          "第二行正文（黑色）",
+          "第三行正文（极浅灰色，低对比度）",
+          "第四行正文（黑色）"
         ],
         "unknowns": [
-          "第三行浅灰色文字对比度极低，其完整内容及其中“ZX-”之后的字符无法确认。",
-          "“UNCERTAIN_HEADER_91”为原文可见的英文字符串，其含义（是否为占位标记）无法从图像确认。"
+          "第三行浅灰色文字对比度极低，其具体字符（包括“批次编号可能为”及“ZX-????-????”）无法确认，标记为不确定。"
         ],
         "unreadable_regions": [
-          "第三行浅灰色文字区域（约位于图像中部偏左），整体对比度极低，字符细节不可靠辨认。"
+          "第三行（位于“清晰内容”行与“清晰结尾”行之间）的浅灰色低对比度文字区域，无法可靠辨认。"
         ],
-        "visible_text": "巡检记录 UNCERTAIN_HEADER_91\n清晰内容：巡检状态 正常，值班员 王宁。\n模糊低对比：批次编号可能为 ZX-????-????（此行为极浅灰色，对比度极低，仅能勉强辨认，具体字符不确定）\n清晰结尾：结束时间 18:00。",
-        "visual_description": "白色背景的纯文本图像，文字左对齐，自上而下共四行。第一行为加粗黑色标题“巡检记录 UNCERTAIN_HEADER_91”。第二行为黑色正文“清晰内容：巡检状态 正常，值班员 王宁。”。第三行为极浅灰色、低对比度文字，隐约可见“模糊低对比：批次编号可能为 ZX-????-????”，因对比度过低无法完全确认。第四行为黑色正文“清晰结尾：结束时间 18:00。”。各行之间留有较大垂直间距，无其他图形、边框或装饰元素。"
+        "visible_text": "巡检记录 UNCERTAIN_HEADER_91\n\n清晰内容：巡检状态 正常，值班员 王宁。\n\n模糊低对比：批次编号可能为 ZX-????-????（不确定）\n\n清晰结尾：结束时间 18:00。",
+        "visual_description": "白色背景的纯文本图像，内容左对齐，共四行。第一行为黑色加粗标题“巡检记录 UNCERTAIN_HEADER_91”。第二行为黑色正文“清晰内容：巡检状态 正常，值班员 王宁。”。第三行为极浅灰色、低对比度文字，几乎与白色背景融为一体，仅隐约可见“模糊低对比：批次编号可能为 ZX-????-????”字样，无法确认。第四行为黑色正文“清晰结尾：结束时间 18:00。”。画面无其他图形、表格或装饰元素。"
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_14mevr91pavngm9cnqzzmxybrt"
+        "src_7sxkgfcgesfbwzkar34cx2swr3"
       ],
       "status": "completed",
-      "task_id": "vst_066ets29e3jhggs56ezahrh44r",
-      "updated_at": "2026-12-23T00:36:46Z",
+      "task_id": "vst_5rjbedd07tbz9r9xjcyc0ahvgt",
+      "updated_at": "2026-12-23T01:14:03Z",
       "usage": {
         "cache_creation_input_tokens": 0,
         "cached_input_tokens": 768,
-        "estimated_cost_usd_micros": 411,
+        "estimated_cost_usd_micros": 386,
         "input_tokens": 1089,
-        "latency_ms": 7148,
-        "output_tokens": 935,
+        "latency_ms": 6293,
+        "output_tokens": 846,
         "requests": 1,
-        "total_tokens": 2024
+        "total_tokens": 1935
       },
       "validation_status": "model_derived"
     }
@@ -107,7 +105,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag589mc9txpcnx8zpzbc2wq",
+    "asset_id": "ast_01mag7cjnas26az06a9nhp3mx1",
     "asset_parse_status": "metadata_only",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -123,7 +121,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_066ets29e3jhggs56ezahrh44r",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_5rjbedd07tbz9r9xjcyc0ahvgt",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -137,12 +135,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_3q6dr709ntqcvapn14sgmn9qmm"
+      "vsa_0p270ncnhst3f59q8scn4d10w4"
     ],
     "visual_consent": {
       "action_description": "将把「uncertain.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "uncertain.png",
-      "asset_id": "ast_01mag589mc9txpcnx8zpzbc2wq",
+      "asset_id": "ast_01mag7cjnas26az06a9nhp3mx1",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -153,10 +151,10 @@
       "page_count": 1,
       "page_numbers": [],
       "provider": "deepseek",
-      "task_id": "vst_066ets29e3jhggs56ezahrh44r",
+      "task_id": "vst_5rjbedd07tbz9r9xjcyc0ahvgt",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_066ets29e3jhggs56ezahrh44r",
+    "visual_task_id": "vst_5rjbedd07tbz9r9xjcyc0ahvgt",
     "warnings": []
   },
   "_returncode": 0,

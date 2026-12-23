@@ -1,0 +1,38 @@
+[r41-real] launch
+[r41-real] session-ready
+[r41-real] image-consent-confirmed
+[r41-real] image-ocr-complete
+[r41-real] note-confirmed
+[r41-real] note-cas-verified
+[r41-real] search-hit
+[r41-real] scan-consent-confirmed
+[r41-real] scan-ocr-complete
+[r41-real] text-pdf-skipped
+[r41-real] understand-consent-confirmed
+[r41-real] understand-complete
+{
+  "scope": "real configured vision provider (DEEPSEEK_API_KEY via api_key_env), real Electron+bridge+Runtime, isolated HOME/Vault, real PNG/PDF fixtures",
+  "space_id": "sp_01mag7m9canwqpk14adyb7wr3s",
+  "passed": true,
+  "split_layout": true,
+  "consent_dialog_shown": true,
+  "consent_dialog_mentions_model": true,
+  "image_ocr": true,
+  "image_preview_and_result_visible": true,
+  "note_confirmation_e2e": true,
+  "note_source_lineage": true,
+  "note_revision_visible": true,
+  "note_original_asset_unchanged": true,
+  "note_legacy_memory_files": 0,
+  "note_cas_stale_hash_rejected": true,
+  "note_cas_conflict_text": "保存冲突：未覆盖任何一方内容\n\nVault file bytes no longer match the recorded node hash\n\n我的本地草稿\n---\nmkp_version: 1\nmkp_space: sp_01mag7m9canwqpk14adyb7wr3s\nmkp_node: nd_01mag7me7ga3ve6jw7t3e82rr0\nmkp_type: note\nmkp_title: 人工确认修正：页面文字样本 OCR\nmkp_status: active\nmkp_created: 2026-12-23T01:18:14Z\nmkp_updated: 2026-12-23T01:18:14Z\n---\n# 人工确认修正：页面文字样本 OCR\n\n> 来源资料：页面文字样本.png（图片）\n> 模型派生结果：deepseek/deepseek-flash · ocr · m",
+  "note_model_result_distinct": true,
+  "image_ocr_search_hit": true,
+  "scanned_pdf_ocr": true,
+  "text_pdf_skip_banner": "提取图片文字：所选 2 页都有可靠文本层，已优先使用本地文本提取，未调用视觉模型。如需补充视觉理解请使用图片理解。\n×",
+  "text_layer_pdf_skips_vision_ocr": true,
+  "image_understanding": true,
+  "note_reload_persistence": true,
+  "reload_persistence": true,
+  "page_errors": []
+}

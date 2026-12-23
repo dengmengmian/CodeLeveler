@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_60hst2n688z2hbw7cj44x9mq5y",
-      "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+      "analysis_id": "vsa_6ekhc3t4erpmqn208rvfdhbfjk",
+      "asset_id": "ast_01mag7d6r8y42a6t85ecwcs10t",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_2tvj0y3cfeyy0gx6w0cpca2tm0"
+        "chk_01sef0vc6x1900f2j562885dw4"
       ],
-      "completed_at": "2026-12-23T00:37:06Z",
+      "completed_at": "2026-12-23T01:14:24Z",
       "consented": true,
-      "created_at": "2026-12-23T00:37:00Z",
+      "created_at": "2026-12-23T01:14:17Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -40,7 +40,23 @@
       "request_dispatched": true,
       "result": {
         "answer": null,
-        "elements": [],
+        "elements": [
+          {
+            "detail": "黑色粗体中文：混合文档 第二页",
+            "kind": "text",
+            "label": "标题"
+          },
+          {
+            "detail": "红棕色粗体大写英文：MIXED_SCAN_PAGE_TWO",
+            "kind": "text",
+            "label": "英文标识"
+          },
+          {
+            "detail": "黑色中文：说明：本页为纯图片扫描页，无文本层。",
+            "kind": "text",
+            "label": "说明文字"
+          }
+        ],
         "has_readable_text": true,
         "interpretations": [],
         "text_regions": [
@@ -51,25 +67,25 @@
         "unknowns": [],
         "unreadable_regions": [],
         "visible_text": "混合文档 第二页\nMIXED_SCAN_PAGE_TWO\n说明：本页为纯图片扫描页，无文本层。",
-        "visual_description": ""
+        "visual_description": "白色背景页面，左上方有三行左对齐文字：第一行为黑色粗体中文标题，第二行为红棕色粗体大写英文标识，第三行为较小的黑色中文说明文字。页面其余部分为空白。"
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_4c31srbcbjsa8yt9cvj2804v9h"
+        "src_4dyt15xh7tsqp7rpyxj2erxwx7"
       ],
       "status": "completed",
-      "task_id": "vst_639jsadmwae87q63g921ms9rtf",
-      "updated_at": "2026-12-23T00:37:06Z",
+      "task_id": "vst_22qzn4jph1myexwvyp0tyq52a2",
+      "updated_at": "2026-12-23T01:14:24Z",
       "usage": {
         "cache_creation_input_tokens": 0,
-        "cached_input_tokens": 768,
-        "estimated_cost_usd_micros": 282,
+        "cached_input_tokens": 0,
+        "estimated_cost_usd_micros": 357,
         "input_tokens": 1753,
-        "latency_ms": 3418,
-        "output_tokens": 140,
+        "latency_ms": 4255,
+        "output_tokens": 409,
         "requests": 1,
-        "total_tokens": 1893
+        "total_tokens": 2162
       },
       "validation_status": "model_derived"
     }
@@ -79,7 +95,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+    "asset_id": "ast_01mag7d6r8y42a6t85ecwcs10t",
     "asset_parse_status": "parsed",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -95,7 +111,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_639jsadmwae87q63g921ms9rtf；跳过 1 个有可靠文本层的页面（使用本地文本提取）",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_22qzn4jph1myexwvyp0tyq52a2；跳过 1 个有可靠文本层的页面（使用本地文本提取）",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -111,12 +127,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_60hst2n688z2hbw7cj44x9mq5y"
+      "vsa_6ekhc3t4erpmqn208rvfdhbfjk"
     ],
     "visual_consent": {
       "action_description": "将把「mixed.pdf」的 第 2 页 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "mixed.pdf",
-      "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+      "asset_id": "ast_01mag7d6r8y42a6t85ecwcs10t",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -129,10 +145,10 @@
         2
       ],
       "provider": "deepseek",
-      "task_id": "vst_639jsadmwae87q63g921ms9rtf",
+      "task_id": "vst_22qzn4jph1myexwvyp0tyq52a2",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_639jsadmwae87q63g921ms9rtf",
+    "visual_task_id": "vst_22qzn4jph1myexwvyp0tyq52a2",
     "warnings": []
   },
   "_returncode": 0,

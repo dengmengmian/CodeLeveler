@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_6y73hc0r9dqj6j8yze3nfxt26w",
-      "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+      "analysis_id": "vsa_3snsz9cp1jhmgcfmh4sfj9p45q",
+      "asset_id": "ast_01mag7bbcxhqyen4pb16pce6a3",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_3ry97491m0808y2drwe6z6t6sw"
+        "chk_52ykbn76jb8dzm5c48j869tj6w"
       ],
-      "completed_at": "2026-12-23T00:36:01Z",
+      "completed_at": "2026-12-23T01:13:20Z",
       "consented": true,
-      "created_at": "2026-12-23T00:35:57Z",
+      "created_at": "2026-12-23T01:13:16Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -38,22 +38,22 @@
         "answer": null,
         "elements": [
           {
-            "detail": "Bold black heading at top left: Release Notes — Vision R4.1",
+            "detail": "Bold heading: Release Notes — Vision R4.1",
             "kind": "text",
-            "label": "Heading"
+            "label": "Title"
           },
           {
-            "detail": "Regular black text: Owner: Dana Reed",
+            "detail": "Owner: Dana Reed",
             "kind": "text",
             "label": "Owner line"
           },
           {
-            "detail": "Bold black text: Deploy token: EN_VISION_7721",
+            "detail": "Bold: Deploy token: EN_VISION_7721",
             "kind": "text",
             "label": "Deploy token line"
           },
           {
-            "detail": "Regular black text: Status: READY (not PENDING)",
+            "detail": "Status: READY (not PENDING)",
             "kind": "text",
             "label": "Status line"
           },
@@ -75,25 +75,25 @@
         "unknowns": [],
         "unreadable_regions": [],
         "visible_text": "Release Notes — Vision R4.1\n\nOwner: Dana Reed\n\nDeploy token: EN_VISION_7721\n\nStatus: READY (not PENDING)\n\nWindow: 2026-12-23 09:30 UTC",
-        "visual_description": "A white rectangular card with a thin light-gray border on a white background. Five left-aligned lines of sans-serif text are stacked vertically: a bold heading, an owner line, a bold deploy token line, a status line, and a gray window line."
+        "visual_description": "A white rectangular card with a thin light-gray border on a white background. Inside, left-aligned black sans-serif text is arranged in five lines: a bold title at the top, followed by an owner line, a bold deploy token line, a status line, and a gray window line at the bottom."
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_1jgxtfhbkjfysxdckwwqczzpxy"
+        "src_5552k94g3ym7sn7v8ssjbcq11b"
       ],
       "status": "completed",
-      "task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
-      "updated_at": "2026-12-23T00:36:01Z",
+      "task_id": "vst_3fa5tyxw4r9at0p1e9geyp5fqy",
+      "updated_at": "2026-12-23T01:13:20Z",
       "usage": {
         "cache_creation_input_tokens": 0,
         "cached_input_tokens": 768,
-        "estimated_cost_usd_micros": 280,
+        "estimated_cost_usd_micros": 279,
         "input_tokens": 1037,
-        "latency_ms": 3607,
-        "output_tokens": 491,
+        "latency_ms": 3922,
+        "output_tokens": 487,
         "requests": 1,
-        "total_tokens": 1528
+        "total_tokens": 1524
       },
       "validation_status": "model_derived"
     }
@@ -103,7 +103,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+    "asset_id": "ast_01mag7bbcxhqyen4pb16pce6a3",
     "asset_parse_status": "metadata_only",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -119,7 +119,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_3fa5tyxw4r9at0p1e9geyp5fqy",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -133,12 +133,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_6y73hc0r9dqj6j8yze3nfxt26w"
+      "vsa_3snsz9cp1jhmgcfmh4sfj9p45q"
     ],
     "visual_consent": {
       "action_description": "将把「en-text.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "en-text.png",
-      "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+      "asset_id": "ast_01mag7bbcxhqyen4pb16pce6a3",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -149,10 +149,10 @@
       "page_count": 1,
       "page_numbers": [],
       "provider": "deepseek",
-      "task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+      "task_id": "vst_3fa5tyxw4r9at0p1e9geyp5fqy",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+    "visual_task_id": "vst_3fa5tyxw4r9at0p1e9geyp5fqy",
     "warnings": []
   },
   "_returncode": 0,

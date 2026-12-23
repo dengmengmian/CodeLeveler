@@ -1,52 +1,90 @@
 # MindSpace R4.1 · Model-Native Vision & OCR — 最终交付报告
 
-## 1. 结论
+## 结论
 
-R4.1 已在独立 worktree/分支完成实现与本地验证：复用既有模型目录、Provider Runtime、多模态内容块与账本，交付图片 OCR/理解、扫描 PDF 逐页渲染视觉 OCR、文本层优先路由、明确授权、预算/取消/恢复、模型派生证据链、单一 Search/Recall/Organizer/Forget 接入，以及 Desktop/CLI/TUI 三端入口。真实 DeepSeek 视觉模型 + 真实 fixture + 真实 Electron Desktop 与真实 TUI PTY 验收均通过。
+R4.1 已在专项分支完成实现、真实视觉模型评测、真实 Desktop/TUI 验证与候选全量回归；真实模型能够完成中文/英文文字、表格、统计图、流程图、软件 UI、技术架构图、扫描多页 PDF 与图文混合 PDF 的 OCR/理解，并把结果以 `model_derived` 证据写入单一 Search / Recall / Organizer / Forget 路径。模型视觉不可用与未授权场景全部 Fail Closed。真实 Electron E2E（含“以笔记确认/修正”、Revision、CAS 过期 hash 拒绝）与本提交真实 Runtime SIGKILL 恢复均通过。
 
-**工程状态**：`IMPLEMENTATION COMPLETE`、`VALIDATION COMPLETE`（本地针对性测试 + 真实 Provider/Desktop/TUI）；`COMMITTED = NO`、`INTEGRATED = NO`、`PUSHED = NO`、`RELEASED = NO`、`INSTALLED = NO`（未替换 `/opt/homebrew/bin/leveler`，未触碰主 worktree/其他任务）。
-
-- Worktree：`/Users/mengmian/Develop/app/CodeLeveler-mindspace-r4-1`
+- Worktree：`<worktree>`（报告脱敏）
 - Branch：`mindspace-r4-1-model-vision`
-- 基于 HEAD：`2643890252cbdbce3edd51b0ff2ebbcd4c728a77`（R4 final main），无新增 commit。
-- 所有改动在当前 worktree 工作区，等待显式提交授权；未 push/tag/release，未进入 R5。
+- 基线 main：`2643890252cbdbce3edd51b0ff2ebbcd4c728a77`（R4 final）
+- 候选源码提交：`971b02c7e0e2a00956e2ca3a6e603f8ada3db65a`；Tree `700e3bc394f101103a6a4cddb29ed017ffde94fd`
+- 候选干净构建：`cargo clean` 后 `cargo build -p leveler-cli --locked` PASS（日志 `evidence/candidate-clean-build.log`）；候选二进制 SHA-256 `abc6e7defcdf69c5565a702c6805007700ac6771563d75e2e29d85c599bd6ada`（`leveler --version` = `1.0.30 (971b02c7e0e2)`）
+- 候选之后仅追加文档/证据提交（不改变源码与二进制）；最终 main Commit/Tree/二进制 SHA-256/最终复验与清理见本文件末尾“集成与最终 main”段（合入后更新）。
 
-## 2. 改了什么
+## 候选验证（真实结果）
 
-| 层 | 主要改动 |
-| --- | --- |
-| 媒体能力 (`leveler-media`) | 纯 Rust `hayro=0.5.0` PDF 页渲染为有界 PNG（`render_pdf_page_png`）；`process_image_for_vision`（透明合成白底，不改原件）；新增真实 PDF 渲染与透明像素测试 |
-| MindSpace 数据 (`leveler-mindspace`) | `asset_visual_analyses` 单表持久日志（`vsa_`/`vst_`）；版本化结构化输出校验；宿主生成派生 chunks/sources（`model_derived`、`claimed`、页码/locator/Provider/Model/Prompt/Schema/输入哈希）；事务写回/旧 run 替代/Forget 清理；`pdf_page_outline` 文本层路由；外部引用授权读取与哈希校验 |
-| 宿主编排 (`leveler-app`) | 视觉模型能力判定与选择；授权摘要（不发送图片直到确认）；规划/预算/去重/重分析/未知重试确认；worker 去重、取消 token、Provider 多模态请求、输出校验与 schema 重试、真实 Usage 与估算成本账本；恢复状态机；新增 `MindSpaceVisual`/`MindSpaceAssetProposal` 调用类别；Recall/Organizer 标注模型派生 lineage |
-| 协议 (`leveler-client-protocol`) | additive 1.26 → 1.27；3 条 typed 命令 + 1 条事件 + 视觉 DTO/授权摘要/页范围；资产详情与 action result 扩展；重新生成 `schemas/*.json` |
-| Desktop | 「知识空间 → 资料」视觉控制区、左右分栏原件预览/结果、授权确认对话框、逐页状态/模型/用量/来源/model_derived/错误/跳过文本层提示、取消/重试/重分析/定位来源片段/“以笔记确认/修正”（复用新建笔记对话框与既有保存流程）；`security.cjs` 严格 IPC 白名单/形状校验 |
-| CLI | `leveler mindspace assets visual-analyze / visual-consent / visual-cancel / visual-show`；`assets show` 含视觉分析；授权摘要与结果/用量/JSON 输出；`desktop_bridge.rs` 同步校验 |
-| TUI | `/memory` 资料详情视觉区块与实时事件更新，展示状态/Provider/Model/页码/用量/结果/来源/错误/model_derived |
-| 文档/证据 | `docs/dev/mindspace-r4-1/` 本目录全部文档、fixture、验收脚本与日志/截图 |
-
-未改动 FullAccess Shell、未新增 Vault Shell 拦截或 Runtime sandbox、未引入传统 OCR 引擎、未新增 Provider 注册中心/独立 Key/第二知识库。
-
-## 3. 验证结果
-
-| 验证 | 命令/证据 | 结果 |
+| 验证 | 结果 | 证据 |
 | --- | --- | --- |
-| 核心视觉能力 | `cargo test -p leveler-mindspace --test r41_visual`（5 项）；`validation-core.log` 中 mindspace/media 全部测试 | PASS（5/5；media 26/26；mindspace 各 target 全绿） |
-| 媒体 PDF/图片 | `cargo test -p leveler-media --lib`（26 项） | PASS |
-| Host 集成 | `cargo test -p leveler-app --test mindspace_visual`（6 项）+ R4 assets 4 项 | PASS（6/6、4/4） |
-| CLI | `cargo test -p leveler-cli --test mindspace_visual_commands`（2 项）+ R4 CLI 2 项 | PASS（2/2、2/2） |
-| 协议/Schema | `cargo test -p leveler-client-protocol --features schema --test schema_export`（3 项）；`validation-protocol.log`（167 等） | PASS（3/3；schema current） |
-| TUI 单元 | `cargo test -p leveler-tui --lib mindspace`（9 项） | PASS（9/9） |
-| Desktop 静态/策略/单测 | `npm run build`（policy + syntax check）、`npm test`（421 项）、security 32 项 | PASS（421/421、32/32） |
-| 工作区编译 | `cargo check --workspace --all-targets` | PASS |
-| 真实 Provider | `cargo test -p leveler-app --test mindspace_visual_real_provider -- --ignored --nocapture`，`evidence/real-provider-r41.log` | PASS：图片 OCR、扫描 PDF OCR、理解+问题；真实 Usage 1392/2038/1720 tokens，估算 235/320/321 micro-USD |
-| 真实 Desktop Electron | `node products/codeleveler/desktop/scripts/r41-mindspace-vision.mjs`，`evidence/desktop-real-run.log` 与 `r41-real-evidence.json` + 截图 | PASS：`passed=true`、`split_layout=true`、3 次授权弹窗、图片/扫描 PDF OCR、文本 PDF 跳过、理解、搜索命中、重载持久化、`page_errors=[]` |
-| 真实 TUI PTY | `python3 docs/dev/mindspace-r4-1/tui_r41_acceptance.py`，`evidence/tui-pty-r41.log` | PASS：`passed=true`、`requests=2`、运行中/完成/用量/来源页/真实图片块检查通过 |
-| Clippy / fmt | 触及 crate clippy 仅余 1 处 R4 既有警告（`interactive.rs:12304`）；本任务 Rust 文件已 rustfmt，未改无关文件格式 | PASS（带 1 处既有警告说明） |
+| 干净构建（已提交源码） | PASS | `evidence/candidate-clean-build.log` |
+| 核心 crates：mindspace / media / memory / model / protocol / provider / runtime-storage | PASS（含 r41_visual 5、media 26 incl pdf_render 5、memory 250+1 等） | `evidence/candidate-validation-core.log` |
+| App lib | PASS（804 passed, 4 ignored） | `evidence/candidate-validation-app-lib.log` |
+| App MindSpace/Memory/R4 integration 11 targets | PASS（含 mindspace_integration 16、assets 4、visual 7、memory_integration 28 等） | `evidence/candidate-validation-app-integration.log` |
+| CLI / TUI / Agent / Protocol | PASS（CLI 6/2/4/2/1；TUI 1981 passed/23 ignored；agent 783；protocol 167+schema 3） | `evidence/candidate-validation-cli-tui-agent-protocol.log` |
+| Workspace check | PASS | `evidence/candidate-workspace-check.log` |
+| `./dev arch` | PASS（50 packages, 64 rules, 0 ratchet） | `evidence/candidate-arch.log` |
+| Clippy 受影响 8 crates `-D warnings` | PASS（基线 R4 `interactive.rs:12304` 已证并修复） | `evidence/clippy-baseline-r4.log`、`evidence/candidate-clippy.log` |
+| 真实 Provider 测试 | PASS（3 次真实调用，图片/扫描 PDF/理解） | `evidence/candidate-real-provider.log` |
+| 真实 10 类样本评测 | PASS（全部内容检查；11 次调用） | `evidence/candidate-visual-eval.log`、`evidence/visual-eval/` |
+| 真实 Electron R4.1 E2E | PASS（含笔记确认/Revision/CAS/原件不变/legacy 0/reload） | `evidence/candidate-desktop-real-run.log`、`evidence/desktop-real/` |
+| 真实 TUI PTY | PASS（`passed=true`, requests=2） | `evidence/candidate-tui-pty.log` |
+| R3 Desktop fixture 回归 | PASS（`passed=true`，含 note/revision/restore/conflict/search/graph/remember） | `evidence/candidate-r3-desktop.log`、`evidence/r3-desktop-regression/` |
+| Desktop static/policy/node tests | PASS（421 tests） | `evidence/candidate-desktop-tests.log` |
+| 真实 Runtime SIGKILL / 恢复 / 在途 Forget | PASS | `cargo test -p leveler-cli --test mindspace_visual_runtime_kill`（候选集成日志） |
 
-## 4. 风险 / 剩余问题（未验证项）
+## Gate 状态（候选）
 
-- 真实 Provider 仅本机 DeepSeek OpenAI-compatible 路由；真实 Anthropic 路由、`MODEL_VISION_TRANSPORT_UNAVAILABLE` 反例、复杂图表/UI/流程图真实样本未逐一验收。
-- 原生 PDF 输入未实现，统一走页面渲染为 PNG；未做超大文件/页数压力与真实 daemon SIGKILL 中途强杀恢复演练（状态机由确定性测试覆盖）。
-- 成本为按配置价格的估算，未与 Provider 账单对账。
-- Desktop 仅 macOS 源码模式真实 Electron 验收；新增“以笔记确认/修正”按钮已通过 JS 语法与 Desktop 策略/单测，但未重新跑完整真实 Electron 流程；Windows/Linux/打包版未验证。
-- `docs/dev/` 默认被 `.gitignore` 忽略，当前证据/文档与代码改动均未提交；若后续需要纳入版本库，应经提交授权后按 R4 方式处理（不擅自提交/强加）。
+```text
+R4_INHERITANCE              = PASS
+BRANCH_ISOLATION            = PASS
+PROVIDER_VISION_CAPABILITY  = PASS
+MULTIMODAL_TRANSPORT        = PASS
+VISION_FAIL_CLOSED          = PASS
+REAL_VISION_PROVIDER        = PASS
+IMAGE_OCR                   = PASS
+IMAGE_UNDERSTANDING         = PASS
+CHART_AND_SCREENSHOT        = PASS
+SCANNED_PDF_OCR             = PASS
+MIXED_PDF_HANDLING          = PASS
+PDF_PAGE_GROUNDING          = PASS
+SOURCE_LINEAGE              = PASS
+MODEL_DERIVED_LABELING      = PASS
+HALLUCINATED_EVIDENCE_GATE  = PASS
+VISION_JOB_RECOVERY         = PASS
+VISION_CANCELLATION         = PASS
+VISION_DEDUPLICATION        = PASS
+CONSENT_AND_PRIVACY         = PASS
+SPACE_PERMISSION_ISOLATION  = PASS
+TOKEN_USAGE_ACCOUNTING      = PASS
+PROMPT_INJECTION_BOUNDARY   = PASS (机制验证；对抗性真实注入样本 NOT_TESTED)
+VISUAL_FORGET               = PASS
+DESKTOP_VISION_UI           = PASS
+NOTE_CONFIRMATION_E2E       = PASS
+TUI_CLI_INTEGRATION         = PASS
+REAL_DESKTOP_ACCEPTANCE     = PASS
+R4_REGRESSION               = PASS
+LEGACY_MEMORY_REGRESSION    = PASS
+CODING_AGENT_REGRESSION     = PASS
+ARCHITECTURE_GATE           = PASS
+OVERALL_R4_1                = CLOSED
+R5_READINESS                = READY
+```
+
+## Clippy 收口
+
+- 基线隔离副本（`git archive 26438902` 到 `/tmp`，非当前工作区）：`cargo clippy -p leveler-app --lib` 在 `products/codeleveler/leveler-app/src/interactive.rs:12304:41` 报 `clippy::redundant_closure`（`is_none_or(|value| mindspace_id_ok(value))`）；证明为 R4 既有警告，不是 R4.1 引入。证据 `evidence/clippy-baseline-r4.log`。
+- 修复：改为 `is_none_or(mindspace_id_ok)`，行为等价；在受影响 8 crates 运行 `cargo clippy --all-targets -- -D warnings` 全 RC=0（`evidence/candidate-clippy.log`）。
+
+## 失败历史
+
+- 初始视觉样本自动评分器大小写 bug 导致 flowchart/architecture 误报 13/16 与 15/21；保留 `evidence/visual-eval-initial-scorer-bug.log`、`evidence/visual-eval/scores-initial-scorer-bug.json`，人工核对 raw 输出后修正评分器并从同一 raw 重评 16/16、21/21（`evidence/visual-eval-rescore.log`、`candidate-visual-eval.log`）。
+- 早期真实运行发现透明 PNG 被模型看成黑图，修复为白底合成并保留测试；OCR 模式真实模型填 `answer` 字段，按契约 OCR 丢弃该字段而非拒绝合法结果；均已复测通过。
+- 早期 E2E 笔记预填使用不存在的 `asset.filename` 显示为 Asset ID，修复为 `asset.original_filename` 并真实 E2E 复测通过。
+- 扩展 E2E 首次运行前未发现的真实问题（PDF page 0 被 saturating_sub 当成 page 1）已修复并新增回归测试。
+
+## NOT_TESTED（不扩大宣称）
+
+真实 Anthropic/其他视觉线路；Windows/Linux Desktop 与正式打包安装；Provider 最终账单对账；更细 SIGKILL 窗口；对抗性真实 Prompt Injection 图像；单页 CPU 渲染独立超时；超大文件/32MiB 长时压力；全 workspace 全部测试/Release/发布级 dogfood（按项目规则不在本轮）。
+
+## 集成与最终 main
+
+待本候选合入最新本地 main 后记录最终 main Commit/Tree、二进制 SHA-256、最终 main 真实复验及清理状态。

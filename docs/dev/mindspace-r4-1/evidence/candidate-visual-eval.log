@@ -1,0 +1,42 @@
+{
+  "zh-text.png": [
+    true,
+    "9/9"
+  ],
+  "en-text.png": [
+    true,
+    "8/8"
+  ],
+  "table.png": [
+    true,
+    "20/20"
+  ],
+  "chart.png": [
+    true,
+    "14/14"
+  ],
+  "flowchart.png": [
+    true,
+    "16/16"
+  ],
+  "ui.png": [
+    true,
+    "11/11"
+  ],
+  "architecture.png": [
+    true,
+    "21/21"
+  ],
+  "uncertain.png": [
+    true,
+    "9/9"
+  ],
+  "scanned-2pages.pdf": [
+    true,
+    "13/13"
+  ],
+  "mixed.pdf": [
+    true,
+    "8/8"
+  ]
+}

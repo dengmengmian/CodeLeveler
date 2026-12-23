@@ -1,0 +1,21 @@
+=== cli mindspace_commands
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.64s
+=== cli mindspace_assets_commands
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.28s
+=== cli memory_commands
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.63s
+=== cli mindspace_visual_commands
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.51s
+=== cli mindspace_visual_runtime_kill
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.98s
+=== tui lib
+test result: ok. 1981 passed; 0 failed; 23 ignored; 0 measured; 0 filtered out; finished in 11.49s
+=== protocol schema+lib
+test result: ok. 167 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== agent lib
+test result: ok. 783 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.07s
+DONE

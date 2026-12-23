@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_7594ye0c95qb1ahdwdxbymtz81",
-      "asset_id": "ast_01mag57atvm2rta6vg9c7mwtnj",
+      "analysis_id": "vsa_09ejvwedpgmp7fwdy5anaggbpd",
+      "asset_id": "ast_01mag7bnp191718q5v5f2072hk",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_0rxtnh4mvy1zme8ex48yx41dky"
+        "chk_1y6v10h420x3bmg5k4vjxtzn5e"
       ],
-      "completed_at": "2026-12-23T00:36:13Z",
+      "completed_at": "2026-12-23T01:13:32Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:07Z",
+      "created_at": "2026-12-23T01:13:27Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -35,7 +35,7 @@
       "remote_result_unknown": false,
       "request_dispatched": true,
       "result": {
-        "answer": "各月数值：Jan = 12、Feb = 18、Mar = 9、Apr = 24（单位：千次）。峰值出现在 Apr（4月），数值为 24（千次），图中右上角也标注“峰值 Apr = 24”。",
+        "answer": "各月数值：Jan = 12，Feb = 18，Mar = 9，Apr = 24（单位：千次）。峰值出现在 Apr，数值为 24（图中标注“峰值 Apr = 24”）。",
         "elements": [
           {
             "detail": "月度调用量（千次）",
@@ -48,82 +48,67 @@
             "label": "峰值标注"
           },
           {
-            "detail": "纵轴刻度 0、10、20、30；横轴类别 Jan、Feb、Mar、Apr；柱顶数值标签分别为 12、18、9、24；Apr 柱为橙红色，其余为蓝色",
+            "detail": "四根柱子：Jan 12、Feb 18、Mar 9、Apr 24；前三根为蓝色，Apr 为橙红色",
             "kind": "chart",
             "label": "柱状图"
+          },
+          {
+            "detail": "12、18、9、24 分别位于各柱顶部",
+            "kind": "text",
+            "label": "数据标签"
+          },
+          {
+            "detail": "Jan、Feb、Mar、Apr",
+            "kind": "text",
+            "label": "横轴标签"
+          },
+          {
+            "detail": "0、10、20、30",
+            "kind": "text",
+            "label": "纵轴刻度"
           },
           {
             "detail": "单位：千次 · 数据来源：模拟样本",
             "kind": "text",
             "label": "脚注"
-          },
-          {
-            "detail": "蓝色柱，柱顶标注 12",
-            "kind": "object",
-            "label": "柱 Jan"
-          },
-          {
-            "detail": "蓝色柱，柱顶标注 18",
-            "kind": "object",
-            "label": "柱 Feb"
-          },
-          {
-            "detail": "蓝色柱，柱顶标注 9",
-            "kind": "object",
-            "label": "柱 Mar"
-          },
-          {
-            "detail": "橙红色柱，柱顶标注 24",
-            "kind": "object",
-            "label": "柱 Apr"
           }
         ],
         "has_readable_text": true,
         "interpretations": [
-          "图表为单系列柱状图，展示 1 至 4 月的月度调用量（单位：千次）。",
-          "数值从 Jan 的 12 上升到 Feb 的 18，Mar 回落至 9，Apr 升至最高 24。",
-          "Apr 柱以橙红色高亮，与右上角“峰值 Apr = 24”的标注相呼应，表明 4 月为峰值月。",
-          "数据来源标注为“模拟样本”，即示例/模拟数据。"
+          "图表为月度调用量柱状图，单位为千次，数据来源标注为模拟样本。",
+          "Apr 柱以橙红色高亮，与右上角“峰值 Apr = 24”标注一致，表明 Apr 为峰值月份。",
+          "数值从 Jan 到 Feb 上升，Mar 回落至最低，Apr 达到最高。"
         ],
         "text_regions": [
-          "月度调用量（千次）",
-          "峰值 Apr = 24",
-          "30",
-          "20",
-          "10",
-          "0",
-          "12",
-          "18",
-          "9",
-          "24",
-          "Jan",
-          "Feb",
-          "Mar",
-          "Apr",
-          "单位：千次 · 数据来源：模拟样本"
+          "左上标题：月度调用量（千次）",
+          "右上标注：峰值 Apr = 24",
+          "纵轴刻度：0、10、20、30",
+          "柱顶数值：12、18、9、24",
+          "横轴标签：Jan、Feb、Mar、Apr",
+          "底部脚注：单位：千次 · 数据来源：模拟样本"
         ],
         "unknowns": [],
         "unreadable_regions": [],
         "visible_text": "月度调用量（千次）\n峰值 Apr = 24\n30\n20\n10\n0\n12\n18\n9\n24\nJan\nFeb\nMar\nApr\n单位：千次 · 数据来源：模拟样本",
-        "visual_description": "白色背景的柱状图。左上角为黑色粗体标题“月度调用量（千次）”。左侧纵轴为黑色细线，刻度自下而上为 0、10、20、30；底部横轴为黑色细线，四个类别标签从左到右为 Jan、Feb、Mar、Apr。四根柱子中 Jan、Feb、Mar 为蓝色，Apr 为橙红色高亮；每根柱顶上方有黑色粗体数值标签，依次为 12、18、9、24。图表右上方有橙红色粗体标注“峰值 Apr = 24”。图表右下方有灰色小字脚注“单位：千次 · 数据来源：模拟样本”。"
+        "visual_description": "白底柱状图。左上角为黑色粗体标题“月度调用量（千次）”。左侧纵轴刻度自下而上为 0、10、20、30，底部横轴为四个类别标签 Jan、Feb、Mar、Apr。四根柱子中 Jan、Feb、Mar 为蓝色，Apr 为橙红色高亮；每根柱顶上方有黑色粗体数值标签，依次为 12、18、9、24。图表右上方有橙红色粗体标注“峰值 Apr = 24”。右下角有灰色小字脚注“单位：千次 · 数据来源：模拟样本”。"
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_5ybjj85zqdm0c839hre4cbdwgy"
+        "src_0bmaqystz0af4esh30fhv5yr9x"
       ],
       "status": "completed",
-      "task_id": "vst_3b51jqp2wepqs3z7cydk18jbzp",
-      "updated_at": "2026-12-23T00:36:13Z",
+      "task_id": "vst_5xmp1c7n048r025y3kkee191dd",
+      "updated_at": "2026-12-23T01:13:32Z",
       "usage": {
         "cache_creation_input_tokens": 0,
         "cached_input_tokens": 1024,
-        "estimated_cost_usd_micros": 409,
+        "estimated_cost_usd_micros": 385,
         "input_tokens": 1213,
-        "latency_ms": 5810,
-        "output_tokens": 864,
+        "latency_ms": 5570,
+        "output_tokens": 780,
         "requests": 1,
-        "total_tokens": 2077
+        "total_tokens": 1993
       },
       "validation_status": "model_derived"
     }
@@ -133,7 +118,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag57atvm2rta6vg9c7mwtnj",
+    "asset_id": "ast_01mag7bnp191718q5v5f2072hk",
     "asset_parse_status": "metadata_only",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -149,7 +134,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3b51jqp2wepqs3z7cydk18jbzp",
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_5xmp1c7n048r025y3kkee191dd",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -163,12 +148,12 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_7594ye0c95qb1ahdwdxbymtz81"
+      "vsa_09ejvwedpgmp7fwdy5anaggbpd"
     ],
     "visual_consent": {
       "action_description": "将把「chart.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "chart.png",
-      "asset_id": "ast_01mag57atvm2rta6vg9c7mwtnj",
+      "asset_id": "ast_01mag7bnp191718q5v5f2072hk",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 569,
       "estimated_tokens": 3200,
@@ -179,10 +164,10 @@
       "page_count": 1,
       "page_numbers": [],
       "provider": "deepseek",
-      "task_id": "vst_3b51jqp2wepqs3z7cydk18jbzp",
+      "task_id": "vst_5xmp1c7n048r025y3kkee191dd",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_3b51jqp2wepqs3z7cydk18jbzp",
+    "visual_task_id": "vst_5xmp1c7n048r025y3kkee191dd",
     "warnings": []
   },
   "_returncode": 0,

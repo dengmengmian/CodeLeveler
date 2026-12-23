@@ -1,16 +1,16 @@
 {
   "analyses": [
     {
-      "analysis_id": "vsa_0cej42yvamqzv7cep0pjh4710a",
-      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "analysis_id": "vsa_5g9gg65q95j5appz594d9qt99j",
+      "asset_id": "ast_01mag7crzs855kcs6h4g8y0rvf",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_2z7655y47y9z9csbs0aktqxfyh"
+        "chk_5yp8a5jny6096k2zzhfdkrk1gj"
       ],
-      "completed_at": "2026-12-23T00:36:53Z",
+      "completed_at": "2026-12-23T01:14:10Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:46Z",
+      "created_at": "2026-12-23T01:14:03Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -52,7 +52,7 @@
             "label": "Identifier"
           },
           {
-            "detail": "Black text: 内容： 部署窗口 2026-12-24 10:00",
+            "detail": "Black text: 内容：部署窗口 2026-12-24 10:00",
             "kind": "text",
             "label": "Content line"
           },
@@ -67,45 +67,45 @@
         "text_regions": [
           "扫描页 第一页",
           "SCAN_PAGE_ONE_731",
-          "内容： 部署窗口 2026-12-24 10:00",
+          "内容：部署窗口 2026-12-24 10:00",
           "第1页/共2页"
         ],
         "unknowns": [],
         "unreadable_regions": [],
-        "visible_text": "扫描页 第一页\nSCAN_PAGE_ONE_731\n内容： 部署窗口 2026-12-24 10:00\n第1页/共2页",
+        "visible_text": "扫描页 第一页\nSCAN_PAGE_ONE_731\n内容：部署窗口 2026-12-24 10:00\n第1页/共2页",
         "visual_description": "A plain off-white page with four left-aligned lines of text: a bold black Chinese heading, a bold blue uppercase identifier, a black content line with a date and time, and a smaller gray page indicator near the bottom left."
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_5a1rq7rvs7av8cjgz2ac86x88p"
+        "src_3bnndc6xeeansahbdzcgeagpst"
       ],
       "status": "completed",
-      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
-      "updated_at": "2026-12-23T00:36:53Z",
+      "task_id": "vst_1ygb3vdv6eg66c0vk4qp9n21j5",
+      "updated_at": "2026-12-23T01:14:10Z",
       "usage": {
         "cache_creation_input_tokens": 0,
-        "cached_input_tokens": 512,
-        "estimated_cost_usd_micros": 366,
+        "cached_input_tokens": 1536,
+        "estimated_cost_usd_micros": 365,
         "input_tokens": 1753,
-        "latency_ms": 4140,
-        "output_tokens": 440,
+        "latency_ms": 4173,
+        "output_tokens": 437,
         "requests": 1,
-        "total_tokens": 2193
+        "total_tokens": 2190
       },
       "validation_status": "model_derived"
     },
     {
-      "analysis_id": "vsa_4vq2vfdf7m4fw9x8hx283zw72v",
-      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "analysis_id": "vsa_74mten5cyrdfmgf3vyjkyw35qh",
+      "asset_id": "ast_01mag7crzs855kcs6h4g8y0rvf",
       "attempt": 1,
       "cancel_requested": false,
       "chunk_ids": [
-        "chk_2ha631qmj55qgxn5msabqs9vwm"
+        "chk_41g72j8wzdj0dr6xc3ampfa6md"
       ],
-      "completed_at": "2026-12-23T00:37:00Z",
+      "completed_at": "2026-12-23T01:14:17Z",
       "consented": true,
-      "created_at": "2026-12-23T00:36:46Z",
+      "created_at": "2026-12-23T01:14:03Z",
       "error_code": null,
       "error_message": null,
       "index_state": "indexed",
@@ -137,22 +137,22 @@
         "answer": null,
         "elements": [
           {
-            "detail": "Bold black Chinese heading at upper left",
+            "detail": "Bold black Chinese text: 扫描页 第二页",
             "kind": "text",
             "label": "Heading"
           },
           {
-            "detail": "Bold reddish-brown uppercase identifier with underscores",
+            "detail": "Bold reddish-brown uppercase text with underscores: SCAN_PAGE_TWO_842",
             "kind": "text",
             "label": "Identifier"
           },
           {
-            "detail": "Black Chinese sentence with a time value",
+            "detail": "Black text: 内容：回滚验证通过，结束时间 18:30",
             "kind": "text",
             "label": "Body line"
           },
           {
-            "detail": "Gray page indicator at lower left",
+            "detail": "Small gray text: 第 2 页 / 共 2 页",
             "kind": "text",
             "label": "Footer"
           }
@@ -168,25 +168,25 @@
         "unknowns": [],
         "unreadable_regions": [],
         "visible_text": "扫描页 第二页\nSCAN_PAGE_TWO_842\n内容：回滚验证通过，结束时间 18:30\n第 2 页 / 共 2 页",
-        "visual_description": "A plain off-white page with four left-aligned lines of text: a bold black Chinese heading, a bold reddish-brown identifier, a black Chinese sentence, and a smaller gray page footer near the bottom left."
+        "visual_description": "A plain light-gray/off-white page with four left-aligned lines of text. At the top is a bold black Chinese heading, followed by a bold reddish-brown uppercase identifier, then a black body line, and near the bottom a smaller gray page-number footer."
       },
       "result_schema_version": 1,
       "run_index": 1,
       "source_ids": [
-        "src_0gqqybkrsy4991vg2y8kgtzwwm"
+        "src_0pncczq7a8047mv6y0pkmaq51w"
       ],
       "status": "completed",
-      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
-      "updated_at": "2026-12-23T00:37:00Z",
+      "task_id": "vst_1ygb3vdv6eg66c0vk4qp9n21j5",
+      "updated_at": "2026-12-23T01:14:17Z",
       "usage": {
         "cache_creation_input_tokens": 0,
-        "cached_input_tokens": 512,
-        "estimated_cost_usd_micros": 356,
+        "cached_input_tokens": 1536,
+        "estimated_cost_usd_micros": 364,
         "input_tokens": 1753,
-        "latency_ms": 3600,
-        "output_tokens": 404,
+        "latency_ms": 3421,
+        "output_tokens": 435,
         "requests": 1,
-        "total_tokens": 2157
+        "total_tokens": 2188
       },
       "validation_status": "model_derived"
     }
@@ -196,7 +196,7 @@
     "actual_revision_id": null,
     "asset_available": null,
     "asset_chunks": null,
-    "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+    "asset_id": "ast_01mag7crzs855kcs6h4g8y0rvf",
     "asset_parse_status": "text_unavailable",
     "asset_status": "active",
     "auto_commit_low_auto": null,
@@ -212,7 +212,7 @@
     "expected_revision_id": null,
     "issue_id": null,
     "issue_status": null,
-    "message": "已提交 2 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_4g91z7qppksn9ryfpq0mbtymsw",
+    "message": "已提交 2 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_1ygb3vdv6eg66c0vk4qp9n21j5",
     "migration": null,
     "node_id": null,
     "ok": true,
@@ -226,13 +226,13 @@
     "status": "accepted",
     "vision_model": "deepseek/deepseek-flash",
     "visual_analysis_ids": [
-      "vsa_0cej42yvamqzv7cep0pjh4710a",
-      "vsa_4vq2vfdf7m4fw9x8hx283zw72v"
+      "vsa_5g9gg65q95j5appz594d9qt99j",
+      "vsa_74mten5cyrdfmgf3vyjkyw35qh"
     ],
     "visual_consent": {
       "action_description": "将把「scanned-2pages.pdf」的 第 1、2 页 渲染/压缩为 PNG 图片（2 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
       "asset_filename": "scanned-2pages.pdf",
-      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "asset_id": "ast_01mag7crzs855kcs6h4g8y0rvf",
       "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
       "estimated_cost_usd_micros": 1028,
       "estimated_tokens": 5600,
@@ -246,10 +246,10 @@
         2
       ],
       "provider": "deepseek",
-      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+      "task_id": "vst_1ygb3vdv6eg66c0vk4qp9n21j5",
       "upload_estimate_is_estimate": true
     },
-    "visual_task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+    "visual_task_id": "vst_1ygb3vdv6eg66c0vk4qp9n21j5",
     "warnings": []
   },
   "_returncode": 0,
