@@ -76,6 +76,16 @@ import {
 
 const api = window.desktop;
 const $ = id => document.getElementById(id);
+// The independent MindSpace window follows the session currently shown in
+// this chat window; Main remembers the last confirmed id so MindSpace keeps
+// working after this window closes.
+let publishedMindspaceSession = null;
+function publishMindspaceSession() {
+  const id = current?.session?.id;
+  if (typeof id !== 'string' || !id || id === publishedMindspaceSession) return;
+  publishedMindspaceSession = id;
+  api.mindspaceSetSession?.(id).catch(() => { /* Main retains the previous remembered session */ });
+}
 const root = document.documentElement;
 root.dataset.platform = api.platform === 'darwin' ? 'darwin' : api.platform === 'win32' ? 'win32' : 'linux';
 const defaultFonts = {
@@ -529,6 +539,13 @@ function resolvedTheme() {
     : settings.theme;
 }
 function applyTheme() { root.dataset.theme = resolvedTheme(); }
+window.addEventListener('storage', event => {
+  if (event.key !== SETTINGS_KEY) return;
+  try {
+    const stored = JSON.parse(event.newValue || '{}');
+    if (['light', 'dark', 'system'].includes(stored?.theme)) { settings.theme = stored.theme; applyTheme(); }
+  } catch { /* ignore a malformed external preference write */ }
+});
 function applyContentFont() {
   const size = Number(settings.fontSize) || 14;
   root.style.setProperty('--content-font-size', `${size}px`);
@@ -2268,6 +2285,7 @@ function modelRejectionLabel(reason) {
 }
 
 function renderHeader() {
+  publishMindspaceSession();
   paintSettingsRuntime();
   const home = isHome();
   const pageOpen = !$('entry-page').hidden;
@@ -14913,25 +14931,26 @@ function openPresetDialog(agent) {
 /* -------------------------------------------------------------- entry pages */
 
 function openPage(kind) {
+  if (kind === 'knowledge') {
+    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+    api.openMindspace?.().catch(error => toast(`无法打开 MindSpace：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 }));
+    return;
+  }
   if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
   if (entryPage === kind) { closePage(); return; }
-  if (entryPage === 'knowledge') knowledge.close();
   if (entryPage === 'automation' && kind !== 'automation') stopSchedulePolling();
   entryPage = kind;
   $('entry-page').hidden = false;
   if (kind === 'automation') openSchedulesPage();
-  if (kind === 'knowledge') knowledge.open();
   renderEntryPage();
   renderHeader();
   renderConversationPlan();
   layout();
 }
 function closePage() {
-  const previous = entryPage;
   entryPage = null;
   $('entry-page').hidden = true;
   stopSchedulePolling();
-  if (previous === 'knowledge') knowledge.close();
   renderHeader();
   render();
 }
@@ -14941,12 +14960,6 @@ function renderEntryPage() {
   if (!entryPage) { host.hidden = true; return; }
   host.hidden = false;
   for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === entryPage ? 'page' : 'false');
-  if (entryPage === 'knowledge') {
-    const page = el('div', 'knowledge-host');
-    knowledge.render(page);
-    host.replaceChildren(page);
-    return;
-  }
   const page = el('div', 'entry-inner');
   renderAutomationPage(page);
   host.replaceChildren(page);
@@ -18311,4 +18324,12 @@ try {
 boot();
 loadRightbar('new-session');
 render();
-refreshTasks().then(() => render()).catch(error => showError(error.message));
+refreshTasks().then(async () => {
+  render();
+  if (current) return;
+  try {
+    const remembered = await api.lastSession?.();
+    const task = remembered ? tasks.find(item => item.id === remembered) : null;
+    if (task && !current) await openTask(task);
+  } catch { /* remembered session may no longer exist */ }
+}).catch(error => showError(error.message));

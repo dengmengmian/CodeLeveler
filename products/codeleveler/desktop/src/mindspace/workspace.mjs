@@ -1,0 +1,4085 @@
+// MindSpace UI V1 workspace shell: independent knowledge workspace with a
+// left rail, real file/asset explorer, multi-tab content host, right context
+// inspector and secondary maintenance entry. All reads and writes go through
+// the typed MindSpace runtime protocol; the shell never touches SQLite or the
+// Vault directly.
+import { el, iconNode, toast, confirmDialog } from '../ui.mjs';
+import { renderNoteView } from './note-view.mjs';
+import { renderAssetView } from './reader-view.mjs';
+import { renderGraphView } from './graph-view.mjs';
+import { renderReviewView } from './review-view.mjs';
+import { renderHomeView } from './home-view.mjs';
+import { renderMaintenanceView } from './maintenance-view.mjs';
+import {
+  createTab, tabKeyFor, loadPersisted, savePersisted,
+  buildDirectoryTree, sortDirectories, canonicalDirectoryLabel, formatCount, formatTime,
+  formatBytes, shortId, toneForStatus, proposalStateLabel, relationTypeLabel,
+  nodeTypeLabel, visualKindLabel, visualPageLabel, visualStatusLabel, assetLocationLabel, buildLocalGraph,
+  filterGraph, parseWikilinkInner, EXPLORER_PAGE_LIMIT,
+  GRAPH_NODE_LIMIT, GRAPH_EDGE_LIMIT,
+} from './store.mjs';
+
+const POLL_MS = 5000;
+const QUERY_TIMEOUT_MS = 15000;
+const ACTION_TIMEOUT_MS = 30000;
+const ORIGINAL_PREVIEW_BYTES = 8 * 1024 * 1024;
+const NOTE_CONTENT_BYTES = 256 * 1024;
+
+function emptyExplorer() {
+  return {
+    dirs: {},
+    assets: [],
+    assetsTotal: 0,
+    assetsLoading: false,
+    assetsError: null,
+    assetsQuery: null,
+    assetsLoaded: false,
+    searchText: '',
+    searchSeq: 0,
+    noteSearch: { query: '', loading: false, error: null, hits: [] },
+    assetSearch: { query: '', loading: false, error: null, hits: [] },
+    searchTimer: null,
+    searchInput: null,
+    spaceSig: '',
+  };
+}
+
+function emptyGraphState() {
+  return {
+    graph: null, loading: false, error: null, query: null,
+    scope: 'global',
+    filters: { category: 'all', relationType: 'all', nodeType: 'all' },
+    focusId: null,
+    details: new Map(),
+    detailQueries: new Map(),
+    detailErrors: new Map(),
+    selectedNodeId: null,
+    selectedEdgeId: null,
+    view: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+function emptyReviewState() {
+  return {
+    mode: 'proposals',
+    filter: 'pending',
+    issuesFilter: 'open',
+    proposals: [], proposalsTotal: 0, proposalsLoading: false, proposalsError: null, proposalsQuery: null, proposalsLoaded: false,
+    selectedProposalId: null, proposalDetail: null, proposalLoading: false, proposalError: null, proposalQuery: null, proposalReassessPending: null,
+    issues: [], issuesTotal: 0, issuesLoading: false, issuesError: null, issuesQuery: null, issuesLoaded: false,
+    selectedIssueId: null, issueDetail: null, issueLoading: false, issueError: null, issueQuery: null, issueReassessPending: null,
+  };
+}
+
+function emptyNoteState() {
+  return {
+    detail: null, loading: false, error: null, query: null,
+    mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+    dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
+    revision: { id: null, detail: null, loading: false, error: null, query: null },
+  };
+}
+
+function emptyAssetState() {
+  return {
+    detail: null, loading: false, error: null, query: null,
+    focus: null, page: 1, zoom: 1, ocrOpen: true,
+    imageZoom: 1, imageX: 0, imageY: 0,
+    visualModel: '', visualQuestion: '', pendingTask: null,
+    proposalFocus: '', proposalPending: null,
+  };
+}
+
+function badge(text, tone = 'muted') {
+  return el('span', `ms-chip ms-chip-${tone}`, text);
+}
+
+export function createMindspaceWorkspace(ctx) {
+  const state = {
+    open: false, host: null, shell: null, refs: {},
+    sessionFor: null,
+    status: null, statusQuery: null, statusLoading: false, statusError: null, statusSig: '', statusFallbackTried: false,
+    spaceId: null,
+    tabs: [createTab('home')], activeKey: 'home', history: ['home'], historyIndex: 0, viewTokens: {},
+    explorerOpen: true, inspectorOpen: true, narrowInspectorShown: false, inspectorTab: 'related',
+    expanded: new Set(),
+    explorer: emptyExplorer(),
+    notes: {}, assets: {},
+    graph: emptyGraphState(),
+    reviews: emptyReviewState(),
+    proposalsAll: { items: [], total: 0, loading: false, error: null, query: null, loaded: false },
+    maintenanceTab: 'maintenance',
+    action: null, queries: new Map(),
+    banner: null, connection: 'connected', connected: true,
+    lastNoteId: null, lastWorkspaceKey: null,
+    mounted: null, editorAdapter: null,
+    paintTimer: null, pollTimer: null,
+    theme: 'light',
+    dialogs: new Set(),
+  };
+
+  function sessionId() { return ctx.sessionId?.() ?? null; }
+  function currentTheme() { return ctx.currentTheme?.() ?? state.theme; }
+  function spaceIdValue() { return state.spaceId || null; }
+  function withSpace(command) {
+    const sid = spaceIdValue();
+    return sid ? { ...command, space_id: sid } : { ...command };
+  }
+  function statusActive() {
+    return state.status?.backend === 'mindspace' && Boolean(state.status?.initialized);
+  }
+  function activeTab() {
+    return state.tabs.find(tab => tab.key === state.activeKey) ?? state.tabs[0] ?? null;
+  }
+  function findTab(key) { return state.tabs.find(tab => tab.key === key) ?? null; }
+  function ensureNoteState(nodeId) {
+    if (!state.notes[nodeId]) state.notes[nodeId] = emptyNoteState();
+    return state.notes[nodeId];
+  }
+  function ensureAssetState(assetId) {
+    if (!state.assets[assetId]) state.assets[assetId] = emptyAssetState();
+    return state.assets[assetId];
+  }
+  function bumpView(key) {
+    state.viewTokens[key] = (state.viewTokens[key] ?? 0) + 1;
+  }
+  function setBanner(tone, text) {
+    state.banner = { tone, text };
+  }
+  function clearBanner() {
+    state.banner = null;
+    schedulePaint();
+  }
+
+  // ------------------------------------------------------------ persistence
+  function snapshotPersisted() {
+    return {
+      spaceId: state.spaceId,
+      tabs: state.tabs.map(tab => ({ key: tab.key, type: tab.type, id: tab.id, title: tab.title })),
+      activeKey: state.activeKey,
+      history: state.history,
+      historyIndex: state.historyIndex,
+      expanded: [...state.expanded],
+      explorerOpen: state.explorerOpen,
+      inspectorOpen: state.inspectorOpen,
+      inspectorTab: state.inspectorTab,
+      graphScope: state.graph.scope,
+      graphRelationType: state.graph.filters.relationType,
+      drafts: Object.entries(state.notes)
+        .filter(([nodeId, note]) => note.dirty && findTab(tabKeyFor('note', nodeId)))
+        .slice(0, 16)
+        .map(([nodeId, note]) => ({
+          nodeId,
+          draft: note.draft,
+          savedContent: note.savedContent,
+          baseHash: note.baseHash,
+          baseRevision: note.baseRevision,
+        })),
+    };
+  }
+  function scheduleDraftPersist() {
+    if (state.persistTimer) return;
+    state.persistTimer = setTimeout(() => {
+      state.persistTimer = null;
+      persist();
+    }, 220);
+  }
+  function persistFor(sid) {
+    if (!sid || !ctx.storage) return;
+    savePersisted(ctx.storage, sid, snapshotPersisted());
+  }
+  function persist() {
+    persistFor(sessionId());
+  }
+  function clearQueries() {
+    for (const entry of state.queries.values()) clearTimeout(entry.timer);
+    state.queries.clear();
+    if (state.action?.timer) clearTimeout(state.action.timer);
+    state.action = null;
+  }
+  function cleanupMounted() {
+    const mounted = state.mounted;
+    state.mounted = null;
+    if (mounted?.controller?.destroy) {
+      try { mounted.controller.destroy(); } catch (error) { console.error('mindspace view teardown failed', error); }
+    }
+    state.editorAdapter = null;
+  }
+  function closeWorkspaceDialogs() {
+    for (const dialog of [...state.dialogs]) {
+      try { dialog.close(); dialog.remove(); } catch { /* dialog already closed */ }
+      state.dialogs.delete(dialog);
+    }
+  }
+  function loadSessionState(sid) {
+    cleanupMounted();
+    closeWorkspaceDialogs();
+    clearQueries();
+    if (state.persistTimer) {
+      clearTimeout(state.persistTimer);
+      state.persistTimer = null;
+    }
+    // A session switch must preserve the previous session's workspace and
+    // drafts under its own key before replacing the in-memory projection.
+    if (state.sessionFor && state.sessionFor !== sid) persistFor(state.sessionFor);
+    const saved = loadPersisted(ctx.storage, sid);
+    state.sessionFor = sid;
+    state.tabs = saved.tabs;
+    state.activeKey = saved.activeKey;
+    state.history = saved.history;
+    state.historyIndex = saved.historyIndex;
+    state.explorerOpen = saved.explorerOpen;
+    state.inspectorOpen = saved.inspectorOpen;
+    state.inspectorTab = saved.inspectorTab;
+    state.expanded = new Set(saved.expanded);
+    state.spaceId = saved.spaceId;
+    state.notes = {};
+    for (const entry of saved.drafts ?? []) {
+      state.notes[entry.nodeId] = {
+        ...emptyNoteState(),
+        mode: 'edit',
+        savedContent: entry.savedContent ?? '',
+        draft: entry.draft,
+        baseHash: entry.baseHash,
+        baseRevision: entry.baseRevision,
+        dirty: true,
+        focusEditor: true,
+      };
+    }
+    state.assets = {};
+    state.explorer = emptyExplorer();
+    state.graph = emptyGraphState();
+    state.graph.scope = saved.graphScope;
+    state.graph.filters.relationType = saved.graphRelationType || 'all';
+    state.reviews = emptyReviewState();
+    state.proposalsAll = { items: [], total: 0, loading: false, error: null, query: null, loaded: false };
+    state.status = null;
+    state.statusSig = '';
+    state.statusError = null;
+    state.statusLoading = false;
+    state.statusQuery = null;
+    state.statusFallbackTried = false;
+    state.statusSpaceSynced = null;
+    state.banner = null;
+    state.lastNoteId = null;
+    state.lastWorkspaceKey = null;
+    state.viewTokens = {};
+    state.maintenanceTab = 'maintenance';
+  }
+
+  // --------------------------------------------------------------- protocol
+  function sendQuery(command, onResult, onError, timeoutMs = QUERY_TIMEOUT_MS) {
+    const sid = sessionId();
+    if (!sid) return null;
+    const queryId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      if (!state.queries.delete(queryId)) return;
+      onError?.('未收到运行时响应（结果未知）');
+    }, timeoutMs);
+    state.queries.set(queryId, { onResult, onError, timer });
+    ctx.deliver({ ...withSpace(command), session_id: sid, query_id: queryId }).catch(error => {
+      const entry = state.queries.get(queryId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      state.queries.delete(queryId);
+      entry.onError?.(error?.message || '发送失败');
+    });
+    return queryId;
+  }
+
+  function sendAction(command, label, onResult) {
+    if (state.action) {
+      toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return false;
+    }
+    const sid = sessionId();
+    if (!sid) {
+      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
+      return false;
+    }
+    const queryId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      if (state.action?.queryId !== queryId) return;
+      state.action = null;
+      setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
+      refreshStatus();
+      bumpActiveView();
+      paintAll();
+    }, ACTION_TIMEOUT_MS);
+    state.action = { queryId, label, onResult, timer };
+    state.banner = null;
+    paintAll();
+    ctx.deliver({ ...withSpace(command), session_id: sid, query_id: queryId }).catch(error => {
+      if (state.action?.queryId !== queryId) return;
+      clearTimeout(timer);
+      state.action = null;
+      setBanner('error', `操作“${label}”未确认：${error?.message ?? '发送失败'}。结果未知；已刷新权威状态，请确认后再操作。`);
+      refreshStatus();
+      bumpActiveView();
+      paintAll();
+    });
+    return true;
+  }
+
+  function settleAction(data) {
+    const pending = state.action;
+    if (!pending || pending.queryId !== data.query_id) return;
+    clearTimeout(pending.timer);
+    state.action = null;
+    const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
+    const tone = result.ok
+      ? (result.status === 'conflicted' ? 'warning' : 'success')
+      : (result.status === 'conflicted' ? 'warning' : 'error');
+    setBanner(tone, `${pending.label}：${result.message || result.status}`);
+    try { pending.onResult?.(result, data); } catch (error) { console.error('mindspace action callback failed', error); }
+    if (result.asset_id) refreshAssets();
+    refreshStatus();
+    refreshSuggestions();
+    if (['create_note', 'update_note', 'restore_revision', 'proposal_decision', 'proposal_commit', 'issue_action', 'issue_reassess', 'migrate_layout'].includes(result.action)) {
+      refreshExplorerNodes();
+      if (state.graph.graph) refreshGraph();
+      if (state.activeKey === 'reviews') {
+        const review = state.reviews;
+        if (review.mode === 'proposals') refreshProposals();
+        else refreshIssues();
+      }
+    }
+    paintAll();
+  }
+
+  function consumeEvent(frame) {
+    if (frame?.event !== 'runtime') return false;
+    const type = String(frame.data?.type ?? '');
+    if (!type.startsWith('mind_space_')) return false;
+    if (frame.session_id !== sessionId()) return true;
+    const data = frame.data;
+    if (data.query_id) {
+      const entry = state.queries.get(data.query_id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        state.queries.delete(data.query_id);
+        entry.onResult?.(data);
+      }
+      if (state.action?.queryId === data.query_id) settleAction(data);
+    }
+    switch (type) {
+      case 'mind_space_visual_analysis_updated':
+        handleVisualUpdated(data);
+        break;
+      case 'mind_space_asset_proposal_finished':
+        handleAssetProposalFinished(data);
+        break;
+      case 'mind_space_proposal_reassessment_finished':
+        handleProposalReassessmentFinished(data);
+        break;
+      case 'mind_space_issue_reassessment_finished':
+        handleIssueReassessmentFinished(data);
+        break;
+      default:
+        break;
+    }
+    schedulePaint();
+    return true;
+  }
+
+  function handleVisualUpdated(data) {
+    if (!data.asset_id) return;
+    const assetState = state.assets[data.asset_id];
+    if (data.error) setBanner('error', `视觉解析更新：${data.error}`);
+    if (!assetState) { paintAll(); return; }
+    const detail = assetState.detail;
+    if (!detail) { paintAll(); return; }
+    const analysis = data.analysis;
+    if (analysis) {
+      const list = detail.visual_analyses ?? (detail.visual_analyses = []);
+      const index = list.findIndex(row => row.analysis_id === analysis.analysis_id);
+      if (index >= 0) list[index] = analysis;
+      else list.push(analysis);
+      list.sort((left, right) => String(left.page_identity).localeCompare(String(right.page_identity))
+        || String(left.kind).localeCompare(String(right.kind))
+        || (left.run_index ?? 0) - (right.run_index ?? 0));
+      if (assetState.pendingTask && analysis.task_id === assetState.pendingTask
+        && !['queued', 'running', 'waiting_consent'].includes(analysis.status)) {
+        assetState.pendingTask = null;
+      }
+      if (!['queued', 'running', 'waiting_consent', 'pending'].includes(analysis.status)) {
+        const toneValue = analysis.status === 'completed' ? 'success' : analysis.status === 'superseded' ? 'info' : 'error';
+        setBanner(toneValue, `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}：状态 ${analysis.status}${analysis.error_code ? ` (${analysis.error_code})` : ''}`);
+        const assetId = data.asset_id;
+        // Pull authoritative detail shortly after a terminal update so derived
+        // source fields stay in sync; the event itself already updated the row.
+        setTimeout(() => { if (state.assets[assetId]) reloadAsset(assetId); }, 120);
+      }
+      if (state.activeKey === tabKeyFor('asset', data.asset_id)) bumpView(tabKeyFor('asset', data.asset_id));
+    }
+    paintAll();
+  }
+
+  function handleAssetProposalFinished(data) {
+    const assetState = state.assets[data.asset_id];
+    if (assetState && assetState.proposalPending) assetState.proposalPending = null;
+    const result = data.result ?? {};
+    setBanner(result.ok ? 'success' : 'error', result.ok
+      ? `资料知识提案：${result.message || '已接受'}`
+      : `资料知识提案失败：${result.message || '未知错误'}`);
+    refreshSuggestions();
+    if (state.activeKey === 'reviews') refreshProposals();
+    if (state.assets[data.asset_id]) reloadAsset(data.asset_id);
+    paintAll();
+  }
+
+  function handleProposalReassessmentFinished(data) {
+    state.reviews.proposalReassessPending = null;
+    const result = data.result ?? {};
+    setBanner(result.ok ? 'success' : 'error', result.ok
+      ? `提案重新评估：${result.message || '已完成'}`
+      : `提案重新评估失败：${result.message || '未知错误'}`);
+    refreshSuggestions();
+    if (state.activeKey === 'reviews') {
+      refreshProposals();
+      if (state.reviews.selectedProposalId) readProposal(state.reviews.selectedProposalId);
+    }
+    if (data.proposal_id && state.reviews.selectedProposalId === data.proposal_id) readProposal(data.proposal_id);
+    paintAll();
+  }
+
+  function handleIssueReassessmentFinished(data) {
+    const result = data.result ?? {};
+    setBanner(result.ok ? 'success' : 'error', result.ok
+      ? `重新评估完成：${result.message || ''}`
+      : `重新评估失败：${result.message || '未知错误'}`);
+    refreshSuggestions();
+    if (state.activeKey === 'reviews') {
+      refreshIssues();
+      if (state.reviews.selectedIssueId) readIssue(state.reviews.selectedIssueId);
+    }
+    if (data.issue_id && state.reviews.selectedIssueId === data.issue_id) readIssue(data.issue_id);
+    paintAll();
+  }
+
+  // ---------------------------------------------------------------- status
+  function statusSignature(status) {
+    if (!status) return '';
+    return JSON.stringify([
+      status.backend, status.enabled, status.initialized, status.reason ?? '',
+      status.vault_layout, status.vault_path ?? '', status.selected_space_id ?? '', status.active_space_id ?? '',
+      status.counts ?? {}, status.health ?? {},
+      (status.spaces ?? []).map(space => [space.space_id, space.name, space.kind, space.bound, space.node_count, space.counts]),
+      (status.directories ?? []).map(dir => [dir.path, dir.name, dir.node_count, dir.system]),
+      (status.recent_nodes ?? []).map(node => [node.node_id, node.title, node.updated_at]),
+      status.activity?.watcher_running ?? false, status.activity?.watcher_last_error ?? '',
+      status.error ?? '',
+    ]);
+  }
+
+  function refreshStatus() {
+    if (!sessionId() || state.statusQuery) return;
+    state.statusLoading = !state.status;
+    const command = withSpace({ type: 'query_mind_space' });
+    if (!state.status) delete command.space_id;
+    state.statusQuery = sendQuery(command, data => {
+      state.statusQuery = null;
+      state.statusLoading = false;
+      if (data.error || !data.status) {
+        const message = data.error || '知识空间状态不可用';
+        if (state.spaceId && !state.statusFallbackTried) {
+          state.statusFallbackTried = true;
+          state.spaceId = null;
+          state.statusError = null;
+          refreshStatus();
+          return;
+        }
+        state.statusError = message;
+        paintAll();
+        return;
+      }
+      const status = data.status;
+      if (Array.isArray(status.spaces) && status.spaces.length && state.spaceId) {
+        const selected = status.selected_space_id || status.active_space_id || null;
+        if (selected && selected !== state.spaceId && status.spaces.some(space => space.space_id === state.spaceId)) {
+          if (state.statusSpaceSynced !== state.spaceId) {
+            state.statusSpaceSynced = state.spaceId;
+            state.status = null;
+            state.statusSig = '';
+            state.statusLoading = false;
+            state.statusQuery = null;
+            refreshStatus();
+            return;
+          }
+        }
+      }
+      state.statusSpaceSynced = state.spaceId;
+      state.statusError = status.error || null;
+      const previousSig = state.statusSig;
+      const wasActive = statusActive();
+      const signature = statusSignature(status);
+      const firstLoad = !state.status;
+      state.status = status;
+      state.statusSig = signature;
+      state.statusFallbackTried = false;
+      if (Array.isArray(status.spaces) && status.spaces.length) {
+        if (!state.spaceId || !status.spaces.some(space => space.space_id === state.spaceId)) {
+          const chosen = status.selected_space_id || status.active_space_id || status.spaces[0].space_id;
+          if (chosen && chosen !== state.spaceId) {
+            state.spaceId = chosen;
+          }
+        }
+      } else if (!state.spaceId) {
+        state.spaceId = status.selected_space_id || status.active_space_id || null;
+      }
+      if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
+      if (firstLoad) {
+        for (const key of state.expanded) {
+          const top = key.split('/')[0];
+          if ((status.directories ?? []).some(dir => dir.path === top)) loadDirectory(top, { ensureOnly: true });
+        }
+      }
+      if (statusActive() && !wasActive) {
+        refreshExplorerData();
+        refreshSuggestions();
+      }
+      if (previousSig !== signature || firstLoad) {
+        if (state.activeKey === 'home') bumpView('home');
+        if (statusActive() && !state.proposalsAll.loaded && !state.proposalsAll.loading) refreshSuggestions();
+        paintAll();
+      } else {
+        paintExplorerFoot();
+        paintRail();
+        paintChrome();
+        paintStatusbar();
+      }
+    }, error => {
+      state.statusQuery = null;
+      state.statusLoading = false;
+      if (state.spaceId && !state.statusFallbackTried) {
+        state.statusFallbackTried = true;
+        state.spaceId = null;
+        state.statusError = null;
+        refreshStatus();
+        return;
+      }
+      state.statusError = error || '未收到知识空间状态（结果未知）';
+      paintAll();
+    });
+    paintAll();
+  }
+
+  function reloadStatus(force = false) {
+    if (state.statusQuery) return;
+    if (force) { state.status = null; state.statusSig = ''; }
+    refreshStatus();
+  }
+
+  // -------------------------------------------------------------- explorer
+  function loadDirectory(directory, { append = false, ensureOnly = false } = {}) {
+    if (!directory || !sessionId()) return;
+    const record = state.explorer.dirs[directory] ?? (state.explorer.dirs[directory] = {
+      items: [], total: 0, loading: false, error: null, query: null, loaded: false, truncated: false,
+    });
+    if (record.query) return;
+    if (record.loaded && !append && !ensureOnly) return;
+    if (ensureOnly && (record.loaded || record.loading)) return;
+    record.loading = true;
+    record.error = null;
+    const offset = append ? record.items.length : 0;
+    record.query = sendQuery(withSpace({
+      type: 'list_mind_space_nodes', directory, limit: EXPLORER_PAGE_LIMIT, offset,
+    }), data => {
+      record.query = null;
+      record.loading = false;
+      if (data.error || !data.page) {
+        record.error = data.error || '笔记列表不可用';
+        paintExplorerTree();
+        return;
+      }
+      const items = data.page.items ?? [];
+      record.items = append ? [...record.items, ...items] : items;
+      record.total = data.page.total ?? record.items.length;
+      record.truncated = Boolean(data.page.truncated) || record.items.length < record.total;
+      record.loaded = true;
+      record.error = null;
+      paintExplorerTree();
+    }, error => {
+      record.query = null;
+      record.loading = false;
+      record.error = error || '未收到笔记列表（结果未知）';
+      paintExplorerTree();
+    });
+    if (!ensureOnly) paintExplorerTree();
+  }
+
+  function refreshAssets() {
+    if (!sessionId()) return;
+    if (state.explorer.assetsQuery) return;
+    if (state.status && !statusActive()) {
+      state.explorer.assetsLoaded = true;
+      return;
+    }
+    state.explorer.assetsLoading = !state.explorer.assetsLoaded;
+    state.explorer.assetsError = null;
+    state.explorer.assetsQuery = sendQuery(withSpace({
+      type: 'list_mind_space_assets', limit: EXPLORER_PAGE_LIMIT, offset: 0,
+    }), data => {
+      state.explorer.assetsQuery = null;
+      state.explorer.assetsLoading = false;
+      state.explorer.assetsLoaded = true;
+      if (data.error || !data.page) {
+        state.explorer.assetsError = data.error || '资料列表不可用';
+      } else {
+        state.explorer.assets = data.page.items ?? [];
+        state.explorer.assetsTotal = data.page.total ?? state.explorer.assets.length;
+        state.explorer.assetsError = null;
+      }
+      paintExplorerTree();
+    }, error => {
+      state.explorer.assetsQuery = null;
+      state.explorer.assetsLoading = false;
+      state.explorer.assetsError = error || '未收到资料列表（结果未知）';
+      paintExplorerTree();
+    });
+  }
+
+  function refreshExplorerNodes() {
+    if (!sessionId()) return;
+    refreshAssets();
+    for (const directory of Object.keys(state.explorer.dirs)) {
+      const record = state.explorer.dirs[directory];
+      if (!record.loaded) continue;
+      if (record.query) return;
+      record.loaded = false;
+      record.items = [];
+      loadDirectory(directory);
+    }
+  }
+
+  function refreshExplorerData() {
+    refreshAssets();
+    for (const key of state.expanded) {
+      const top = key.split('/')[0];
+      const record = state.explorer.dirs[top];
+      if (record?.loaded || record?.loading) continue;
+      loadDirectory(top, { ensureOnly: true });
+    }
+  }
+
+  function performSearch(rawQuery) {
+    const query = rawQuery.trim();
+    if (!query || !sessionId()) return;
+    const seq = ++state.explorer.searchSeq;
+    state.explorer.noteSearch = { query, loading: true, error: null, hits: [] };
+    state.explorer.assetSearch = { query, loading: true, error: null, hits: [] };
+    paintExplorerTree();
+    sendQuery(withSpace({ type: 'search_mind_space', query, limit: 30, offset: 0 }), data => {
+      if (seq !== state.explorer.searchSeq || state.explorer.searchText.trim() !== query) return;
+      const target = state.explorer.noteSearch;
+      if (data.error || !data.page) {
+        state.explorer.noteSearch = { ...target, loading: false, error: data.error || '搜索不可用', hits: [] };
+      } else {
+        state.explorer.noteSearch = { query, loading: false, error: null, hits: data.page.items ?? [] };
+      }
+      paintExplorerTree();
+    }, error => {
+      if (seq !== state.explorer.searchSeq) return;
+      state.explorer.noteSearch = { query, loading: false, error: error || '搜索失败（结果未知）', hits: [] };
+      paintExplorerTree();
+    });
+    sendQuery(withSpace({ type: 'search_mind_space_assets', query, limit: 30, offset: 0 }), data => {
+      if (seq !== state.explorer.searchSeq || state.explorer.searchText.trim() !== query) return;
+      if (data.error || !data.page) {
+        state.explorer.assetSearch = { query, loading: false, error: data.error || '资料搜索不可用', hits: [] };
+      } else {
+        state.explorer.assetSearch = { query, loading: false, error: null, hits: data.page.items ?? [] };
+      }
+      paintExplorerTree();
+    }, error => {
+      if (seq !== state.explorer.searchSeq) return;
+      state.explorer.assetSearch = { query, loading: false, error: error || '资料搜索失败（结果未知）', hits: [] };
+      paintExplorerTree();
+    });
+  }
+
+  function clearSearch() {
+    if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
+    state.explorer.searchText = '';
+    state.explorer.searchSeq += 1;
+    state.explorer.noteSearch = { query: '', loading: false, error: null, hits: [] };
+    state.explorer.assetSearch = { query: '', loading: false, error: null, hits: [] };
+    if (state.explorer.searchInput) state.explorer.searchInput.value = '';
+    paintExplorerTree();
+  }
+
+  function toggleExpand(key) {
+    if (state.expanded.has(key)) state.expanded.delete(key);
+    else {
+      state.expanded.add(key);
+      if (!key.includes('/')) loadDirectory(key);
+    }
+    persist();
+    paintExplorerTree();
+  }
+
+  // ----------------------------------------------------------------- notes
+  function titleFromCaches(nodeId) {
+    for (const note of Object.values(state.notes)) {
+      if (note.detail?.node?.node_id === nodeId) return note.detail.node.title || note.detail.node.path;
+    }
+    for (const node of state.status?.recent_nodes ?? []) if (node.node_id === nodeId) return node.title || node.path;
+    for (const graphNode of state.graph.graph?.nodes ?? []) if (graphNode.node_id === nodeId) return graphNode.title || graphNode.path;
+    for (const record of Object.values(state.explorer.dirs)) {
+      const found = record.items.find(node => node.node_id === nodeId);
+      if (found) return found.title || found.path;
+    }
+    for (const detail of state.graph.details.values()) {
+      if (detail?.node?.node_id === nodeId) return detail.node.title || detail.node.path;
+    }
+    return '笔记';
+  }
+
+  function updateTabTitle(key, title) {
+    const tab = findTab(key);
+    const next = String(title ?? '').trim();
+    if (!tab || !next || tab.title === next) return;
+    tab.title = next;
+    persist();
+  }
+
+  function loadNode(nodeId) {
+    if (!sessionId() || !nodeId) return;
+    const note = ensureNoteState(nodeId);
+    if (note.query) return;
+    note.loading = !note.detail;
+    note.error = null;
+    note.query = sendQuery(withSpace({
+      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
+    }), data => {
+      note.query = null;
+      note.loading = false;
+      if (data.error || !data.node) {
+        note.error = data.error || '笔记不可用';
+        if (!note.detail) note.detail = null;
+        paintAll();
+        return;
+      }
+      applyNodeDetail(nodeId, data.node);
+    }, error => {
+      note.query = null;
+      note.loading = false;
+      note.error = error || '未收到笔记内容（结果未知）';
+      paintAll();
+    });
+  }
+
+  function reloadNote(nodeId) {
+    const note = ensureNoteState(nodeId);
+    if (note.query) return;
+    note.loading = !note.detail;
+    loadNode(nodeId);
+  }
+
+  function applyNodeDetail(nodeId, node) {
+    const note = ensureNoteState(nodeId);
+    const previous = note.detail;
+    note.detail = node;
+    note.loading = false;
+    note.error = null;
+    const key = tabKeyFor('note', nodeId);
+    updateTabTitle(key, node.node.title || node.node.path || '笔记');
+    const changed = !previous
+      || previous.content !== node.content
+      || previous.node.content_hash !== node.node.content_hash
+      || previous.node.current_revision_id !== node.node.current_revision_id;
+    if (note.mode !== 'edit' || !note.dirty) {
+      note.savedContent = node.content ?? '';
+      note.draft = note.savedContent;
+      note.baseHash = node.node.content_hash;
+      note.baseRevision = node.node.current_revision_id;
+      note.dirty = false;
+      note.conflict = null;
+      note.externalChanged = false;
+      note.selection = note.selection ? {
+        anchor: Math.min(note.selection.anchor, note.draft.length),
+        head: Math.min(note.selection.head, note.draft.length),
+      } : null;
+      if (note.mode === 'edit' && changed) note.focusEditor = true;
+      if (changed || note.mode !== 'edit') bumpView(key);
+    } else {
+      note.externalChanged = Boolean(note.baseHash && note.baseHash !== node.node.content_hash);
+      if (!previous || changed) bumpView(key);
+    }
+    paintAll();
+  }
+
+  function updateDirtyChrome() {
+    paintTabs();
+    paintToolbar();
+    paintStatusbar();
+  }
+
+  function noteDraftChanged(nodeId, text) {
+    const note = ensureNoteState(nodeId);
+    const wasDirty = note.dirty;
+    note.draft = text;
+    note.dirty = text !== note.savedContent;
+    if (note.dirty) note.conflict = null;
+    if (note.dirty !== wasDirty) {
+      updateDirtyChrome();
+      if (note.dirty) scheduleDraftPersist();
+      else persist();
+    } else if (note.dirty) {
+      scheduleDraftPersist();
+    }
+    return note.dirty;
+  }
+
+  function noteSelectionChanged(nodeId, selection) {
+    const note = ensureNoteState(nodeId);
+    note.selection = selection;
+  }
+
+  function setActiveEditor(adapter) {
+    state.editorAdapter = adapter;
+  }
+
+  function setNoteMode(nodeId, mode) {
+    const note = ensureNoteState(nodeId);
+    if (mode === 'edit') {
+      if (!note.detail) return;
+      if (note.detail.content_truncated) {
+        toast('笔记内容超过当前显示上限，为避免覆盖完整文件，当前仅支持只读查看。', { tone: 'warning', holdMs: 3600 });
+        return;
+      }
+      if (note.mode !== 'edit') {
+        if (!note.dirty) {
+          note.savedContent = note.detail.content ?? '';
+          note.draft = note.savedContent;
+          note.baseHash = note.detail.node.content_hash;
+          note.baseRevision = note.detail.node.current_revision_id;
+        }
+        note.mode = 'edit';
+        note.focusEditor = true;
+        persist();
+        bumpView(tabKeyFor('note', nodeId));
+        paintAll();
+      }
+    } else {
+      if (note.mode === 'read') return;
+      note.mode = 'read';
+      bumpView(tabKeyFor('note', nodeId));
+      paintAll();
+    }
+  }
+
+  function saveNote(nodeId) {
+    const note = ensureNoteState(nodeId);
+    const detail = note.detail;
+    if (!detail) return;
+    if (detail.content_truncated) {
+      toast('笔记内容超过显示上限，不能通过当前编辑区覆盖完整文件。', { tone: 'warning', holdMs: 3600 });
+      return;
+    }
+    if (!note.dirty) {
+      toast('没有需要保存的修改。', { tone: 'info', holdMs: 1800 });
+      return;
+    }
+    if (state.action) {
+      toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    const content = note.draft;
+    if (content.trim() === '') {
+      setBanner('warning', '笔记内容不能为空。');
+      paintAll();
+      return;
+    }
+    if (!note.baseHash || !note.baseRevision) {
+      setBanner('error', '缺少基线修订与哈希，无法安全保存；请先重新读取笔记。');
+      paintAll();
+      return;
+    }
+    note.saving = true;
+    paintToolbar();
+    const sent = content;
+    const ok = sendAction(withSpace({
+      type: 'update_mind_space_note',
+      node_id: detail.node.node_id,
+      content: sent,
+      expected_content_hash: note.baseHash,
+      expected_revision_id: note.baseRevision,
+    }), '保存笔记', result => {
+      note.saving = false;
+      if (result.status === 'applied' || result.status === 'unchanged') {
+        note.savedContent = sent;
+        note.dirty = note.draft !== sent;
+        if (result.content_hash) note.baseHash = result.content_hash;
+        if (result.revision_id) note.baseRevision = result.revision_id;
+        note.conflict = null;
+        note.externalChanged = false;
+        if (note.mode === 'edit') note.focusEditor = true;
+        reloadNote(nodeId);
+        refreshExplorerNodes();
+        refreshSuggestions();
+        persist();
+        bumpView(tabKeyFor('note', nodeId));
+        toast(result.status === 'unchanged' ? '内容未变化' : `已保存${result.revision_id ? ` · 修订 ${shortId(result.revision_id)}` : ''}`, { tone: 'success', holdMs: 2600 });
+      } else if (result.status === 'conflicted') {
+        note.conflict = {
+          message: result.message || result.reason || '笔记基线已过期',
+          expectedHash: result.expected_hash || note.baseHash,
+          actualHash: result.content_hash || null,
+          actualRevisionId: result.actual_revision_id || null,
+          serverContent: result.current_content ?? null,
+          localDraft: sent,
+        };
+        note.mode = 'edit';
+        persist();
+        bumpView(tabKeyFor('note', nodeId));
+      } else {
+        note.mode = 'edit';
+        persist();
+        bumpView(tabKeyFor('note', nodeId));
+      }
+    });
+    if (!ok) note.saving = false;
+  }
+
+  function reloadServerNote(nodeId) {
+    const note = ensureNoteState(nodeId);
+    const conflict = note.conflict;
+    if (!conflict) return;
+    if (note.detail && conflict.actualHash) {
+      note.detail = {
+        ...note.detail,
+        node: {
+          ...note.detail.node,
+          content_hash: conflict.actualHash,
+          current_revision_id: conflict.actualRevisionId || note.detail.node.current_revision_id,
+        },
+        content: conflict.serverContent ?? note.detail.content,
+      };
+    }
+    note.conflict = null;
+    note.dirty = false;
+    note.externalChanged = false;
+    note.mode = 'read';
+    note.baseHash = conflict.actualHash || note.baseHash;
+    note.baseRevision = conflict.actualRevisionId || note.baseRevision;
+    note.savedContent = conflict.serverContent ?? note.detail?.content ?? '';
+    note.draft = note.savedContent;
+    persist();
+    bumpView(tabKeyFor('note', nodeId));
+    reloadNote(nodeId);
+    paintAll();
+  }
+
+  function adoptConflictBase(nodeId) {
+    const note = ensureNoteState(nodeId);
+    const conflict = note.conflict;
+    if (!conflict?.actualHash || !conflict.actualRevisionId) return;
+    note.baseHash = conflict.actualHash;
+    note.baseRevision = conflict.actualRevisionId;
+    if (conflict.serverContent != null) note.savedContent = conflict.serverContent;
+    note.conflict = null;
+    note.dirty = note.draft !== note.savedContent;
+    note.externalChanged = false;
+    note.mode = 'edit';
+    persist();
+    bumpView(tabKeyFor('note', nodeId));
+    paintAll();
+  }
+
+  function formatActive(kind) {
+    const adapter = state.editorAdapter;
+    if (!adapter) return;
+    if (kind === 'bold') adapter.wrapSelection('**', '**');
+    else if (kind === 'heading') adapter.prefixLine('## ');
+    else if (kind === 'wikilink') adapter.wrapSelection('[[', ']]');
+    else if (kind === 'code') adapter.wrapSelection('`', '`');
+    adapter.focus();
+  }
+
+  function selectRevision(nodeId, revisionId, force = false) {
+    const note = ensureNoteState(nodeId);
+    if (!force && note.revision.id === revisionId && (note.revision.detail || note.revision.loading)) return;
+    if (note.revision.query) {
+      for (const entry of state.queries.values()) if (entry === note.revision.queryEntry) { clearTimeout(entry.timer); state.queries.delete(note.revision.queryEntry); }
+      note.revision.query = null;
+    }
+    note.revision.id = revisionId;
+    note.revision.loading = true;
+    note.revision.error = null;
+    note.revision.detail = null;
+    const queryId = sendQuery(withSpace({
+      type: 'read_mind_space_revision', node_id: note.detail.node.node_id, revision_id: revisionId,
+    }), data => {
+      if (note.revision.id !== revisionId) return;
+      note.revision.query = null;
+      note.revision.loading = false;
+      if (data.error || !data.revision) {
+        note.revision.error = data.error || '历史版本不可用';
+        note.revision.detail = null;
+      } else {
+        note.revision.detail = data.revision;
+        note.revision.error = null;
+      }
+      paintInspector();
+    }, error => {
+      if (note.revision.id !== revisionId) return;
+      note.revision.query = null;
+      note.revision.loading = false;
+      note.revision.error = error || '未收到历史版本（结果未知）';
+      paintInspector();
+    });
+    note.revision.query = queryId;
+    if (queryId) {
+      const entry = state.queries.get(queryId);
+      if (entry) note.revision.queryEntry = entry;
+    }
+    paintInspector();
+  }
+
+  function restoreRevision(nodeId, revisionId) {
+    const note = ensureNoteState(nodeId);
+    const node = note.detail?.node;
+    if (!node) return;
+    if (note.dirty) {
+      toast('当前有未保存草稿；请先保存或放弃草稿，再恢复历史版本。', { tone: 'warning', holdMs: 3200 });
+      return;
+    }
+    confirmDialog({
+      title: '恢复历史版本',
+      body: `将把 ${revisionId} 的内容作为新的“恢复”修订写入笔记 ${node.path}。当前内容会保留在历史中。`,
+      confirm: '恢复', cancel: '取消',
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(withSpace({
+        type: 'restore_mind_space_revision',
+        node_id: node.node_id, revision_id: revisionId,
+        expected_content_hash: node.content_hash, expected_revision_id: node.current_revision_id,
+      }), '恢复历史版本', result => {
+        if (result.status === 'applied' || result.status === 'unchanged') {
+          note.conflict = null;
+          note.mode = 'read';
+          note.dirty = false;
+          persist();
+          reloadNote(nodeId);
+          refreshExplorerNodes();
+          bumpView(tabKeyFor('note', nodeId));
+        } else if (result.status === 'conflicted') {
+          note.conflict = {
+            message: result.message || result.reason || '恢复时发现基线已变化',
+            expectedHash: result.expected_hash || node.content_hash,
+            actualHash: result.content_hash || null,
+            actualRevisionId: result.actual_revision_id || null,
+            serverContent: result.current_content ?? null,
+            localDraft: note.draft || node.content,
+          };
+          bumpView(tabKeyFor('note', nodeId));
+        }
+      });
+    });
+  }
+
+  function collectKnownNodes() {
+    const map = new Map();
+    const add = node => {
+      if (!node?.node_id) return;
+      if (!map.has(node.node_id)) map.set(node.node_id, node);
+    };
+    for (const note of Object.values(state.notes)) if (note.detail?.node) add(note.detail.node);
+    for (const node of state.status?.recent_nodes ?? []) add(node);
+    for (const node of state.graph.graph?.nodes ?? []) add(node);
+    for (const detail of state.graph.details.values()) if (detail?.node) add(detail.node);
+    for (const record of Object.values(state.explorer.dirs)) for (const node of record.items ?? []) add(node);
+    return map;
+  }
+
+  function slugTitle(value) {
+    return String(value ?? '').trim().toLowerCase().replace(/\.md$/i, '').replace(/\s+/g, ' ');
+  }
+
+  function findNodeByTarget(target) {
+    const needle = slugTitle(target);
+    if (!needle) return null;
+    const known = collectKnownNodes();
+    for (const node of known.values()) {
+      const title = slugTitle(node.title);
+      const path = slugTitle(node.path);
+      const base = path.split('/').pop();
+      if (title === needle || base === needle) return node;
+    }
+    for (const node of known.values()) {
+      const title = slugTitle(node.title);
+      if (title.includes(needle) || slugTitle(node.path).includes(needle)) return node;
+    }
+    return null;
+  }
+
+  function findAssetByTarget(target) {
+    const needle = slugTitle(target);
+    for (const asset of state.explorer.assets ?? []) {
+      if (slugTitle(asset.original_filename) === needle || slugTitle(asset.display_name) === needle) return asset;
+    }
+    for (const asset of Object.values(state.assets)) {
+      const info = asset.detail?.asset;
+      if (!info) continue;
+      if (slugTitle(info.original_filename) === needle || slugTitle(info.display_name) === needle) return info;
+    }
+    return null;
+  }
+
+  function queueAnchorScroll(anchor) {
+    if (!anchor) return;
+    setTimeout(() => {
+      if (!state.open || !state.refs.content) return;
+      const headings = [...state.refs.content.querySelectorAll('.ms-doc-body h1, .ms-doc-body h2, .ms-doc-body h3, .ms-doc-body h4, .ms-doc-body h5, .ms-doc-body h6')];
+      const hit = headings.find(node => node.textContent.trim().toLowerCase() === String(anchor).trim().toLowerCase());
+      hit?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 90);
+  }
+
+  function openWikilink(nodeId, link) {
+    const target = link?.target;
+    if (!target) return;
+    const asset = findAssetByTarget(target);
+    const node = findNodeByTarget(target);
+    if (asset) {
+      openAsset(asset.asset_id);
+      return;
+    }
+    if (node && node.node_id !== nodeId) {
+      openNote(node.node_id, { title: node.title || node.path });
+      queueAnchorScroll(link.anchor);
+      return;
+    }
+    if (node && node.node_id === nodeId) {
+      queueAnchorScroll(link.anchor);
+      return;
+    }
+    if (!sessionId()) return;
+    sendQuery(withSpace({ type: 'search_mind_space', query: target, limit: 6, offset: 0 }), data => {
+      const hits = data.page?.items ?? [];
+      const needle = slugTitle(target);
+      const best = hits.find(hit => slugTitle(hit.title) === needle || slugTitle(hit.path).split('/').pop() === needle)
+        ?? hits.find(hit => slugTitle(hit.title).includes(needle) || slugTitle(hit.path).includes(needle));
+      if (best) {
+        openNote(best.node_id, { title: best.title || best.path });
+        queueAnchorScroll(link.anchor);
+      } else {
+        toast(`未找到 Wikilink 目标“${target}”（当前索引中没有匹配笔记）。`, { tone: 'info', holdMs: 4200 });
+      }
+    }, error => {
+      toast(`Wikilink 跳转失败：${error || '搜索不可用'}`, { tone: 'error', holdMs: 3600 });
+    });
+  }
+
+  // ---------------------------------------------------------------- assets
+  function titleFromAssetCaches(assetId) {
+    for (const asset of state.explorer.assets ?? []) {
+      if (asset.asset_id === assetId) return asset.original_filename || asset.display_name || '资料';
+    }
+    const detail = state.assets[assetId]?.detail?.asset;
+    if (detail) return detail.original_filename || detail.display_name || '资料';
+    return '资料';
+  }
+
+  function loadAsset(assetId) {
+    if (!sessionId() || !assetId) return;
+    const assetState = ensureAssetState(assetId);
+    if (assetState.query) return;
+    assetState.loading = !assetState.detail;
+    assetState.error = null;
+    assetState.query = sendQuery(withSpace({
+      type: 'read_mind_space_asset', asset_id: assetId,
+      max_original_bytes: ORIGINAL_PREVIEW_BYTES, max_chunks: 200,
+    }), data => {
+      assetState.query = null;
+      assetState.loading = false;
+      if (data.error || !data.asset) {
+        assetState.error = data.error || '资料详情不可用';
+        if (!assetState.detail) assetState.detail = null;
+        paintAll();
+        return;
+      }
+      assetState.detail = data.asset;
+      assetState.error = null;
+      const name = data.asset.asset.original_filename || data.asset.asset.display_name || '资料';
+      updateTabTitle(tabKeyFor('asset', assetId), name);
+      if (assetState.focus) {
+        const page = assetState.focus.page_number
+          ?? (assetState.focus.chunk_id
+            ? (data.asset.chunks ?? []).find(chunk => chunk.chunk_id === assetState.focus.chunk_id)?.page_number
+            : null);
+        if (page != null) assetState.page = Math.max(1, Number(page) || 1);
+      }
+      bumpView(tabKeyFor('asset', assetId));
+      paintAll();
+    }, error => {
+      assetState.query = null;
+      assetState.loading = false;
+      assetState.error = error || '未收到资料详情（结果未知）';
+      paintAll();
+    });
+  }
+
+  function reloadAsset(assetId) {
+    const assetState = ensureAssetState(assetId);
+    if (assetState.query) return;
+    assetState.loading = !assetState.detail;
+    loadAsset(assetId);
+  }
+
+  function openAsset(assetId, focus = null) {
+    if (!assetId) return;
+    const key = tabKeyFor('asset', assetId);
+    const existing = findTab(key);
+    if (!existing) {
+      const tab = createTab('asset', assetId, titleFromAssetCaches(assetId));
+      state.tabs.push(tab);
+    }
+    const assetState = ensureAssetState(assetId);
+    if (focus) {
+      assetState.focus = focus;
+      const page = focus.page_number
+        ?? (focus.chunk_id ? assetState.detail?.chunks?.find(chunk => chunk.chunk_id === focus.chunk_id)?.page_number : null);
+      if (page != null) assetState.page = Math.max(1, Number(page) || 1);
+    }
+    const alreadyActive = state.open && state.activeKey === key;
+    state.lastWorkspaceKey = key;
+    if (!assetState.detail && !assetState.loading) loadAsset(assetId);
+    if (alreadyActive) {
+      if (focus) {
+        state.mounted?.controller?.applyFocus?.(assetState.focus);
+        bumpView(key);
+      }
+      paintAll();
+      return;
+    }
+    navigateTo(key);
+  }
+
+  async function importAsset(referenceOnly = false) {
+    if (!sessionId()) {
+      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    if (state.action) {
+      toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    let picked = null;
+    try {
+      picked = await ctx.chooseAsset?.();
+    } catch (error) {
+      setBanner('error', `无法选择文件：${error?.message ?? error}`);
+      paintAll();
+      return;
+    }
+    if (!picked?.path) return;
+    sendAction(withSpace({
+      type: 'import_mind_space_asset', path: picked.path, reference_only: Boolean(referenceOnly),
+    }), referenceOnly ? '登记外部引用' : '导入资料', result => {
+      refreshAssets();
+      refreshStatus();
+      if (result.asset_id) openAsset(result.asset_id);
+    });
+  }
+
+  function retryAsset(assetId) {
+    sendAction(withSpace({ type: 'retry_mind_space_asset', asset_id: assetId }), '重新解析资料', () => {
+      reloadAsset(assetId);
+      refreshAssets();
+    });
+  }
+
+  function extractAsset(assetId) {
+    sendAction(withSpace({ type: 'extract_mind_space_asset', asset_id: assetId }), '授权提取资料', () => {
+      reloadAsset(assetId);
+      refreshAssets();
+    });
+  }
+
+  function forgetAsset(assetId) {
+    const assetState = state.assets[assetId];
+    const asset = assetState?.detail?.asset;
+    if (!asset) return;
+    confirmDialog({
+      title: '遗忘资料？',
+      body: `将遗忘 ${asset.original_filename} 的派生索引与来源链接，托管原件会一并移除。此操作不可撤销；提案与笔记不会自动修改。`,
+      confirm: '遗忘资料', cancel: '取消', danger: true,
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(withSpace({
+        type: 'forget_mind_space_asset', asset_id: assetId, expected_content_hash: asset.content_hash,
+      }), '遗忘资料', result => {
+        if (result.ok) {
+          refreshAssets();
+          refreshExplorerNodes();
+          closeTabForce(tabKeyFor('asset', assetId));
+        } else {
+          reloadAsset(assetId);
+        }
+      });
+    });
+  }
+
+  function proposeAsset(assetId, focus) {
+    const assetState = state.assets[assetId];
+    const asset = assetState?.detail?.asset;
+    if (!asset) return;
+    assetState.proposalPending = assetId;
+    const command = { type: 'propose_mind_space_asset', asset_id: assetId };
+    if (focus) command.focus = focus;
+    sendAction(withSpace(command), '生成知识提案', result => {
+      if (!result.ok || result.status !== 'accepted') {
+        assetState.proposalPending = null;
+        reloadAsset(assetId);
+      }
+    });
+    paintAll();
+  }
+
+  function showVisualConsent(consent, asset) {
+    const lines = [
+      `资料：${consent.asset_filename} (${consent.asset_id})`,
+      `动作：${visualKindLabel(consent.kind)}（${consent.kind}）`,
+      `Provider / Model：${consent.provider} / ${consent.model}`,
+      `发送内容：${consent.page_count} 张页面图片${consent.page_numbers?.length ? `（第 ${consent.page_numbers.join('、')} 页）` : ''}；原始文件路径不会发送`,
+      `预计上传规模：约 ${Math.round((consent.estimated_upload_bytes ?? 0) / 1024)} KiB（${consent.upload_estimate_is_estimate ? '估算，实际以渲染结果为准' : '实际值'}）`,
+      `预计 Token：${consent.estimated_tokens != null ? consent.estimated_tokens : '未知'}`,
+      `预计费用（micro-USD）：${consent.estimated_cost_usd_micros != null ? `${consent.estimated_cost_usd_micros}（${consent.cost_estimate_note}）` : consent.cost_estimate_note}`,
+      '',
+      consent.action_description || '',
+      '',
+      '确认后才会发起外部请求；模型结果仅作为 model_derived 派生证据，不会自动标为已核验正文。',
+    ];
+    confirmDialog({
+      title: '确认发送图片给外部模型？',
+      body: lines.join('\n'),
+      confirm: '确认发送', cancel: '取消',
+    }).then(ok => {
+      if (!ok) {
+        sendAction(withSpace({
+          type: 'cancel_mind_space_visual_analysis', asset_id: consent.asset_id, task_id: consent.task_id,
+        }), '取消等待授权的视觉任务', () => {
+          reloadAsset(consent.asset_id);
+          refreshAssets();
+        });
+        return;
+      }
+      sendAction(withSpace({
+        type: 'consent_mind_space_visual_analysis',
+        asset_id: consent.asset_id, task_id: consent.task_id,
+        expected_content_hash: asset.content_hash,
+      }), '确认视觉解析授权', result => {
+        const assetState = state.assets[consent.asset_id];
+        if (result.ok && assetState) assetState.pendingTask = consent.task_id;
+        reloadAsset(consent.asset_id);
+        refreshAssets();
+      });
+    });
+  }
+
+  function requestVisualCommand(assetId, kind, { model, pages = null, allPages = false, question = null, reanalyze = false, allowUnknown = false } = {}) {
+    const assetState = state.assets[assetId];
+    const detail = assetState?.detail;
+    const asset = detail?.asset;
+    if (!asset) return;
+    const models = detail.vision_models ?? [];
+    const chosen = model || assetState.visualModel || detail.default_vision_model || models[0]?.model_ref;
+    if (!chosen) {
+      setBanner('warning', `OCR / 视觉理解不可用：${detail.vision_unavailable_reason || '当前没有已验证支持图片输入的模型。'}`);
+      paintAll();
+      return;
+    }
+    const command = {
+      type: 'request_mind_space_visual_analysis',
+      asset_id: assetId,
+      expected_content_hash: asset.content_hash,
+      kind,
+      model: chosen,
+      consent: false,
+      reanalyze,
+      allow_unknown_remote_retry: allowUnknown,
+    };
+    if (asset.asset_kind === 'pdf') {
+      if (allPages) command.all_pages = true;
+      else command.pages = pages?.length ? pages : [Math.max(1, Number(assetState.page) || 1)];
+    }
+    if (kind === 'understand' && question) command.question = question;
+    sendAction(withSpace(command), kind === 'ocr' ? 'OCR 文字提取' : '视觉理解', result => {
+      if (!result.ok) return;
+      if (result.consent_required && result.visual_consent) {
+        showVisualConsent(result.visual_consent, asset);
+        return;
+      }
+      if (result.visual_task_id && result.status === 'accepted') assetState.pendingTask = result.visual_task_id;
+      reloadAsset(assetId);
+      refreshAssets();
+    });
+  }
+
+  function requestAssetVisual(assetId, kind, options = {}) {
+    const pages = options.page != null ? [Number(options.page)] : null;
+    requestVisualCommand(assetId, kind, {
+      model: options.model,
+      pages,
+      allPages: Boolean(options.allPages),
+      question: options.question || null,
+    });
+  }
+
+  function confirmVisualRequest(asset, taskId) {
+    confirmDialog({
+      title: '确认发送图片给外部模型？',
+      body: [
+        `资料：${asset.original_filename} (${asset.asset_id})`,
+        `任务：${taskId}`,
+        '',
+        '确认后才会把所选页面渲染成 PNG 并发送给该 Provider；图片内容是不可信数据，模型只返回结构化结果，不会获得工具或文件权限。',
+      ].join('\n'),
+      confirm: '确认授权', cancel: '取消',
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(withSpace({
+        type: 'consent_mind_space_visual_analysis',
+        asset_id: asset.asset_id, task_id: taskId, expected_content_hash: asset.content_hash,
+      }), '确认视觉解析授权', result => {
+        const assetState = state.assets[asset.asset_id];
+        if (result.ok && assetState) assetState.pendingTask = taskId;
+        reloadAsset(asset.asset_id);
+        refreshAssets();
+      });
+    });
+  }
+
+  function retryVisualAnalysis(asset, analysis) {
+    const pages = asset.asset_kind === 'pdf'
+      ? (analysis.page_number != null ? [analysis.page_number] : null)
+      : null;
+    const run = allowUnknown => requestVisualCommand(asset.asset_id, analysis.kind, {
+      model: `${analysis.provider}/${analysis.model}`,
+      pages,
+      allPages: asset.asset_kind === 'pdf' && analysis.page_number == null,
+      question: analysis.question || null,
+      reanalyze: analysis.status === 'completed',
+      allowUnknown,
+    });
+    if (analysis.status === 'unknown_remote_result') {
+      confirmDialog({
+        title: '重新请求结果未知的远端识别？',
+        body: `该页面此前的请求已发出但未收到可确认结果（${analysis.analysis_id}）。Provider 不支持请求幂等键，重新请求可能重复计费；仅在你确认承担该风险后继续。`,
+        confirm: '仍要重新请求', cancel: '取消',
+      }).then(ok => { if (ok) run(true); });
+      return;
+    }
+    run(false);
+  }
+
+  function cancelVisual(assetId, taskId) {
+    const command = { type: 'cancel_mind_space_visual_analysis', asset_id: assetId };
+    if (taskId) command.task_id = taskId;
+    sendAction(withSpace(command), '取消视觉解析任务', () => {
+      const assetState = state.assets[assetId];
+      if (assetState && (!taskId || assetState.pendingTask === taskId)) assetState.pendingTask = null;
+      reloadAsset(assetId);
+      refreshAssets();
+    });
+  }
+
+  function createNoteFromVisual(asset, analysis) {
+    const result = analysis.result ?? {};
+    const page = analysis.page_number != null ? `第 ${analysis.page_number} 页` : '图片';
+    const lines = [
+      `> 来源资料：${asset.original_filename ?? asset.asset_id}（${page}）`,
+      `> 模型派生结果：${analysis.provider}/${analysis.model} · ${analysis.kind} · ${analysis.validation_status} · analysis ${analysis.analysis_id}`,
+      '> 本笔记由用户审阅/修正模型输出后手动保存，不会覆盖原件或原始提取文本。',
+      '',
+    ];
+    if (result.visible_text) lines.push('## 可见文字', '', result.visible_text, '');
+    if (result.visual_description) lines.push('## 视觉描述（模型观察）', '', result.visual_description, '');
+    if (result.interpretations?.length) lines.push('## 模型解读（需核验）', '', ...result.interpretations.map(item => `- ${item}`), '');
+    if (result.unknowns?.length) lines.push('## 未确认信息', '', ...result.unknowns.map(item => `- ${item}`), '');
+    if (result.answer) lines.push('## 问题回答', '', result.answer, '');
+    openNewNoteDialog({
+      title: `确认/修正：${asset.original_filename ?? asset.asset_id}${analysis.page_number != null ? ` 第${analysis.page_number}页` : ''}（${visualKindLabel(analysis.kind)}）`,
+      content: lines.join('\n'),
+    });
+  }
+
+  // ----------------------------------------------------------------- graph
+  function ensureGraphLoaded() {
+    if (!sessionId()) return;
+    if (state.status && !statusActive()) return;
+    if (!state.graph.graph && !state.graph.loading && !state.graph.query) refreshGraph();
+  }
+
+  function refreshGraph() {
+    if (!sessionId() || state.graph.query) return;
+    if (state.status && !statusActive()) {
+      state.graph.graph = { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
+      state.graph.loading = false;
+      state.graph.error = null;
+      bumpView('graph');
+      paintAll();
+      return;
+    }
+    state.graph.loading = !state.graph.graph;
+    state.graph.error = null;
+    state.graph.query = sendQuery(withSpace({
+      type: 'query_mind_space_graph', max_nodes: GRAPH_NODE_LIMIT, max_edges: GRAPH_EDGE_LIMIT,
+    }), data => {
+      state.graph.query = null;
+      state.graph.loading = false;
+      if (data.error || !data.graph) {
+        state.graph.error = data.error || '知识图谱不可用';
+        if (!state.graph.graph) state.graph.graph = null;
+        paintAll();
+        return;
+      }
+      state.graph.graph = data.graph;
+      state.graph.error = null;
+      if (state.graph.scope === 'local') {
+        const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+        if (focusId) ensureGraphDetail(focusId);
+      }
+      bumpView('graph');
+      paintAll();
+    }, error => {
+      state.graph.query = null;
+      state.graph.loading = false;
+      state.graph.error = error || '未收到知识图谱（结果未知）';
+      paintAll();
+    });
+  }
+
+  function reloadGraph() {
+    if (state.graph.query) return;
+    state.graph.graph = null;
+    state.graph.loading = true;
+    state.graph.error = null;
+    bumpView('graph');
+    refreshGraph();
+  }
+
+  function ensureGraphDetail(nodeId) {
+    if (!nodeId || !sessionId()) return;
+    if (state.graph.details.has(nodeId) || state.graph.detailQueries.has(nodeId)) return;
+    if (nodeId.startsWith('source:')) return;
+    state.graph.detailErrors.delete(nodeId);
+    const query = sendQuery(withSpace({
+      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
+    }), data => {
+      state.graph.detailQueries.delete(nodeId);
+      if (data.error || !data.node) {
+        state.graph.detailErrors.set(nodeId, data.error || '节点详情不可用');
+      } else {
+        state.graph.details.set(nodeId, data.node);
+        state.graph.detailErrors.delete(nodeId);
+      }
+      // Global node detail only feeds the Inspector; only the local graph's
+      // focus node changes the canvas. Rebuilding the view on every detail
+      // would interrupt an in-progress pan/zoom.
+      const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+      if (state.activeKey === 'graph' && state.graph.scope === 'local' && nodeId === focusId) bumpView('graph');
+      paintAll();
+    }, error => {
+      state.graph.detailQueries.delete(nodeId);
+      state.graph.detailErrors.set(nodeId, error || '未收到节点详情（结果未知）');
+      paintAll();
+    });
+    if (query) state.graph.detailQueries.set(nodeId, query);
+  }
+
+  function graphDetailInfo(nodeId) {
+    return {
+      detail: state.graph.details.get(nodeId) ?? null,
+      error: state.graph.detailErrors.get(nodeId) ?? null,
+      loading: state.graph.detailQueries.has(nodeId),
+    };
+  }
+
+  function reloadGraphDetail(nodeId) {
+    state.graph.details.delete(nodeId);
+    state.graph.detailErrors.delete(nodeId);
+    ensureGraphDetail(nodeId);
+    paintAll();
+  }
+
+  function graphCurrentData() {
+    const base = state.graph.graph ?? { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
+    if (state.graph.scope !== 'local') {
+      const view = filterGraph(base, {
+        category: state.graph.filters.category,
+        relationType: state.graph.filters.relationType,
+        nodeType: state.graph.filters.nodeType,
+        local: false,
+      });
+      return { base, nodes: view.nodes, edges: view.edges, focusId: null };
+    }
+    const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+    if (!focusId) return { base, nodes: [], edges: [], focusId: null };
+    const detail = state.graph.details.get(focusId) ?? null;
+    const local = buildLocalGraph(base, focusId, detail, assetId => {
+      for (const asset of state.explorer.assets ?? []) if (asset.asset_id === assetId) return asset;
+      for (const asset of Object.values(state.assets)) if (asset.detail?.asset?.asset_id === assetId) return asset.detail.asset;
+      return null;
+    });
+    const view = filterGraph(local, {
+      category: state.graph.filters.category,
+      relationType: state.graph.filters.relationType,
+      nodeType: state.graph.filters.nodeType,
+      focusId,
+      local: true,
+    });
+    return { base, nodes: view.nodes, edges: view.edges, focusId };
+  }
+
+  function selectGraphNode(nodeId) {
+    state.graph.selectedNodeId = nodeId;
+    state.graph.selectedEdgeId = null;
+    ensureGraphDetail(nodeId);
+    paintInspector();
+  }
+  function selectGraphEdge(edgeId) {
+    state.graph.selectedEdgeId = edgeId;
+    state.graph.selectedNodeId = null;
+    paintInspector();
+  }
+  function clearGraphSelection() {
+    state.graph.selectedNodeId = null;
+    state.graph.selectedEdgeId = null;
+    paintInspector();
+  }
+
+  function openGraphNode(nodeId) {
+    if (!nodeId) return;
+    if (nodeId.startsWith('source:')) {
+      const sourceId = nodeId.slice(7);
+      const focusId = state.graph.focusId || state.lastNoteId;
+      const detail = focusId ? state.graph.details.get(focusId) : null;
+      const source = (detail?.sources ?? []).find(item => item.source_id === sourceId);
+      const assetId = source?.locator?.asset_id;
+      if (typeof assetId === 'string' && assetId) {
+        openAsset(assetId, {
+          page_number: source.locator.page,
+          paragraph_index: source.locator.paragraph,
+          chunk_id: source.locator.chunk_id,
+        });
+        return;
+      }
+      const virtual = graphCurrentData().nodes.find(node => node.node_id === nodeId);
+      if (virtual?.asset_id) {
+        openAsset(virtual.asset_id, { page_number: virtual.source?.locator?.page });
+        return;
+      }
+      toast('该来源没有可跳转的原件资料。', { tone: 'info', holdMs: 2600 });
+      return;
+    }
+    openNote(nodeId, { title: titleFromCaches(nodeId) });
+  }
+
+  function setGraphScope(scope) {
+    if (scope !== 'local' && scope !== 'global') return;
+    state.graph.scope = scope;
+    state.graph.selectedEdgeId = null;
+    if (scope === 'local') {
+      const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+      if (focusId) {
+        state.graph.focusId = focusId;
+        state.graph.selectedNodeId = focusId;
+        ensureGraphDetail(focusId);
+      }
+    }
+    ensureGraphLoaded();
+    bumpView('graph');
+    persist();
+    paintAll();
+  }
+
+  function setGraphFilter(patch) {
+    const next = { ...state.graph.filters, ...patch };
+    if (patch.category && patch.category !== 'semantic' && patch.category !== 'all') next.relationType = 'all';
+    if (patch.relationType && patch.relationType !== 'all') next.category = 'semantic';
+    state.graph.filters = next;
+    bumpView('graph');
+    persist();
+    paintAll();
+  }
+
+  function openLocalGraph(nodeId) {
+    if (!nodeId) return;
+    state.graph.scope = 'local';
+    state.graph.focusId = nodeId;
+    state.graph.selectedNodeId = nodeId;
+    state.graph.selectedEdgeId = null;
+    ensureGraphDetail(nodeId);
+    ensureGraphLoaded();
+    openGraphTabAndActivate();
+    bumpView('graph');
+    persist();
+    paintAll();
+  }
+
+  function openGraphTabAndActivate() {
+    const tab = findTab('graph') ?? (() => {
+      const created = createTab('graph');
+      state.tabs.push(created);
+      return created;
+    })();
+    activateTabInternal(tab.key, { push: true });
+  }
+
+  function openGraph(scope = 'global', { focusId = null } = {}) {
+    state.graph.scope = scope === 'local' ? 'local' : 'global';
+    if (focusId) {
+      state.graph.focusId = focusId;
+      state.graph.selectedNodeId = focusId;
+      ensureGraphDetail(focusId);
+    }
+    if (state.graph.scope === 'local' && !state.graph.focusId) {
+      state.graph.focusId = state.graph.selectedNodeId || state.lastNoteId || null;
+      if (state.graph.focusId) ensureGraphDetail(state.graph.focusId);
+    }
+    ensureGraphLoaded();
+    openGraphTabAndActivate();
+    bumpView('graph');
+    persist();
+    paintAll();
+  }
+
+  // --------------------------------------------------------------- reviews
+  function refreshSuggestions() {
+    if (!sessionId()) return;
+    if (state.status && !statusActive()) return;
+    if (state.proposalsAll.query) return;
+    state.proposalsAll.loading = !state.proposalsAll.loaded;
+    state.proposalsAll.error = null;
+    state.proposalsAll.query = sendQuery(withSpace({
+      type: 'list_mind_space_proposals', limit: 100, offset: 0,
+    }), data => {
+      state.proposalsAll.query = null;
+      state.proposalsAll.loading = false;
+      state.proposalsAll.loaded = true;
+      if (data.error || !data.page) {
+        state.proposalsAll.error = data.error || '提案列表不可用';
+      } else {
+        state.proposalsAll.items = data.page.items ?? [];
+        state.proposalsAll.total = data.page.total ?? state.proposalsAll.items.length;
+        state.proposalsAll.error = null;
+      }
+      paintInspector();
+    }, error => {
+      state.proposalsAll.query = null;
+      state.proposalsAll.loading = false;
+      state.proposalsAll.loaded = true;
+      state.proposalsAll.error = error || '未收到提案列表（结果未知）';
+      paintInspector();
+    });
+  }
+
+  function refreshProposals() {
+    if (!sessionId()) return;
+    if (state.status && !statusActive()) {
+      state.reviews.proposalsLoaded = true;
+      state.reviews.proposalsLoading = false;
+      state.reviews.proposalsQuery = null;
+      return;
+    }
+    const review = state.reviews;
+    if (review.proposalsQuery) return;
+    review.proposalsLoading = !review.proposalsLoaded;
+    review.proposalsError = null;
+    const command = { type: 'list_mind_space_proposals', limit: 50, offset: 0 };
+    if (review.filter !== 'all') command.state = review.filter;
+    const filter = review.filter;
+    review.proposalsQuery = sendQuery(withSpace(command), data => {
+      review.proposalsQuery = null;
+      review.proposalsLoading = false;
+      review.proposalsLoaded = true;
+      if (state.reviews.filter !== filter) return;
+      if (data.error || !data.page) {
+        review.proposalsError = data.error || '提案列表不可用';
+        bumpView('reviews');
+        paintAll();
+        return;
+      }
+      review.proposals = data.page.items ?? [];
+      review.proposalsTotal = data.page.total ?? review.proposals.length;
+      review.proposalsError = null;
+      if (!review.selectedProposalId && review.proposals.length) {
+        review.selectedProposalId = review.proposals[0].proposal_id;
+      }
+      if (review.selectedProposalId && !review.proposalDetail) readProposal(review.selectedProposalId);
+      bumpView('reviews');
+      paintAll();
+    }, error => {
+      review.proposalsQuery = null;
+      review.proposalsLoading = false;
+      review.proposalsError = error || '未收到提案列表（结果未知）';
+      bumpView('reviews');
+      paintAll();
+    });
+  }
+
+  function readProposal(proposalId) {
+    const review = state.reviews;
+    if (!sessionId() || !proposalId) return;
+    review.selectedProposalId = proposalId;
+    review.proposalLoading = true;
+    review.proposalError = null;
+    if (review.proposalQuery) {
+      const entry = state.queries.get(review.proposalQuery);
+      if (entry) { clearTimeout(entry.timer); state.queries.delete(review.proposalQuery); }
+      review.proposalQuery = null;
+    }
+    const queryId = sendQuery(withSpace({ type: 'read_mind_space_proposal', proposal_id: proposalId }), data => {
+      if (state.reviews.selectedProposalId !== proposalId) return;
+      review.proposalQuery = null;
+      review.proposalLoading = false;
+      if (data.error || !data.proposal) {
+        review.proposalError = data.error || '提案详情不可用';
+        review.proposalDetail = null;
+      } else {
+        review.proposalDetail = data.proposal;
+        review.proposalError = null;
+      }
+      bumpView('reviews');
+      paintAll();
+    }, error => {
+      if (state.reviews.selectedProposalId !== proposalId) return;
+      review.proposalQuery = null;
+      review.proposalLoading = false;
+      review.proposalError = error || '未收到提案详情（结果未知）';
+      bumpView('reviews');
+      paintAll();
+    });
+    review.proposalQuery = queryId;
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function refreshIssues() {
+    if (!sessionId()) return;
+    if (state.status && !statusActive()) {
+      state.reviews.issuesLoaded = true;
+      state.reviews.issuesLoading = false;
+      state.reviews.issuesQuery = null;
+      return;
+    }
+    const review = state.reviews;
+    if (review.issuesQuery) return;
+    review.issuesLoading = !review.issuesLoaded;
+    review.issuesError = null;
+    const command = { type: 'list_mind_space_issues', limit: 50, offset: 0 };
+    if (review.issuesFilter !== 'all') command.status = review.issuesFilter;
+    const filter = review.issuesFilter;
+    review.issuesQuery = sendQuery(withSpace(command), data => {
+      review.issuesQuery = null;
+      review.issuesLoading = false;
+      review.issuesLoaded = true;
+      if (state.reviews.issuesFilter !== filter) return;
+      if (data.error || !data.page) {
+        review.issuesError = data.error || '待处理列表不可用';
+        bumpView('reviews');
+        paintAll();
+        return;
+      }
+      review.issues = data.page.items ?? [];
+      review.issuesTotal = data.page.total ?? review.issues.length;
+      review.issuesError = null;
+      if (!review.selectedIssueId && review.issues.length) {
+        review.selectedIssueId = review.issues[0].issue_id;
+      }
+      if (review.selectedIssueId && !review.issueDetail) readIssue(review.selectedIssueId);
+      bumpView('reviews');
+      paintAll();
+    }, error => {
+      review.issuesQuery = null;
+      review.issuesLoading = false;
+      review.issuesError = error || '未收到待处理列表（结果未知）';
+      bumpView('reviews');
+      paintAll();
+    });
+  }
+
+  function readIssue(issueId) {
+    const review = state.reviews;
+    if (!sessionId() || !issueId) return;
+    review.selectedIssueId = issueId;
+    review.issueLoading = true;
+    review.issueError = null;
+    if (review.issueQuery) {
+      const entry = state.queries.get(review.issueQuery);
+      if (entry) { clearTimeout(entry.timer); state.queries.delete(review.issueQuery); }
+      review.issueQuery = null;
+    }
+    const queryId = sendQuery(withSpace({ type: 'read_mind_space_issue', issue_id: issueId }), data => {
+      if (state.reviews.selectedIssueId !== issueId) return;
+      review.issueQuery = null;
+      review.issueLoading = false;
+      if (data.error || !data.issue) {
+        review.issueError = data.error || '待处理详情不可用';
+        review.issueDetail = null;
+      } else {
+        review.issueDetail = data.issue;
+        review.issueError = null;
+      }
+      bumpView('reviews');
+      paintAll();
+    }, error => {
+      if (state.reviews.selectedIssueId !== issueId) return;
+      review.issueQuery = null;
+      review.issueLoading = false;
+      review.issueError = error || '未收到待处理详情（结果未知）';
+      bumpView('reviews');
+      paintAll();
+    });
+    review.issueQuery = queryId;
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function setReviewMode(mode) {
+    if (mode !== 'proposals' && mode !== 'issues') return;
+    state.reviews.mode = mode;
+    if (mode === 'proposals') refreshProposals();
+    else refreshIssues();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function setProposalFilter(filter) {
+    if (state.reviews.filter === filter) return;
+    state.reviews.filter = filter;
+    state.reviews.proposalsLoaded = false;
+    state.reviews.selectedProposalId = null;
+    state.reviews.proposalDetail = null;
+    state.reviews.proposals = [];
+    refreshProposals();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function setIssueFilter(filter) {
+    if (state.reviews.issuesFilter === filter) return;
+    state.reviews.issuesFilter = filter;
+    state.reviews.issuesLoaded = false;
+    state.reviews.selectedIssueId = null;
+    state.reviews.issueDetail = null;
+    state.reviews.issues = [];
+    refreshIssues();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function selectProposal(proposalId, force = false) {
+    if (state.reviews.selectedProposalId === proposalId && !force) return;
+    readProposal(proposalId);
+  }
+
+  function selectIssue(issueId, force = false) {
+    if (state.reviews.selectedIssueId === issueId && !force) return;
+    readIssue(issueId);
+  }
+
+  function decideProposal(proposal, action, label, reason) {
+    sendAction(withSpace({
+      type: 'decide_mind_space_proposal', proposal_id: proposal.proposal_id, action,
+      expected_content_hash: proposal.content_hash, reason: reason || `desktop ${action}`,
+    }), label, () => {
+      refreshProposals();
+      readProposal(proposal.proposal_id);
+      refreshSuggestions();
+      refreshStatus();
+    });
+  }
+
+  function commitProposal(proposal) {
+    sendAction(withSpace({
+      type: 'commit_mind_space_proposal', proposal_id: proposal.proposal_id, expected_content_hash: proposal.content_hash,
+    }), '提交提案', result => {
+      refreshProposals();
+      readProposal(proposal.proposal_id);
+      refreshSuggestions();
+      refreshStatus();
+      if (result.ok && ['applied', 'already_applied'].includes(result.status)) {
+        refreshExplorerNodes();
+        refreshAssets();
+        if (state.graph.graph) refreshGraph();
+        for (const [nodeId, note] of Object.entries(state.notes)) {
+          if (!note.dirty && note.mode !== 'edit') reloadNote(nodeId);
+        }
+      }
+    });
+  }
+
+  function reassessProposal(proposal) {
+    sendAction(withSpace({
+      type: 'reassess_mind_space_proposal', proposal_id: proposal.proposal_id, expected_content_hash: proposal.content_hash,
+    }), '重新评估冲突提案', result => {
+      if (result.ok && result.status === 'accepted') {
+        state.reviews.proposalReassessPending = proposal.proposal_id;
+        setBanner('info', '已提交重新评估请求；结果将异步返回，新提案仍需审批。');
+      }
+      refreshProposals();
+      readProposal(proposal.proposal_id);
+    });
+  }
+
+  function decideIssue(issue, action, label) {
+    sendAction(withSpace({
+      type: 'decide_mind_space_issue', issue_id: issue.issue_id, issue_revision: issue.revision,
+      action, reason: `desktop ${action}`,
+    }), label, () => {
+      refreshIssues();
+      readIssue(issue.issue_id);
+      refreshSuggestions();
+      refreshStatus();
+    });
+  }
+
+  function reassessIssue(issue) {
+    sendAction(withSpace({
+      type: 'reassess_mind_space_issue', issue_id: issue.issue_id, issue_revision: issue.revision,
+    }), '重新评估', () => {
+      refreshIssues();
+      readIssue(issue.issue_id);
+    });
+  }
+
+  function openProposal(proposalId) {
+    state.reviews.mode = 'proposals';
+    state.reviews.filter = 'all';
+    state.reviews.proposalsLoaded = false;
+    state.reviews.selectedProposalId = proposalId;
+    state.reviews.proposalDetail = null;
+    refreshProposals();
+    readProposal(proposalId);
+    openReviewsTabAndActivate();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function openIssue(issueId) {
+    state.reviews.mode = 'issues';
+    state.reviews.issuesFilter = 'all';
+    state.reviews.issuesLoaded = false;
+    state.reviews.selectedIssueId = issueId;
+    state.reviews.issueDetail = null;
+    refreshIssues();
+    readIssue(issueId);
+    openReviewsTabAndActivate();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function openReviews(proposalId = null) {
+    if (proposalId) { openProposal(proposalId); return; }
+    openReviewsTabAndActivate();
+    refreshStatus();
+    if (state.reviews.mode === 'proposals') refreshProposals();
+    else refreshIssues();
+    bumpView('reviews');
+    paintAll();
+  }
+
+  function openReviewsTabAndActivate() {
+    const tab = findTab('reviews') ?? (() => {
+      const created = createTab('reviews');
+      state.tabs.push(created);
+      return created;
+    })();
+    activateTabInternal(tab.key, { push: true });
+  }
+
+  // ------------------------------------------------------------- navigation
+  function ensureHomeTab() {
+    if (!findTab('home')) {
+      state.tabs.unshift(createTab('home'));
+    }
+    return findTab('home');
+  }
+
+  function pushHistory(key) {
+    if (state.historyIndex < state.history.length - 1) {
+      state.history = state.history.slice(0, state.historyIndex + 1);
+    }
+    if (state.history[state.historyIndex] !== key) {
+      state.history.push(key);
+      state.historyIndex = state.history.length - 1;
+    }
+  }
+
+  function activateTabInternal(key, { push = false } = {}) {
+    const tab = findTab(key);
+    if (!tab) return;
+    state.activeKey = key;
+    if (push) pushHistory(key);
+    if (tab.type === 'note') {
+      state.lastNoteId = tab.id;
+      state.lastWorkspaceKey = key;
+      const note = ensureNoteState(tab.id);
+      if (!note.query) {
+        if (!note.detail) loadNode(tab.id);
+        else reloadNote(tab.id);
+      }
+    } else if (tab.type === 'asset') {
+      state.lastWorkspaceKey = key;
+      const assetState = ensureAssetState(tab.id);
+      if (!assetState.query) {
+        if (!assetState.detail) loadAsset(tab.id);
+        else reloadAsset(tab.id);
+      }
+    } else if (tab.type === 'home') {
+      state.lastWorkspaceKey = key;
+    } else if (tab.type === 'graph') {
+      ensureGraphLoaded();
+      if (state.graph.scope === 'local') {
+        const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+        if (focusId) ensureGraphDetail(focusId);
+      }
+    } else if (tab.type === 'reviews') {
+      refreshStatus();
+      if (state.reviews.mode === 'proposals') refreshProposals();
+      else refreshIssues();
+    }
+    persist();
+    paintAll();
+  }
+
+  function navigateTo(key, { push = true } = {}) {
+    activateTabInternal(key, { push });
+  }
+
+  function openHome() {
+    const tab = ensureHomeTab();
+    if (state.activeKey === tab.key) {
+      bumpView('home');
+      paintAll();
+      return;
+    }
+    navigateTo(tab.key);
+  }
+
+  function openNote(nodeId, { title = null } = {}) {
+    if (!nodeId) return;
+    const key = tabKeyFor('note', nodeId);
+    let tab = findTab(key);
+    if (!tab) {
+      tab = createTab('note', nodeId, title || titleFromCaches(nodeId));
+      state.tabs.push(tab);
+    }
+    const note = ensureNoteState(nodeId);
+    if (!note.detail && !note.loading) loadNode(nodeId);
+    ensureGraphLoaded();
+    if (state.activeKey === key) {
+      activateTabInternal(key);
+      return;
+    }
+    navigateTo(key);
+  }
+
+  function toggleExplorer() {
+    state.explorerOpen = !state.explorerOpen;
+    persist();
+    paintAll();
+    if (state.explorerOpen) setTimeout(() => state.explorer.searchInput?.focus({ preventScroll: true }), 0);
+  }
+
+  function inspectorVisible() {
+    return state.inspectorOpen && (innerWidth > 1100 || state.narrowInspectorShown);
+  }
+
+  function toggleInspector() {
+    if (innerWidth <= 1100) {
+      if (state.narrowInspectorShown) state.narrowInspectorShown = false;
+      else { state.narrowInspectorShown = true; state.inspectorOpen = true; }
+    } else {
+      state.inspectorOpen = !state.inspectorOpen;
+    }
+    persist();
+    paintAll();
+  }
+
+  function focusExplorer() {
+    if (!state.explorerOpen) {
+      state.explorerOpen = true;
+      persist();
+      paintAll();
+    }
+    setTimeout(() => state.explorer.searchInput?.focus({ preventScroll: true }), 0);
+  }
+
+  function back() {
+    let index = state.historyIndex - 1;
+    while (index >= 0 && !findTab(state.history[index])) index -= 1;
+    if (index < 0) return;
+    state.historyIndex = index;
+    activateTabInternal(state.history[index], { push: false });
+  }
+
+  function forward() {
+    let index = state.historyIndex + 1;
+    while (index < state.history.length && !findTab(state.history[index])) index += 1;
+    if (index >= state.history.length) return;
+    state.historyIndex = index;
+    activateTabInternal(state.history[index], { push: false });
+  }
+
+  function closeTabForce(key) {
+    const index = state.tabs.findIndex(tab => tab.key === key);
+    if (index < 0) return;
+    const [tab] = state.tabs.splice(index, 1);
+    if (state.mounted?.key === key) cleanupMounted();
+    if (tab.type === 'note') delete state.notes[tab.id];
+    if (tab.type === 'asset') delete state.assets[tab.id];
+    state.history = state.history.filter(entry => entry !== key);
+    if (!state.history.length) state.history = [];
+    state.historyIndex = Math.max(0, Math.min(state.history.length - 1, state.historyIndex));
+    if (state.lastWorkspaceKey === key) state.lastWorkspaceKey = null;
+    if (state.activeKey === key) {
+      const neighbor = state.tabs[Math.max(0, index - 1)] ?? state.tabs[index] ?? ensureHomeTab();
+      state.activeKey = neighbor.key;
+      if (state.history[state.historyIndex] !== neighbor.key) {
+        state.history = state.history.slice(0, state.historyIndex + 1);
+        state.history.push(neighbor.key);
+        state.historyIndex = state.history.length - 1;
+      }
+      activateTabInternal(neighbor.key, { push: false });
+      return;
+    }
+    persist();
+    paintAll();
+  }
+
+  function closeTab(key) {
+    const tab = findTab(key);
+    if (!tab) return;
+    const noteId = tab.type === 'note' ? tab.id : null;
+    if (noteId) {
+      const note = state.notes[noteId];
+      if (note?.dirty) {
+        confirmDialog({
+          title: '关闭未保存的笔记？',
+          body: `“${note.detail?.node?.title || tab.title}”有未保存的 Markdown 草稿。关闭标签会丢弃这份草稿；如需保留，请先取消并点击“保存修改”。`,
+          confirm: '放弃修改并关闭', cancel: '继续编辑', danger: true,
+        }).then(ok => { if (ok) closeTabForce(key); });
+        return;
+      }
+    }
+    closeTabForce(key);
+  }
+
+  function switchSpace(spaceId) {
+    if (!spaceId || spaceId === state.spaceId) return;
+    const dirty = Object.values(state.notes).some(note => note.dirty);
+    const apply = () => {
+      cleanupMounted();
+      clearQueries();
+      state.spaceId = spaceId;
+      ctx.knowledge?.setSpace?.(spaceId);
+      state.tabs = [createTab('home')];
+      state.activeKey = 'home';
+      state.history = ['home'];
+      state.historyIndex = 0;
+      state.lastWorkspaceKey = null;
+      state.lastNoteId = null;
+      state.notes = {};
+      state.assets = {};
+      state.explorer = emptyExplorer();
+      state.graph = emptyGraphState();
+      state.reviews = emptyReviewState();
+      state.proposalsAll = { items: [], total: 0, loading: false, error: null, query: null, loaded: false };
+      state.expanded = new Set();
+      state.status = null;
+      state.statusSig = '';
+      state.statusFallbackTried = false;
+      state.statusSpaceSynced = null;
+      state.statusError = null;
+      state.statusLoading = false;
+      state.statusQuery = null;
+      state.banner = null;
+      state.viewTokens = {};
+      persist();
+      refreshStatus();
+      refreshAssets();
+      refreshSuggestions();
+      paintAll();
+    };
+    if (dirty) {
+      confirmDialog({
+        title: '切换 Space 会关闭当前标签',
+        body: '当前有未保存的笔记草稿。切换 Space 会关闭当前标签并丢弃这些草稿；请先保存后再切换。',
+        confirm: '丢弃草稿并切换', cancel: '继续编辑', danger: true,
+      }).then(ok => { if (ok) apply(); });
+      return;
+    }
+    apply();
+  }
+
+  // --------------------------------------------------------------- dialogs
+  function openNewNoteDialog(prefill = null) {
+    if (!sessionId()) {
+      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
+      return;
+    }
+    const dialog = el('dialog', 'modal ms-note-dialog');
+    const card = el('div', 'ms-modal-card');
+    const head = el('div', 'ms-modal-head');
+    head.append(el('h2', undefined, '新建 Markdown 笔记'));
+    const closeButton = iconNode('close', { size: 16 });
+    const close = el('button', 'icon-button');
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭');
+    close.append(closeButton);
+    head.append(close);
+    card.append(head);
+    const form = el('form', 'ms-modal-form');
+    const errorLine = el('div', 'ms-error-line');
+    errorLine.hidden = true;
+    const mkField = (labelText, input) => {
+      const label = el('label', 'ms-field');
+      label.append(el('span', 'ms-field-label', labelText), input);
+      return label;
+    };
+    const titleInput = el('input', 'ms-input');
+    titleInput.type = 'text';
+    titleInput.required = true;
+    titleInput.maxLength = 200;
+    titleInput.value = prefill?.title ?? '';
+    titleInput.placeholder = '例如：部署复盘';
+    const directorySelect = el('select', 'ms-input');
+    directorySelect.setAttribute('aria-label', '目标目录');
+    const dirs = (state.status?.directories ?? []).map(dir => dir.path);
+    const canonical = state.status?.canonical_directories ?? [];
+    for (const dir of dirs.sort((left, right) => canonical.indexOf(left) - canonical.indexOf(right))) {
+      const option = el('option', undefined, dir);
+      option.value = dir;
+      directorySelect.append(option);
+    }
+    const preferredDir = prefill?.directory
+      || canonical.find(name => /inbox/i.test(name))
+      || dirs.find(name => /inbox/i.test(name))
+      || dirs[0]
+      || '';
+    if (preferredDir) directorySelect.value = preferredDir;
+    const filenameInput = el('input', 'ms-input');
+    filenameInput.type = 'text';
+    filenameInput.maxLength = 80;
+    filenameInput.placeholder = '可选：文件名（留空按标题生成）';
+    const contentInput = el('textarea', 'ms-input ms-modal-textarea');
+    contentInput.rows = 10;
+    contentInput.spellcheck = false;
+    contentInput.value = prefill?.content ?? '';
+    contentInput.placeholder = '# 标题\n\n开始记录你的知识…';
+    form.append(
+      mkField('标题', titleInput),
+      mkField('目录（英文系统目录；可自定义）', directorySelect),
+      mkField('文件名（可选）', filenameInput),
+      mkField('Markdown 内容', contentInput),
+      errorLine,
+    );
+    const actions = el('div', 'ms-modal-actions');
+    const cancel = el('button', 'button secondary small', '取消');
+    cancel.type = 'button';
+    const submit = el('button', 'button primary small', '创建笔记');
+    submit.type = 'submit';
+    actions.append(cancel, submit);
+    form.append(actions);
+    card.append(form);
+    dialog.append(card);
+    document.body.append(dialog);
+    state.dialogs.add(dialog);
+    const cleanup = () => {
+      state.dialogs.delete(dialog);
+      try { dialog.close(); dialog.remove(); } catch { /* already removed */ }
+    };
+    close.addEventListener('click', cleanup);
+    cancel.addEventListener('click', cleanup);
+    dialog.addEventListener('cancel', event => { event.preventDefault(); cleanup(); });
+    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const title = titleInput.value.trim();
+      if (!title) {
+        errorLine.textContent = '请输入笔记标题。';
+        errorLine.hidden = false;
+        titleInput.focus();
+        return;
+      }
+      if (state.action) {
+        errorLine.textContent = '上一个操作仍在等待运行时结果，请稍候。';
+        errorLine.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      submit.textContent = '创建中…';
+      errorLine.hidden = true;
+      const created = sendAction(withSpace({
+        type: 'create_mind_space_note',
+        directory: directorySelect.value || undefined,
+        filename: filenameInput.value.trim() || undefined,
+        title,
+        content: contentInput.value,
+      }), '新建笔记', result => {
+        if (result.ok && ['applied', 'unchanged'].includes(result.status) && result.node_id) {
+          cleanup();
+          refreshExplorerNodes();
+          refreshSuggestions();
+          openNote(result.node_id, { title: title });
+        } else {
+          submit.disabled = false;
+          submit.textContent = '创建笔记';
+          errorLine.textContent = result.message || result.status || '创建失败';
+          errorLine.hidden = false;
+        }
+      });
+      if (!created) {
+        submit.disabled = false;
+        submit.textContent = '创建笔记';
+      }
+    });
+    dialog.showModal();
+    titleInput.focus();
+  }
+
+  // ------------------------------------------------------- maintenance etc.
+  function openMaintenance(tab = 'maintenance') {
+    const active = statusActive();
+    const next = (!active && tab === 'settings') ? 'maintenance' : tab;
+    state.maintenanceTab = next;
+    const existing = findTab('maintenance');
+    if (!existing) state.tabs.push(createTab('maintenance', null, '设置与维护'));
+    if (state.activeKey === 'maintenance') {
+      bumpView('maintenance');
+      paintAll();
+    } else {
+      navigateTo('maintenance');
+    }
+    if (!ctx.knowledge?.focused?.()) ctx.knowledge?.open?.();
+  }
+  function setMaintenanceTab(tab) {
+    state.maintenanceTab = tab;
+    bumpView('maintenance');
+    paintAll();
+  }
+  function openSettings(section = 'general') {
+    ctx.openSettings?.(section);
+  }
+  function openExternal(url) {
+    ctx.openExternal?.(url);
+  }
+
+  // --------------------------------------------------------- render helpers
+  function buildShell(container) {
+    const shell = el('div', 'ms-shell');
+    const chrome = el('div', 'ms-chrome');
+    const chromePath = el('div', 'ms-chrome-path');
+    chromePath.append(el('span', undefined, 'CodeLeveler'), el('span', 'ms-chrome-sep', '／'), el('span', undefined, 'MindSpace'), el('span', 'ms-chrome-sep', '／'));
+    const chromeSpace = el('b');
+    chromePath.append(chromeSpace);
+    const chromeRight = el('div', 'ms-chrome-right');
+    chrome.append(chromePath, chromeRight);
+    const body = el('div', 'ms-body');
+    const rail = el('nav', 'ms-rail');
+    rail.setAttribute('aria-label', 'MindSpace 工作区导航');
+    const explorer = el('aside', 'ms-explorer');
+    explorer.setAttribute('aria-label', '文件目录与 Space');
+    const explorerHead = el('div', 'ms-explorer-head');
+    explorerHead.append(el('div', 'ms-eyebrow', 'MINDSPACE / SPACE'));
+    const spacePickerHost = el('div', 'ms-space-picker-host');
+    const searchBox = el('label', 'ms-search-box');
+    searchBox.append(iconNode('search', { size: 14 }));
+    const searchInput = el('input', 'ms-explorer-search');
+    searchInput.type = 'search';
+    searchInput.placeholder = '搜索笔记与资料';
+    searchInput.setAttribute('aria-label', '搜索笔记与资料');
+    searchInput.autocomplete = 'off';
+    searchInput.addEventListener('input', () => {
+      const text = searchInput.value;
+      state.explorer.searchText = text;
+      if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
+      const trimmed = text.trim();
+      if (!trimmed) {
+        state.explorer.searchSeq += 1;
+        state.explorer.noteSearch = { query: '', loading: false, error: null, hits: [] };
+        state.explorer.assetSearch = { query: '', loading: false, error: null, hits: [] };
+        paintExplorerTree();
+        return;
+      }
+      state.explorer.noteSearch = { query: trimmed, loading: true, error: null, hits: [] };
+      state.explorer.assetSearch = { query: trimmed, loading: true, error: null, hits: [] };
+      paintExplorerTree();
+      state.explorer.searchTimer = setTimeout(() => performSearch(trimmed), 260);
+    });
+    searchInput.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        clearSearch();
+        searchInput.blur();
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
+        if (searchInput.value.trim()) performSearch(searchInput.value);
+      }
+    });
+    const searchKbd = el('kbd', undefined, '⌘K');
+    searchBox.append(searchInput, searchKbd);
+    explorerHead.append(spacePickerHost, searchBox);
+    const explorerActions = el('div', 'ms-explorer-actions');
+    const newNote = el('button', 'ms-explorer-action');
+    newNote.type = 'button';
+    newNote.title = '新建 Markdown 笔记';
+    newNote.append(iconNode('plus', { size: 13 }), el('span', undefined, '新建笔记'));
+    newNote.addEventListener('click', () => openNewNoteDialog());
+    const importButton = el('button', 'ms-explorer-action');
+    importButton.type = 'button';
+    importButton.title = '导入 PDF、图片、TXT 或 DOCX 到 04-Resources/Assets';
+    importButton.append(iconNode('upload', { size: 13 }), el('span', undefined, '导入资料'));
+    importButton.addEventListener('click', () => importAsset(false));
+    explorerActions.append(newNote, importButton);
+    explorerHead.append(explorerActions);
+    const explorerScroll = el('div', 'ms-explorer-scroll');
+    const explorerFoot = el('div', 'ms-explorer-foot');
+    explorer.append(explorerHead, explorerScroll, explorerFoot);
+    state.explorer.searchInput = searchInput;
+
+    const workspace = el('main', 'ms-workspace');
+    const toolbar = el('header', 'ms-toolbar');
+    const tabsHost = el('div', 'ms-tabs');
+    tabsHost.setAttribute('role', 'tablist');
+    tabsHost.setAttribute('aria-label', '工作区标签页');
+    tabsHost.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+      const buttons = [...tabsHost.querySelectorAll('.ms-tab')];
+      if (!buttons.length) return;
+      const index = buttons.indexOf(document.activeElement);
+      if (index < 0) return;
+      event.preventDefault();
+      let next = index;
+      if (event.key === 'ArrowLeft') next = (index - 1 + buttons.length) % buttons.length;
+      else if (event.key === 'ArrowRight') next = (index + 1) % buttons.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = buttons.length - 1;
+      buttons[next].focus();
+      buttons[next].click();
+    });
+    const bannerHost = el('div', 'ms-banner-host');
+    bannerHost.hidden = true;
+    const contentHost = el('section', 'ms-content');
+    contentHost.setAttribute('aria-label', '知识工作区内容');
+    const statusbar = el('footer', 'ms-statusbar');
+    workspace.append(toolbar, tabsHost, bannerHost, contentHost, statusbar);
+
+    const inspector = el('aside', 'ms-inspector');
+    inspector.setAttribute('aria-label', '关联上下文');
+    body.append(rail, explorer, workspace, inspector);
+    shell.append(chrome, body);
+    container.replaceChildren(shell);
+    state.shell = shell;
+    state.refs = {
+      shell, chrome, chromeSpace, chromeRight, rail, explorer, explorerScroll, explorerFoot,
+      spacePickerHost, toolbar, tabsHost, bannerHost, contentHost, statusbar, inspector,
+      inspectorHost: null,
+    };
+    paintAll();
+  }
+
+  function applyShellClasses() {
+    if (!state.shell) return;
+    state.shell.classList.toggle('ms-explorer-closed', !state.explorerOpen);
+    state.shell.classList.toggle('ms-inspector-open', inspectorVisible());
+    state.shell.dataset.inspectorTab = state.inspectorTab;
+  }
+
+  function spaceLabel() {
+    const status = state.status;
+    const space = status?.active_space ?? status?.spaces?.find(item => item.space_id === state.spaceId);
+    return space?.name || status?.selected_space_id || status?.backend || '知识空间';
+  }
+
+  function paintChrome() {
+    if (!state.refs.chromeSpace) return;
+    state.refs.chromeSpace.textContent = spaceLabel();
+    const right = state.refs.chromeRight;
+    right.replaceChildren();
+    const dotState = state.connected ? 'ok' : 'error';
+    right.append(el('span', `ms-conn-dot ms-conn-${dotState}`));
+    right.append(el('span', undefined, state.connected ? '真实 Runtime' : 'Runtime 未连接'));
+    right.append(el('span', 'ms-chip ms-chip-muted', 'MINDSPACE UI V1'));
+  }
+
+  function pendingReviewCount() {
+    const counts = state.status?.counts;
+    if (!counts) return 0;
+    return (counts.proposals_pending ?? 0) + (counts.proposals_approved_awaiting_commit ?? 0)
+      + (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0);
+  }
+
+  function railButton({ iconName, label, active, badgeText, onClick, ariaCurrent }) {
+    const button = el('button', `ms-rail-btn${active ? ' active' : ''}`);
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    if (active) button.setAttribute('aria-current', ariaCurrent || 'page');
+    if (active) button.setAttribute('aria-pressed', 'true');
+    button.append(iconNode(iconName, { size: 19 }));
+    if (badgeText) {
+      const badgeNode = el('span', 'ms-rail-badge', badgeText);
+      button.append(badgeNode);
+    }
+    if (active) button.append(el('i', 'ms-rail-active-line'));
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function paintRail() {
+    const rail = state.refs.rail;
+    if (!rail) return;
+    rail.replaceChildren();
+    const brand = el('div', 'ms-rail-brand');
+    brand.append(el('span', 'ms-rail-brand-mark', 'CL'));
+    rail.append(brand);
+    const items = el('div', 'ms-rail-items');
+    const active = activeTab();
+    const activeType = active?.type ?? 'home';
+    const workspaceActive = ['home', 'note', 'asset'].includes(activeType);
+    items.append(railButton({
+      iconName: 'message', label: '打开 CodeLeveler 主窗口',
+      active: false, onClick: () => ctx.closePage?.(),
+    }));
+    items.append(railButton({
+      iconName: 'brain', label: 'MindSpace 工作区',
+      active: workspaceActive, onClick: () => goWorkspace(),
+    }));
+    items.append(railButton({
+      iconName: 'network', label: '知识图谱 · 全局与局部关系',
+      active: activeType === 'graph', onClick: () => openGraph(state.graph.scope),
+    }));
+    const reviewCount = pendingReviewCount();
+    items.append(railButton({
+      iconName: 'inbox', label: reviewCount ? `待确认建议 · ${reviewCount} 项待处理` : '待确认建议',
+      active: activeType === 'reviews',
+      badgeText: reviewCount > 0 ? (reviewCount > 99 ? '99+' : String(reviewCount)) : '',
+      onClick: () => openReviews(),
+    }));
+    rail.append(items);
+    const bottom = el('div', 'ms-rail-bottom');
+    const theme = currentTheme();
+    bottom.append(railButton({
+      iconName: theme === 'dark' ? 'sun' : 'moon', label: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
+      active: false, onClick: () => {
+        ctx.toggleTheme?.();
+        state.theme = currentTheme();
+        state.editorAdapter?.setTheme?.(state.theme);
+        paintRail();
+        paintChrome();
+      },
+    }));
+    bottom.append(railButton({
+      iconName: 'settings', label: '设置与维护',
+      active: activeType === 'maintenance', onClick: () => openMaintenance(state.maintenanceTab),
+    }));
+    rail.append(bottom);
+  }
+
+  function goWorkspace() {
+    const active = activeTab();
+    if (active && ['home', 'note', 'asset'].includes(active.type)) return;
+    const last = state.lastWorkspaceKey ? findTab(state.lastWorkspaceKey) : null;
+    if (last) activateTabInternal(last.key);
+    else openHome();
+  }
+
+  function paintSpacePicker() {
+    const host = state.refs.spacePickerHost;
+    if (!host) return;
+    const status = state.status;
+    const spaces = status?.spaces ?? [];
+    const sig = JSON.stringify([
+      spaces.map(space => [space.space_id, space.name, space.kind, space.bound]),
+      state.spaceId, status?.active_space?.name ?? '', status?.backend ?? '',
+    ]);
+    if (sig === state.explorer.spaceSig && host.childElementCount) return;
+    state.explorer.spaceSig = sig;
+    host.replaceChildren();
+    if (spaces.length > 1) {
+      const picker = el('button', 'ms-space-picker');
+      picker.type = 'button';
+      const pickerMenu = el('select', 'ms-space-select');
+      pickerMenu.setAttribute('aria-label', '切换授权 Space');
+      for (const space of spaces) {
+        const option = el('option', undefined, space.name || space.space_id);
+        option.value = space.space_id;
+        if (space.space_id === (state.spaceId || status?.selected_space_id)) option.selected = true;
+        pickerMenu.append(option);
+      }
+      pickerMenu.addEventListener('change', () => switchSpace(pickerMenu.value));
+      const label = el('span', 'ms-space-name', spaces.find(space => space.space_id === (state.spaceId || status?.selected_space_id))?.name || spaces[0].name || 'Space');
+      picker.append(label, iconNode('chevronDown', { size: 14 }));
+      picker.addEventListener('click', () => pickerMenu.showPicker ? pickerMenu.showPicker() : pickerMenu.focus());
+      host.append(picker, pickerMenu);
+    } else {
+      const space = spaces[0] ?? status?.active_space;
+      const name = el('div', 'ms-space-name ms-space-static', space?.name || space?.space_id || '未选择 Space');
+      if (space?.kind) name.title = `${space.space_id} · ${space.kind} · ${space.layout}`;
+      host.append(name);
+    }
+  }
+
+  function paintExplorerFoot() {
+    const foot = state.refs.explorerFoot;
+    if (!foot) return;
+    foot.replaceChildren();
+    const active = statusActive();
+    const dot = el('span', `ms-little-dot${active && state.connected ? '' : ' ms-dot-idle'}`);
+    foot.append(dot, el('span', undefined, active ? '本地知识空间' : (state.status?.backend === 'legacy_memory' ? 'Legacy Memory' : (state.status?.backend === 'disabled' ? 'MindSpace 已禁用' : '未连接'))));
+    foot.append(el('span', 'ms-explorer-foot-right', 'MKP V1'));
+  }
+
+  function treeRow({ iconName, label, title, active = false, depth = 0, onClick, extra = null, className = '' }) {
+    const button = el('button', `ms-tree-row${active ? ' active' : ''}${className ? ` ${className}` : ''}`);
+    button.type = 'button';
+    if (depth) button.style.paddingLeft = `${9 + depth * 15}px`;
+    if (active) button.setAttribute('aria-current', 'true');
+    if (title) button.title = title;
+    button.append(iconNode(iconName, { size: 14 }));
+    button.append(el('span', 'ms-tree-label', label));
+    if (extra) button.append(extra);
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function paintExplorerHead() {
+    paintSpacePicker();
+  }
+
+  function paintExplorerTree() {
+    const scroll = state.refs.explorerScroll;
+    if (!scroll) return;
+    const keepScroll = scroll.scrollTop;
+    scroll.replaceChildren();
+    const status = state.status;
+    const sid = sessionId();
+    if (!sid) {
+      scroll.append(el('div', 'ms-explorer-empty', '还没有可用的会话：请在 CodeLeveler 主窗口打开或新建会话，MindSpace 会自动跟随当前会话。'));
+      paintExplorerFoot();
+      return;
+    }
+    const query = state.explorer.searchText.trim();
+    if (query) {
+      renderSearchResults(scroll, query);
+      paintExplorerFoot();
+      return;
+    }
+    if (!status && !state.statusError) {
+      scroll.append(el('div', 'ms-explorer-empty', '正在读取知识空间…'));
+      paintExplorerFoot();
+      return;
+    }
+    if (!status) {
+      const box = el('div', 'ms-explorer-empty');
+      box.append(el('p', undefined, state.statusError || '知识空间状态不可用'));
+      const retry = el('button', 'button secondary small', '重试');
+      retry.type = 'button';
+      retry.addEventListener('click', () => reloadStatus(true));
+      box.append(retry);
+      scroll.append(box);
+      paintExplorerFoot();
+      return;
+    }
+    if (!statusActive()) {
+      const box = el('div', 'ms-explorer-empty');
+      box.append(
+        el('strong', undefined, status.backend === 'legacy_memory' ? 'Legacy Memory 模式' : status.backend === 'disabled' ? 'MindSpace 已禁用' : 'MindSpace 尚未初始化'),
+        el('p', undefined, status.reason || '当前后端不提供 Markdown 目录。你仍可打开设置与维护检查切换预检与备份。'),
+      );
+      const go = el('button', 'button secondary small', '备份与切换');
+      go.type = 'button';
+      go.addEventListener('click', () => openMaintenance('maintenance'));
+      box.append(go);
+      scroll.append(box);
+      paintExplorerFoot();
+      return;
+    }
+
+    const allDirs = sortDirectories(status.directories ?? [], status.canonical_directories ?? []);
+    const dirPathSet = new Set(allDirs.map(dir => dir.path));
+    const dirs = allDirs.filter(dir => {
+      const parts = dir.path.split('/');
+      for (let index = 1; index < parts.length; index += 1) {
+        if (dirPathSet.has(parts.slice(0, index).join('/'))) return false;
+      }
+      return true;
+    });
+    const active = activeTab();
+    const sectionTitle = text => el('div', 'ms-section-title', text);
+    scroll.append(el('button', 'ms-railtree-row', '知识首页'));
+    scroll.lastChild.type = 'button';
+    scroll.lastChild.prepend(iconNode('home', { size: 14 }));
+    scroll.lastChild.classList.toggle('active', active?.type === 'home');
+    scroll.lastChild.addEventListener('click', () => openHome());
+
+    scroll.append(sectionTitle('工作区'));
+    if (!dirs.length && (status.counts?.nodes ?? 0) === 0 && (status.counts?.assets ?? 0) === 0) {
+      const empty = el('div', 'ms-explorer-empty');
+      empty.append(el('p', undefined, 'Vault 为空。创建第一篇笔记开始记录，或导入真实资料。'));
+      const create = el('button', 'button secondary small', '新建笔记');
+      create.type = 'button';
+      create.addEventListener('click', () => openNewNoteDialog());
+      const imp = el('button', 'button secondary small', '导入资料');
+      imp.type = 'button';
+      imp.addEventListener('click', () => importAsset(false));
+      empty.append(el('div', 'ms-row', undefined));
+      empty.lastChild.append(create, imp);
+      scroll.append(empty);
+    }
+    for (const dir of dirs) {
+      const expanded = state.expanded.has(dir.path);
+      const record = state.explorer.dirs[dir.path];
+      const row = treeRow({
+        iconName: expanded ? 'folderOpen' : 'folder',
+        label: dir.path,
+        title: `${canonicalDirectoryLabel(dir.path) ? `${canonicalDirectoryLabel(dir.path)} · ` : ''}${dir.path}（${dir.node_count ?? 0} 篇笔记）`,
+        onClick: () => toggleExpand(dir.path),
+        extra: el('span', 'ms-row-count', String(record?.loaded ? record.total : (dir.node_count ?? 0))),
+        className: 'ms-dir-row',
+      });
+      row.setAttribute('aria-expanded', String(expanded));
+      row.prepend(iconNode(expanded ? 'chevronDown' : 'chevronRight', { size: 12 }));
+      row.firstChild.classList.add('ms-tree-chevron');
+      scroll.append(row);
+      if (!expanded) continue;
+      const holder = el('div', 'ms-dir-children');
+      scroll.append(holder);
+      if (!record || (record.loading && !record.items.length)) {
+        holder.append(el('div', 'ms-tree-note', '正在读取目录…'));
+        continue;
+      }
+      if (record.error && !record.items.length) {
+        const err = el('div', 'ms-tree-note ms-error-line');
+        err.append(el('span', undefined, record.error));
+        const retry = el('button', 'button ghost small', '重试');
+        retry.type = 'button';
+        retry.addEventListener('click', () => {
+          record.loaded = false;
+          loadDirectory(dir.path);
+        });
+        err.append(retry);
+        holder.append(err);
+        continue;
+      }
+      if (!record.loaded && !record.loading && !record.query) {
+        loadDirectory(dir.path);
+        holder.append(el('div', 'ms-tree-note', '正在读取目录…'));
+        continue;
+      }
+      const includeAssets = /resource/i.test(dir.path) && (state.explorer.assets?.length ?? 0) > 0;
+      if (includeAssets && state.explorer.assetsLoading && !state.explorer.assetsLoaded) {
+        holder.append(el('div', 'ms-tree-note', '正在读取资料…'));
+      }
+      const tree = buildDirectoryTree(record.items ?? [], includeAssets ? state.explorer.assets : [], dir.path);
+      const renderFolder = (folder, depth, prefix) => {
+        for (const child of folder.children) {
+          const fullKey = `${prefix}/${child.path}`;
+          const nestedExpanded = state.expanded.has(fullKey);
+          const childRow = treeRow({
+            iconName: nestedExpanded ? 'folderOpen' : 'folder',
+            label: child.name,
+            title: child.path,
+            depth,
+            onClick: () => toggleExpand(fullKey),
+          });
+          childRow.prepend(iconNode(nestedExpanded ? 'chevronDown' : 'chevronRight', { size: 11 }));
+          childRow.firstChild.classList.add('ms-tree-chevron');
+          holder.append(childRow);
+          if (nestedExpanded) {
+            const sub = el('div', 'ms-folder-children');
+            holder.append(sub);
+            renderFolderChildren(sub, child, depth + 1, fullKey);
+          }
+        }
+      };
+      const renderFolderChildren = (container, folder, depth, prefix) => {
+        renderFolder(folder, depth, prefix);
+        for (const file of folder.files) {
+          if (file.kind === 'node') {
+            const node = file.node;
+            const rowActive = active?.key === tabKeyFor('note', node.node_id);
+            container.append(treeRow({
+              iconName: 'fileText', label: node.title || file.name,
+              title: node.path, active: rowActive, depth,
+              onClick: () => openNote(node.node_id, { title: node.title || node.path }),
+              extra: rowActive ? el('span', 'ms-row-dot', '●') : null,
+            }));
+          } else if (file.kind === 'asset') {
+            const asset = file.asset;
+            const rowActive = active?.key === tabKeyFor('asset', asset.asset_id);
+            const iconName = asset.asset_kind === 'image' ? 'image' : asset.asset_kind === 'pdf' ? 'fileText' : 'fileText';
+            container.append(treeRow({
+              iconName, label: asset.display_name || asset.original_filename || asset.asset_id,
+              title: asset.original_filename || asset.asset_id, active: rowActive, depth,
+              onClick: () => openAsset(asset.asset_id),
+              extra: el('span', `ms-kind-badge ms-kind-${asset.asset_kind}`, asset.asset_kind === 'pdf' ? 'PDF' : asset.asset_kind === 'image' ? 'IMG' : asset.asset_kind === 'docx' ? 'DOCX' : 'TXT'),
+            }));
+          }
+        }
+      };
+      renderFolderChildren(holder, tree, 1, dir.path);
+      if (record.error) holder.append(el('div', 'ms-tree-note ms-error-line', record.error));
+      if (record.truncated) {
+        const more = el('button', 'ms-tree-more', record.loading ? '正在加载…' : `加载更多（${record.items.length} / ${record.total}）`);
+        more.type = 'button';
+        more.disabled = record.loading;
+        more.addEventListener('click', () => loadDirectory(dir.path, { append: true }));
+        holder.append(more);
+      }
+      if (includeAssets && state.explorer.assetsTotal > state.explorer.assets.length) {
+        holder.append(el('div', 'ms-tree-note', `资料显示前 ${state.explorer.assets.length} / 共 ${state.explorer.assetsTotal}；可用搜索定位其余资料。`));
+      }
+      if (state.explorer.assetsError) holder.append(el('div', 'ms-tree-note ms-error-line', state.explorer.assetsError));
+      if (!record.items.length && !includeAssets) holder.append(el('div', 'ms-tree-note', '该目录暂无笔记。'));
+    }
+
+    const recent = status.recent_nodes ?? [];
+    if (recent.length) {
+      scroll.append(sectionTitle('最近使用'));
+      for (const node of recent.slice(0, 6)) {
+        scroll.append(treeRow({
+          iconName: 'fileText', label: node.title || node.path, title: node.path,
+          active: active?.key === tabKeyFor('note', node.node_id),
+          onClick: () => openNote(node.node_id, { title: node.title || node.path }),
+        }));
+      }
+    }
+    scroll.append(sectionTitle('组织'));
+    const reviewRow = treeRow({
+      iconName: 'inbox', label: '待确认建议', title: 'AI 提案与待处理事项（不打断写作）',
+      active: active?.type === 'reviews',
+      onClick: () => openReviews(),
+      extra: el('span', `ms-row-count${pendingReviewCount() ? ' urgent' : ''}`, String(pendingReviewCount())),
+    });
+    scroll.append(reviewRow);
+
+    // Directory counts may have changed since status loaded; show a hint if desired.
+    scroll.scrollTop = keepScroll;
+    paintExplorerFoot();
+  }
+
+  function renderSearchResults(scroll, query) {
+    const noteSearch = state.explorer.noteSearch;
+    const assetSearch = state.explorer.assetSearch;
+    scroll.append(el('div', 'ms-section-title', `搜索“${query}”`));
+    const noteSection = el('div', 'ms-search-section');
+    noteSection.append(el('div', 'ms-panel-label', '笔记'));
+    if (noteSearch.loading || noteSearch.query !== query) noteSection.append(el('div', 'ms-tree-note', '正在搜索笔记…'));
+    else if (noteSearch.error) noteSection.append(el('div', 'ms-tree-note ms-error-line', noteSearch.error));
+    else if (!noteSearch.hits.length) noteSection.append(el('div', 'ms-tree-note', '没有匹配的笔记。'));
+    else {
+      for (const hit of noteSearch.hits) {
+        const row = el('button', 'ms-search-row');
+        row.type = 'button';
+        row.dataset.nodeId = hit.node_id;
+        row.append(iconNode('fileText', { size: 14 }));
+        const copy = el('div', 'ms-search-copy');
+        copy.append(el('div', 'ms-item-title', hit.title || hit.path));
+        copy.append(el('div', 'ms-item-desc', hit.path));
+        if (hit.snippet) copy.append(el('div', 'ms-search-snippet', hit.snippet));
+        row.append(copy);
+        row.addEventListener('click', () => openNote(hit.node_id, { title: hit.title || hit.path }));
+        noteSection.append(row);
+      }
+    }
+    scroll.append(noteSection);
+    const assetSection = el('div', 'ms-search-section');
+    assetSection.append(el('div', 'ms-panel-label', '资料'));
+    if (assetSearch.loading || assetSearch.query !== query) assetSection.append(el('div', 'ms-tree-note', '正在搜索资料…'));
+    else if (assetSearch.error) assetSection.append(el('div', 'ms-tree-note ms-error-line', assetSearch.error));
+    else if (!assetSearch.hits.length) assetSection.append(el('div', 'ms-tree-note', '没有匹配的资料。'));
+    else {
+      for (const hit of assetSearch.hits) {
+        const row = el('button', 'ms-search-row');
+        row.type = 'button';
+        row.dataset.assetId = hit.asset_id;
+        row.append(iconNode(hit.asset_kind === 'image' ? 'image' : 'fileText', { size: 14 }));
+        const copy = el('div', 'ms-search-copy');
+        copy.append(el('div', 'ms-item-title', hit.display_name || hit.original_filename));
+        const loc = assetLocationLabel({ page_number: hit.page_number, paragraph_index: hit.paragraph_index, locator: hit.locator });
+        copy.append(el('div', 'ms-item-desc', `${hit.original_filename}${loc ? ` · ${loc}` : ''}`));
+        if (hit.snippet) copy.append(el('div', 'ms-search-snippet', hit.snippet));
+        row.append(copy);
+        row.addEventListener('click', () => openAsset(hit.asset_id, {
+          page_number: hit.page_number, paragraph_index: hit.paragraph_index, chunk_id: hit.chunk_id,
+        }));
+        assetSection.append(row);
+      }
+    }
+    scroll.append(assetSection);
+  }
+
+  function paintTabs() {
+    const host = state.refs.tabsHost;
+    if (!host) return;
+    host.replaceChildren();
+    for (const tab of state.tabs) {
+      const active = tab.key === state.activeKey;
+      const button = el('button', `ms-tab${active ? ' active' : ''}`);
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+      button.dataset.key = tab.key;
+      const note = tab.type === 'note' ? state.notes[tab.id] : null;
+      const dirty = Boolean(note?.dirty);
+      const iconName = tab.type === 'note' ? 'fileText' : tab.type === 'asset' ? 'fileText' : tab.type === 'graph' ? 'network' : tab.type === 'reviews' ? 'inbox' : tab.type === 'maintenance' ? 'settings' : 'home';
+      button.append(iconNode(iconName, { size: 13 }));
+      button.append(el('span', 'ms-tab-name', tab.title + (dirty ? ' ●' : '')));
+      const close = el('span', 'ms-tab-close', '×');
+      close.setAttribute('aria-label', `关闭 ${tab.title}`);
+      close.addEventListener('click', event => { event.stopPropagation(); closeTab(tab.key); });
+      button.append(close);
+      button.addEventListener('click', () => { if (!active) navigateTo(tab.key); });
+      button.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); closeTab(tab.key); } });
+      host.append(button);
+    }
+    const add = el('button', 'ms-tab-add', '+');
+    add.type = 'button';
+    add.title = '新建笔记';
+    add.setAttribute('aria-label', '新建笔记');
+    add.addEventListener('click', () => openNewNoteDialog());
+    host.append(add);
+  }
+
+  function paintToolbar() {
+    const host = state.refs.toolbar;
+    if (!host) return;
+    host.replaceChildren();
+    const left = el('div', 'ms-toolbar-left');
+    const toggleExplorerButton = iconNode('panel', { size: 16 });
+    const toggleExplorerBtn = el('button', 'ms-tool-btn');
+    toggleExplorerBtn.type = 'button';
+    toggleExplorerBtn.title = state.explorerOpen ? '收起文件目录' : '展开文件目录';
+    toggleExplorerBtn.setAttribute('aria-label', '切换文件目录');
+    toggleExplorerBtn.setAttribute('aria-pressed', String(state.explorerOpen));
+    toggleExplorerBtn.append(toggleExplorerButton);
+    toggleExplorerBtn.addEventListener('click', toggleExplorer);
+    left.append(toggleExplorerBtn);
+    const backBtn = el('button', 'ms-tool-btn');
+    backBtn.type = 'button';
+    backBtn.title = '返回上一个位置';
+    backBtn.setAttribute('aria-label', '返回上一个位置');
+    backBtn.disabled = state.historyIndex <= 0;
+    backBtn.append(iconNode('arrowLeft', { size: 15 }));
+    backBtn.addEventListener('click', back);
+    const forwardBtn = el('button', 'ms-tool-btn');
+    forwardBtn.type = 'button';
+    forwardBtn.title = '前进到下一个位置';
+    forwardBtn.setAttribute('aria-label', '前进到下一个位置');
+    forwardBtn.disabled = state.historyIndex >= state.history.length - 1;
+    forwardBtn.append(iconNode('arrowRight', { size: 15 }));
+    forwardBtn.addEventListener('click', forward);
+    left.append(backBtn, forwardBtn, el('span', 'ms-divider-vert'));
+    const active = activeTab();
+    const crumbs = el('div', 'ms-crumbs');
+    crumbs.append(el('span', 'ms-crumb', spaceLabel()), el('span', 'ms-crumb-sep', '/'), el('span', 'ms-crumb-current', active?.title || '知识首页'));
+    left.append(crumbs);
+    host.append(left);
+
+    const right = el('div', 'ms-toolbar-right');
+    if (active?.type === 'note') {
+      const note = state.notes[active.id];
+      if (note?.detail) {
+        if (note.mode === 'edit') {
+          const save = el('button', 'button primary small', note.saving || state.action?.label === '保存笔记' ? '保存中…' : '保存修改');
+          save.type = 'button';
+          save.disabled = Boolean(state.action) || !note.dirty;
+          save.title = !note.dirty ? '没有需要保存的修改' : '以当前基线哈希与修订执行 CAS 保存（⌘S）';
+          save.addEventListener('click', () => saveNote(active.id));
+          right.append(save);
+          const finish = el('button', 'button secondary small', '完成');
+          finish.type = 'button';
+          finish.disabled = Boolean(state.action);
+          finish.title = '回到阅读模式（未保存草稿会保留）';
+          finish.addEventListener('click', () => setNoteMode(active.id, 'read'));
+          right.append(finish);
+          if (note.dirty) right.append(el('span', 'ms-save-label ms-save-dirty', '● 未保存'));
+          else right.append(el('span', 'ms-save-label', '已保存'));
+        } else {
+          const edit = el('button', 'button secondary small');
+          edit.type = 'button';
+          edit.disabled = Boolean(state.action);
+          edit.append(iconNode('edit', { size: 14 }), el('span', undefined, '编辑'));
+          if (note.detail.content_truncated) {
+            edit.disabled = true;
+            edit.title = '内容超过显示上限，当前只读';
+          } else edit.title = '在 CodeMirror 6 编辑器中编辑 Markdown（⌘E）';
+          edit.addEventListener('click', () => setNoteMode(active.id, 'edit'));
+          right.append(edit);
+          const source = primarySourceForNote(note.detail);
+          if (source) {
+            const compare = el('button', 'button ghost small');
+            compare.type = 'button';
+            compare.append(iconNode('link', { size: 14 }), el('span', undefined, '对照来源'));
+            compare.title = `打开 ${source.label} 对照原件与 OCR`;
+            compare.addEventListener('click', () => {
+              openAsset(source.assetId, source.focus);
+            });
+            right.append(compare);
+          }
+          if (note.dirty) right.append(el('span', 'ms-save-label ms-save-dirty', '● 未保存草稿'));
+        }
+      }
+    } else if (active?.type === 'asset') {
+      const assetState = state.assets[active.id];
+      const detail = assetState?.detail;
+      if (detail) {
+        const hasOcr = (detail.visual_analyses?.length ?? 0) > 0 || (detail.chunks?.length ?? 0) > 0;
+        if (hasOcr) {
+          const ocrToggle = el('button', `ms-tool-btn${assetState.ocrOpen ? ' ms-tool-active' : ''}`, assetState.ocrOpen ? '对照视图：开' : '对照视图：关');
+          ocrToggle.type = 'button';
+          ocrToggle.title = '切换原文与 OCR/提取结果对照面板';
+          ocrToggle.setAttribute('aria-pressed', String(assetState.ocrOpen));
+          ocrToggle.addEventListener('click', () => {
+            assetState.ocrOpen = !assetState.ocrOpen;
+            bumpView(tabKeyFor('asset', active.id));
+            paintAll();
+          });
+          right.append(ocrToggle);
+        }
+      }
+    }
+    const searchBtn = el('button', 'ms-tool-btn');
+    searchBtn.type = 'button';
+    searchBtn.title = '搜索笔记与资料（⌘K）';
+    searchBtn.setAttribute('aria-label', '搜索笔记与资料');
+    searchBtn.append(iconNode('search', { size: 15 }));
+    searchBtn.addEventListener('click', focusExplorer);
+    const inspectorBtn = el('button', 'ms-tool-btn');
+    inspectorBtn.type = 'button';
+    inspectorBtn.title = inspectorVisible() ? '收起关联上下文' : '展开关联上下文';
+    inspectorBtn.setAttribute('aria-label', '切换关联上下文面板');
+    inspectorBtn.setAttribute('aria-pressed', String(inspectorVisible()));
+    inspectorBtn.append(iconNode('panelRight', { size: 16 }));
+    inspectorBtn.addEventListener('click', toggleInspector);
+    right.append(searchBtn, inspectorBtn);
+    host.append(right);
+  }
+
+  function primarySourceForNote(detail) {
+    for (const source of detail?.sources ?? []) {
+      const locator = source.locator ?? {};
+      if (typeof locator.asset_id === 'string' && locator.asset_id) {
+        return {
+          assetId: locator.asset_id,
+          label: assetLocatorLabel(locator),
+          focus: { page_number: locator.page, paragraph_index: locator.paragraph, chunk_id: locator.chunk_id },
+        };
+      }
+    }
+    return null;
+  }
+
+  function assetLocatorLabel(locator) {
+    return assetLocationLabel({ page_number: locator?.page, paragraph_index: locator?.paragraph, locator }) || '原件';
+  }
+
+  function paintBanner() {
+    const host = state.refs.bannerHost;
+    if (!host) return;
+    host.replaceChildren();
+    const items = [];
+    if (state.banner) items.push({ tone: state.banner.tone, text: state.banner.text, close: true });
+    if (!state.connected) items.push({ tone: 'warning', text: 'Runtime 连接已断开。当前显示的是最近一次权威状态；重新连接后会自动刷新，不会自动重放未知结果的操作。', action: () => ctx.reconnect?.() });
+    if (!items.length) { host.hidden = true; return; }
+    host.hidden = false;
+    for (const item of items) {
+      const banner = el('div', `ms-banner ms-banner-${item.tone}`);
+      banner.setAttribute('role', item.tone === 'error' ? 'alert' : 'status');
+      banner.append(el('span', 'ms-banner-text', item.text));
+      if (item.action) {
+        const retry = el('button', 'button secondary small', '重新连接');
+        retry.type = 'button';
+        retry.addEventListener('click', item.action);
+        banner.append(retry);
+      }
+      if (item.close) {
+        const close = el('button', 'ms-banner-close', '×');
+        close.type = 'button';
+        close.setAttribute('aria-label', '关闭提示');
+        close.addEventListener('click', clearBanner);
+        banner.append(close);
+      }
+      host.append(banner);
+    }
+  }
+
+  function paintContent() {
+    const host = state.refs.contentHost;
+    if (!host) return;
+    const active = activeTab();
+    const key = active?.key ?? 'home';
+    const token = state.viewTokens[key] ?? 0;
+    if (state.mounted?.key === key && state.mounted?.token === token) return;
+    cleanupMounted();
+    host.replaceChildren();
+    host.classList.remove('ms-ocr-hidden');
+    if (!active) return;
+    let controller = null;
+    switch (active.type) {
+      case 'note':
+        controller = renderNoteView(api, host, active.id);
+        break;
+      case 'asset': {
+        controller = renderAssetView(api, host, active.id);
+        const assetState = state.assets[active.id];
+        if (assetState && !assetState.ocrOpen) host.classList.add('ms-ocr-hidden');
+        break;
+      }
+      case 'graph':
+        controller = renderGraphView(api, host);
+        break;
+      case 'reviews':
+        controller = renderReviewView(api, host);
+        break;
+      case 'maintenance':
+        controller = renderMaintenanceView(api, host, state.maintenanceTab);
+        break;
+      default:
+        controller = renderHomeView(api, host);
+        break;
+    }
+    state.mounted = { key, token, controller, type: active.type, id: active.id };
+  }
+
+  function nodeTitleById(nodeId) {
+    const known = collectKnownNodes().get(nodeId);
+    if (known) return known.title || known.path || nodeId;
+    return nodeId;
+  }
+
+  function assetInfoById(assetId) {
+    for (const asset of state.explorer.assets ?? []) if (asset.asset_id === assetId) return asset;
+    for (const asset of Object.values(state.assets)) if (asset.detail?.asset?.asset_id === assetId) return asset.detail.asset;
+    return null;
+  }
+
+  function paintInspector() {
+    const inspector = state.refs.inspector;
+    if (!inspector) return;
+    const active = activeTab();
+    const body = active?.type === 'note' ? state.notes[active.id] : null;
+    const assetBody = active?.type === 'asset' ? state.assets[active.id] : null;
+    const detail = body?.detail ?? assetBody?.detail ?? null;
+    if (state.inspectorTab === 'related' && active?.type === 'note' && detail) ensureGraphLoaded();
+    const host = el('div', 'ms-inspector-shell');
+    const top = el('div', 'ms-inspector-top');
+    top.append(el('span', 'ms-inspector-title', '关联上下文'));
+    const close = el('button', 'ms-tool-btn');
+    close.type = 'button';
+    close.title = '关闭关联上下文';
+    close.setAttribute('aria-label', '关闭关联上下文');
+    close.append(iconNode('close', { size: 14 }));
+    close.addEventListener('click', toggleInspector);
+    top.append(close);
+    host.append(top);
+    const tabs = el('div', 'ms-inspector-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', '关联上下文分类');
+    for (const [id, label] of [['related', '关联'], ['sources', '来源'], ['history', '历史']]) {
+      const button = el('button', `ms-inspector-tab${state.inspectorTab === id ? ' active' : ''}`, label);
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(state.inspectorTab === id));
+      button.addEventListener('click', () => {
+        state.inspectorTab = id;
+        persist();
+        paintInspector();
+      });
+      tabs.append(button);
+    }
+    host.append(tabs);
+    const scroll = el('div', 'ms-inspector-scroll');
+    host.append(scroll);
+    inspector.replaceChildren(host);
+
+    if (!active) return;
+    if (active.type === 'note') {
+      if (!detail) {
+        scroll.append(el('div', 'ms-muted ms-small', body?.loading ? '正在读取笔记关联信息…' : '打开笔记后显示关联知识、来源与历史版本。'));
+      } else if (state.inspectorTab === 'sources') paintNoteSources(scroll, detail);
+      else if (state.inspectorTab === 'history') paintNoteHistory(scroll, active.id, detail);
+      else paintNoteRelated(scroll, active.id, detail);
+      return;
+    }
+    if (active.type === 'asset') {
+      if (!assetBody?.detail) {
+        scroll.append(el('div', 'ms-muted ms-small', assetBody?.loading ? '正在读取资料关联信息…' : '打开资料后显示关联知识、来源与 OCR 结果。'));
+      } else if (state.inspectorTab === 'sources') paintAssetSources(scroll, assetBody.detail);
+      else if (state.inspectorTab === 'history') paintAssetHistory(scroll, assetBody.detail);
+      else paintAssetRelated(scroll, assetBody.detail);
+      return;
+    }
+    if (active.type === 'graph') {
+      paintGraphInspector(scroll);
+      return;
+    }
+    if (active.type === 'reviews') {
+      scroll.append(el('div', 'ms-panel-note', '审核中心的 Diff、证据与来源定位都在中间审核视图中完成；点击“打开原件”会在新资料标签中对照第 N 页，并可用返回按钮回到当前审核上下文。'));
+      return;
+    }
+    if (active.type === 'maintenance') {
+      scroll.append(el('div', 'ms-panel-note', 'Token 与成本、Backup/Restore、Cutover/Rollback、Watcher/Health 与布局迁移由 Runtime 投影；维护操作在中间视图进行，不会自动覆盖人工文件。'));
+      return;
+    }
+    scroll.append(el('div', 'ms-panel-note', '打开一篇笔记、资料或图谱节点后，这里显示关联知识、反向链接、来源与修订历史。'));
+  }
+
+  function panelLabel(text) { return el('div', 'ms-panel-label', text); }
+
+  function panelButton({ iconName, title, desc, onClick, badgeText }) {
+    const row = el('button', 'ms-panel-item');
+    row.type = 'button';
+    if (iconName) row.append(iconNode(iconName, { size: 15 }));
+    const copy = el('div', 'ms-panel-item-copy');
+    copy.append(el('div', 'ms-item-title', title));
+    if (desc) copy.append(el('div', 'ms-item-desc', desc));
+    row.append(copy);
+    if (badgeText) row.append(badge(badgeText, toneForStatus(badgeText)));
+    row.addEventListener('click', onClick);
+    return row;
+  }
+
+  function paintNoteRelated(scroll, nodeId, detail) {
+    const node = detail.node;
+    const suggestions = (state.proposalsAll.items ?? []).filter(proposal =>
+      (proposal.target_node_ids ?? []).includes(nodeId)
+      || (proposal.target_paths ?? []).some(path => path === node.path || path.endsWith(`/${node.path.split('/').pop()}`) && path === node.path));
+    if (suggestions.length || state.proposalsAll.loading || state.proposalsAll.error) {
+      scroll.append(panelLabel(`AI 建议${suggestions.length ? `（${suggestions.length}）` : ''}`));
+      if (state.proposalsAll.loading && !suggestions.length) scroll.append(el('div', 'ms-muted ms-small', '正在读取相关建议…'));
+      if (state.proposalsAll.error) scroll.append(el('div', 'ms-error-line', state.proposalsAll.error));
+      for (const proposal of suggestions.slice(0, 8)) {
+        scroll.append(panelButton({
+          iconName: 'sparkle',
+          title: `${proposalStateLabel(proposal.state)} · ${proposal.kind}`,
+          desc: `${proposal.risk} · ${(proposal.target_paths ?? []).join(', ') || proposal.proposal_id}`,
+          onClick: () => openProposal(proposal.proposal_id),
+        }));
+      }
+      if (!suggestions.length && !state.proposalsAll.loading && !state.proposalsAll.error) {
+        scroll.append(el('div', 'ms-muted ms-small', '暂无针对这篇笔记的 AI 提案。'));
+      }
+      scroll.append(el('hr', 'ms-inspector-sep'));
+    }
+
+    scroll.append(panelLabel('关联知识 · 语义关系'));
+    const relations = detail.relations ?? [];
+    if (!relations.length) scroll.append(el('div', 'ms-muted ms-small', '没有正式语义关系（Wikilink 不会被当作语义关系）。'));
+    for (const relation of relations) {
+      const outgoing = relation.from_node_id === nodeId;
+      const other = outgoing ? relation.to_node_id : relation.from_node_id;
+      scroll.append(panelButton({
+        iconName: 'network',
+        title: `${outgoing ? '→' : '←'} ${nodeTitleById(other)}`,
+        desc: `${relationTypeLabel(relation.relation_type)} · ${relation.status || 'active'} · ${shortId(relation.relation_id)}`,
+        onClick: () => openNote(other, { title: nodeTitleById(other) }),
+        badgeText: relationTypeLabel(relation.relation_type),
+      }));
+    }
+
+    const graph = state.graph.graph;
+    const incoming = (graph?.edges ?? []).filter(edge => edge.kind === 'wikilink' && edge.to_node_id === nodeId);
+    const incomingRelations = (graph?.edges ?? []).filter(edge => edge.kind === 'relation' && edge.to_node_id === nodeId && edge.from_node_id !== nodeId);
+    scroll.append(panelLabel(`反向链接${incoming.length + incomingRelations.length ? `（${incoming.length + incomingRelations.length}）` : ''}`));
+    if (!incoming.length && !incomingRelations.length) {
+      scroll.append(el('div', 'ms-muted ms-small', graph ? '已加载图谱视图中没有指向这篇笔记的反向链接。' : '正在读取图谱索引…'));
+    }
+    for (const edge of incoming) {
+      scroll.append(panelButton({
+        iconName: 'link', title: nodeTitleById(edge.from_node_id),
+        desc: 'Wikilink 导航（来自图谱索引）', badgeText: '双链',
+        onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
+      }));
+    }
+    for (const edge of incomingRelations) {
+      scroll.append(panelButton({
+        iconName: 'network', title: `← ${nodeTitleById(edge.from_node_id)}`,
+        desc: `${relationTypeLabel(edge.relation_type)} · 语义关系`,
+        onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
+      }));
+    }
+    scroll.append(el('p', 'ms-muted ms-small', '反向链接来自有界图谱索引，不是全库无界扫描。'));
+
+    scroll.append(panelLabel('Wikilink 导航关系'));
+    const outgoing = detail.wikilinks ?? [];
+    if (!outgoing.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记没有 Wikilink 出链。'));
+    for (const target of outgoing.slice(0, 24)) {
+      const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
+      const resolved = findNodeByTarget(parsed.target);
+      scroll.append(panelButton({
+        iconName: 'link', title: resolved?.title || parsed.alias || target,
+        desc: resolved ? `Wikilink 导航 → ${resolved.path || resolved.title}` : 'Wikilink 导航 · 点击解析跳转（不等于语义关系）',
+        onClick: () => openWikilink(nodeId, parsed),
+      }));
+    }
+    scroll.append(el('hr', 'ms-inspector-sep'));
+    const local = el('button', 'button secondary small', '在图谱中定位');
+    local.type = 'button';
+    local.addEventListener('click', () => openLocalGraph(nodeId));
+    const global = el('button', 'button ghost small', '全局图谱');
+    global.type = 'button';
+    global.addEventListener('click', () => openGraph('global'));
+    const row = el('div', 'ms-row');
+    row.append(local, global);
+    scroll.append(row);
+  }
+
+  function paintNoteSources(scroll, detail) {
+    const sources = detail.sources ?? [];
+    scroll.append(panelLabel(`Source 来源${sources.length ? `（${sources.length}）` : ''}`));
+    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记没有绑定来源记录。'));
+    for (const source of sources) {
+      const locator = source.locator ?? {};
+      const locLabel = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }) || '原件';
+      const box = el('div', 'ms-inspector-source');
+      const head = el('div', 'ms-meta-row');
+      head.append(
+        badge(source.evidence_level || 'unknown', source.evidence_level === 'observed' ? 'ok' : 'warning'),
+        badge(source.kind || 'source', 'muted'),
+        el('span', 'ms-mono', shortId(source.source_id)),
+      );
+      box.append(head);
+      box.append(el('div', 'ms-item-desc', `${locLabel} · ${source.status || '-'} · 捕获 ${formatTime(source.captured_at)}`));
+      if (source.verification_note) box.append(el('div', 'ms-muted ms-small', source.verification_note));
+      if (typeof locator.asset_id === 'string' && locator.asset_id) {
+        const info = assetInfoById(locator.asset_id);
+        const open = el('button', 'button secondary small', '打开原件并对照');
+        open.type = 'button';
+        open.addEventListener('click', () => openAsset(locator.asset_id, {
+          page_number: locator.page, paragraph_index: locator.paragraph, chunk_id: locator.chunk_id,
+        }));
+        const openRow = el('div', 'ms-meta-row');
+        openRow.append(el('span', 'ms-muted ms-small', info?.original_filename || '来源资料'), open);
+        box.append(openRow);
+      } else {
+        box.append(el('div', 'ms-muted ms-small', '该来源没有可跳转的资料原件（可能来自对话捕获或外部文本）。'));
+      }
+      scroll.append(box);
+    }
+    scroll.append(el('p', 'ms-muted ms-small', '来源对照会在独立资料标签中打开真实原件与 OCR 结果；使用工具栏返回箭头可回到当前笔记。'));
+  }
+
+  function paintNoteHistory(scroll, nodeId, detail) {
+    const note = ensureNoteState(nodeId);
+    const revisions = [...(detail.revisions ?? [])].reverse();
+    scroll.append(panelLabel(`Revision 历史${revisions.length ? `（${revisions.length}）` : ''}`));
+    if (!revisions.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记还没有修订历史。'));
+    const summary = detail.node;
+    for (const revision of revisions.slice(0, 60)) {
+      const current = revision.revision_id === summary.current_revision_id;
+      const selected = note.revision.id === revision.revision_id;
+      const row = el('button', `ms-revision-row${selected ? ' active' : ''}`);
+      row.type = 'button';
+      row.dataset.revisionId = revision.revision_id;
+      row.append(
+        el('span', 'ms-mono ms-small', shortId(revision.revision_id)),
+        el('span', 'ms-revision-reason', revision.reason || '-'),
+        el('span', 'ms-muted ms-small', `${revision.author?.actor || '-'} · ${formatTime(revision.created_at)}`),
+      );
+      if (current) row.append(badge('当前', 'ok'));
+      row.addEventListener('click', () => selectRevision(nodeId, revision.revision_id));
+      scroll.append(row);
+    }
+    if (note.revision.loading) scroll.append(el('div', 'ms-muted ms-small', '正在读取历史版本…'));
+    if (note.revision.error) scroll.append(el('div', 'ms-error-line', note.revision.error));
+    if (note.revision.detail) {
+      const rev = note.revision.detail;
+      const box = el('div', 'ms-revision-detail');
+      box.append(el('div', 'ms-panel-label', `版本 ${shortId(rev.revision.revision_id)} · ${rev.revision.reason || '-'}`));
+      const pre = el('pre', 'ms-raw small');
+      pre.textContent = rev.content;
+      box.append(pre);
+      if (rev.content_truncated) box.append(el('div', 'ms-muted ms-small', '历史版本内容显示已截断。'));
+      if (rev.revision.revision_id !== summary.current_revision_id) {
+        const restore = el('button', 'button secondary small', '恢复此版本');
+        restore.type = 'button';
+        restore.disabled = Boolean(state.action) || note.dirty;
+        restore.title = note.dirty ? '请先保存或放弃当前草稿，再恢复历史版本' : '以当前哈希与修订为基线，把此版本恢复为新的恢复修订';
+        restore.addEventListener('click', () => restoreRevision(nodeId, rev.revision.revision_id));
+        box.append(restore);
+      }
+      scroll.append(box);
+    }
+  }
+
+  function paintAssetRelated(scroll, detail) {
+    const asset = detail.asset;
+    scroll.append(panelLabel('资料信息'));
+    const box = el('div', 'ms-inspector-card');
+    box.append(
+      el('div', 'ms-item-title', asset.original_filename),
+      el('div', 'ms-item-desc', `${asset.asset_kind} · ${asset.mime_type} · ${formatBytes(asset.size_bytes)}`),
+      el('div', 'ms-muted ms-small', `${asset.storage_kind === 'external' ? '外部引用' : '托管原件'} · 解析 ${asset.parse_status} · 可用性 ${asset.available ? 'verified' : asset.availability}`),
+      el('div', 'ms-muted ms-small', `哈希 ${shortId(asset.content_hash)} · 导入 ${formatTime(asset.created_at)}`),
+      el('div', 'ms-muted ms-small', `片段 ${asset.chunk_count}${detail.chunks_total ? `（共 ${detail.chunks_total}）` : ''} · 模型派生结果 ${detail.visual_analyses?.length ?? 0}`),
+    );
+    scroll.append(box);
+    if (asset.parse_error) scroll.append(el('div', 'ms-banner ms-banner-warning', asset.parse_error));
+    scroll.append(panelLabel(`相关知识节点（${detail.related_nodes?.length ?? 0}）`));
+    if (!detail.related_nodes?.length) scroll.append(el('div', 'ms-muted ms-small', '尚无笔记引用该资料的证据。'));
+    for (const node of detail.related_nodes ?? []) {
+      scroll.append(panelButton({
+        iconName: 'fileText', title: node.title || node.path, desc: node.path,
+        onClick: () => openNote(node.node_id, { title: node.title || node.path }),
+      }));
+    }
+    scroll.append(el('hr', 'ms-inspector-sep'));
+    scroll.append(panelLabel('OCR / 视觉分析'));
+    const analyses = detail.visual_analyses ?? [];
+    if (!analyses.length) scroll.append(el('div', 'ms-muted ms-small', '尚未执行 OCR 或视觉理解；结果会以 model_derived 标记。'));
+    for (const analysis of analyses.slice(0, 12)) {
+      scroll.append(panelButton({
+        iconName: 'sparkle',
+        title: `${visualKindLabel(analysis.kind)} · ${visualStatusLabel(analysis.status)}`,
+        desc: `${analysis.provider}/${analysis.model} · ${visualPageLabel(analysis.page_identity, analysis.page_number)}${analysis.model_derived ? ' · model_derived' : ''}`,
+        onClick: () => {
+          state.inspectorTab = 'sources';
+          persist();
+          paintInspector();
+        },
+      }));
+    }
+  }
+
+  function paintAssetSources(scroll, detail) {
+    const sources = detail.sources ?? [];
+    scroll.append(panelLabel(`来源定位${sources.length ? `（${sources.length}）` : ''}`));
+    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '该资料没有记录来源定位。'));
+    for (const source of sources.slice(0, 40)) {
+      const locator = source.locator ?? {};
+      const loc = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator });
+      scroll.append(panelButton({
+        iconName: 'link',
+        title: `${source.kind || 'source'} · ${loc || '原件'}`,
+        desc: `${source.evidence_level || 'unknown'} · ${source.status || '-'} · ${shortId(source.source_id)}`,
+        onClick: () => {
+          if (locator.page != null) {
+            state.inspectorTab = 'sources';
+            const assetState = state.assets[detail.asset.asset_id];
+            if (assetState) { assetState.page = locator.page; bumpView(tabKeyFor('asset', detail.asset.asset_id)); paintAll(); }
+          }
+        },
+      }));
+    }
+    scroll.append(el('p', 'ms-muted ms-small', '覆盖层与 OCR 对照在中间阅读器完成；原文提取片段与模型派生结果分别标注来源。'));
+  }
+
+  function paintAssetHistory(scroll, detail) {
+    scroll.append(panelLabel('资料历史与解析器'));
+    const asset = detail.asset;
+    scroll.append(el('div', 'ms-panel-note', `资料按内容寻址保存，没有笔记式 Revision 历史。原件哈希 ${asset.content_hash}；解析器 ${asset.parser_name || '-'} ${asset.parser_version || ''}；更新于 ${formatTime(asset.updated_at)}。`));
+    if (detail.chunks?.length) {
+      const groups = new Map();
+      for (const chunk of detail.chunks) {
+        const label = chunk.page_number != null ? `第 ${chunk.page_number} 页` : (chunk.paragraph_index != null ? `段落 ${chunk.paragraph_index}` : '片段');
+        groups.set(label, (groups.get(label) ?? 0) + 1);
+      }
+      for (const [label, count] of groups) scroll.append(el('div', 'ms-muted ms-small', `${label} · ${count} 个提取片段`));
+    }
+  }
+
+  function paintGraphInspector(scroll) {
+    const selectedEdgeId = state.graph.selectedEdgeId;
+    const selectedNodeId = state.graph.selectedNodeId;
+    if (selectedEdgeId) {
+      const { nodes, edges } = graphCurrentData();
+      const edge = edges.find(item => item.edge_id === selectedEdgeId)
+        ?? (state.graph.graph?.edges ?? []).find(item => item.edge_id === selectedEdgeId);
+      if (!edge) {
+        scroll.append(el('div', 'ms-muted ms-small', '选中的关系已不在当前筛选中。'));
+        return;
+      }
+      const nodeMap = new Map(nodes.map(node => [node.node_id, node]));
+      const fromName = nodeMap.get(edge.from_node_id)?.title || titleFromCaches(edge.from_node_id);
+      const toName = nodeMap.get(edge.to_node_id)?.title || titleFromCaches(edge.to_node_id);
+      scroll.append(panelLabel('关系详情'));
+      scroll.append(el('div', 'ms-item-title', edge.kind === 'relation' ? relationTypeLabel(edge.relation_type) : edge.kind === 'source' ? '来源边' : 'Wikilink 导航'));
+      scroll.append(el('div', 'ms-item-desc', `${fromName} → ${toName}`));
+      const meta = el('div', 'ms-meta-row');
+      meta.append(badge(edge.kind, edge.kind === 'relation' ? 'accent' : 'muted'), edge.status ? badge(edge.status, toneForStatus(edge.status)) : null);
+      scroll.append(meta);
+      if (edge.dangling) scroll.append(el('div', 'ms-banner ms-banner-warning', '目标节点不在当前有界图谱视图内（dangling），仍保留真实关系方向。'));
+      if (edge.sources?.length) {
+        scroll.append(panelLabel('关系绑定来源'));
+        for (const sourceId of edge.sources) scroll.append(el('div', 'ms-mono ms-small', sourceId));
+      }
+      scroll.append(el('p', 'ms-muted ms-small', edge.kind === 'relation'
+        ? '语义关系来自宿主 MKP Relation，方向由 from → to 确定；不会由普通 Wikilink 自动升级而成。'
+        : edge.kind === 'source'
+          ? '来源边指向真实 Source 记录，点击来源节点可在资料阅读器中打开对应页面。'
+          : 'Wikilink 仅表示导航关系，不是 supports / contradicts 等正式语义关系。'));
+      return;
+    }
+    if (selectedNodeId) {
+      const { nodes, edges } = graphCurrentData();
+      const node = nodes.find(item => item.node_id === selectedNodeId)
+        ?? (state.graph.graph?.nodes ?? []).find(item => item.node_id === selectedNodeId);
+      if (!node) {
+        scroll.append(el('div', 'ms-muted ms-small', '选中的节点已不在当前视图中。'));
+        return;
+      }
+      scroll.append(panelLabel('选中节点'));
+      scroll.append(el('div', 'ms-node-detail-title', node.title));
+      const meta = el('div', 'ms-meta-row');
+      meta.append(badge(nodeTypeLabel(node.node_type), 'accent'), node.status ? badge(node.status, toneForStatus(node.status)) : null, node.trust ? badge(`信任 ${node.trust}`, 'muted') : null);
+      scroll.append(meta);
+      if (node.path) scroll.append(el('div', 'ms-muted ms-small ms-mono', node.path));
+      const actions = el('div', 'ms-row');
+      const open = el('button', 'button primary small', '打开节点');
+      open.type = 'button';
+      open.addEventListener('click', () => openGraphNode(node.node_id));
+      actions.append(open);
+      if (!node.node_id.startsWith('source:')) {
+        const localBtn = el('button', 'button secondary small', '局部图谱');
+        localBtn.type = 'button';
+        localBtn.addEventListener('click', () => openLocalGraph(node.node_id));
+        actions.append(localBtn);
+      }
+      scroll.append(actions);
+      if (node.virtual === 'source' || node.node_type === 'source') {
+        const locator = node.source?.locator ?? {};
+        scroll.append(el('div', 'ms-panel-note', `来源 ${node.source?.source_id || node.node_id} · 级别 ${node.source?.evidence_level || node.trust || '-'}${locator.page != null ? ` · 第 ${locator.page} 页` : ''}。点击“打开节点”在资料阅读器中定位原始页面。`));
+        return;
+      }
+      const info = graphDetailInfo(node.node_id);
+      if (info.loading && !info.detail) {
+        scroll.append(el('div', 'ms-muted ms-small', '正在读取节点关系与来源…'));
+      } else if (info.error && !info.detail) {
+        scroll.append(el('div', 'ms-error-line', info.error));
+        const retry = el('button', 'button secondary small', '重试');
+        retry.type = 'button';
+        retry.addEventListener('click', () => reloadGraphDetail(node.node_id));
+        scroll.append(retry);
+      } else if (info.detail) {
+        const detail = info.detail;
+        if (detail.relations?.length) {
+          scroll.append(panelLabel('真实关系（方向）'));
+          for (const relation of detail.relations) {
+            const outgoing = relation.from_node_id === node.node_id;
+            const other = outgoing ? relation.to_node_id : relation.from_node_id;
+            scroll.append(panelButton({
+              iconName: 'network', title: `${outgoing ? '→' : '←'} ${nodeTitleById(other)}`,
+              desc: `${relationTypeLabel(relation.relation_type)} · ${relation.status || 'active'}`,
+              onClick: () => openNote(other, { title: nodeTitleById(other) }),
+              badgeText: relationTypeLabel(relation.relation_type),
+            }));
+          }
+        } else {
+          scroll.append(el('div', 'ms-muted ms-small', '该节点没有正式语义关系。'));
+        }
+        if (detail.wikilinks?.length) {
+          scroll.append(panelLabel('Wikilink 导航'));
+          for (const target of detail.wikilinks.slice(0, 16)) {
+            const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
+            scroll.append(panelButton({
+              iconName: 'link', title: parsed.alias || target, desc: '导航关系旁观；不是语义 Relation',
+              onClick: () => openWikilink(node.node_id, parsed),
+            }));
+          }
+        }
+        scroll.append(panelLabel(`节点来源（${detail.sources?.length ?? 0}）`));
+        if (!detail.sources?.length) scroll.append(el('div', 'ms-muted ms-small', '该节点没有直接来源绑定。'));
+        for (const source of detail.sources ?? []) {
+          const locator = source.locator ?? {};
+          scroll.append(panelButton({
+            iconName: 'link',
+            title: `${source.kind || 'source'} · ${assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }) || '原件'}`,
+            desc: `${source.evidence_level || 'unknown'} · ${shortId(source.source_id)}`,
+            onClick: () => {
+              if (typeof locator.asset_id === 'string' && locator.asset_id) {
+                openAsset(locator.asset_id, { page_number: locator.page, paragraph_index: locator.paragraph, chunk_id: locator.chunk_id });
+              } else toast('该来源没有可打开的原件资料。', { tone: 'info', holdMs: 2400 });
+            },
+          }));
+        }
+      }
+      const edgeList = edges.filter(edge => edge.from_node_id === node.node_id || edge.to_node_id === node.node_id);
+      if (edgeList.length) {
+        scroll.append(panelLabel(`视图中的关系边（${edgeList.length}）`));
+        for (const edge of edgeList.slice(0, 24)) {
+          const outgoing = edge.from_node_id === node.node_id;
+          scroll.append(panelButton({
+            iconName: 'network', title: `${outgoing ? '→' : '←'} ${nodeTitleById(outgoing ? edge.to_node_id : edge.from_node_id)}`,
+            desc: edge.kind === 'relation' ? relationTypeLabel(edge.relation_type) : edge.kind === 'source' ? '来源边（虚线）' : 'Wikilink',
+            onClick: () => selectGraphEdge(edge.edge_id),
+          }));
+        }
+      }
+      scroll.append(el('hr', 'ms-inspector-sep'));
+      scroll.append(el('p', 'ms-muted ms-small', '语义关系（depends_on、supports、contradicts、supersedes 等）与 Wikilink 导航不同；来源边为虚线，点击来源节点可直接打开原件。'));
+      return;
+    }
+    scroll.append(el('div', 'ms-panel-note', '点击图中的节点或关系边查看详情；双击节点可在工作区打开对应笔记。'));
+    scroll.append(el('div', 'ms-panel-label', '关系约定'));
+    scroll.append(el('p', 'ms-muted ms-small', '语义关系（depends_on、supports 等）与 Wikilink 导航不同；来源边（虚线）指向真实 Source/资料页面，箭头表示真实方向。'));
+  }
+
+  function statusKindsLabel() {
+    const active = activeTab();
+    if (!active) return '';
+    if (active.type === 'note') return 'Markdown · MKP V1';
+    if (active.type === 'asset') return '原件 / 来源 / 派生文本';
+    if (active.type === 'graph') return 'Node / Relation / Wikilink';
+    if (active.type === 'reviews') return 'Proposal / Attention';
+    if (active.type === 'maintenance') return 'R5.1 维护投影';
+    return 'CodeLeveler · MindSpace';
+  }
+
+  function paintStatusbar() {
+    const bar = state.refs.statusbar;
+    if (!bar) return;
+    bar.replaceChildren();
+    const active = activeTab();
+    bar.append(el('span', 'ms-status-kind', statusKindsLabel()));
+    let middle = '';
+    let right = state.connected ? (state.status?.backend ? `后端 ${state.status.backend}` : 'Runtime 在线') : 'Runtime 未连接';
+    if (active?.type === 'note') {
+      const note = state.notes[active.id];
+      if (note?.dirty) middle = '● 未保存';
+      else if (note?.mode === 'edit') middle = '编辑模式';
+      else if (note?.detail) middle = '只读预览 · 受控保存';
+      if (note?.detail) right = `修订 ${shortId(note.detail.node.current_revision_id)}`;
+    } else if (active?.type === 'asset') {
+      const assetState = state.assets[active.id];
+      const asset = assetState?.detail?.asset;
+      if (asset) {
+        middle = asset.available ? '原件可预览' : `原件不可用 · ${asset.availability}`;
+        right = `${asset.asset_kind} · ${formatCount(asset.chunk_count)} 片段`;
+      }
+    } else if (active?.type === 'graph') {
+      const data = graphCurrentData();
+      middle = `${data.nodes.length} 节点 · ${data.edges.length} 边`;
+      right = state.graph.scope === 'local' ? '局部 · 有界来源' : '全局 · 有界视图';
+    } else if (active?.type === 'reviews') {
+      middle = `${state.reviews.proposals.length} 提案 · ${state.reviews.issues.length} 事项`;
+    } else if (active?.type === 'maintenance') {
+      middle = state.status ? `${state.status.backend}${state.status.initialized ? ' · 已初始化' : ' · 未初始化'}` : '';
+    }
+    bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle || '真实 Runtime 投影'), el('span', 'ms-grow'), el('span', 'ms-status-right', right));
+  }
+
+  function paintAll() {
+    if (!state.open || !state.host || !state.shell) return;
+    applyShellClasses();
+    paintChrome();
+    paintRail();
+    paintExplorerHead();
+    paintExplorerTree();
+    paintTabs();
+    paintToolbar();
+    paintBanner();
+    paintContent();
+    paintInspector();
+    paintStatusbar();
+  }
+
+  function schedulePaint() {
+    if (!state.open || state.paintTimer) return;
+    state.paintTimer = setTimeout(() => {
+      state.paintTimer = null;
+      paintAll();
+    }, 0);
+  }
+
+  function bumpActiveView() {
+    const active = activeTab();
+    if (!active) return;
+    if (active.type === 'note' || active.type === 'asset' || active.type === 'graph' || active.type === 'reviews' || active.type === 'home' || active.type === 'maintenance') {
+      bumpView(active.key);
+    }
+  }
+
+  // --------------------------------------------------------------- lifecycle
+  function poll() {
+    if (!state.open || document.hidden || !sessionId() || state.action) return;
+    if (state.statusQuery) return;
+    const activeElement = document.activeElement;
+    const typing = activeElement && state.host?.contains(activeElement)
+      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName);
+    if (typing) return;
+    refreshStatus();
+    const active = activeTab();
+    if (active?.type === 'graph' && !state.graph.query && !state.graph.loading) refreshGraph();
+    if (active?.type === 'reviews' && !state.action) {
+      if (state.reviews.mode === 'proposals') refreshProposals();
+      else refreshIssues();
+    }
+  }
+
+  function open() {
+    if (state.open) return;
+    state.open = true;
+    state.connected = ctx.connected ? ctx.connected() : true;
+    state.theme = currentTheme();
+    const sid = sessionId();
+    if (sid && state.sessionFor !== sid) loadSessionState(sid);
+    else if (!sid && state.sessionFor) loadSessionState(null);
+    if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
+    if (!ctx.knowledge?.focused?.() && !ctx.knowledge?.isOpen?.()) ctx.knowledge?.open?.();
+    refreshStatus();
+    refreshExplorerData();
+    refreshSuggestions();
+    const active = activeTab();
+    if (active?.type === 'note') {
+      const note = ensureNoteState(active.id);
+      if (!note.detail && !note.loading) loadNode(active.id);
+    } else if (active?.type === 'asset') {
+      const assetState = ensureAssetState(active.id);
+      if (!assetState.detail && !assetState.loading) loadAsset(active.id);
+    } else if (active?.type === 'graph') {
+      ensureGraphLoaded();
+    } else if (active?.type === 'reviews') {
+      if (state.reviews.mode === 'proposals') refreshProposals();
+      else refreshIssues();
+    }
+    if (!state.pollTimer) state.pollTimer = setInterval(poll, POLL_MS);
+  }
+
+  function close() {
+    state.open = false;
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+    if (state.paintTimer) { clearTimeout(state.paintTimer); state.paintTimer = null; }
+    if (state.persistTimer) { clearTimeout(state.persistTimer); state.persistTimer = null; }
+    if (state.explorer.searchTimer) { clearTimeout(state.explorer.searchTimer); state.explorer.searchTimer = null; }
+    cleanupMounted();
+    closeWorkspaceDialogs();
+    state.host = null;
+    state.shell = null;
+    state.refs = {};
+  }
+
+  function render(container) {
+    if (!state.open) {
+      state.open = true;
+      state.connected = ctx.connected ? ctx.connected() : true;
+      const sid = sessionId();
+      if (state.sessionFor !== sid) loadSessionState(sid);
+      if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
+      refreshStatus();
+      refreshExplorerData();
+      refreshSuggestions();
+      if (!state.pollTimer) state.pollTimer = setInterval(poll, POLL_MS);
+    }
+    state.host = container;
+    buildShell(container);
+  }
+
+  function resetForSessionChange() {
+    const sid = sessionId();
+    if (state.sessionFor !== sid) {
+      loadSessionState(sid);
+      state.open = true;
+      if (sid) {
+        refreshStatus();
+        refreshExplorerData();
+        refreshSuggestions();
+      }
+    }
+    if (state.open) paintAll();
+  }
+
+  function onSessionChanged() {
+    resetForSessionChange();
+  }
+
+  function onConnection(frame) {
+    state.connected = ctx.connected ? ctx.connected() : frame?.state === 'connected';
+    state.connection = frame?.state ?? state.connection;
+    if (state.connected && state.open && sessionId()) {
+      refreshStatus();
+      const active = activeTab();
+      if (active?.type === 'note') { const note = state.notes[active.id]; if (note && !note.dirty) reloadNote(active.id); }
+      if (active?.type === 'asset') { const assetState = state.assets[active.id]; if (assetState) reloadAsset(active.id); }
+      if (active?.type === 'graph' && state.graph.graph) refreshGraph();
+      if (active?.type === 'reviews') {
+        if (state.reviews.mode === 'proposals') refreshProposals();
+        else refreshIssues();
+      }
+    }
+    paintAll();
+  }
+
+  function onTurnSettled() {
+    if (!state.open || !sessionId()) return;
+    refreshStatus();
+  }
+
+  function onRuntimeEvent(frame) {
+    if (!state.open) return;
+    if (frame?.event === 'runtime' && frame.session_id === sessionId()) {
+      // Status counts are refreshed by the bounded poll; no per-event reload.
+    }
+  }
+
+  function onThemeChange() {
+    state.theme = currentTheme();
+    state.editorAdapter?.setTheme?.(state.theme);
+    if (state.open) { paintRail(); paintChrome(); }
+  }
+
+  function handleKeydown(event) {
+    if (!state.open) return false;
+    if (document.querySelector('dialog[open]')) return false;
+    const mod = event.metaKey || event.ctrlKey;
+    const key = String(event.key ?? '').toLowerCase();
+    if (mod && !event.altKey && !event.shiftKey && key === 'k') {
+      event.preventDefault();
+      focusExplorer();
+      return true;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === 's') {
+      const active = activeTab();
+      if (active?.type === 'note' && state.notes[active.id]?.mode === 'edit') {
+        event.preventDefault();
+        saveNote(active.id);
+        return true;
+      }
+      return false;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === 'e') {
+      const active = activeTab();
+      if (active?.type === 'note' && state.notes[active.id]?.detail) {
+        event.preventDefault();
+        const note = state.notes[active.id];
+        setNoteMode(active.id, note.mode === 'edit' ? 'read' : 'edit');
+        return true;
+      }
+      return false;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === 'w') {
+      event.preventDefault();
+      const active = activeTab();
+      if (active) closeTab(active.key);
+      return true;
+    }
+    if (event.altKey && !mod && event.key === 'ArrowLeft') {
+      event.preventDefault();
+      back();
+      return true;
+    }
+    if (event.altKey && !mod && event.key === 'ArrowRight') {
+      event.preventDefault();
+      forward();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      if (event.target?.closest?.('.ms-explorer-search, .ms-graph-search, .ms-input')) return false;
+      if (inspectorVisible()) {
+        event.preventDefault();
+        toggleInspector();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const api = {
+    state,
+    sessionId,
+    spaceField: () => (state.spaceId ? { space_id: state.spaceId } : {}),
+    statusActive,
+    currentTheme,
+    ensureNote: ensureNoteState,
+    ensureAsset: ensureAssetState,
+    reloadNote,
+    reloadAsset,
+    retryAsset,
+    importAsset,
+    extractAsset,
+    forgetAsset,
+    proposeAsset,
+    requestAssetVisual,
+    confirmVisualRequest,
+    retryVisualAnalysis,
+    cancelVisual,
+    createNoteFromVisual,
+    openNewNoteDialog,
+    openNote,
+    openAsset,
+    openGraph,
+    openLocalGraph,
+    openGraphNode,
+    openReviews,
+    openProposal,
+    openIssue,
+    openMaintenance,
+    openHome,
+    openSettings,
+    openExternal,
+    setNoteMode,
+    noteDraftChanged,
+    noteSelectionChanged,
+    setActiveEditor,
+    formatActive,
+    saveNote,
+    reloadServerNote,
+    adoptConflictBase,
+    selectRevision,
+    restoreRevision,
+    openWikilink,
+    setGraphScope,
+    setGraphFilter,
+    selectGraphNode,
+    selectGraphEdge,
+    clearGraphSelection,
+    ensureGraphDetail,
+    reloadGraph,
+    reloadGraphDetail,
+    graphDetailInfo,
+    setReviewMode,
+    setProposalFilter,
+    setIssueFilter,
+    selectProposal,
+    selectIssue,
+    decideProposal,
+    commitProposal,
+    reassessProposal,
+    decideIssue,
+    reassessIssue,
+    setMaintenanceTab,
+    reloadStatus,
+    refreshStatus,
+    refreshExplorerNodes,
+    refreshAssets,
+    refreshSuggestions,
+    refreshProposals,
+    refreshIssues,
+    reloadNode: reloadNote,
+    toast,
+    confirm: confirmDialog,
+    setBanner,
+    clearBanner,
+    bumpView,
+    paintAll,
+    paintInspector,
+    paintExplorerTree,
+    paintRail,
+    paintTabs,
+    paintToolbar,
+    paintStatusbar,
+    persist,
+    focusExplorer,
+    closePage: () => ctx.closePage?.(),
+    knowledge: ctx.knowledge,
+    editorAdapter: () => state.editorAdapter,
+  };
+
+  return {
+    render, open, close, consumeEvent, onTurnSettled, onSessionChanged, onConnection,
+    onRuntimeEvent, onThemeChange, handleKeydown,
+    focused: () => state.open,
+    unsavedDraftCount: () => Object.values(state.notes).filter(note => note.dirty).length,
+    flushPersisted: () => persist(),
+  };
+}

@@ -1,0 +1,31 @@
+const { contextBridge, ipcRenderer } = require('electron');
+// Narrow preload for the independent MindSpace BrowserWindow. It cannot open
+// files, terminals, browser surfaces, provider config or chat mutations; every
+// call is separately authorized and validated in Main.
+const invoke = (...args) => ipcRenderer.invoke(...args).catch(error => {
+  const message = String(error?.message ?? error);
+  const match = /^Error invoking remote method '[^']+': (?:Error: )?([\s\S]*)$/.exec(message);
+  throw match ? new Error(match[1]) : error;
+});
+function subscribe(channel, callback) {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+contextBridge.exposeInMainWorld('desktop', Object.freeze({
+  platform: process.platform,
+  deliver: envelope => invoke('desktop:mindspace-deliver', envelope),
+  getSession: () => invoke('desktop:mindspace-session'),
+  getConnection: () => invoke('desktop:mindspace-connection'),
+  reconnect: () => invoke('desktop:mindspace-reconnect'),
+  chooseAsset: () => invoke('desktop:mindspace-window-asset'),
+  openExternal: url => invoke('desktop:mindspace-open-external', String(url ?? '')),
+  openMainWindow: options => invoke('desktop:mindspace-open-main', { settings: options?.settings === true }),
+  onEvent: callback => subscribe('desktop:event', callback),
+  onSession: callback => subscribe('desktop:mindspace-session-changed', callback),
+  onQuitInspect: callback => subscribe('desktop:quit-inspect', callback),
+  quitInspectResult: payload => ipcRenderer.send('desktop:quit-inspect-result', {
+    running: payload?.running === true,
+    unsavedDrafts: Number.isInteger(payload?.unsavedDrafts) ? payload.unsavedDrafts : 0,
+  }),
+}));

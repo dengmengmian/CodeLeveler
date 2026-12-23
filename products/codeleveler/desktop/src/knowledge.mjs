@@ -142,6 +142,7 @@ function toneForStatus(status) {
 export function createKnowledgeSpace(ctx) {
   const state = emptyState();
   let host = null;
+  let embeddedTabs = null;
   let pollTimer = null;
   let repaintQueued = false;
   let newNoteDialog = null;
@@ -1596,8 +1597,72 @@ export function createKnowledgeSpace(ctx) {
   // ------------------------------------------------------------- rendering
 
   function render(container) {
+    embeddedTabs = null;
     host = container;
     renderPage();
+  }
+
+  // Embedded projection used by the MindSpace UI V1 secondary maintenance
+  // view. It renders only the requested R5.1 sections without the legacy tab
+  // chrome and header.
+  function embed(container, tabId, tabs) {
+    host = container;
+    embeddedTabs = tabs;
+    if (!tabs.some(([id]) => id === tabId)) tabId = tabs[0]?.[0] ?? 'maintenance';
+    if (state.tab !== tabId) {
+      state.tab = tabId;
+      state.banner = null;
+      state.statusQuery = null;
+      state.nodesQuery = null;
+      state.proposalsQuery = null;
+      state.issuesQuery = null;
+      state.graphQuery = null;
+      state.healthQuery = null;
+      state.layoutQuery = null;
+      refreshTab();
+    }
+    renderPage();
+  }
+
+  function refreshEmbedded() {
+    if (!embeddedTabs) return;
+    state.statusQuery = null;
+    state.nodesQuery = null;
+    state.proposalsQuery = null;
+    state.issuesQuery = null;
+    state.graphQuery = null;
+    state.healthQuery = null;
+    state.layoutQuery = null;
+    state.status = null;
+    state.banner = null;
+    refreshAll();
+  }
+
+  function setSpace(spaceId) {
+    if (!spaceId || state.selectedSpaceId === spaceId) return;
+    state.selectedSpaceId = spaceId;
+    state.selectedNodeId = null;
+    state.nodeDetail = null;
+    state.editing = false;
+    state.editDirty = false;
+    state.conflict = null;
+    state.selectedProposalId = null;
+    state.proposalDetail = null;
+    state.selectedIssueId = null;
+    state.issueDetail = null;
+    state.graph = null;
+    state.health = null;
+    state.layoutPlan = null;
+    state.status = null;
+    state.statusQuery = null;
+    state.nodesQuery = null;
+    state.proposalsQuery = null;
+    state.issuesQuery = null;
+    state.graphQuery = null;
+    state.healthQuery = null;
+    state.layoutQuery = null;
+    state.banner = null;
+    if (state.open) { refreshAll(); if (host) repaint(true); }
   }
 
   function renderPage() {
@@ -1609,7 +1674,8 @@ export function createKnowledgeSpace(ctx) {
   }
 
   function renderContent() {
-    const page = el('div', 'entry-inner knowledge-page');
+    const page = el('div', embeddedTabs ? 'knowledge-embedded' : 'entry-inner knowledge-page');
+    if (!embeddedTabs) {
     const head = el('div', 'entry-head');
     const copy = el('div');
     copy.append(
@@ -1635,6 +1701,7 @@ export function createKnowledgeSpace(ctx) {
     actions.append(refresh);
     head.append(copy, actions);
     page.append(head);
+    }
 
     if (!sessionId()) {
       page.append(card('先打开一个会话', '知识空间通过当前会话所属的运行时读取与写入；请先打开或新建一个会话。'));
@@ -1661,9 +1728,11 @@ export function createKnowledgeSpace(ctx) {
     // inspect the switch preflight, backups and costs and enable MindSpace
     // without leaving the Desktop.
     const active = status.backend === 'mindspace' && status.initialized;
-    const tabsAvailable = active ? TABS : [['maintenance', '备份与切换'], ['usage', 'Token 与成本']];
-    if (!tabsAvailable.some(([id]) => id === state.tab)) state.tab = tabsAvailable[0][0];
+    const tabList = embeddedTabs ?? TABS;
+    const tabsAvailable = active ? tabList : tabList.filter(([id]) => ['maintenance', 'usage'].includes(id));
+    if (!tabsAvailable.some(([id]) => id === state.tab)) state.tab = tabsAvailable[0]?.[0] ?? 'maintenance';
 
+    if (!embeddedTabs) {
     const tabs = el('div', 'entry-tabs knowledge-tabs');
     tabs.setAttribute('role', 'tablist');
     for (const [id, label] of tabsAvailable) {
@@ -1697,6 +1766,7 @@ export function createKnowledgeSpace(ctx) {
       tabs.append(button);
     }
     page.append(tabs);
+    }
 
     switch (state.tab) {
       case 'overview':
@@ -5005,6 +5075,10 @@ export function createKnowledgeSpace(ctx) {
     onSessionChanged,
     onConnection,
     onRuntimeEvent,
+    embed,
+    refreshEmbedded,
+    setSpace,
+    isOpen: () => state.open,
     focused: () => state.open,
   };
 }

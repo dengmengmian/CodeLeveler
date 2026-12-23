@@ -548,4 +548,13 @@ function validateEnvelope(envelope,authorizeAttachment){
     if(command.type==='select_model'&&(!exactKeys(command.model,['provider','model'])||!nonblank(command.model.provider)||!nonblank(command.model.model)))throw new Error('Invalid model selection');
   }
 }
-module.exports={validateEnvelope};
+// The MindSpace window has its own narrow IPC boundary: only typed MindSpace
+// commands bound to the main-provided session may cross it.
+function validateMindspaceEnvelope(envelope){
+  if(!envelope||!string(envelope.command_id)||!string(envelope.session_id)||typeof envelope.issued_at!=='string'||!Number.isFinite(Date.parse(envelope.issued_at)))throw new Error('Invalid command envelope');
+  const command=envelope.command;
+  if(!command||typeof command.type!=='string'||!validMindspaceCommand(command))throw new Error('Unsupported MindSpace command');
+  if(command.session_id!==envelope.session_id)throw new Error('Session mismatch');
+  if(envelope.expected_version!==null&&envelope.expected_version!==undefined)throw new Error('Invalid snapshot version');
+}
+module.exports={validateEnvelope,validateMindspaceEnvelope};

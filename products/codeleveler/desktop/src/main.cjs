@@ -2,17 +2,16 @@ const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, ne
 const path=require('node:path');
 const { pathToFileURL }=require('node:url');
 const { randomUUID }=require('node:crypto');
-const { existsSync,mkdtempSync,realpathSync,rmSync,statSync }=require('node:fs');
+const { existsSync,mkdtempSync,readFileSync,writeFileSync,realpathSync,rmSync,statSync }=require('node:fs');
 const { spawn,execFile }=require('node:child_process');
 const os=require('node:os');
 const { Bridge }=require('./bridge.cjs');
-const { validateEnvelope }=require('./security.cjs');
+const { validateEnvelope,validateMindspaceEnvelope }=require('./security.cjs');
 const { ManualBrowser }=require('./browser.cjs');
 const { installedCatalog,resolveTarget,applicationIcon }=require('./open-in-app.cjs');
 const { RecentWorkspaceSelection,taskListOptions }=require('./workspace-selection.cjs');
 const { AttachmentIngress }=require('./attachment-ingress.cjs');
 const { copyText }=require('./clipboard-write.cjs');
-const { settingsMenuItem }=require('./settings-menu.cjs');
 const { WorkspaceFiles }=require('./workspace-files.cjs');
 const managedWorkspace=require('./managed-workspace.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
@@ -23,7 +22,8 @@ protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{stan
 // The source run uses the repository's brand asset for the Dock/window icon;
 // a packaged app carries its own icon in the bundle and must ignore this path.
 const brandIcon=path.join(__dirname,'../../../../assets/brand/codeleveler-desktop-icon-512.png');
-let window,bridge,browser;const folders=new Map();
+let window,bridge,browser,mindspaceWindow=null;const folders=new Map();
+let mindspaceSessionId=null,mindspaceSessionLoaded=false;
 let quitApproved=false,quitPromptOpen=false,quitInspection=null;
 let selectedSource=null;
 let indexReadGeneration=0;
@@ -115,25 +115,89 @@ function text(value,label){if(typeof value!=='string'||!value||value.length>4096
 // running-only inspection, so quit asks the page once and treats a missed
 // answer as "something may still be running" — the same warning, never a
 // silent interrupt.
-function inspectQuit(){
-  if(!window||window.isDestroyed()||window.webContents.isDestroyed())return Promise.resolve(false);
+function authorizeMindspace(event){
+  if(!mindspaceWindow||mindspaceWindow.isDestroyed()||!mindspaceWindow.webContents)throw new Error('Unauthorized MindSpace frame');
+  if(event.sender!==mindspaceWindow.webContents||event.senderFrame!==mindspaceWindow.webContents.mainFrame||!event.senderFrame.url.startsWith('leveler-desktop://desktop/mindspace.html'))throw new Error('Unauthorized MindSpace frame');
+}
+function handleMindspace(channel,action){ipcMain.handle(channel,(event,...args)=>{authorizeMindspace(event);return action(...args);});}
+const mindspaceSessionFile=()=>path.join(app.getPath('userData'),'mindspace-session.json');
+const mindspaceWindowFile=()=>path.join(app.getPath('userData'),'mindspace-window.json');
+function loadMindspaceSession(){
+  if(!mindspaceSessionLoaded){
+    mindspaceSessionLoaded=true;
+    try{
+      const data=JSON.parse(readFileSync(mindspaceSessionFile(),'utf8'));
+      if(typeof data?.session_id==='string'&&data.session_id&&data.session_id.length<=128&&/^[A-Za-z0-9._:-]+$/.test(data.session_id))mindspaceSessionId=data.session_id;
+    }catch{/* no remembered session yet */}
+  }
+  return mindspaceSessionId;
+}
+function setMindspaceSession(value){
+  if(value!==null&&(typeof value!=='string'||!value||value.length>128||!/^[A-Za-z0-9._:-]+$/.test(value)))throw new Error('Invalid MindSpace session');
+  mindspaceSessionLoaded=true;
+  if(mindspaceSessionId===value)return;
+  mindspaceSessionId=value;
+  try{writeFileSync(mindspaceSessionFile(),JSON.stringify({session_id:value}),{mode:0o600});}catch{/* session choice is a convenience memory */}
+  if(mindspaceWindow&&!mindspaceWindow.isDestroyed()&&!mindspaceWindow.webContents.isDestroyed())mindspaceWindow.webContents.send('desktop:mindspace-session-changed',{session_id:value});
+}
+function mindspaceWindowAlive(){return !!mindspaceWindow&&!mindspaceWindow.isDestroyed();}
+function readMindspaceBounds(){
+  try{
+    const data=JSON.parse(readFileSync(mindspaceWindowFile(),'utf8'));
+    if(!data||!['x','y','width','height'].every(key=>Number.isFinite(data[key])))return null;
+    const width=Math.max(960,Math.round(data.width));
+    const height=Math.max(600,Math.round(data.height));
+    const x=Math.round(data.x);
+    const y=Math.round(data.y);
+    const work=screen.getPrimaryDisplay().workArea;
+    if(x+width<work.x+120||y+height<work.y+120||x>work.x+work.width-120||y>work.y+work.height-120)return null;
+    return {x,y,width,height};
+  }catch{return null;}
+}
+function saveMindspaceBounds(){
+  if(!mindspaceWindowAlive()||mindspaceWindow.isMinimized()||mindspaceWindow.isFullScreen())return;
+  try{writeFileSync(mindspaceWindowFile(),JSON.stringify(mindspaceWindow.getBounds()),{mode:0o600});}catch{/* bounds restore is best-effort */}
+}
+// The renderer owns the live task list; the Host cannot be asked for a cheap
+// running-only inspection, so quit asks each window once and treats a missed
+// answer as "something may still be running or unsaved" — the same warning,
+// never a silent interrupt or silent draft loss.
+function inspectWindowQuit(contents,parse,fallback){
   return new Promise(resolve=>{
-    const finish=running=>{const pending=quitInspection;if(!pending)return;quitInspection=null;clearTimeout(pending.timer);ipcMain.removeListener('desktop:quit-inspect-result',pending.listener);resolve(running);};
-    const listener=(event,payload)=>{if(!window||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)return;finish(payload?.running===true);};
-    const timer=setTimeout(()=>finish(true),1500);
+    const finish=value=>{const pending=quitInspection;if(!pending)return;quitInspection=null;clearTimeout(pending.timer);ipcMain.removeListener('desktop:quit-inspect-result',pending.listener);resolve(value);};
+    const listener=(event,payload)=>{if(event.sender!==contents||event.senderFrame!==contents.mainFrame)return;finish(parse(payload));};
+    const timer=setTimeout(()=>finish(fallback),1500);
     quitInspection={finish,listener,timer};
     ipcMain.on('desktop:quit-inspect-result',listener);
-    window.webContents.send('desktop:quit-inspect');
+    contents.send('desktop:quit-inspect');
   });
+}
+async function inspectChatQuit(){
+  if(!window||window.isDestroyed()||window.webContents.isDestroyed())return false;
+  return inspectWindowQuit(window.webContents,payload=>payload?.running===true,true);
+}
+async function inspectMindspaceQuit(){
+  if(!mindspaceWindowAlive()||mindspaceWindow.webContents.isDestroyed())return 0;
+  return inspectWindowQuit(mindspaceWindow.webContents,payload=>Number.isInteger(payload?.unsavedDrafts)&&payload.unsavedDrafts>=0?payload.unsavedDrafts:1,1);
 }
 async function requestQuit(){
   if(quitApproved||quitPromptOpen)return;
   quitPromptOpen=true;
   let proceed=false;
   try{
-    proceed=!(await inspectQuit());
-    if(!proceed&&window&&!window.isDestroyed()){
-      const result=await dialog.showMessageBox(window,{type:'warning',title:'CodeLeveler',message:'退出 CodeLeveler？',detail:'当前正在运行的任务将会中断',buttons:['退出','取消'],defaultId:0,cancelId:1,noLink:true});
+    // Quit inspection shares one IPC reply slot, so windows are queried in
+    // sequence: the chat's running state first, then MindSpace unsaved drafts.
+    const chatRunning=await inspectChatQuit();
+    const unsavedDrafts=await inspectMindspaceQuit();
+    proceed=!(chatRunning||unsavedDrafts>0);
+    if(!proceed){
+      const owner=(window&&!window.isDestroyed())?window:(mindspaceWindowAlive()?mindspaceWindow:null);
+      if(!owner)return;
+      const detail=[
+        chatRunning?'当前正在运行的任务将会中断':'',
+        unsavedDrafts>0?`MindSpace 有 ${unsavedDrafts} 篇笔记含未保存草稿；退出后草稿会在下次打开 MindSpace 时恢复。`:'',
+      ].filter(Boolean).join('\n');
+      const result=await dialog.showMessageBox(owner,{type:'warning',title:'CodeLeveler',message:'退出 CodeLeveler？',detail:detail||'当前正在运行的任务将会中断',buttons:['退出','取消'],defaultId:0,cancelId:1,noLink:true});
       proceed=result.response===0;
     }
   }finally{quitPromptOpen=false;}
@@ -142,6 +206,10 @@ async function requestQuit(){
   app.quit();
 }
 function sendFrame(frame){if(window && !window.isDestroyed())window.webContents.send('desktop:event',frame);}
+function broadcastFrame(frame){
+  if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('desktop:event',frame);
+  if(mindspaceWindowAlive()&&!mindspaceWindow.webContents.isDestroyed())mindspaceWindow.webContents.send('desktop:event',frame);
+}
 function rememberTask(snapshot){if(!snapshot||typeof snapshot.id!=='string'||!selectedSource)return;lastTask={source_id:selectedSource,id:snapshot.id};}
 // A lost bridge is the only connection that Desktop itself can repair: the
 // Runtime Host already revives a dead daemon behind it. Restore the session
@@ -162,7 +230,8 @@ async function restoreSession(){
     sendFrame({event:'connection',state:'restore_failed',message:error.message,next_step:error.nextStep});
   }finally{restoring=false;}
 }
-async function createWindow(){
+function ensureBridge(){
+  if(bridge)return;
   bridge=new Bridge(runtimeBinary(),{
     onEvent:frame=>{
       userShellIpc?.observe(frame);
@@ -174,10 +243,13 @@ async function createWindow(){
       }
       if(frame.event==='snapshot')rememberTask(frame.data);
       attachments.observe(frame);
-      sendFrame(frame);
+      broadcastFrame(frame);
     },
-    onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
+    onState:state=>{broadcastFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
   });
+}
+async function openChatWindow(){
+  if(window&&!window.isDestroyed())return window;
   const workArea=screen.getPrimaryDisplay().workAreaSize;
   // Open comfortably inside the screen: at most 1280×820, never more than ~86% of the work area.
   window=new BrowserWindow({width:Math.max(960,Math.min(1280,Math.round(workArea.width*.86))),height:Math.max(640,Math.min(820,Math.round(workArea.height*.86))),center:true,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
@@ -185,15 +257,57 @@ async function createWindow(){
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',event=>event.preventDefault());
   window.webContents.on('will-attach-webview',event=>event.preventDefault());
-  window.on('resize',()=>browser.layout());
-  window.on('close',event=>{if(!quitApproved){event.preventDefault();requestQuit();return;}browser.destroy();});
-  window.on('closed',()=>{attachments.activate(null);window=null;browser=null;folders.clear();app.quit();});
+  window.on('resize',()=>{try{browser?.layout();}catch{/* browser teardown */}});
+  window.on('close',event=>{
+    // Closing the chat window alone must never close a MindSpace window that
+    // is still in use; without a MindSpace window the existing whole-app quit
+    // confirmation still applies.
+    if(!quitApproved&&!mindspaceWindowAlive()){event.preventDefault();requestQuit();return;}
+    try{browser?.destroy();}catch{/* browser already gone */}
+  });
+  window.on('closed',()=>{attachments.activate(null);window=null;browser=null;folders.clear();});
   await window.loadURL('leveler-desktop://desktop/index.html');
+  return window;
+}
+async function openMainWindow({settings=false}={}){
+  if(window&&!window.isDestroyed()){
+    if(window.isMinimized())window.restore();
+    window.show();
+    window.focus();
+  }else{
+    await openChatWindow();
+  }
+  if(settings&&window&&!window.isDestroyed())window.webContents.send('desktop:open-settings');
+  return window;
+}
+async function openMindspaceWindow(){
+  if(mindspaceWindowAlive()){
+    if(mindspaceWindow.isMinimized())mindspaceWindow.restore();
+    mindspaceWindow.show();
+    mindspaceWindow.focus();
+    return mindspaceWindow;
+  }
+  const saved=readMindspaceBounds();
+  const work=screen.getPrimaryDisplay().workArea;
+  const width=saved?.width??Math.max(1100,Math.min(1600,Math.round(work.width*.9)));
+  const height=saved?.height??Math.max(700,Math.min(960,Math.round(work.height*.9)));
+  mindspaceWindow=new BrowserWindow({width,height,...(saved?{x:saved.x,y:saved.y}:{center:true}),minWidth:960,minHeight:600,title:'MindSpace — CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#ffffff',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload-mindspace.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  mindspaceWindow.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  mindspaceWindow.webContents.on('will-navigate',event=>event.preventDefault());
+  mindspaceWindow.webContents.on('will-attach-webview',event=>event.preventDefault());
+  let boundsTimer=null;
+  const scheduleBounds=()=>{if(boundsTimer)clearTimeout(boundsTimer);boundsTimer=setTimeout(()=>{boundsTimer=null;saveMindspaceBounds();},280);};
+  mindspaceWindow.on('resize',scheduleBounds);
+  mindspaceWindow.on('move',scheduleBounds);
+  mindspaceWindow.on('close',()=>{if(boundsTimer){clearTimeout(boundsTimer);boundsTimer=null;}saveMindspaceBounds();});
+  mindspaceWindow.on('closed',()=>{mindspaceWindow=null;});
+  await mindspaceWindow.loadURL('leveler-desktop://desktop/mindspace.html');
+  return mindspaceWindow;
 }
 app.whenReady().then(async()=>{
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs']);
-  protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
+  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','mindspace/store.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs']);
+  protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(['node_modules/pdfjs-dist/build/pdf.mjs','node_modules/pdfjs-dist/build/pdf.worker.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(/^node_modules\/pdfjs-dist\/(cmaps|standard_fonts|wasm|iccs)\/[A-Za-z0-9._-]+$/.test(name)){const root=path.resolve(__dirname,'../node_modules/pdfjs-dist');const target=path.resolve(__dirname,'..',name);if(!target.startsWith(root+path.sep))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(target).toString());}if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
   handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived,generation);return index;});});
@@ -685,17 +799,47 @@ app.whenReady().then(async()=>{
   handle('desktop:browser-state',()=>browser.state());
   handle('desktop:browser-command',command=>browser.command(command));
   handle('desktop:browser-surface',surface=>browser.surface(surface));
-  await createWindow();
-  const settings=settingsMenuItem(()=>window);
+  handle('desktop:mindspace-open',()=>openMindspaceWindow().then(()=>({ok:true})));
+  handle('desktop:mindspace-set-session',value=>{setMindspaceSession(value);return {ok:true};});
+  handle('desktop:last-session',()=>loadMindspaceSession());
+  handleMindspace('desktop:mindspace-session',()=>({session_id:loadMindspaceSession()}));
+  handleMindspace('desktop:mindspace-connection',()=>bridge.status());
+  handleMindspace('desktop:mindspace-reconnect',()=>bridge.reconnect());
+  handleMindspace('desktop:mindspace-window-asset',async()=>{const result=await dialog.showOpenDialog(mindspaceWindow,{title:'导入 MindSpace 资料',properties:['openFile'],filters:[{name:'资料',extensions:['pdf','png','jpg','jpeg','webp','txt','docx']}]});if(result.canceled||!result.filePaths[0])return null;const selected=text(result.filePaths[0],'path');return {path:selected,name:path.basename(selected)};});
+  handleMindspace('desktop:mindspace-open-external',async value=>{const url=new URL(text(value,'url'));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Invalid external URL');await shell.openExternal(url.href);return {ok:true};});
+  handleMindspace('desktop:mindspace-open-main',options=>{if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>key!=='settings')||typeof options.settings!=='boolean')throw new Error('Invalid window request');return openMainWindow(options).then(()=>({ok:true}));});
+  handleMindspace('desktop:mindspace-deliver',envelope=>{
+    validateMindspaceEnvelope(envelope);
+    if(!mindspaceSessionId||envelope.session_id!==mindspaceSessionId)throw new Error('MindSpace session not ready');
+    return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>({ok:false,error:{message:error.message,kind:error.kind??'outcome_unknown'}}));
+  });
+  ensureBridge();
+  loadMindspaceSession();
+  await openChatWindow();
+  const settings={label:'设置…',accelerator:'CommandOrControl+,',click(){void openMainWindow({settings:true});}};
+  const mindspaceMenu={label:'MindSpace',submenu:[
+    {label:'打开 MindSpace 知识空间',accelerator:'CommandOrControl+Shift+M',click(){void openMindspaceWindow();}},
+    {label:'打开 CodeLeveler 主窗口',accelerator:'CommandOrControl+Shift+O',click(){void openMainWindow();}},
+  ]};
+  const openMainItem={label:'打开 CodeLeveler 主窗口',click(){void openMainWindow();}};
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform==='darwin'?[{label:'CodeLeveler',submenu:[{role:'about'},{type:'separator'},settings,{type:'separator'},{role:'services'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]}]:[]),
-    {label:'File',submenu:[...(process.platform==='darwin'?[]:[settings,{type:'separator'}]),{role:'close'}]},
+    {label:'File',submenu:[...(process.platform==='darwin'?[]:[settings,{type:'separator'}]),openMainItem,{type:'separator'},{role:'close'}]},
+    mindspaceMenu,
     {role:'editMenu'},{role:'viewMenu'},{role:'windowMenu'}
   ]));
-}).catch(error=>{console.error(error.message);app.quit();});
+}).catch(error=>{console.error(error);app.quit();});
 app.on('window-all-closed',()=>app.quit());
+// Dock / app activation reopens the chat window when only MindSpace (or no
+// window) remains alive.
+app.on('activate',()=>{
+  if(!window||window.isDestroyed())void openMainWindow();
+  else {window.show();window.focus();}
+});
 let quitting=false;
 app.on('before-quit',event=>{
-  if(!quitApproved){event.preventDefault();requestQuit();return;}
+  if(!quitApproved){
+    if(!window&&!mindspaceWindow){quitApproved=true;}else{event.preventDefault();requestQuit();return;}
+  }
   if(bridge&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve()]).finally(()=>bridge.close()).finally(()=>app.quit());}
 });

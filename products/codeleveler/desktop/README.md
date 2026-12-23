@@ -40,6 +40,25 @@ npm start
 - 在设置 → 存储管理查看各类占用、预览并执行安全清理，并快速找到占用最大的五个会话。打开「管理全部会话」可搜索标题、按工作区或归档状态筛选、分页查看、导出当前保留的 Markdown 对话文本，或在确认后删除选中的会话。已压缩的内容可能只有摘要。工作文件由用户单独管理，可通过「打开存放位置」查看。
 - 输入框支持 `!command`：普通命令直接执行并显示输出、退出码和停止操作；需要终端的命令进入内置终端，退出后回到输入框。两类命令都不调用模型，终端输入不会持久化。
 
+## MindSpace 独立知识工作区
+
+点击左侧「知识空间」或菜单「MindSpace → 打开 MindSpace 知识空间」（`⌘⇧M` / `Ctrl+Shift+M`）会打开独立的 MindSpace 原生窗口，不再占用聊天窗口。再次触发会聚焦已有窗口；关闭聊天窗口不影响正在使用的 MindSpace，关闭 MindSpace 后聊天和会话继续保留。正常退出应用会提示 MindSpace 未保存草稿，并在重启后恢复标签页和草稿；草稿仍需通过受控保存写回 Vault。
+
+MindSpace 窗口使用独立最小权限 preload，只通过主进程共享的 Runtime Bridge 与既有类型化协议访问知识权威，不直接读取 SQLite 或写入 Vault。窗口布局、编辑草稿与所选标签分别保存在本地 UI 状态，知识、Revision、CAS、审批和提交仍由 Runtime 负责。工作区包含图标栏、文件树与 Space、多标签编辑/阅读区、右侧关联面板、全局/局部图谱、AI 审核，以及设置与维护次级入口（Token 与成本、备份与切换、健康与设置）。
+
+Markdown 编辑器由 `src/mindspace/editor-adapter.mjs` 封装本地打包的 CodeMirror 6；PDF 由本地 `pdfjs-dist` 渲染，图片/DOCX/TXT/OCR 与来源跳转均使用真实资料。第三方依赖版本、许可证与体积审计记录见 `THIRD_PARTY_NOTICES.md`，`vendor/codemirror6` 构建脚本为 `scripts/build-vendor.mjs`（`npm ci` 后运行 `node scripts/build-vendor.mjs` 可重建）。
+
+## MindSpace 验证
+
+在隔离的 HOME/Vault/工作区与本地测试 SSE Provider 下运行真实 Electron、Runtime 和 Bridge 验收：
+
+```sh
+npm run build && npm run typecheck && npm run lint && npm test
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-ui-v1.mjs
+```
+
+脚本输出证据到 `docs/dev/mindspace-ui-v1/evidence/real-electron/`。该验收不访问真实 Provider、不修改现有 HOME 配置，覆盖独立窗口生命周期、两窗并发、Runtime 断线重连、CAS 冲突、真实 PDF/图片/DOCX/TXT、OCR 对照、全局/局部图谱、审核提交、R5.1 维护入口和响应式浅/深主题截图。
+
 ## 当前限制
 
 - 会话引用尚未接入；插件系统未开放。Skills 只读取已有文件，不提供商店、自动安装或启用/停用开关；外部修改在下一次刷新/查询时可见，没有文件系统 watcher。反馈会复制到剪贴板并打开 GitHub Issues，由用户自行提交，不会自动上传日志。

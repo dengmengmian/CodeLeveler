@@ -1,4 +1,5 @@
 import {marked} from '../node_modules/marked/lib/marked.esm.js';
+import {parseWikilinkInner} from './mindspace/store.mjs';
 
 // Parse Markdown only. Model-authored HTML never reaches an HTML parser or sink;
 // every rendered tag and attribute below is owned by this allowlisted DOM writer.
@@ -26,11 +27,26 @@ function fileDestination(href){
  return decoded;
 }
 /** Render safe Markdown through a DOM allowlist. Navigation is an explicit caller callback.
- * @param {HTMLElement} container @param {string} text @param {{onLink?:(url:string)=>void,filePaths?:Set<string>,breaks?:boolean}} [options] */
+ * @param {HTMLElement} container @param {string} text @param {{onLink?:(url:string)=>void,filePaths?:Set<string>,breaks?:boolean,onWikilink?:(link:{target:string,anchor:string,alias:string,raw:string})=>void}} [options] */
 export function renderMarkdown(container,text,options={}){
  const document=container.ownerDocument;
  function node(tag){return document.createElement(tag);}
  function literal(parent,value){parent.append(document.createTextNode(String(value??'')));}
+ function writeText(parent,value){
+  const raw=String(value??'');
+  if(!options.onWikilink||!raw.includes('[[')){literal(parent,raw);return;}
+  const pattern=/\[\[([^\[\]\n]{1,240})\]\]/g;let last=0;let match;
+  while((match=pattern.exec(raw))!==null){
+   if(match.index>last)literal(parent,raw.slice(last,match.index));
+   const link=parseWikilinkInner(match[1]);
+   if(!link){literal(parent,match[0]);last=match.index+match[0].length;continue;}
+   const button=node('button');button.type='button';button.className='markdown-link markdown-wikilink';
+   button.dataset.wikilink=link.target;button.title=link.target;literal(button,link.alias);
+   button.addEventListener('click',()=>options.onWikilink(link));
+   parent.append(button);last=match.index+match[0].length;
+  }
+  if(last<raw.length)literal(parent,raw.slice(last));
+ }
  function children(parent,tokens){for(const token of tokens??[])write(parent,token);}
  function inline(parent,token){children(parent,token.tokens??marked.Lexer.lexInline(token.text??''));}
  function write(parent,token){
@@ -39,7 +55,7 @@ export function renderMarkdown(container,text,options={}){
    case 'space':case 'def':return;
    case 'heading':element=node(`h${Math.max(1,Math.min(6,token.depth))}`);inline(element,token);break;
    case 'paragraph':element=node('p');inline(element,token);break;
-   case 'text':if(token.tokens){children(parent,token.tokens);}else literal(parent,decode(token.text));return;
+   case 'text':if(token.tokens){children(parent,token.tokens);}else writeText(parent,decode(token.text));return;
    case 'escape':literal(parent,decode(token.text));return;
    case 'strong':case 'em':case 'del':element=node(token.type);inline(element,token);break;
    case 'codespan':{
