@@ -45,7 +45,7 @@
 | Scope 6 真实产品验收（19 项） | **PASS**（限定 macOS 本地） | 最终候选构建真实 Desktop R51/R3/R4/R4.1、Obsidian 26/26、TUI PTY 15/15、CLI、Provider、Coding Agent；断线注入未单独新增/首次初始化/UI V1 等缺口见台账；`real-product-acceptance.md` |
 | 报告与证据交付 | **PASS** | `README.md`、`report.md`、本矩阵及全部 required 报告；`EVIDENCE_MANIFEST.json/md`；`evidence/` |
 | 暂缓项保持 | **PASS（状态正确）** | Phase 6 DEFERRED/NOT_RUN；100/10 NOT_RUN；未启动长时任务；未将压缩回放冒充 dogfood |
-| 本地 main 集成 / 最终 main 验证 / 清理 | **见 `final-main-validation.md`** | 最终状态在收口后记录，不提前声明 |
+| 本地 main 集成 / 最终 main 验证 / 清理 | **PASS / PASS / PASS** | `LOCAL_MAIN_INTEGRATION = PASS`（FF 到 `a27acb62`，并行 UI 改动保留）；`FINAL_MAIN_VALIDATION = PASS`（clean Release `083493b9...` + arch/check/clippy/schema/137/68+26/17/真实 Provider）；`R5_FINAL_CLEANUP = PASS`；详见 `final-main-validation.md`、`evidence/final-main-validation/` |
 
 ## 状态分类口径
 

@@ -1,0 +1,6 @@
+source_commit=a27acb6220ea8eeb0e3dfad5d819df7944324472
+source_tree=c3fec596fa546aa9117b751ee9b22e192e9ed73b
+release_binary_bytes=107523312
+release_binary_sha256=083493b997ccab5a86f11a6206285265b8f251ba019a704012d936483126d43f
+release_version=1.0.30 (a27acb6220ea)
+worktree_status=0 (excluding pending docs/evidence cleanup)

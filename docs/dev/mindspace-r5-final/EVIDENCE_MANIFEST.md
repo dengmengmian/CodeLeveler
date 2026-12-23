@@ -2,8 +2,8 @@
 
 ## 本轮证据（`docs/dev/mindspace-r5-final/evidence/`）
 
-- 生成时间（UTC）：2026-12-23T12:22:27Z
-- 文件数：97；总字节：14879523
+- 生成时间（UTC）：2026-12-23T12:49:36Z
+- 文件数：104；总字节：14996004
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
@@ -60,6 +60,17 @@
 | `evidence/desktop-real/r51-usage-960x600-dark.png` | 170469 | `9e46267ee92078a8328600fa08d54cae8c00c7f9c42bfc81cd69e02ef1c7d3c7` |
 | `evidence/desktop-real/r51-usage-960x600-light.png` | 176713 | `39e1a35ddf22db5d756660723caa1b4437d5ca3b218ea8aa787580220c69bc34` |
 | `evidence/desktop-real/run.log` | 10348 | `3a8508740a6299d9e35a125c8cb005469cfc40cd4c3fba372117d89ef20d4030` |
+| `evidence/final-main-validation/arch.log` | 86 | `d5cfb7c2506ebf7b8bcd71aad48ae09182fe7d264f47699f2d1c39149b3ef65a` |
+| `evidence/final-main-validation/clippy.log` | 8284 | `c924c2d6c14249bc255b8816699e1501f89d485ec0927a6bc236643cd3fbf403` |
+| `evidence/final-main-validation/identity.txt` | 324 | `775a1ce0f2bc2a39ceeb722e1b707f56b71eefdc27e4741ca184d91a3404dfa5` |
+| `evidence/final-main-validation/release-build.log` | 25136 | `8d006f20601b93b7c226dd1e4daf28c1b380db71ceb72b4047dc2e87106558f8` |
+| `evidence/final-main-validation/schema-check.log` | 1511 | `0a340ebb0f4c1cb3eb8530c3a3c4206da78da22eafc18b34782a9ef9b4cf7dd6` |
+| `evidence/final-main-validation/test-app-mindspace.log` | 8041 | `3128caad899364ece53599067d4667cc26fedbb09407340df3988ac7a5777789` |
+| `evidence/final-main-validation/test-app-unit-mindspace.log` | 21273 | `de2f2dee24f1094b933a26c04cc438987d1edd83f5906069a35f788129c1bcf4` |
+| `evidence/final-main-validation/test-cli.log` | 13030 | `8e81648e7af2515a6e77fcbb68bc806a5264123cff1b16f6b58ca9f1acc138e4` |
+| `evidence/final-main-validation/test-leveler-mindspace.log` | 16279 | `1a50b764ff667a3925c5b638bf7b1049609b1cbd00428143c7383ea0f0df761c` |
+| `evidence/final-main-validation/test-organizer-real-provider-smoke.log` | 3340 | `2c9a5d15f6d0b23f5e6e1c16d479d03352d76beaea55de195cdafcf478d4e6f9` |
+| `evidence/final-main-validation/workspace-check.log` | 25348 | `e63b86d12635f9ed6e27079ad852b89c6b293f2b476a5d50a93925cad1631cab` |
 | `evidence/gates/arch.log` | 86 | `d5cfb7c2506ebf7b8bcd71aad48ae09182fe7d264f47699f2d1c39149b3ef65a` |
 | `evidence/gates/clippy.log` | 3288 | `6674ae0effb3e17a80b541b08ed5b2f64a7ecd4bf226cc24a4761de1a81dd5e6` |
 | `evidence/gates/desktop-build.log` | 177 | `59b46c5a4993f1357b027ebeeb9efc4aa1175d849f5063cf541e38d912800330` |
@@ -89,7 +100,6 @@
 | `evidence/obsidian/r51-obsidian-main.png` | 88272 | `854b1f4302c2b93d38351ba537a5bc2016fea373ceb36eb39835bc68fc9700e6` |
 | `evidence/obsidian/r51-obsidian-restarted.png` | 107444 | `ee90136986d906f05a8f4be5416040e4ca80b3cbdb8f018cac03ca54af778f39` |
 | `evidence/obsidian/run.log` | 9354 | `c7071192efccb3fa479f0874140b73427d00ee1eb5762da2ee1c7ab5fc1d7c22` |
-| `evidence/run.log` | 843 | `959184816dfe127ed73e6a8b6f2e60255d23cf49a2a51b60271c5a9f2efc91f6` |
 | `evidence/scale/build.log` | 2978 | `95bb2b0e21fc84b1dddc9dd7ca3c195ee753032203c984cb96c4008922c8ceb0` |
 | `evidence/scale/scale-1000.json` | 2034 | `ec7e91f85540ca8a00d4201649f96ca2f3ff4a673bcb46cf1ed59924314a121b` |
 | `evidence/scale/scale-1000.log` | 2179 | `d25e8f9e285446a1070c061435d02cc6840be55e84a05513ccdc3369beeb5f05` |
@@ -100,9 +110,6 @@
 | `evidence/scale/scale-5000.json` | 2030 | `47efdc9951e1824f1852b64f46600569f79df77584f1814d114f958fe6d687f5` |
 | `evidence/scale/scale-5000.log` | 2237 | `d46f18b2cf4f86252d013d4d672b508577a0bdcca77e71c06bbc5d3336c47714` |
 | `evidence/scale/scale-5000.time.log` | 777 | `1192c43c116a2795f8898d6441eab5726e472d14e1fe29718be2cfd0166ff464` |
-| `evidence/test-organizer-deterministic.log` | 1719 | `ac8d3585a0da45fb96c1f0aca6310933193d635ffbdcc3235ff599d613af84cb` |
-| `evidence/test-organizer-prompt-cost.log` | 968 | `277f24a78e9200b85a55b5038bd5898557205ad200fb4c207ae7a13a74f9a7fe` |
-| `evidence/test-organizer-real-provider-smoke.log` | 2641 | `948d25a3b2448bd63b4e1f6acd6e391f067e1969a230fdba60e37ccce16cf2a9` |
 | `evidence/tui-pty.log` | 11996 | `8b5f25d798f335e394e350e96d2a48bd50f0765c64a6b7e001b860995f152a85` |
 
 ## 引用的继承历史证据

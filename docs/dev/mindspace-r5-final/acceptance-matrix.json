@@ -120,5 +120,15 @@
         "release-gap-ledger.md"
       ]
     }
-  ]
+  ],
+  "local_closure": {
+    "LOCAL_MAIN_INTEGRATION": "PASS",
+    "FINAL_MAIN_VALIDATION": "PASS",
+    "R5_FINAL_CLEANUP": "PASS",
+    "integration_commit": "a27acb6220ea8eeb0e3dfad5d819df7944324472",
+    "integration_tree": "c3fec596fa546aa9117b751ee9b22e192e9ed73b",
+    "release_version": "1.0.30 (a27acb6220ea)",
+    "release_sha256": "083493b997ccab5a86f11a6206285265b8f251ba019a704012d936483126d43f",
+    "evidence": "final-main-validation.md"
+  }
 }

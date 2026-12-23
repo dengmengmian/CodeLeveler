@@ -1,16 +1,21 @@
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-r5-final/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.77s
      Running unittests src/lib.rs (target/debug/deps/leveler_app-3f7f3749d9b0267a)
 
 running 1 test
-test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
+{
   "corpus_version": "mindspace-organizer-corpus-v1",
   "new_gate_failure_examples": [],
   "new_mismatch_examples": [],
   "new_r2_plus_organizer": {
     "avg_input_tokens_per_sample": 1964.8,
-    "avg_latency_ms": 3263.0,
-    "avg_output_tokens_per_sample": 153.3,
-    "cached_input_tokens_total": 7168,
+    "avg_latency_ms": 2981.3,
+    "avg_output_tokens_per_sample": 156.0,
+    "cached_input_tokens_total": 0,
     "category_match_pct": 100.0,
     "conflict_accuracy_pct": 0.0,
     "conflict_expected": 0,
@@ -20,14 +25,14 @@ test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
     "exact_decision_accuracy_pct": 100.0,
     "filename_language_ok_pct": 100.0,
     "filename_quality_ok_pct": 100.0,
-    "fresh_input_tokens_total": 691,
+    "fresh_input_tokens_total": 7859,
     "gate_errors_by_tag": {},
     "input_tokens_total": 7859,
-    "max_latency_ms": 3559,
+    "max_latency_ms": 3065,
     "meaningless_proposal_rate_pct": 0.0,
     "meaningless_proposals": 0,
     "noop_like_expected": 0,
-    "output_tokens_total": 613,
+    "output_tokens_total": 624,
     "parse_or_gate_errors": 0,
     "path_english_policy_pct": 100.0,
     "reasoning_tokens_total": 0,
@@ -41,9 +46,9 @@ test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
   },
   "old_r2_dream_baseline": {
     "avg_input_tokens_per_sample": 937.5,
-    "avg_latency_ms": 2474.5,
-    "avg_output_tokens_per_sample": 170.0,
-    "cached_input_tokens_total": 2304,
+    "avg_latency_ms": 2396.0,
+    "avg_output_tokens_per_sample": 173.0,
+    "cached_input_tokens_total": 0,
     "category_match_pct": 0.0,
     "conflict_accuracy_pct": 0.0,
     "conflict_expected": 0,
@@ -53,14 +58,14 @@ test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
     "exact_decision_accuracy_pct": 100.0,
     "filename_language_ok_pct": 50.0,
     "filename_quality_ok_pct": 100.0,
-    "fresh_input_tokens_total": 1446,
+    "fresh_input_tokens_total": 3750,
     "gate_errors_by_tag": {},
     "input_tokens_total": 3750,
-    "max_latency_ms": 2723,
+    "max_latency_ms": 2605,
     "meaningless_proposal_rate_pct": 0.0,
     "meaningless_proposals": 0,
     "noop_like_expected": 0,
-    "output_tokens_total": 680,
+    "output_tokens_total": 692,
     "parse_or_gate_errors": 0,
     "path_english_policy_pct": 0.0,
     "reasoning_tokens_total": 0,
@@ -75,7 +80,7 @@ test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... {
   "provider": "deepseek/deepseek-flash",
   "samples_evaluated": 4
 }
-ok
+test mindspace::organizer_eval::real_provider_organizer_smoke_zh_en ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 838 filtered out; finished in 6.12s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 840 filtered out; finished in 5.65s
 
