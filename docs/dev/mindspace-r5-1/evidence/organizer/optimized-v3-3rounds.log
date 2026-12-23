@@ -1,0 +1,317 @@
+=== ROUND 1 2026-12-23T06:18:25Z ===
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.31s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "defer",
+      "gate_error": null,
+      "id": "S110",
+      "language": "zh",
+      "new_effective": "no_op",
+      "new_raw": "no_op",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "uncertain_evidence"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S118",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S120",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1999.5,
+    "avg_latency_ms": 2728.3,
+    "avg_output_tokens_per_sample": 149.0,
+    "cached_input_tokens_total": 215296,
+    "category_match_pct": 89.7,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 32646,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 247942,
+    "max_latency_ms": 15327,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18471,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 992.7,
+    "avg_latency_ms": 2637.2,
+    "avg_output_tokens_per_sample": 143.9,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 89.5,
+    "filename_language_ok_pct": 57.7,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 27860,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123092,
+    "max_latency_ms": 9418,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17842,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 75.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 170.14s
+
+EXIT=0
+=== ROUND 2 2026-12-23T06:21:40Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.17s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[provider] provider error: model error [ProviderUnavailable]: <!DOCTYPE html> <html lang=\"en\"> <head> <meta charset=\"UTF-8\"> <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\"> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> <title>502</title> <style> * { margin: 0; padding: 0; box-sizing: border-box; } .primary-color { color: #0176e8; } main.container { position: relative; display: flex; flex-direction: column; align-items: center; text-align: …",
+      "id": "S079",
+      "new_raw": null,
+      "scenario": "inbox_capture"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S120",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1984.4,
+    "avg_latency_ms": 2590.2,
+    "avg_output_tokens_per_sample": 148.8,
+    "cached_input_tokens_total": 220416,
+    "category_match_pct": 88.5,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.8,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 25653,
+    "gate_errors_by_tag": {
+      "provider": 1
+    },
+    "input_tokens_total": 246069,
+    "max_latency_ms": 13284,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18451,
+    "parse_or_gate_errors": 1,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 87.5
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 995.6,
+    "avg_latency_ms": 2807.9,
+    "avg_output_tokens_per_sample": 140.8,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 90.3,
+    "filename_language_ok_pct": 55.1,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 28222,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123454,
+    "max_latency_ms": 17837,
+    "meaningless_proposal_rate_pct": 26.3,
+    "meaningless_proposals": 10,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17453,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 171.05s
+
+EXIT=0
+=== ROUND 3 2026-12-23T06:24:33Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.85s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2000.7,
+    "avg_latency_ms": 2553.6,
+    "avg_output_tokens_per_sample": 148.5,
+    "cached_input_tokens_total": 222208,
+    "category_match_pct": 88.5,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 100.0,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 25879,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 248087,
+    "max_latency_ms": 3561,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18417,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 995.9,
+    "avg_latency_ms": 2625.5,
+    "avg_output_tokens_per_sample": 144.1,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 90.3,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 28254,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123486,
+    "max_latency_ms": 4017,
+    "meaningless_proposal_rate_pct": 34.2,
+    "meaningless_proposals": 13,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17874,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 165.50s
+
+EXIT=0

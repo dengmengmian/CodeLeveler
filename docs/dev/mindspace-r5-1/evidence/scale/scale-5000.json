@@ -1,0 +1,91 @@
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 5000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 5000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 4999,
+    "revisions": 5501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 5011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "os": "macos",
+    "profile": "release"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 6.825415999999999,
+      "mean_ms": 5.525,
+      "p50_ms": 5.501,
+      "p95_ms": 6.583,
+      "p99_ms": 6.825,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 4.259166,
+      "mean_ms": 0.711,
+      "p50_ms": 0.58,
+      "p95_ms": 1.591,
+      "p99_ms": 4.259,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 2.707167,
+      "mean_ms": 2.093,
+      "p50_ms": 1.972,
+      "p95_ms": 2.57,
+      "p99_ms": 2.707,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 4.679084,
+      "mean_ms": 0.943,
+      "p50_ms": 0.851,
+      "p95_ms": 1.263,
+      "p99_ms": 1.726,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 3.854708,
+      "mean_ms": 0.556,
+      "p50_ms": 0.501,
+      "p95_ms": 0.741,
+      "p99_ms": 1.533,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 106.11,
+    "index_bytes": 13312000,
+    "state_db_bytes": 15384576,
+    "state_tree_bytes": 35092736,
+    "state_tree_files": 5505,
+    "vault_bytes": 1983808
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 298.0,
+    "incremental_100_edit_reconcile": 5567.0,
+    "index_rebuild": 672.0,
+    "initial_reconcile": 131633.0,
+    "list_nodes": 6.0,
+    "open_existing": 1.0,
+    "proposal_commit": 97.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 390.0
+  }
+}

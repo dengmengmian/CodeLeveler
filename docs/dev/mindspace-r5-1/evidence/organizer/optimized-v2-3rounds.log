@@ -1,0 +1,135 @@
+=== ROUND 1 2026-12-23T06:12:41Z ===
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.69s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S093",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S097",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1977.4,
+    "avg_latency_ms": 2601.7,
+    "avg_output_tokens_per_sample": 147.9,
+    "cached_input_tokens_total": 216832,
+    "category_match_pct": 88.5,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 96.8,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 28362,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 245194,
+    "max_latency_ms": 5536,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18335,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 50.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 992.6,
+    "avg_latency_ms": 2741.4,
+    "avg_output_tokens_per_sample": 143.4,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 1,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 88.7,
+    "filename_language_ok_pct": 57.7,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 27852,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123084,
+    "max_latency_ms": 8680,
+    "meaningless_proposal_rate_pct": 28.9,
+    "meaningless_proposals": 11,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17782,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 62.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 169.97s
+
+EXIT=0
+=== ROUND 2 2026-12-23T06:16:06Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.01s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... 

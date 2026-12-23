@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MindSpace R5.1 收口总览</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#172033; --muted:#5b677c; --line:#dfe4ee; --accent:#2f6fed; --ok:#0e7a5f; --warn:#9a6400; --bad:#a23b3b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111722; --card:#182131; --ink:#e9eef8; --muted:#a5b1c4; --line:#2c374a; --accent:#7aa2ff; --ok:#59c9a5; --warn:#e2b45c; --bad:#ef8b8b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif; }
+  main { max-width:1120px; margin:0 auto; padding:32px 16px 64px; }
+  h1 { font-size:26px; margin:0 0 6px; letter-spacing:-0.02em; }
+  h2 { font-size:18px; margin:32px 0 12px; }
+  p { margin:6px 0; color:var(--muted); }
+  .badges { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 0; }
+  .badge { display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; border:1px solid var(--line); background:var(--card); }
+  .badge.ok { color:var(--ok); border-color:color-mix(in srgb,var(--ok),transparent 65%); }
+  .badge.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn),transparent 65%); }
+  .badge.bad { color:var(--bad); border-color:color-mix(in srgb,var(--bad),transparent 65%); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin-top:18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; min-width:0; }
+  .k { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .v { font-size:24px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .s { font-size:12px; color:var(--muted); margin-top:4px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .table-wrap { overflow-x:auto; border-radius:12px; }
+  th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; white-space:nowrap; }
+  tr:last-child td { border-bottom:0; }
+  code { font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; background:color-mix(in srgb,var(--ink),transparent 92%); padding:1px 5px; border-radius:4px; overflow-wrap:anywhere; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  ul { margin:8px 0; padding-left:20px; }
+  li { margin:4px 0; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
+  footer { margin-top:36px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MindSpace R5.1 — Local V1 Product Closure</h1>
+  <p>分支 <code>mindspace-r5-1</code> · HEAD <code>b625916b</code> · 生产源码/候选构建 <code>fbc2deab</code> · 2026-12-23 · macOS arm64 本地验证</p>
+  <div class="badges">
+    <span class="badge ok">IMPLEMENTATION COMPLETE</span>
+    <span class="badge ok">VALIDATION COMPLETE*</span>
+    <span class="badge ok">COMMITTED</span>
+    <span class="badge warn">NOT INTEGRATED</span>
+    <span class="badge warn">PHASE 6 DEFERRED</span>
+    <span class="badge bad">NOT PUSHED / NOT INSTALLED</span>
+  </div>
+  <p>* Phase 6（24h 稳定性 + 3 自然日 Dogfood）按用户要求暂缓；完整 100 对话/10 编码 A/B 矩阵未运行；这些均不按 PASS 计。</p>
+
+  <div class="grid">
+    <div class="card"><div class="k">Organizer 总 Token</div><div class="v">−30.94%</div><div class="s">380k → 266k 中位；3 轮真实 A/B</div></div>
+    <div class="card"><div class="k">Organizer Fresh Input</div><div class="v">−67.05%</div><div class="s">quality 97.6%（目标 ≥96%）</div></div>
+    <div class="card"><div class="k">Lifecycle 总 Token</div><div class="v">−18.63%</div><div class="s">MindSpace vs Legacy；7 任务/模式，非 100/10</div></div>
+    <div class="card"><div class="k">Lifecycle Fresh Input</div><div class="v">−34.17%</div><div class="s">Legacy/MindSpace 召回与编码全对</div></div>
+    <div class="card"><div class="k">真实 Desktop</div><div class="v">PASS</div><div class="s">passed=true · page_errors=[] · 20 截图</div></div>
+    <div class="card"><div class="k">真实 Obsidian</div><div class="v">26/26</div><div class="s">1.9.12 隔离 profile/vault · 双向兼容</div></div>
+    <div class="card"><div class="k">Release 10k Search P95</div><div class="v">≤2.37ms</div><div class="s">Recall 0.57ms · Graph 9.18ms · RSS 193MB</div></div>
+    <div class="card"><div class="k">20k Stress (cap 25000)</div><div class="v">PASS</div><div class="s">默认 10k 上限明确截断保护；Graph P95 23.5ms</div></div>
+    <div class="card"><div class="k">测试通过</div><div class="v">3225+</div><div class="s">TUI 3225；MindSpace 126；存储 287；协议 177；Budget Desktop 422 等</div></div>
+    <div class="card"><div class="k">失败 / 未完成</div><div class="v">0 假成功</div><div class="s">全局 fmt 4 基线漂移；main 有并行未提交修改</div></div>
+  </div>
+
+  <h2>阶段验收</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Phase</th><th>内容</th><th>状态</th><th>关键证据</th></tr></thead>
+    <tbody>
+      <tr><td>0</td><td>基线审计与环境恢复</td><td><span class="badge ok">PASS</span></td><td><code>baseline-audit.md</code>, <code>environment-readiness.md</code></td></tr>
+      <tr><td>1</td><td>Desktop 产品化（备份/恢复/切换/用量/响应式/主题）</td><td><span class="badge ok">PASS</span></td><td><code>desktop-product-validation.md</code>, <code>evidence/desktop-real/</code></td></tr>
+      <tr><td>2</td><td>Organizer 成本测量/优化/质量</td><td><span class="badge ok">PASS</span></td><td><code>organizer-*.md</code>, <code>evidence/organizer/</code></td></tr>
+      <tr><td>3</td><td>全任务生命周期 Token A/B</td><td><span class="badge warn">PARTIAL</span></td><td><code>lifecycle-token-ab.md</code>（3×7 已完成，100/10 NOT_RUN）</td></tr>
+      <tr><td>4</td><td>真实 Obsidian 双向兼容</td><td><span class="badge ok">PASS</span></td><td><code>obsidian-validation.md</code>, <code>evidence/obsidian/</code></td></tr>
+      <tr><td>5</td><td>Release 规模/性能</td><td><span class="badge warn">PASS WITH LIMITS</span></td><td><code>release-scale-benchmark.md</code>（20k 默认上限 vs raised cap）</td></tr>
+      <tr><td>6</td><td>24h 稳定性 + 3 日 Dogfood</td><td><span class="badge warn">DEFERRED</span></td><td><code>long-running-stability.md</code>, <code>real-dogfood-report.md</code></td></tr>
+      <tr><td>7</td><td>安全/权限/故障/Cutover</td><td><span class="badge warn">PASS WITH LIMITS</span></td><td><code>security-and-permission-regression.md</code>, <code>fault-injection.md</code></td></tr>
+      <tr><td>8</td><td>全量工程回归</td><td><span class="badge warn">PARTIAL</span></td><td><code>full-regression-report.md</code>（fmt 基线 4 文件；未跑 workspace 全量 test/外部 Release 实验室）</td></tr>
+      <tr><td>9</td><td>本地 main 集成/候选/清理</td><td><span class="badge warn">PARTIAL / NOT INTEGRATED</span></td><td><code>integration-and-cleanup.md</code>（main 并行未提交 TUI 改动与运行中 daemon）</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h2>Docs</h2>
+  <div class="cols">
+    <div class="card">
+      <strong>总览与验收</strong>
+      <ul>
+        <li><a href="executive-summary.md">executive-summary.md</a></li>
+        <li><a href="acceptance-matrix.md">acceptance-matrix.md</a> / <a href="acceptance-matrix.json">json</a></li>
+        <li><a href="remaining-gaps.md">remaining-gaps.md</a></li>
+        <li><a href="candidate-manifest.json">candidate-manifest.json</a></li>
+        <li><a href="EVIDENCE_MANIFEST.md">EVIDENCE_MANIFEST.md</a>（121 文件）</li>
+      </ul>
+    </div>
+    <div class="card">
+      <strong>产品与真实环境</strong>
+      <ul>
+        <li><a href="desktop-product-validation.md">desktop-product-validation.md</a></li>
+        <li><a href="desktop-ui-evidence.md">desktop-ui-evidence.md</a></li>
+        <li><a href="obsidian-validation.md">obsidian-validation.md</a></li>
+        <li><a href="memory-cutover-validation.md">memory-cutover-validation.md</a></li>
+      </ul>
+    </div>
+    <div class="card">
+      <strong>成本与规模</strong>
+      <ul>
+        <li><a href="organizer-cost-baseline.md">organizer-cost-baseline.md</a></li>
+        <li><a href="organizer-cost-attribution.md">organizer-cost-attribution.md</a></li>
+        <li><a href="organizer-optimization.md">organizer-optimization.md</a></li>
+        <li><a href="organizer-ab-results.md">organizer-ab-results.md</a></li>
+        <li><a href="knowledge-quality-regression.md">knowledge-quality-regression.md</a></li>
+        <li><a href="lifecycle-token-ab.md">lifecycle-token-ab.md</a></li>
+        <li><a href="release-scale-benchmark.md">release-scale-benchmark.md</a></li>
+      </ul>
+    </div>
+    <div class="card">
+      <strong>安全 / 工程</strong>
+      <ul>
+        <li><a href="security-and-permission-regression.md">security-and-permission-regression.md</a></li>
+        <li><a href="fault-injection.md">fault-injection.md</a></li>
+        <li><a href="full-regression-report.md">full-regression-report.md</a></li>
+        <li><a href="implementation-ledger.md">implementation-ledger.md</a></li>
+        <li><a href="integration-and-cleanup.md">integration-and-cleanup.md</a></li>
+        <li><a href="long-running-stability.md">long-running-stability.md</a></li>
+        <li><a href="real-dogfood-report.md">real-dogfood-report.md</a></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>候选与边界</h2>
+  <div class="card">
+    <p><strong>Release binary：</strong><code>target/release/leveler</code> · 107,184,384 bytes · sha256 <code>ba7d0b6b1aba1feb9c00fa60931fa796ace7a3f52bdb1ca6d9cbcf06d4cbc0e8</code></p>
+    <p><strong>Debug binary：</strong><code>target/debug/leveler</code> · 352,663,592 bytes · sha256 <code>40b8fc7b9c0637bba85e0c14afed15d6db27cd94d7ed3fcd1efd8341ae291db3</code></p>
+    <p><strong>未完成/边界：</strong>Phase 6 暂缓；完整 100/10 矩阵未跑；20k 默认受 10k 文件扫描上限保护；recall 为词法检索不承诺跨语言语义；未做真实恶意注入对抗与断电/ENOSPC 注入；仅 macOS arm64；main 尚含并行未提交 TUI 修改，分支 <strong>NOT INTEGRATED</strong>，未 push/tag/release/替换安装二进制。</p>
+  </div>
+
+  <footer>本页为本地生成的总览；所有指标来自 <code>docs/dev/mindspace-r5-1/evidence/</code> 的原始日志/JSON/截图与哈希清单。</footer>
+</main>
+</body>
+</html>

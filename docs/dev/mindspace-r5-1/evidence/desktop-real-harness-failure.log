@@ -1,0 +1,22 @@
+[r51-real] launch
+[r51-real] launched
+[r51-real] session-ready
+[r51-real] enabled-via-ui
+[r51-real] real-turns-done
+[r51-real] committed:LUMEN-MXZTY5MY
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: committed Vault file did not contain VECTOR-MXZTY5MY
+    at file:///Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/desktop/scripts/r51-mindspace-desktop.mjs:349:16 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: null,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v24.13.0
+EXIT=1

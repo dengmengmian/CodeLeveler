@@ -1,0 +1,78 @@
+    Checking tokio v1.54.1
+    Checking leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-core)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-core)
+    Checking leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-grants)
+    Checking leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-lifecycle)
+    Checking leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-extensions)
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-os-helper)
+    Checking leveler-win-confine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-win-confine)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-cua)
+    Checking leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-workflow)
+    Checking leveler-media v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-media)
+    Checking leveler-eval v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-eval)
+    Checking leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-foreign-session)
+    Checking leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-definition-trust)
+    Checking leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-project)
+    Checking leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-skills)
+    Checking tokio-util v0.7.18
+    Checking tokio-stream v0.1.18
+    Checking leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-memory)
+    Checking hyper v1.10.1
+    Checking tower v0.5.3
+    Checking tokio-rustls v0.26.4
+    Checking async-compression v0.4.42
+    Checking async-compat v0.2.5
+    Checking tokio-native-tls v0.3.1
+    Checking sqlx-core v0.8.6
+    Checking leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-model)
+    Checking tower-http v0.6.11
+    Checking hyper-util v0.1.20
+    Checking uniffi_core v0.31.0
+    Checking tokio-tungstenite v0.24.0
+    Checking leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-execution)
+    Checking uniffi v0.31.0
+    Checking tokio-tungstenite v0.26.2
+    Checking hyper-rustls v0.27.9
+    Checking cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cua-driver-contract)
+    Checking reqwest v0.12.28
+    Checking reqwest v0.13.5
+    Checking rmcp v3.9.0
+    Checking jsonschema v0.26.2
+    Checking leveler-browser v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-browser)
+    Checking sqlx-sqlite v0.8.6
+    Checking leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-lsp)
+    Checking leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/tools/leveler-test-support)
+    Checking sqlx v0.8.6
+    Checking leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-runtime-storage)
+    Checking leveler-triggers v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-triggers)
+    Checking leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace)
+    Checking tokio-tungstenite v0.29.0
+    Checking leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-client-protocol)
+    Checking leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-context)
+    Checking leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-context)
+    Checking leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-agent-core)
+    Checking leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-protocol)
+    Checking axum v0.8.9
+    Checking leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-provider)
+    Checking cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cua-driver-core)
+    Checking leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-storage)
+    Checking leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-native)
+    Checking leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-engine-core)
+    Checking leveler-model-catalog v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-model-catalog)
+    Checking leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-vcs)
+    Checking leveler-update v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-update)
+    Checking leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-engine)
+    Checking cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cursor-overlay)
+    Checking leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-local-transport)
+    Checking leveler-tui v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-tui)
+    Checking platform-macos v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/platform-macos)
+    Checking leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-schedule)
+    Checking cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+    Checking leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-tools)
+    Checking leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-agent)
+    Checking leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 06s
+CLIPPY_EXIT=0

@@ -1,0 +1,386 @@
+   Compiling futures-util v0.3.32
+   Compiling leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-workflow)
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-grants)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-core)
+   Compiling futures-executor v0.3.32
+   Compiling sqlx-core v0.8.6
+   Compiling sqlx-sqlite v0.8.6
+   Compiling sqlx-macros-core v0.8.6
+   Compiling sqlx-macros v0.8.6
+   Compiling sqlx v0.8.6
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/runtime/leveler-runtime-storage)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-storage)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.11s
+     Running unittests src/lib.rs (target/debug/deps/leveler_runtime_storage-1ffa7cb7fff2d2b6)
+
+running 93 tests
+test envelope::tests::record_metadata_and_payload_have_to_agree ... ok
+test envelope::tests::cancellation_and_terminal_match_the_storage_payloads ... ok
+test envelope::tests::unknown_namespaced_event_keeps_domain_data_opaque ... ok
+test envelope::tests::round_trip_preserves_storage_identity_sequence_and_event_links ... ok
+test envelope::tests::mechanical_payloads_fail_closed_and_redact_invalid_values ... ok
+test event_repo::tests::append_batch_of_nothing_touches_nothing ... ok
+test event_repo::tests::a_malformed_member_rejects_the_whole_batch_before_insert ... ok
+test event_repo::tests::append_redacts_json_secrets ... ok
+test event_repo::tests::append_redacts_a_secret_after_a_json_escaped_newline ... ok
+test event_repo::tests::append_batch_assigns_one_contiguous_range_in_order ... ok
+test event_repo::tests::a_page_is_bounded_and_filtered_by_type ... ok
+test event_repo::tests::append_never_persists_malformed_json_when_redacting ... ok
+test event_repo::tests::append_assigns_gapless_sequences ... ok
+test event_repo::tests::events_can_belong_to_a_turn ... ok
+test event_repo::tests::duplicate_sequence_is_rejected_by_the_unique_index ... ok
+test event_repo::tests::new_events_carry_the_current_schema_version ... ok
+test event_repo::tests::invalid_payload_is_refused_without_consuming_a_sequence ... ok
+test event_repo::tests::registered_secret_does_not_rewrite_source_paths ... ok
+test event_repo::tests::load_after_returns_only_newer_events ... ok
+test event_store::tests::memory_store_honors_the_contract ... ok
+test event_store::tests::memory_store_last_by_type ... ok
+test event_store::tests::memory_store_scopes_sequences_per_session ... ok
+test event_repo::tests::load_window_is_inclusive_and_bounded ... ok
+test event_repo::tests::load_by_types_returns_only_requested_types_in_sequence ... ok
+test event_repo::tests::registered_session_secret_is_scrubbed_from_assistant_prose ... ok
+test event_repo::tests::registered_secrets_do_not_cross_sessions ... ok
+test event_repo::tests::sequences_are_scoped_per_session ... ok
+test event_repo::tests::search_is_literal_and_bounded ... ok
+test message_repo::tests::a_message_page_is_bounded_and_continues_after_its_last_ordinal ... ok
+test event_store::tests::sqlite_store_honors_the_contract ... ok
+test event_store::tests::sqlite_store_last_by_type ... ok
+test message_repo::tests::append_and_load_preserves_order ... ok
+test message_repo::tests::append_in_turn_stamps_turn_ownership ... ok
+test message_repo::tests::a_promoted_input_is_consumed_by_its_next_turn_and_no_one_else ... ok
+test message_repo::tests::append_input_consumes_the_journal_row_atomically ... ok
+test message_repo::tests::append_input_delivers_a_registered_secret_redacted ... ok
+test message_repo::tests::append_input_delivers_a_partially_sanitized_placeholder ... ok
+test message_store::tests::memory_store_honors_the_contract ... ok
+test message_repo::tests::cancelled_input_never_reaches_the_transcript ... ok
+test message_repo::tests::every_message_write_path_redacts_json_secrets ... ok
+test message_repo::tests::first_user_texts_picks_each_sessions_earliest_user_message ... ok
+test message_repo::tests::load_timed_carries_each_payloads_record_time ... ok
+test message_repo::tests::replace_all_is_atomic_success_path ... ok
+test message_repo::tests::truncate_after_rolls_back_the_transcript ... ok
+test message_store::tests::sqlite_store_honors_the_contract ... ok
+test model_request_repo::tests::a_child_request_is_attributed_to_its_agent ... ok
+test model_request_repo::tests::a_missing_reasoning_breakdown_is_counted_not_read_as_zero ... ok
+test model_request_repo::tests::a_pre_migration_row_is_unknown_usage_not_zero_usage ... ok
+test model_request_repo::tests::a_pre_migration_row_reads_as_a_round ... ok
+test model_request_repo::tests::a_reasoning_breakdown_is_stored_without_touching_the_output_total ... ok
+test model_request_repo::tests::a_repeated_provider_request_id_is_two_rows_not_a_failure ... ok
+test model_request_repo::tests::a_request_round_trips_its_usage_exactly ... ok
+test model_request_repo::tests::a_transport_error_detail_does_not_persist_a_registered_secret ... ok
+test model_request_repo::tests::a_transport_observation_round_trips ... ok
+test model_request_repo::tests::a_turn_id_round_trips_and_a_legacy_row_stays_unset ... ok
+test event_store::tests::concurrent_terminal_facts_keep_a_gapless_log_and_do_not_duplicate ... ok
+test model_request_repo::tests::budget_scope_and_estimate_survive_without_a_progress_event ... ok
+test model_request_repo::tests::a_window_is_half_open_and_spans_sessions ... ok
+test model_request_repo::tests::finish_reason_and_usage_are_persisted ... ok
+test model_request_repo::tests::legacy_aggregate_call_kinds_and_retry_counts_round_trip ... ok
+test ownership_store::tests::memory_store_honors_the_contract ... ok
+test model_request_repo::tests::projected_input_is_recorded_beside_provider_usage ... ok
+test model_request_repo::tests::summarize_by_kind_separates_lanes_and_usage_measurement ... ok
+test model_request_repo::tests::reconciliation_sums_root_and_children_without_double_counting ... ok
+test ownership_store::tests::concurrent_acquisition_has_exactly_one_winner ... ok
+test ownership_store::tests::sqlite_store_honors_the_contract ... ok
+test model_request_repo::tests::summarize_usage_filters_window_and_groups_provider_and_model ... ok
+test model_request_repo::tests::a_pre_0022_database_upgrades_in_place_and_keeps_its_rows ... ok
+test session_input_repo::tests::admission_is_durable_and_idempotent ... ok
+test session_input_repo::tests::attached_images_travel_with_the_input_row ... ok
+test session_input_repo::tests::cancel_awaiting_settles_pending_and_promoted ... ok
+test session_input_repo::tests::an_edit_lease_survives_prioritize_and_refuses_withdrawal ... ok
+test session_input_repo::tests::cancel_settles_pending_and_never_resurrects ... ok
+test session_input_repo::tests::consumed_records_its_transcript_ordinal ... ok
+test session_input_repo::tests::delivered_inputs_are_scoped_to_the_named_turns_and_delivery_state ... ok
+test session_input_repo::tests::promotion_reserves_pending_input_for_the_next_turn ... ok
+test task_store::tests::memory_store_honors_the_contract ... ok
+test session_input_repo::tests::only_the_claiming_turn_consumes_a_promoted_row ... ok
+test session_input_repo::tests::user_input_keeps_code_and_hides_secret ... ok
+test task_store::tests::sqlite_store_honors_the_contract ... ok
+test task_store::tests::sqlite_task_rows_cascade_with_their_session ... ok
+test session_input_repo::tests::withdrawal_and_prioritize_leave_one_cancelled_row ... ok
+test turn_repo::tests::finish_marks_the_turn_terminal ... ok
+test session_input_repo::tests::promoted_input_survives_a_process_restart ... ok
+test turn_repo::tests::interrupt_all_running_reaps_zombie_turns ... ok
+test terminal_repo::tests::terminal_lookup_seeks_the_exact_epoch_without_sorting_history ... ok
+test turn_repo::tests::interrupt_running_for_session_only_touches_that_session ... ok
+test turn_repo::tests::ordinals_are_scoped_per_session ... ok
+test turn_repo::tests::start_assigns_sequential_ordinals_per_session ... ok
+test turn_repo::tests::start_redacts_json_secrets ... ok
+test session_input_repo::tests::a_concurrent_begin_edit_and_withdrawal_have_one_winner ... ok
+test session_input_repo::tests::a_concurrent_prioritize_and_withdrawal_leave_one_truthful_row ... ok
+test session_input_repo::tests::a_concurrent_save_and_withdrawal_is_atomic_on_the_lease ... ok
+
+test result: ok. 93 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
+
+     Running tests/operation_projection.rs (target/debug/deps/operation_projection-ddc712939677e7b6)
+
+running 2 tests
+test failed_projection_leaves_neither_a_partial_exchange_nor_a_marker ... ok
+test exchange_atomically_binds_confirmed_operations_to_the_result_row ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/runtime_commands.rs (target/debug/deps/runtime_commands-14359e2b9e62d438)
+
+running 3 tests
+test one_claim_and_durable_reply_across_connections_and_reopen ... ok
+test recovery_fences_older_pending_commands_and_isolates_runtime_roots ... ok
+test sqlite_path_delimiters_are_literal_and_keep_runtime_roots_isolated ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src/lib.rs (target/debug/deps/leveler_storage-ca147a4302a29c80)
+
+running 167 tests
+test coding_terminal::tests::memory_owned_interruption_projects_only_the_latest_running_session ... ok
+test coding_terminal::tests::injected_commit_failure_leaves_no_partial_state ... ok
+test coding_terminal::tests::memory_store_honors_the_contract ... ok
+test coding_terminal::tests::memory_owned_terminal_commits_or_rejects_goal_projection_as_one_fact ... ok
+test command_receipt_repo::tests::concurrent_failed_redeliveries_have_one_dispatch_winner ... ok
+test command_receipt_repo::tests::a_reclaimed_receipt_names_the_boot_that_reclaimed_it ... ok
+test command_receipt_repo::tests::a_completed_receipt_never_becomes_unresolvable ... ok
+test command_receipt_repo::tests::an_unresolvable_receipt_is_terminal ... ok
+test command_receipt_repo::tests::completed_status_survives_a_restart ... ok
+test coding_terminal::tests::sqlite_store_honors_the_contract ... ok
+test command_receipt_repo::tests::a_legacy_dispatching_receipt_has_no_known_boot ... ok
+test command_receipt_repo::tests::a_dispatching_receipt_names_the_boot_that_admitted_it ... ok
+test command_receipt_repo::tests::failed_dispatch_is_retryable_not_swallowed ... ok
+test command_receipt_repo::tests::reused_command_id_with_different_identity_is_a_conflict ... ok
+test command_receipt_repo::tests::crash_mid_dispatch_is_uncertain_not_silently_done ... ok
+test context_epoch_repo::tests::a_checkpoint_reads_both_positions_and_refuses_unavailable_storage ... ok
+test command_receipt_repo::tests::terminal_mark_requires_dispatching_status ... ok
+test database::tests::a_storage_failure_names_its_operation_and_separates_environment_faults ... ok
+test command_receipt_repo::tests::first_dispatches_then_completed_re_delivery_is_a_duplicate ... ok
+test context_epoch_repo::tests::a_committed_cut_survives_reopen ... ok
+test context_epoch_repo::tests::a_cut_replaces_appends_and_invalidates_together ... ok
+test context_epoch_repo::tests::a_failed_cut_rolls_the_whole_transition_back ... ok
+test context_epoch_repo::tests::the_legacy_sequence_left_a_mixed_epoch_behind ... ok
+test database::tests::append_input_migrations_reject_a_binary_missing_an_applied_version ... ok
+test context_epoch_repo::tests::a_running_wal_row_protects_the_conversation_before_turn_started ... ok
+test database::tests::a_pre_management_pending_row_survives_the_steer_columns ... ok
+test database::tests::legacy_rows_read_migration_defaults ... ok
+test database::tests::bounded_compaction_reclaims_only_free_pages_in_new_stores ... ok
+test database::tests::migrations_apply_on_in_memory_db ... ok
+test database::tests::migration_0036_maps_legacy_profiles ... ok
+test database::tests::migration_0016_backfills_tasks_for_legacy_sessions ... ok
+test database::tests::migration_0017_leaves_legacy_tasks_unowned ... ok
+test database::tests::migration_0025_leaves_existing_rows_without_a_boot ... ok
+test database::tests::migration_0045_pins_historical_sessions_to_their_stored_model ... ok
+test database::tests::migration_0048_keeps_legacy_sessions_and_admits_no_model_free_turn ... ok
+test database::tests::optional_workspace_migration_preserves_old_children ... ok
+test database::tests::new_connection_preserves_the_mode_of_an_existing_database ... ok
+test database::tests::reconnecting_a_file_db_keeps_data_and_remigrates_idempotently ... ok
+test database::tests::peek_repository_reads_latest_row_without_migrating ... ok
+test database::tests::released_retirement_migration_reopens_without_rewriting_history_or_checksum ... ok
+test database::tests::requirement_cwd_migration_upgrades_an_existing_goal_without_rewriting_it ... ok
+test database::tests::retirement_compatibility_still_rejects_unknown_migration_checksums ... ok
+test foreign_session_repo::tests::an_origin_round_trips_with_its_exact_source ... ok
+test database::tests::retirement_removes_memory_state_and_preserves_session_history ... ok
+test database::tests::terminal_epoch_index_preserves_pre_index_history ... ok
+test foreign_session_repo::tests::deleting_the_session_deletes_its_origin ... ok
+test goal_checkpoint_store::tests::memory_store_honors_the_contract ... ok
+test database::tests::the_session_database_is_owner_only ... ok
+test goal_checkpoint_store::tests::a_checkpoint_is_readable_after_reconnecting ... ok
+test goal_checkpoint_store::tests::a_future_schema_version_is_refused_not_guessed ... ok
+test goal_checkpoint_store::tests::a_malformed_payload_is_skipped_for_latest ... ok
+test goal_store::tests::an_unknown_state_is_refused_not_defaulted ... ok
+test goal_checkpoint_store::tests::checkpoints_cascade_with_their_goal ... ok
+test goal_checkpoint_store::tests::concurrent_duplicates_collapse_to_one ... ok
+test goal_store::tests::memory_open_is_fenced_by_owner_epoch ... ok
+test goal_store::tests::memory_store_honors_the_contract ... ok
+test goal_store::tests::memory_store_hosts_many_goals_per_task ... ok
+test goal_store::tests::memory_store_persists_a_command_working_directory ... ok
+test goal_store::tests::memory_store_persists_an_effect_requirement ... ok
+test goal_store::tests::memory_store_persists_goal_scope ... ok
+test goal_store::tests::memory_store_persists_structured_intent ... ok
+test goal_store::tests::memory_store_persists_structured_requirements ... ok
+test goal_checkpoint_store::tests::sqlite_store_honors_the_contract ... ok
+test goal_store::tests::a_goal_is_readable_after_reconnecting ... ok
+test goal_store::tests::an_amendment_cannot_cross_goal_ownership ... ok
+test goal_store::tests::capability_enable_rejects_a_goal_owned_by_another_task ... ok
+test goal_store::tests::goals_cascade_with_their_task ... ok
+test goal_store::tests::sqlite_goal_writes_redact_a_bare_key_handoff ... ok
+test goal_store::tests::sqlite_open_is_fenced_by_owner_epoch ... ok
+test database::tests::append_input_migrations_upgrade_old_stores_without_losing_history ... ok
+test goal_store::tests::sqlite_store_honors_the_contract ... ok
+test goal_store::tests::sqlite_store_persists_a_command_working_directory ... ok
+test goal_store::tests::sqlite_store_hosts_many_goals_per_task ... ok
+test goal_store::tests::sqlite_store_persists_an_effect_requirement ... ok
+test goal_store::tests::sqlite_store_persists_goal_scope ... ok
+test goal_store::tests::an_amendment_waits_for_a_concurrent_writer_instead_of_failing ... ok
+test goal_store::tests::sqlite_store_persists_structured_intent ... ok
+test goal_store::tests::sqlite_store_persists_structured_requirements ... ok
+test resource_grant_store::management_tests::grants_are_listed_and_revoked_by_handle ... ok
+test message_repo::tests::artifact_cleanup_sees_references_in_archived_messages_events_and_turns ... ok
+test message_repo::tests::only_review_settlement_notices_are_selected ... ok
+test resource_grant_store::tests::memory_adapter_matches_sqlite_and_invalid_batch_is_atomic ... ok
+test resource_grant_store::tests::database_failure_rolls_back_entire_binding_set ... ok
+test message_repo::tests::media_reference_payloads_cover_transcript_turn_and_event_sources ... ok
+test resource_grant_store::tests::identity_changes_and_unknown_versions_fail_closed ... ok
+test resource_grant_store::tests::once_partial_and_capability_do_not_widen ... ok
+test review_facts::tests::another_sessions_goals_are_not_returned ... ok
+test review_facts::tests::goals_are_read_from_their_own_task_and_checkpoints_from_the_session ... ok
+test review_repo::tests::a_review_is_durable_and_settles_once ... ok
+test review_repo::tests::reviews_are_scoped_to_their_session_newest_first ... ok
+test resource_grant_store::tests::session_restart_and_project_isolation ... ok
+test session_facts::tests::directory_reads_only_lifecycle_turn_evidence ... ok
+test session_facts::tests::read_only_directory_reads_a_pre_session_axes_store_with_documented_defaults ... ok
+test session_facts::tests::read_only_directory_reads_a_pre_owner_boot_store_without_migrating_it ... ok
+test review_repo::tests::a_review_written_before_the_verdict_column_still_reads ... ok
+test session_facts::tests::long_history_directory_read_has_bounded_query_work ... ok
+test session_media_repo::tests::a_pruned_draft_stops_being_owned ... ok
+test session_media_repo::tests::an_admitted_picture_survives_draft_pruning ... ok
+test session_media_repo::tests::deleting_a_session_removes_its_ownership_rows ... ok
+test session_facts::tests::terminal_coverage_does_not_include_later_unannounced_turns ... ok
+test session_facts::tests::read_only_directory_keeps_archived_and_optional_workspace_facts ... ok
+test session_media_repo::tests::ownership_is_per_session_and_idempotent ... ok
+test session_facts::tests::exclusive_locked_source_is_a_read_error_not_an_empty_directory ... ok
+test session_recap_repo::tests::a_turn_has_at_most_one_review ... ok
+test session_recap_repo::tests::a_review_does_not_persist_a_bare_key_handoff ... ok
+test session_recap_repo::tests::reviews_are_scoped_to_their_session_and_ordered ... ok
+test session_repo::tests::a_goal_declaration_does_not_persist_a_bare_key_handoff ... ok
+test session_repo::tests::a_goal_declaration_is_atomic_with_the_axis_and_cleared_by_axis_changes ... ok
+test session_repo::tests::a_session_goal_does_not_persist_a_bare_key_handoff ... ok
+test session_repo::tests::a_derived_title_never_overwrites_a_rename ... ok
+test session_repo::tests::archived_sessions_leave_the_default_list_and_can_return ... ok
+test session_repo::tests::create_list_get_delete_roundtrip ... ok
+test session_repo::tests::deleting_a_session_clears_its_secret_registry ... ok
+test session_repo::tests::an_absent_only_declaration_never_overwrites_a_newer_one ... ok
+test session_repo::tests::known_string_values_decode_and_unknown_is_corruption ... ok
+test session_repo::tests::execution_config_and_outcome_roundtrip ... ok
+test session_repo::tests::session_record_new_stamps_defaults ... ok
+test session_repo::tests::concurrent_replacements_compare_and_advance_the_log_atomically ... ok
+test session_repo::tests::legacy_metadata_event_without_from_to_remains_readable ... ok
+test session_repo::tests::product_axes_persist_and_default ... ok
+test session_store::tests::memory_store_honors_the_contract ... ok
+test session_store::tests::memory_update_status_lands_on_the_row ... ok
+test session_repo::tests::same_value_metadata_edit_records_from_and_to ... ok
+test session_repo::tests::update_goal_overwrites_title_without_touching_updated_at ... ok
+test session_repo::tests::permission_edit_from_observed_snapshot_survives_answer_events ... ok
+test session_repo::tests::no_workspace_roundtrips_and_deletes_without_becoming_a_path ... ok
+test session_repo::tests::renaming_a_session_changes_only_its_display_title ... ok
+test session_repo::tests::update_status_mutates_status_state_and_timestamp ... ok
+test session_repo::tests::settings_and_log_version_share_one_read_snapshot ... ok
+test session_store::tests::session_capability_store_persists_idempotently_and_cascades ... ok
+test session_store::tests::sqlite_store_honors_the_contract ... ok
+test task_creation_store::tests::a_created_session_goal_does_not_persist_a_bare_key_handoff ... ok
+test task_creation_store::tests::configured_session_and_task_commit_together ... ok
+test task_creation_store::tests::creation_identity_cannot_reuse_regular_command_receipt ... ok
+test task_creation_store::tests::concurrent_identified_creation_has_one_winner ... ok
+test task_creation_store::tests::task_insert_failure_rolls_back_the_session ... ok
+test task_creation_store::tests::identified_creation_replays_conflicts_and_preserves_profile ... ok
+test task_creation_store::tests::identified_receipt_failure_rolls_back_entire_aggregate ... ok
+test terminal_repo::tests::a_final_goal_terminal_ends_the_session_goal_route ... ok
+test terminal_repo::tests::a_pending_declaration_survives_an_ending_goal_terminal ... ok
+test terminal_repo::tests::a_route_may_end_while_its_goal_still_owes_work ... ok
+test terminal_repo::tests::concurrent_cancel_and_complete_have_one_terminal_winner ... ok
+test terminal_repo::tests::concurrent_recovery_and_owner_takeover_preserve_the_new_running_turn ... ok
+test terminal_repo::tests::goal_from_another_task_rolls_back_task_terminal ... ok
+test terminal_repo::tests::goal_projection_failure_rolls_back_task_terminal ... ok
+test terminal_repo::tests::runtime_terminal_requires_the_current_boot ... ok
+test terminal_repo::tests::runtime_terminal_uses_one_outcome_for_event_and_projection ... ok
+test terminal_repo::tests::runtime_turn_completion_cannot_override_a_durable_cancellation ... ok
+test terminal_repo::tests::runtime_turn_interruption_keeps_the_task_open_for_recovery ... ok
+test terminal_repo::tests::interrupted_latest_owned_turn_updates_only_a_running_session ... ok
+test terminal_repo::tests::old_boot_cannot_cancel_after_new_epoch_takes_over ... ok
+test terminal_repo::tests::owned_task_terminal_can_record_a_window_without_settling_the_goal ... ok
+test terminal_repo::tests::old_owner_recovery_cannot_interrupt_a_new_owner_session ... ok
+test terminal_repo::tests::durable_cancel_and_completion_arbitrate_under_one_writer ... ok
+test terminal_repo::tests::owned_task_terminal_commits_goal_projection_atomically ... ok
+test turn_store::tests::memory_pending_cancel_recovers_after_turn_terminal ... ok
+test turn_store::tests::memory_recovery_without_event_authority_fails_explicitly ... ok
+test turn_store::tests::memory_store_honors_the_contract ... ok
+test terminal_repo::tests::sqlite_full_does_not_create_a_partial_terminal_fact ... ok
+test terminal_repo::tests::terminal_event_redacts_json_secrets ... ok
+test terminal_repo::tests::task_projection_failure_rolls_back_terminal_event ... ok
+test terminal_repo::tests::turn_projection_failure_rolls_back_terminal_event ... ok
+test turn_repo::tests::memory_capture_admission_sticks_and_does_not_upgrade ... ok
+test turn_store::tests::an_owned_turn_records_its_boot_from_start_through_its_terminal ... ok
+test turn_store::tests::sqlite_pending_cancel_recovers_after_turn_terminal ... ok
+test turn_store::tests::sqlite_store_honors_the_contract ... ok
+test terminal_repo::tests::sqlite_busy_does_not_create_a_partial_terminal_fact ... ok
+
+test result: ok. 167 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.74s
+
+     Running tests/epoch_cut_crash.rs (target/debug/deps/epoch_cut_crash-8b3e43a857728e68)
+
+running 5 tests
+test epoch_cut_child ... ok
+test resume_child ... ok
+
+running 1 test
+
+running 1 test
+
+running 1 test
+
+running 1 test
+test c1_sigkill_before_the_cut_leaves_the_original_transcript ... ok
+test c3_sigkill_after_the_cut_does_not_reproject_consumed_inputs ... ok
+RESUME_DBG read state={"epoch":1,"session":"65bda0e2-2039-44b5-bf68-05d5678d6fd8","task":"65bda0e2-2039-44b5-bf68-05d5678d6fd8","turns":["aa5315e2-ff4f-408d-9a88-a276e8b4b884","d2e4a095-2b4a-42e7-9605-ef9c56a0c7a1"]}
+
+running 1 test
+RESUME_DBG read state={"epoch":2,"session":"65bda0e2-2039-44b5-bf68-05d5678d6fd8","task":"65bda0e2-2039-44b5-bf68-05d5678d6fd8","turns":["aa5315e2-ff4f-408d-9a88-a276e8b4b884","d2e4a095-2b4a-42e7-9605-ef9c56a0c7a1"]}
+test resume_child ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+test c5_sigkill_during_resume_then_a_second_resume_is_idempotent ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/fencing_contract.rs (target/debug/deps/fencing_contract-0c8b24cda6cbf5aa)
+
+running 4 tests
+test memory_fenced_writes_honor_the_contract ... ok
+test a_headless_continuation_is_repaired_once_after_an_epoch_cut ... ok
+test a_consumed_input_is_not_reprojected_after_an_epoch_cut ... ok
+test sqlite_fenced_writes_honor_the_contract ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/operation_ledger.rs (target/debug/deps/operation_ledger-14abae2216cc89b2)
+
+running 10 tests
+test operation_crash_worker ... ignored, subprocess fixture; reached only by the crash matrix
+
+running 1 test
+test runtime_opens_with_an_operation_ledger ... ok
+test ledger_write_failure_rolls_back_the_turn_terminal_and_projection ... ok
+test duplicate_preparation_and_dispatch_have_one_winner ... ok
+test database_write_failure_does_not_grant_dispatch ... ok
+test takeover_recovers_all_prior_dispatches_and_rejects_late_settlement ... ok
+test cancellation_and_owner_checks_gate_new_dispatch_without_erasing_authority_evidence ... ok
+test turn_terminal_closes_its_ledger_and_rejects_late_authority_evidence ... ok
+
+running 1 test
+
+running 1 test
+test coding_and_runtime_share_the_operation_ledger_with_a_standalone_result_binding ... ok
+
+running 1 test
+
+running 1 test
+test real_process_crash_matrix_preserves_effect_counts_and_never_redispatches ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/permission_contract_migration.rs (target/debug/deps/permission_contract_migration-354f060e3385122d)
+
+running 3 tests
+test a_new_row_written_through_the_engine_is_v2 ... ok
+test switching_the_tier_never_adopts_v2 ... ok
+test upgrading_v1_rows_preserves_mode_and_stamps_v1 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+   Doc-tests leveler_runtime_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests leveler_storage
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

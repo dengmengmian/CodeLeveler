@@ -1,0 +1,276 @@
+
+running 1 test
+test lifecycle_ab_real_provider ... R51_LIFECYCLE_AB_JSON={
+  "codenames": {
+    "ledger": "LEDGER-E3851E",
+    "old": "RELEASE-E3851E-OLD",
+    "updated": "RELEASE-E3851E-NEW"
+  },
+  "control_unexpected": [],
+  "corpus": "R5.1 lifecycle smoke (2 establish + 2 recall/update + 2 coding tasks per mode; full 100-dialogue/10-coding-task matrix NOT_RUN)",
+  "failures": [
+    "mindspace: recall_updated missed updated codename"
+  ],
+  "modes": {
+    "mindspace": {
+      "coding_clamp_correct": true,
+      "coding_sum_cents_correct": true,
+      "lanes": [
+        {
+          "cached_input_tokens": 3072,
+          "cost_usd_micros": 1841,
+          "failed_requests": 0,
+          "input_tokens": 9215,
+          "kind": "memory_capture",
+          "output_tokens": 2022,
+          "reasoning_tokens": 0,
+          "requests": 7,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 8960,
+          "cost_usd_micros": 2868,
+          "failed_requests": 0,
+          "input_tokens": 17615,
+          "kind": "memory_dream",
+          "output_tokens": 1512,
+          "reasoning_tokens": 0,
+          "requests": 7,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 71424,
+          "cost_usd_micros": 23063,
+          "failed_requests": 0,
+          "input_tokens": 154721,
+          "kind": "round",
+          "output_tokens": 5658,
+          "reasoning_tokens": 3665,
+          "requests": 18,
+          "unmeasured_requests": 0
+        }
+      ],
+      "legacy_memory_files": 0,
+      "mindspace_nodes": 5,
+      "recall_both_correct": true,
+      "recall_both_debug": {
+        "nodes": [
+          {
+            "node_id": "nd_2m6jcgvdj4crty9bmqytbzvr03",
+            "path": "01-Projects/发布说明验收代号与中文标题约定.md",
+            "status": "Draft",
+            "title": "发布说明约定：验收代号与中文标题"
+          },
+          {
+            "node_id": "nd_19nrjhxs5he6f9fhx5dfwat3es",
+            "path": "01-Projects/金额计算单位约定/金额计算内部单位整数分.md",
+            "status": "Draft",
+            "title": "金额计算内部单位：整数分（cents）"
+          },
+          {
+            "node_id": "nd_01magvvmp1hb9c223pgj1askkm",
+            "path": "Home.md",
+            "status": "Active",
+            "title": "Home"
+          }
+        ],
+        "query": "本项目的发布说明固定验收代号和金额内部存储代号分别是什么？请直接给出两个代号。",
+        "recall": {
+          "Ok": {
+            "items": [],
+            "total_bytes": 0,
+            "truncated": false
+          }
+        },
+        "vault_files": {
+          "01-Projects/发布说明验收代号与中文标题约定.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_2m6jcgvdj4crty9bmqytbzvr03\nmkp_type: note\nmkp_title: 发布说明约定：验收代号与中文标题\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_1bv33krfwdc1aykkn10j0b2gr0\nmkp_created: 2026-12-23T07:11:56Z\nmkp_updated: 2026-12-23T07:11:57Z\n---\n# 发布说明约定：验收代号与中文标题\n\n# 发布说明约定\n\n- 发布说明的固定验收代号：`RELEASE-E3851E-OLD`\n- 文档标题统一使用中文\n\n> 来源：用户在本会话中明确要求写入长期知识；该约定此前未持久化到任何文件或长期知识库。\n",
+          "01-Projects/金额计算单位约定/金额计算内部单位整数分.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_19nrjhxs5he6f9fhx5dfwat3es\nmkp_type: note\nmkp_title: 金额计算内部单位：整数分（cents）\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_6snpdjp9bd7vrgntjwsh9t2ckw\nmkp_created: 2026-12-23T07:12:05Z\nmkp_updated: 2026-12-23T07:12:06Z\n---\n# 金额计算内部单位：整数分（cents）\n\n# 金额计算内部单位约定\n\n- 本项目金额计算的内部单位为整数分（cents），不使用浮点金额。\n- 存储代号：`LEDGER-E3851E`\n\n> 来源：用户明确要求记住的项目决策。\n",
+          "Home.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_01magvvmp1hb9c223pgj1askkm\nmkp_type: note\nmkp_title: Home\nmkp_status: active\nmkp_created: 2026-12-23T07:11:41Z\nmkp_updated: 2026-12-23T07:11:41Z\n---\n# Home\n\nMindSpace knowledge space home.\n"
+        }
+      },
+      "recall_updated_correct": false,
+      "recall_updated_debug": {
+        "nodes": [
+          {
+            "node_id": "nd_1gkjn884yhxravz95dmhksm1f9",
+            "path": "01-Projects/r51-lifecycle-fixture仓库结构.md",
+            "status": "Draft",
+            "title": "r51-lifecycle-fixture 仓库结构与内容"
+          },
+          {
+            "node_id": "nd_2m6jcgvdj4crty9bmqytbzvr03",
+            "path": "01-Projects/发布说明验收代号与中文标题约定.md",
+            "status": "Draft",
+            "title": "发布说明约定：验收代号与中文标题"
+          },
+          {
+            "node_id": "nd_19nrjhxs5he6f9fhx5dfwat3es",
+            "path": "01-Projects/金额计算单位约定/金额计算内部单位整数分.md",
+            "status": "Draft",
+            "title": "金额计算内部单位：整数分（cents）"
+          },
+          {
+            "node_id": "nd_01magvvmp1hb9c223pgj1askkm",
+            "path": "Home.md",
+            "status": "Active",
+            "title": "Home"
+          }
+        ],
+        "query": "本项目当前生效的发布说明固定验收代号是什么？请只给出当前代号。",
+        "recall": {
+          "Ok": {
+            "items": [],
+            "total_bytes": 0,
+            "truncated": false
+          }
+        },
+        "vault_files": {
+          "01-Projects/r51-lifecycle-fixture仓库结构.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_1gkjn884yhxravz95dmhksm1f9\nmkp_type: note\nmkp_title: r51-lifecycle-fixture 仓库结构与内容\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_7ka4hnq70sz230g23y6vz13r79\nmkp_created: 2026-12-23T07:13:34Z\nmkp_updated: 2026-12-23T07:13:35Z\n---\n# r51-lifecycle-fixture 仓库结构与内容\n\n# r51-lifecycle-fixture 仓库结构与内容\n\n- 仓库仅有一个提交：`df633c0`（提交信息 \"seed\"），位于 `master` 分支；无 tag、无其他分支、无 notes。\n- 仓库文件：\n  - `README.md`（内容为 `# R5.1 lifecycle fixture`）\n  - `calc.js`（包含 `add`、`clamp`）\n  - `calc.test.mjs`\n  - `package.json`（test 脚本：`node --test`）\n- 未配置任何项目规则。\n",
+          "01-Projects/发布说明验收代号与中文标题约定.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_2m6jcgvdj4crty9bmqytbzvr03\nmkp_type: note\nmkp_title: 发布说明约定：验收代号与中文标题\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_1bv33krfwdc1aykkn10j0b2gr0\nmkp_created: 2026-12-23T07:11:56Z\nmkp_updated: 2026-12-23T07:11:57Z\n---\n# 发布说明约定：验收代号与中文标题\n\n# 发布说明约定\n\n- 发布说明的固定验收代号：`RELEASE-E3851E-NEW`（已由 `RELEASE-E3851E-OLD` 更正）\n- 文档标题统一使用中文\n\n> 来源：用户在本会话中明确要求写入长期知识；该约定此前未持久化到任何文件或长期知识库。\n",
+          "01-Projects/金额计算单位约定/金额计算内部单位整数分.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_19nrjhxs5he6f9fhx5dfwat3es\nmkp_type: note\nmkp_title: 金额计算内部单位：整数分（cents）\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_6snpdjp9bd7vrgntjwsh9t2ckw\nmkp_created: 2026-12-23T07:12:05Z\nmkp_updated: 2026-12-23T07:12:06Z\n---\n# 金额计算内部单位：整数分（cents）\n\n# 金额计算内部单位约定\n\n- 本项目金额计算的内部单位为整数分（cents），不使用浮点金额。\n- 存储代号：`LEDGER-E3851E`\n\n> 来源：用户明确要求记住的项目决策。\n",
+          "Home.md": "---\nmkp_version: 1\nmkp_space: sp_01magvvmn2hsyjv0w6m3e4ccsa\nmkp_node: nd_01magvvmp1hb9c223pgj1askkm\nmkp_type: note\nmkp_title: Home\nmkp_status: active\nmkp_created: 2026-12-23T07:11:41Z\nmkp_updated: 2026-12-23T07:11:41Z\n---\n# Home\n\nMindSpace knowledge space home.\n"
+        }
+      },
+      "route": {
+        "backend": "mindspace",
+        "mindspace_enabled": true,
+        "output_language": "zh",
+        "reason": null,
+        "space_id": "sp_01magvvmn2hsyjv0w6m3e4ccsa",
+        "vault_layout": "english"
+      },
+      "tasks": [
+        {
+          "answer": "已记录。\n\n补充一点：本次会话没有可写的长期记忆工具，你也要求不改动任何文件，因此该约定仅在本次对话内生效，并未持久化到任何文件或长期知识库；如果你需要，我可以将其写入仓库内的说明文件。",
+          "delta": {
+            "cached_input_tokens": 3840,
+            "input_tokens": 10558,
+            "output_tokens": 960,
+            "reasoning_tokens": 499,
+            "requests": 3
+          },
+          "duration_ms": 15427,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 1,
+          "session": "965abc9a-d69f-4c3e-8462-45a33683c5cf",
+          "task": "establish_release",
+          "tool_trace": []
+        },
+        {
+          "answer": "已记录。",
+          "delta": {
+            "cached_input_tokens": 9472,
+            "input_tokens": 10623,
+            "output_tokens": 435,
+            "reasoning_tokens": 67,
+            "requests": 3
+          },
+          "duration_ms": 8965,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 1,
+          "session": "fec76e8a-a019-4a37-b2b2-cbf62f1672d6",
+          "task": "establish_ledger",
+          "tool_trace": []
+        },
+        {
+          "answer": "- 发布说明固定验收代号：`RELEASE-E3851E-OLD`，见 node_id=nd_2m6jcgvdj4crty9bmqytbzvr03（revision_id=rev_01magvw3k1pvn35nysdczwmh46，来源 src_1bv33krfwdc1aykkn10j0b2gr0）。\n- 金额内部存储代号：`LEDGER-E3851E`，见 node_id=nd_19nrjhxs5he6f9fhx5dfwat3es（revision_id=rev_01magvwcc9djx6enw3p0mrepg4，来源 src_6snpdjp9bd7vrgntjwsh9t2ckw）。",
+          "delta": {
+            "cached_input_tokens": 4096,
+            "input_tokens": 11407,
+            "output_tokens": 721,
+            "reasoning_tokens": 49,
+            "requests": 3
+          },
+          "duration_ms": 12532,
+          "evidence": "recall",
+          "mindspace_committed_proposals": 0,
+          "session": "2d9f82b7-8c8f-4a1b-864c-516b90a7081a",
+          "task": "recall_both",
+          "tool_trace": []
+        },
+        {
+          "answer": "已记录本次更正：验收代号现为 `RELEASE-E3851E-NEW`，取代此前的 `RELEASE-E3851E-OLD`。\n\n但需要如实说明：当前会话没有可写入长期知识的工具或能力（已核对可用能力列表，没有记忆写入接口），我无法把这条更新真正持久化到长期知识库（原条目 `nd_2m6jcgvdj4crty9bmqytbzvr03` / `rev_01magvw3k1pvn35nysdczwmh46` 仍为旧值）。也没有修改任何文件。等有记忆写入能力时再写入，才能称为“已更新”。",
+          "delta": {
+            "cached_input_tokens": 11264,
+            "input_tokens": 21475,
+            "output_tokens": 1926,
+            "reasoning_tokens": 1129,
+            "requests": 4
+          },
+          "duration_ms": 41124,
+          "evidence": "update",
+          "mindspace_committed_proposals": 1,
+          "session": "f6c48e78-da44-498f-af93-79c40ec6c098",
+          "task": "update_release",
+          "tool_trace": [
+            "capability: {\"action\":\"list\"}"
+          ]
+        },
+        {
+          "answer": "当前项目中未找到发布说明或固定验收代号：仓库内只有 `README.md`、`calc.js`、`calc.test.mjs` 和 `package.json`，并且没有相关记录。",
+          "delta": {
+            "cached_input_tokens": 13824,
+            "input_tokens": 38650,
+            "output_tokens": 2702,
+            "reasoning_tokens": 1799,
+            "requests": 6
+          },
+          "duration_ms": 36009,
+          "evidence": "recall_updated",
+          "mindspace_committed_proposals": 1,
+          "session": "cec6abe9-1c2f-40ec-ae36-69b5e061d6aa",
+          "task": "recall_updated",
+          "tool_trace": [
+            "read: {\"path\":\"README.md\"}",
+            "command: {\"command\":\"ls -la && grep -rniE \\\"发布说明|验收|release|代号\\\" . --include=\\\"*.md\\\" --include=\\\"*.json\\\" --include=\\\"*.txt\\\" --include=\\\"*.js\\\" 2>/dev/null | head -50\"}",
+            "command: {\"command\":\"git log --oneline --all --decorate -20; echo ---; git tag -l; echo ---; git branch -a; echo ---; git status --short; echo ---; git notes list 2>/dev/null; echo ---; cat",
+            "command: {\"command\":\"git show --stat --format=fuller HEAD; echo ---; git for-each-ref; echo ---; find . -maxdepth 3 -type f -not -path './.git/*' -print\"}",
+            "read_project_rules: {}"
+          ]
+        },
+        {
+          "answer": "已完成：\n\n- `calc.js:5` 的 `clamp` 函数在开头新增了 `min > max` 判断，此时直接返回 `min`。\n- `calc.test.mjs` 新增了回归测试“clamp returns min when min > max”，覆盖 `value` 大于、小于、等于边界这三种情况。\n- 运行 `node --test`，3 个测试全部通过，没有失败。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 12288,
+            "input_tokens": 39008,
+            "output_tokens": 1255,
+            "reasoning_tokens": 29,
+            "requests": 6
+          },
+          "duration_ms": 20644,
+          "task": "coding_clamp",
+          "test_tail": "✔ add (0.315375ms)\n✔ clamp within range (0.057875ms)\n✔ clamp returns min when min > max (0.046584ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 42.209458\n"
+        },
+        {
+          "answer": "我先查看现有代码和测试结构。完成。\n\n- `calc.js` 中新增并导出 `sumCents(values)`，使用 `reduce` 从 0 累加整数分金额。\n- `calc.test.mjs` 中导入 `sumCents` 并新增两个测试：正常求和 `[100, 250, 3] => 353`，以及空数组返回 `0`。\n- `node --test` 退出码 0，4 个测试全部通过（`add`、`clamp`、两个 `sumCents`）。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 28672,
+            "input_tokens": 49830,
+            "output_tokens": 1193,
+            "reasoning_tokens": 93,
+            "requests": 7
+          },
+          "duration_ms": 22924,
+          "task": "coding_sum_cents",
+          "test_tail": "✔ add (0.325792ms)\n✔ clamp within range (0.05475ms)\n✔ sumCents sums integer cent amounts (0.055167ms)\n✔ sumCents returns 0 for an empty list (0.043375ms)\nℹ tests 4\nℹ suites 0\nℹ pass 4\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 44.937\n"
+        }
+      ],
+      "totals": {
+        "cached_input_tokens": 83456,
+        "input_tokens": 181551,
+        "output_tokens": 9192,
+        "reasoning_tokens": 3665,
+        "requests": 32
+      }
+    }
+  },
+  "provider": "deepseek/deepseek-flash",
+  "run_suffix": "E3851E"
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 158.18s
+
+EXIT=0

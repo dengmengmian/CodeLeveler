@@ -1,0 +1,177 @@
+{
+  "scope": "real isolated Obsidian app (--user-data-dir + HOME), disposable MindSpace Vault",
+  "passed": true,
+  "checks": [
+    {
+      "name": "managed asset paths are English Resources/Assets",
+      "ok": true,
+      "detail": "04-Resources/Assets/ast_01magy10wxr8rn6p0dhq2yexrn/manual-zh.pdf"
+    },
+    {
+      "name": "asset sources exist before Obsidian",
+      "ok": true,
+      "detail": "3"
+    },
+    {
+      "name": "Obsidian opened the isolated Vault",
+      "ok": true,
+      "detail": "/Users/mengmian/.leveler-r51-obsidian-dchiQt/home/mindspace/vault"
+    },
+    {
+      "name": "MindSpace-created Chinese/space note readable in Obsidian",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Obsidian sees imported attachments and created notes",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "batch Obsidian notes adopted in one reconcile",
+      "ok": true,
+      "detail": "{\"scanned_files\":9,\"unchanged\":1,\"adopted\":8,\"adopted_existing_identity\":0,\"external_edits\":0,\"moves\":0,\"renames\":0,\"deleted\":0,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\"warnings\":"
+    },
+    {
+      "name": "Obsidian-created notes adopted with identities",
+      "ok": true,
+      "detail": "[\"00-Inbox/obsidian-asset-link.md\",\"00-Inbox/obsidian-batch-0.md\",\"00-Inbox/obsidian-batch-1.md\",\"00-Inbox/obsidian-batch-2.md\",\"00-Inbox/obsidian-batch-3.md\",\"00-Inbox/obsidian-batch-4.md\",\"00-Inbox/obsidian-target.md\",\"03-Knowledge/中文 空间 笔记.md\",\"Home.md\"]"
+    },
+    {
+      "name": "unknown frontmatter keys and body preserved on adopt",
+      "ok": true,
+      "detail": "---\nmkp_version: 1\nmkp_space: sp_01magy10w4673j6smt8hnzbcg9\nmkp_node: nd_01magy13yxp4yds560zjcc3s19\nmkp_type: note\nmkp_title: 外部目标\nmkp_status: active\nmkp_created: 2026-12-23T07:49:38Z\nmkp_updated: 2026-12-23T07:49:38Z\ncustom_unknown_key: keep-me-always\ntags: ["
+    },
+    {
+      "name": "Obsidian resolves attachment and wikilink targets",
+      "ok": true,
+      "detail": "{\"pdf\":\"04-Resources/Assets/ast_01magy10wxr8rn6p0dhq2yexrn/manual-zh.pdf\",\"md\":\"00-Inbox/obsidian-target.md\"}"
+    },
+    {
+      "name": "Obsidian external edit updates node content identity stably",
+      "ok": true,
+      "detail": "{\"report\":{\"scanned_files\":9,\"unchanged\":8,\"adopted\":0,\"adopted_existing_identity\":0,\"external_edits\":1,\"moves\":0,\"renames\":0,\"deleted\":0,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\""
+    },
+    {
+      "name": "Obsidian edit bytes not rewritten by reconcile",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "search finds Obsidian-edited content",
+      "ok": true,
+      "detail": "{\"space_id\":\"sp_01magy10w4673j6smt8hnzbcg9\",\"query\":\"OBSIDIAN_TARGET_TWO\",\"results\":[{\"node_id\":\"nd_01magy13yxp4yds560zjcc3s19\",\"path\":\"00-Inbox/obsidian-target.md\",\"title\":\"外部目标\",\"chunk_id\":\"nd_01magy13yxp4yds560zjcc3s19:0\",\"snippet\":\"# 外部目标 OBSIDIAN_TARGET_TWO\",\"score\":3.2028953991177405,\"content_hash\":\"6f4186f4d7e36aa2b2a87b0ed1ab1ec4ef8e87bf75025268a57b11390b425916\"}],\"truncated\":false}"
+    },
+    {
+      "name": "MindSpace note edit applied",
+      "ok": true,
+      "detail": "{\"action\":\"edit\",\"outcome\":{\"actual_revision_id\":\"rev_01magy1459y8xc784675hn2s06\",\"content\":\"---\\ncustom_unknown_key: keep-me-always\\ntags:\\n- ext\\n- keep\\nmkp_version: 1\\nmkp_space: sp_01magy10w4673j"
+    },
+    {
+      "name": "MindSpace edit preserved unknown frontmatter and is readable by Obsidian",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "reconcile after MindSpace self-write reports no external edits",
+      "ok": true,
+      "detail": "{\"scanned_files\":9,\"unchanged\":9,\"adopted\":0,\"adopted_existing_identity\":0,\"external_edits\":0,\"moves\":0,\"renames\":0,\"deleted\":0,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\"warnings\":"
+    },
+    {
+      "name": "Obsidian move preserves Node identity",
+      "ok": true,
+      "detail": "{\"schema_version\":1,\"tenant_id\":\"local\",\"principal_id\":\"usr_local\",\"space_id\":\"sp_01magy10w4673j6smt8hnzbcg9\",\"owner_id\":null,\"project_id\":null,\"node_id\":\"nd_01magy13yxp4yds560zjcc3s19\",\"type\":\"note\",\"title\":\"外部目标\",\"status\":\"active\",\"path\":\"01-Projects/obsidian-target.md\",\"content_hash\":\"eb8671d6434c454a531b468bfe6e6cb0e2f2132b1b5281cb8a25d6704461a2b2\",\"current_revision_id\":\"rev_01magy1459y8xc7846"
+    },
+    {
+      "name": "asset move preserves Asset/Source identity",
+      "ok": true,
+      "detail": "{\"asset\":{\"asset_id\":\"ast_01magy10wxr8rn6p0dhq2yexrn\",\"asset_kind\":\"pdf\",\"content_hash\":\"e69b9e8f60b0d1d839db7b1b8437d69cd7adb8683788c95e652a236229b3442d\",\"created_at\":\"2026-12-23T07:49:35Z\",\"display_name\":\"manual-zh.pdf\",\"forgotten_at\":null,\"import_id\":\"imp_01magy10wx5vy39c6vzcdz5aa9\",\"index_state\""
+    },
+    {
+      "name": "Obsidian delete removes active node",
+      "ok": true,
+      "detail": "{\"report\":{\"scanned_files\":8,\"unchanged\":8,\"adopted\":0,\"adopted_existing_identity\":0,\"external_edits\":0,\"moves\":0,\"renames\":0,\"deleted\":1,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\""
+    },
+    {
+      "name": "Obsidian Graph View opens",
+      "ok": true,
+      "detail": "1"
+    },
+    {
+      "name": "duplicate reconcile is idempotent",
+      "ok": true,
+      "detail": "{\"one\":{\"scanned_files\":9,\"unchanged\":7,\"adopted\":1,\"adopted_existing_identity\":0,\"external_edits\":0,\"moves\":1,\"renames\":0,\"deleted\":0,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\"war"
+    },
+    {
+      "name": "reconcile does not rewrite arbitrary Vault files",
+      "ok": true,
+      "detail": "vault file set changed"
+    },
+    {
+      "name": "MindSpace reconcile leaves .obsidian config untouched",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "reconcile after Obsidian shutdown is idle",
+      "ok": true,
+      "detail": "{\"scanned_files\":9,\"unchanged\":9,\"adopted\":0,\"adopted_existing_identity\":0,\"external_edits\":0,\"moves\":0,\"renames\":0,\"deleted\":0,\"revived\":0,\"parse_errors\":0,\"identity_conflicts\":0,\"pending_adoptions\":0,\"truncated\":false,\"index_synced\":true,\"index_error\":null,\"intent_recovery\":{\"rolled_forward\":[],\"aborted\":[],\"conflicted\":[],\"critical\":[]},\"forget_recovery\":{\"completed\":[],\"failed\":[]},\"warnings\":"
+    },
+    {
+      "name": "Obsidian restart shows MindSpace and Obsidian notes",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Obsidian restart reads MindSpace-edited content",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "idle reconcile produces no circular writes",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "space_id": "sp_01magy10w4673j6smt8hnzbcg9",
+  "imported": {
+    "pdf_asset_id": "ast_01magy10wxr8rn6p0dhq2yexrn",
+    "pdf_storage_path": "04-Resources/Assets/ast_01magy10wxr8rn6p0dhq2yexrn/manual-zh.pdf",
+    "png_asset_id": "ast_01magy10yy1tcq1318k21f8tr0",
+    "png_storage_path": "04-Resources/Assets/ast_01magy10yy1tcq1318k21f8tr0/diagram.png"
+  },
+  "precreated_note": {
+    "path": "03-Knowledge/中文 空间 笔记.md",
+    "space_id": "sp_01magy10w4673j6smt8hnzbcg9",
+    "action": "create"
+  },
+  "mindspace_to_obsidian": true,
+  "obsidian_links": {
+    "pdf": "04-Resources/Assets/ast_01magy10wxr8rn6p0dhq2yexrn/manual-zh.pdf",
+    "md": "00-Inbox/obsidian-target.md"
+  },
+  "obsidian_edit": {
+    "node_id": "nd_01magy13yxp4yds560zjcc3s19",
+    "external_edits": 1
+  },
+  "mindspace_edit": {
+    "visible_in_obsidian": true,
+    "self_write_external_edits": 0
+  },
+  "node_move": {
+    "node_id": "nd_01magy13yxp4yds560zjcc3s19",
+    "to": "01-Projects/obsidian-target.md"
+  },
+  "asset_move_identity": {
+    "asset_id": "ast_01magy10wxr8rn6p0dhq2yexrn",
+    "new_storage_path": "01-Projects/manual-zh.pdf",
+    "sources_preserved": true
+  },
+  "obsidian_delete": {
+    "deleted": 1
+  },
+  "idempotent_reconcile": true,
+  "obsidian_config_untouched": true,
+  "restart_consistency": true
+}
+EXIT=0

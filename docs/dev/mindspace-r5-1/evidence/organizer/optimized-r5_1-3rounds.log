@@ -1,0 +1,405 @@
+=== ROUND 1 2026-12-23T05:43:39Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `leveler-app` (lib test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[provider] provider error: model error [ProviderUnavailable]: <!DOCTYPE html> <html lang=\"en\"> <head> <meta charset=\"UTF-8\"> <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\"> <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> <title>502</title> <style> * { margin: 0; padding: 0; box-sizing: border-box; } .primary-color { color: #0176e8; } main.container { position: relative; display: flex; flex-direction: column; align-items: center; text-align: …",
+      "id": "S024",
+      "new_raw": null,
+      "scenario": "bug_fix"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S080",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S082",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2024.5,
+    "avg_latency_ms": 2969.1,
+    "avg_output_tokens_per_sample": 147.7,
+    "category_match_pct": 83.3,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.8,
+    "exact_decision_accuracy_pct": 96.0,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {
+      "provider": 1
+    },
+    "input_tokens_total": 251038,
+    "max_latency_ms": 38881,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18314,
+    "parse_or_gate_errors": 1,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 75.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 993.2,
+    "avg_latency_ms": 2517.9,
+    "avg_output_tokens_per_sample": 142.6,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 1,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 89.5,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123156,
+    "max_latency_ms": 3738,
+    "meaningless_proposal_rate_pct": 28.9,
+    "meaningless_proposals": 11,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17679,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 75.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 173.31s
+
+EXIT=0
+=== ROUND 2 2026-12-23T05:46:33Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `leveler-app` (lib test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.18s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S080",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2042.3,
+    "avg_latency_ms": 2773.3,
+    "avg_output_tokens_per_sample": 149.7,
+    "category_match_pct": 87.2,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 253251,
+    "max_latency_ms": 18683,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18564,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 75.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 995.6,
+    "avg_latency_ms": 2590.3,
+    "avg_output_tokens_per_sample": 142.5,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 89.5,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123458,
+    "max_latency_ms": 6416,
+    "meaningless_proposal_rate_pct": 28.9,
+    "meaningless_proposals": 11,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17673,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 75.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 169.78s
+
+EXIT=0
+=== ROUND 3 2026-12-23T05:49:24Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `leveler-app` (lib test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.98s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S080",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2042.4,
+    "avg_latency_ms": 3027.0,
+    "avg_output_tokens_per_sample": 150.2,
+    "category_match_pct": 84.6,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 253263,
+    "max_latency_ms": 35086,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18626,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 75.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 996.0,
+    "avg_latency_ms": 2501.6,
+    "avg_output_tokens_per_sample": 145.5,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 89.5,
+    "filename_language_ok_pct": 57.7,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123504,
+    "max_latency_ms": 6919,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18044,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 75.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 180.83s
+
+EXIT=0

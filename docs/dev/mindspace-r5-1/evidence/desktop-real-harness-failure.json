@@ -1,0 +1,25 @@
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01magxx2ejjjtcm027asgetrxc",
+  "zh_codename": "LUMEN-MXZTY5MY",
+  "en_codename": "VECTOR-MXZTY5MY",
+  "passed": false,
+  "workspace_session": "fbf90173-5135-4488-aec6-adaefa3e5c04",
+  "inactive_state": {
+    "tabs": [
+      "备份与切换",
+      "Token 与成本"
+    ],
+    "preflight_summary": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前知识后端：Legacy Memory。启用前可先查看下方预检与阻断原因；未启用时不会写入 MindSpace。\n当前生效后端\nLegacy Memory（legacy_memory）\nMindSpace 开关\n关闭\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/min"
+  },
+  "cutover_enable": "记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前生效后端\nMindSpace（mindspace）\nMindSpace 开关\n已开启\nLegacy Memory 目录\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/memory\nVault 路径\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/mindspace/state\nSpace\nsp_01magxx2ejjjtcm027asgetrxc\n回滚到 Legacy Memory 预检\n预检通过\nMindSpace → Legacy Memory\n配置文件\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/config.toml\n配置有效\n是\nMindSpace 已初始化\n是\n索引状态\nready\nState Schema\n1\n待确认提案\n0\n待导入观测\n0\n未完成 Commit Intent\n0（critical 0）\n待处理 Tombstone / Adoption\n0 / 0\n进行中的视觉分析 / 资料导入\n0 / 0\n活跃 Scope Lease\n0\nLegacy 数据保留\n保留 · 目录 /Users/mengmian/.leveler-r51-real-Edp9Yx/home/memory（存在：是）\nMindSpace 数据保留\n保留\n回滚路径可用\n是\n提示：MindSpace Vault/state are preserved but are not merged into Legacy Memory; knowledge written during MindSpace cutover will not appear in Legacy Memory\n回滚到 Legacy Memory\n最近一次切换结果\napplied\nLegacy Memory → MindSpace\n配置文件\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/config.toml\n配置哈希\nfc7ae7e9b76c9700fa75d39824925b4dad5e9d6690affc8d756ccdb3055453e7 → 1714b2287d2490dd5ac6fb3377bc4d732b770ee37d85cf11e0ac2e1b4fb40c12\n切换日志\n/Users/mengmian/.leveler-r51-real-Edp9Yx/home/mindspace/state/cutover/cutover-1798012048272-1714b228.json\nLegacy 数据保留\n是\nMindSpace 数据保留\n是\n提示：Legacy Memory files are preserved and never migrated or deleted by cutover\n提示：Legacy Memory data exists and will stop receiving automatic writes while MindSpace is the active backend\n提示：Cutover changes routing for new turns; close active agent sessions/workers before applying",
+  "zh_turn_status": "已回答",
+  "en_turn_status": "已回答",
+  "proposals_seen": 1,
+  "error": "committed Vault file did not contain VECTOR-MXZTY5MY",
+  "banner": [
+    "提交提案：Proposal prop_01magxyd605bpb0dzayc3f0jd9 applied as revision rev_01magxyfpmx4qb78xsrxt7fdpx.\n×"
+  ],
+  "page_text": "知识空间\n\nMindSpace 个人与项目知识：笔记、提案审批、待处理事项、关系图谱、Token 成本、备份与后端切换\n\n提交提案：Proposal prop_01magxyd605bpb0dzayc3f0jd9 applied as revision rev_01magxyfpmx4qb78xsrxt7fdpx.\n×\n总览\n笔记\n资料\n审批中心\n1\n待处理\n知识图谱\nToken 与成本\n备份与切换\n设置与健康\n待确认\n已批准待应用\n已应用\n已拒绝\n已暂缓\n冲突\n全部\napplied\ncreate_relation · requires_approval\n01-Projects/R5.1真实验收LUMEN-MXZTY5MY.md\n证据 1 · 2026/12/23 15:48:12\npending\ncreate_node · requires_approval\n01-Projects/R5.1发布验证VECTOR-MXZTY5MY.md\n证据 1 · 2026/12/23 15:48:09\napplied\ncreate_node · requires_approval\n01-Projects/R5.1真实验收LUMEN-MXZTY5MY.md\n证据 1 · 2026/12/23 15:47:55\ncreate_relation · prop_01magxyd605bpb0dzayc3f0jd9\napplied\nrisk: requires_approval\nad2fe1d9c5ce76f9aa440bab9fe96dc21fa9e8b45be7844aec6247e4da702e23\n状态\napplied\n风险\nrequires_approval\n类型\ncreate_relation\n目标文件\n01-Projects/R5.1真实验收LUMEN-MXZTY5MY.md\n目标节点\nnd_0nx8hqjszmzsje4fgtyc4cxzz9\n来源 Actor\norganizer\n会话\nfbf90173-5135-4488-aec6-adaefa3e5c04\n模型\ndeepseek/deepseek-flash\n操作 ID\nop_0qkrfd0xabjh0rhv4dmya6mfbk\n创建时间\n2026/12/23 15:48:09\n更新时间\n2026/12/23 15:48:12\n内容哈希\nad2fe1d9c5ce76f9aa440bab9fe96dc21fa9e8b45be7844aec6247e4da702e23\n决定：approve · usr_local · 2026/12/23 15:48:11 · desktop approve\n提交：尝试 1 · Intent op_01magxyfpmmh1s20zt3ja86ywj · 应用时间 2026/12/23 15:48:12\n目标预览与内容 Diff\ncreate_relation\n01-Projects/R5.1真实验收LUMEN-MXZTY5MY.md\n当前存在 · 当前哈希 27f70fba01ba064d48e28fd7a0c40c50370d64ba5372cc73c5ea58db764980b2 · 基线哈希 27f70fba01ba064d48e28fd7a0c40c50370d64ba5372cc73c5ea58db764980b2\n\n此提案没有可显示的 Markdown 行差异。\n\n基线版本\n---\nmkp_version: 1\nmkp_space: sp_01magxx2ejjjtcm027asgetrxc\nmkp_node: nd_0nx8hqjszmzsje4fgtyc4cxzz9\nmkp_type: note\nmkp_title: R5.1 真实验收：LUMEN-MXZTY5MY\nmkp_status: draft\nmkp_trust: claimed\nmkp_sources:\n- src_6rf9c55t0qvpgvfzpxvvga8pyx\nmkp_created: 2026-12-23T07:47:49Z\nmkp_updated: 2026-12-23T07:47:55Z\nmkp_relations:\n- id: rel_1atpkaf4kp5e9zbcaxa0va6r3g\n  type: related_to\n  target: nd_01magxx2fc34cn69w7g681gbeq\n  status: active\n  sources:\n  - src_5pzry5hw7y67tvttmxdv2hct0y\n---\n# R5.1 真实验收：LUMEN-MXZTY5MY\n\n# R5.1 真实验收\n\n- 代号：`LUMEN-MXZTY5MY",
+  "page_errors": []
+}

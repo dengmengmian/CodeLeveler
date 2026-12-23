@@ -1,0 +1,99 @@
+
+running 1 test
+test r5_scale_benchmark ... {
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 20000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 20000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 19999,
+    "revisions": 20501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 20011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "max_scan_files": 25000,
+    "os": "macos",
+    "profile": "release"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 24.153042,
+      "mean_ms": 22.843,
+      "p50_ms": 22.878,
+      "p95_ms": 23.529,
+      "p99_ms": 24.153,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 0.785,
+      "mean_ms": 0.497,
+      "p50_ms": 0.471,
+      "p95_ms": 0.646,
+      "p99_ms": 0.785,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 3.600542,
+      "mean_ms": 3.346,
+      "p50_ms": 3.343,
+      "p95_ms": 3.537,
+      "p99_ms": 3.601,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 1.63525,
+      "mean_ms": 0.88,
+      "p50_ms": 0.83,
+      "p95_ms": 1.252,
+      "p99_ms": 1.462,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 1.066125,
+      "mean_ms": 0.455,
+      "p50_ms": 0.429,
+      "p95_ms": 0.569,
+      "p99_ms": 0.7,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 349.2,
+    "index_bytes": 53272576,
+    "state_db_bytes": 58503168,
+    "state_tree_bytes": 124062656,
+    "state_tree_files": 20505,
+    "vault_bytes": 7866316
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 1315.0,
+    "incremental_100_edit_reconcile": 8686.0,
+    "index_rebuild": 2426.0,
+    "initial_reconcile": 398948.0,
+    "list_nodes": 34.0,
+    "open_existing": 1.0,
+    "proposal_commit": 321.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 2407.0
+  }
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 424.21s
+
+EXIT=0

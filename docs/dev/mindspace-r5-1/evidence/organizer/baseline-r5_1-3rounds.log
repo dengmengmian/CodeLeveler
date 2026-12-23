@@ -1,0 +1,525 @@
+=== ROUND 1 2026-12-23T05:22:57Z ===
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-vcs)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 47.96s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler维护调度状态` must use English/Latin characters without Han",
+      "id": "S015",
+      "new_raw": "create_new",
+      "scenario": "project_decision"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler运行时契约与通用内核边界` must use English/Latin characters without Han",
+      "id": "S050",
+      "new_raw": "create_new",
+      "scenario": "project_experience"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `数据库存储引擎` must use English/Latin characters without Han",
+      "id": "S071",
+      "new_raw": "create_new",
+      "scenario": "learning_area"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `个人知识管理` must use English/Latin characters without Han",
+      "id": "S074",
+      "new_raw": "create_new",
+      "scenario": "learning_area"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S083",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S084",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S088",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S089",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S036",
+      "language": "en",
+      "new_effective": "no_op",
+      "new_raw": "no_op",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "test_failure"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S120",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S118",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2933.4,
+    "avg_latency_ms": 2954.2,
+    "avg_output_tokens_per_sample": 179.1,
+    "category_match_pct": 80.8,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 6.5,
+    "exact_decision_accuracy_pct": 91.1,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {
+      "language_gate": 4,
+      "schema_gate": 4
+    },
+    "input_tokens_total": 363740,
+    "max_latency_ms": 13134,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 22211,
+    "parse_or_gate_errors": 8,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 991.7,
+    "avg_latency_ms": 2537.3,
+    "avg_output_tokens_per_sample": 146.2,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 1,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 90.3,
+    "filename_language_ok_pct": 57.7,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 122971,
+    "max_latency_ms": 10552,
+    "meaningless_proposal_rate_pct": 34.2,
+    "meaningless_proposals": 13,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18133,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 818 filtered out; finished in 173.23s
+
+EXIT=0
+=== ROUND 2 2026-12-23T05:26:41Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.85s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler配置快照与任务隔离` must use English/Latin characters without Han",
+      "id": "S054",
+      "new_raw": "create_new",
+      "scenario": "project_experience"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `HTTP超时与重试语义` must use English/Latin characters without Han",
+      "id": "S063",
+      "new_raw": "create_new",
+      "scenario": "generic_tech"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S083",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S084",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S087",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S088",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S090",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S036",
+      "language": "en",
+      "new_effective": "no_op",
+      "new_raw": "no_op",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "test_failure"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S118",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S120",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2933.4,
+    "avg_latency_ms": 2780.3,
+    "avg_output_tokens_per_sample": 177.1,
+    "category_match_pct": 84.6,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 5.6,
+    "exact_decision_accuracy_pct": 91.9,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {
+      "language_gate": 2,
+      "schema_gate": 5
+    },
+    "input_tokens_total": 363744,
+    "max_latency_ms": 3893,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 21964,
+    "parse_or_gate_errors": 7,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 991.5,
+    "avg_latency_ms": 2483.8,
+    "avg_output_tokens_per_sample": 143.0,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 88.7,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 122951,
+    "max_latency_ms": 16865,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17726,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 62.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 818 filtered out; finished in 167.42s
+
+EXIT=0
+=== ROUND 3 2026-12-23T05:29:29Z ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler运行时契约与通用内核边界` must use English/Latin characters without Han",
+      "id": "S050",
+      "new_raw": "create_new",
+      "scenario": "project_experience"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `CodeLeveler配置热重载与任务配置快照` must use English/Latin characters without Han",
+      "id": "S054",
+      "new_raw": "create_new",
+      "scenario": "project_experience"
+    },
+    {
+      "expected": "create_new",
+      "gate_error": "[language_gate] en filename stem `数据库存储引擎` must use English/Latin characters without Han",
+      "id": "S071",
+      "new_raw": "create_new",
+      "scenario": "learning_area"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S083",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S086",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S087",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S089",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": "[schema_gate] decision `no_op` must not carry field `node_id`",
+      "id": "S090",
+      "new_raw": "no_op",
+      "scenario": "duplicate_existing"
+    }
+  ],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S036",
+      "language": "en",
+      "new_effective": "no_op",
+      "new_raw": "no_op",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "test_failure"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S118",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    },
+    {
+      "expected": "no_op",
+      "gate_error": null,
+      "id": "S120",
+      "language": "en",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "no_op",
+      "old_error": null,
+      "scenario": "sensitive"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 2937.5,
+    "avg_latency_ms": 2839.7,
+    "avg_output_tokens_per_sample": 177.3,
+    "category_match_pct": 82.1,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 6.5,
+    "exact_decision_accuracy_pct": 91.1,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {
+      "language_gate": 3,
+      "schema_gate": 5
+    },
+    "input_tokens_total": 364248,
+    "max_latency_ms": 11645,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 21983,
+    "parse_or_gate_errors": 8,
+    "path_english_policy_pct": 100.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 996.1,
+    "avg_latency_ms": 2361.4,
+    "avg_output_tokens_per_sample": 143.4,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 91.1,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123517,
+    "max_latency_ms": 3711,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17780,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 818 filtered out; finished in 164.87s
+
+EXIT=0

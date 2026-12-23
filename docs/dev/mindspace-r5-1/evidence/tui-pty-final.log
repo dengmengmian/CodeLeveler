@@ -1,0 +1,153 @@
+scan visual analyze completed via CLI
+[PASS] boot paints real frame
+[PASS] /memory opens Knowledge Space
+[PASS] status shows TUI R41 Space
+[PASS] resources tab lists image
+[PASS] resources tab lists scanned pdf
+[PASS] running row persisted before TUI detail
+[PASS] select image asset
+[PASS] running visual row and vision model visible
+--- running detail ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r41tui-7j1rif9p/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+          ┌ 知识空间 · MindSpace 模式 ──────────────────────────────────────────────────────────────────────────────────────────┐
+          │空间 TUI R41 Space (sp_01magy15jsd31ffada30taknjc) · 后端 mindspace · 布局 english · 语言 zh                         │
+          │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 2                                                   │
+          │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                                        │
+          │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (2)                                                                 │
+          │text-zh-p1.png (ast_01magy15kekycee57tzdwtapmt)                                                                      │
+          │kind image · mime image/png · size 14121 bytes · storage managed                                                     │
+          │hash 41b75e1867a7adeca4a523a25b4bdd4475d396f6f03d793efd36a1337337fbed · parse metadata_only · index indexed ·        │
+          │availability verified (true)                                                                                         │
+          │preview mode unavailable · chunks 0 total / 0 shown · original truncated true                                        │
+          │vision models: fixture/m [default] (default: fixture/m)                                                              │
+          │视觉解析（模型派生，未经人工逐字核验）· 1 条                                                                         │
+          │── ocr · image · running · fixture · m · not_validated                                                               │
+          │requests 0 · tokens 0 (in 0 / out 0) · cached 0 · latency 0ms · cost unknown · schema 1 · prompt mindspace-visual-   │
+          │ocr-v1                                                                                                               │
+          │sources: src_070nhgb3v48fvhzqcyjzac5yvb (image -, observed)                                                          │
+          │                                                                                                                     │
+          │                                                                                                                     │
+          │                                                                                                            
+[PASS] select image asset again
+[PASS] completed image OCR result usage and lineage visible
+--- completed image detail ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r41tui-7j1rif9p/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+          ┌ 知识空间 · MindSpace 模式 ──────────────────────────────────────────────────────────────────────────────────────────┐
+          │空间 TUI R41 Space (sp_01magy15jsd31ffada30taknjc) · 后端 mindspace · 布局 english · 语言 zh                         │
+          │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 2                                                   │
+          │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                                        │
+          │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (2)                                                                 │
+          │text-zh-p1.png (ast_01magy15kekycee57tzdwtapmt)                                                                      │
+          │kind image · mime image/png · size 14121 bytes · storage managed                                                     │
+          │hash 41b75e1867a7adeca4a523a25b4bdd4475d396f6f03d793efd36a1337337fbed · parse metadata_only · index indexed ·        │
+          │availability verified (true)                                                                                         │
+          │preview mode extracted_text · chunks 1 total / 1 shown · original truncated true                                     │
+          │vision models: fixture/m [default] (default: fixture/m)                                                              │
+          │视觉解析（模型派生，未经人工逐字核验）· 1 条                                                                         │
+          │── ocr · image · completed · fixture · m · model_derived · model_derived                                             │
+          │requests 1 · tokens 215 (in 180 / out 35) · cached 20 · latency 10018ms · est cost 250 micro-USD · schema 1 · prompt │
+          │mindspace-visual-ocr-v1                                                                                              │
+          │visible_text: TUI_VISUAL_OCR_TOKEN 部署手册 第一页 ALPHA_R4_PDF                                                      │
+          │sources: src_1qfa1mcws6c4xf31f0c9n8dr9q · chunks: chk_4p0m5zty80n1ygk5srf2g9vh1f                                     │
+          │── - · origin ocr · chunk chk_4p0m5zty80n1ygk5srf2g9vh1f · source src_1qfa1mcws6c4xf31f0c9n8dr9q                     │
+          │TUI_VISUAL_OCR_TOKEN 部署手册 第一页 ALPHA_R4_PDF                                                                    │
+   
+[PASS] select scanned pdf asset
+[PASS] scanned pdf page grounding and usage visible
+--- scanned pdf detail ---
+
+ CodeLeveler v1.0.30 · /private/tmp/r41tui-7j1rif9p/repo ·  master ●
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+          ┌ 知识空间 · MindSpace 模式 ──────────────────────────────────────────────────────────────────────────────────────────┐
+          │空间 TUI R41 Space (sp_01magy15jsd31ffada30taknjc) · 后端 mindspace · 布局 english · 语言 zh                         │
+          │笔记 1 · 待确认 0 · 待应用 0 · 暂缓 0 · 冲突 0 · 待处理 0 · 资料 2                                                   │
+          │Watcher: 进行中 · 2 · 捕获: 空闲 · 整理: 空闲                                                                        │
+          │[1] 笔记  [2] 提案 (0)  [3] 待处理 (0)  [4] 资料 (2)                                                                 │
+          │scan-zh-p1.pdf (ast_01magy15mkbf59axj481d2b644)                                                                      │
+          │kind pdf · mime application/pdf · size 15175 bytes · storage managed                                                 │
+          │hash af2b451683cbf840a4886b7c5f75a4d234b9d4db7c24755cb9d1db3880a7ce33 · parse text_unavailable · index indexed ·     │
+          │availability verified (true)                                                                                         │
+          │preview mode extracted_text · chunks 1 total / 1 shown · original truncated true                                     │
+          │parse error: no extractable text layer; the PDF may be scanned or image-only (OCR is not enabled)                    │
+          │vision models: fixture/m [default] (default: fixture/m)                                                              │
+          │视觉解析（模型派生，未经人工逐字核验）· 1 条                                                                         │
+          │── ocr · page 1 · completed · fixture · m · model_derived · model_derived                                            │
+          │source page: 1 · run 1 · attempt 1                                                                                   │
+          │requests 1 · tokens 215 (in 180 / out 35) · cached 20 · latency 10011ms · est cost 250 micro-USD · schema 1 · prompt │
+          │mindspace-visual-ocr-v1                                                                                              │
+          │visible_text: TUI_VISUAL_OCR_TOKEN 部署手册 第一页 ALPHA_R4_PDF                                                      │
+          │sources: src_628vkp7c53gpbmdzdxryvxe7xx · chunks: chk_0ah3n16d715dzcxeqqaz35eff7                                   
+[PASS] Esc closes Knowledge Space
+[PASS] provider received real image data URI
+[PASS] both OCR requests reached provider
+{
+  "checks": [
+    {
+      "name": "boot paints real frame",
+      "ok": true
+    },
+    {
+      "name": "/memory opens Knowledge Space",
+      "ok": true
+    },
+    {
+      "name": "status shows TUI R41 Space",
+      "ok": true
+    },
+    {
+      "name": "resources tab lists image",
+      "ok": true
+    },
+    {
+      "name": "resources tab lists scanned pdf",
+      "ok": true
+    },
+    {
+      "name": "running row persisted before TUI detail",
+      "ok": true
+    },
+    {
+      "name": "select image asset",
+      "ok": true
+    },
+    {
+      "name": "running visual row and vision model visible",
+      "ok": true
+    },
+    {
+      "name": "select image asset again",
+      "ok": true
+    },
+    {
+      "name": "completed image OCR result usage and lineage visible",
+      "ok": true
+    },
+    {
+      "name": "select scanned pdf asset",
+      "ok": true
+    },
+    {
+      "name": "scanned pdf page grounding and usage visible",
+      "ok": true
+    },
+    {
+      "name": "Esc closes Knowledge Space",
+      "ok": true
+    },
+    {
+      "name": "provider received real image data URI",
+      "ok": true
+    },
+    {
+      "name": "both OCR requests reached provider",
+      "ok": true
+    }
+  ],
+  "failed": [],
+  "passed": true,
+  "requests": 2
+}

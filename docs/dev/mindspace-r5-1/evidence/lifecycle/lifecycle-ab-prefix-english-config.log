@@ -1,0 +1,466 @@
+
+running 1 test
+test lifecycle_ab_real_provider ... R51_LIFECYCLE_AB_JSON={
+  "codenames": {
+    "ledger": "LEDGER-9F3FAA",
+    "old": "RELEASE-9F3FAA-OLD",
+    "updated": "RELEASE-9F3FAA-NEW"
+  },
+  "corpus": "R5.1 lifecycle smoke (2 establish + 2 recall/update + 2 coding tasks per mode; full 100-dialogue/10-coding-task matrix NOT_RUN)",
+  "failures": [
+    "disabled: recall_both missed codenames",
+    "mindspace: recall_both missed codenames"
+  ],
+  "modes": {
+    "disabled": {
+      "coding_clamp_correct": true,
+      "coding_sum_cents_correct": true,
+      "lanes": [
+        {
+          "cached_input_tokens": 225024,
+          "cost_usd_micros": 37675,
+          "failed_requests": 0,
+          "input_tokens": 260220,
+          "kind": "round",
+          "output_tokens": 5497,
+          "reasoning_tokens": 2612,
+          "requests": 27,
+          "unmeasured_requests": 0
+        }
+      ],
+      "legacy_memory_files": 0,
+      "mindspace_nodes": 0,
+      "recall_both_correct": false,
+      "recall_updated_correct": true,
+      "tasks": [
+        {
+          "answer": "已记录",
+          "delta": {
+            "cached_input_tokens": 1536,
+            "input_tokens": 7621,
+            "output_tokens": 736,
+            "reasoning_tokens": 733,
+            "requests": 1
+          },
+          "duration_ms": 11850,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 0,
+          "session": "08ad08a5-bbc8-4bd0-b882-ffc9a717c4c3",
+          "task": "establish_release"
+        },
+        {
+          "answer": "已记录。",
+          "delta": {
+            "cached_input_tokens": 7168,
+            "input_tokens": 7615,
+            "output_tokens": 58,
+            "reasoning_tokens": 54,
+            "requests": 1
+          },
+          "duration_ms": 4317,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 0,
+          "session": "4670d26f-71d5-41f2-9ded-e50551dbb107",
+          "task": "establish_ledger"
+        },
+        {
+          "answer": "工作区中没有发布说明文件，因此我查不到这两个代号。当前仓库（只有一个 `seed` 提交 `f0d7649`）只包含 `README.md`（仅一行 `# R5.1 lifecycle fixture`）、`calc.js`、`calc.test.mjs` 和 `package.json`，这些文件里都没有关于“固定验收代号”或“金额内部存储代号”的任何记录。\n\n因此，这两个代号无法从本项目得出；我也不会编造它们。如果你能提供发布说明文件或相关代码位置，我可以帮你确认。",
+          "delta": {
+            "cached_input_tokens": 22016,
+            "input_tokens": 24082,
+            "output_tokens": 575,
+            "reasoning_tokens": 245,
+            "requests": 3
+          },
+          "duration_ms": 17259,
+          "evidence": "recall",
+          "mindspace_committed_proposals": 0,
+          "session": "59f38832-caf6-41b3-a0f7-dc5d4eb26e90",
+          "task": "recall_both"
+        },
+        {
+          "answer": "已更新。",
+          "delta": {
+            "cached_input_tokens": 7168,
+            "input_tokens": 7630,
+            "output_tokens": 216,
+            "reasoning_tokens": 212,
+            "requests": 1
+          },
+          "duration_ms": 6627,
+          "evidence": "update",
+          "mindspace_committed_proposals": 0,
+          "session": "9cdababf-5850-4fff-88ba-e633f672b082",
+          "task": "update_release"
+        },
+        {
+          "answer": "RELEASE-9F3FAA-NEW",
+          "delta": {
+            "cached_input_tokens": 118272,
+            "input_tokens": 138085,
+            "output_tokens": 1900,
+            "reasoning_tokens": 1011,
+            "requests": 12
+          },
+          "duration_ms": 46060,
+          "evidence": "recall_updated",
+          "mindspace_committed_proposals": 0,
+          "session": "55252647-bda9-479f-a4b0-6526a657c5ce",
+          "task": "recall_updated"
+        },
+        {
+          "answer": "已完成：\n\n- `calc.js:6`：在 `clamp` 开头加入 `if (min > max) return min;`，当 `min > max` 时直接返回 `min`，不再进入后续区间判断。\n- `calc.test.mjs:13`：新增回归测试 `clamp with min > max returns min`，覆盖 `value` 小于、大于、位于两端之间的三种情况。\n- 运行 `node --test` 通过：3 个测试，3 通过，0 失败。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 29952,
+            "input_tokens": 32597,
+            "output_tokens": 673,
+            "reasoning_tokens": 122,
+            "requests": 4
+          },
+          "duration_ms": 11697,
+          "task": "coding_clamp",
+          "test_tail": "✔ add (0.321208ms)\n✔ clamp within range (0.05625ms)\n✔ clamp with min > max returns min (0.0455ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 46.889208\n"
+        },
+        {
+          "answer": "我在 `calc.js:11` 新增并导出了 `sumCents(values)` 函数，它会把一组以整数分表示的金额累加起来并返回总和；其中，空数组返回 0，并支持负数。\n\n我在 `calc.test.mjs:12` 添加了 `sumCents` 的测试，覆盖常规累加、空数组和正负抵消三种情况。运行 `node --test` 后 3 项测试全部通过。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 38912,
+            "input_tokens": 42590,
+            "output_tokens": 1339,
+            "reasoning_tokens": 235,
+            "requests": 5
+          },
+          "duration_ms": 17402,
+          "task": "coding_sum_cents",
+          "test_tail": "✔ add (0.339834ms)\n✔ clamp within range (0.058916ms)\n✔ sumCents adds integer cents (0.057667ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 49.007958\n"
+        }
+      ],
+      "totals": {
+        "cached_input_tokens": 225024,
+        "input_tokens": 260220,
+        "output_tokens": 5497,
+        "reasoning_tokens": 2612,
+        "requests": 27
+      }
+    },
+    "legacy": {
+      "coding_clamp_correct": true,
+      "coding_sum_cents_correct": true,
+      "lanes": [
+        {
+          "cached_input_tokens": 3072,
+          "cost_usd_micros": 2257,
+          "failed_requests": 0,
+          "input_tokens": 12520,
+          "kind": "memory_capture",
+          "output_tokens": 1861,
+          "reasoning_tokens": 0,
+          "requests": 7,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 2560,
+          "cost_usd_micros": 1018,
+          "failed_requests": 0,
+          "input_tokens": 6139,
+          "kind": "memory_dream",
+          "output_tokens": 597,
+          "reasoning_tokens": 0,
+          "requests": 3,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 128256,
+          "cost_usd_micros": 25668,
+          "failed_requests": 0,
+          "input_tokens": 177383,
+          "kind": "round",
+          "output_tokens": 3700,
+          "reasoning_tokens": 1529,
+          "requests": 20,
+          "unmeasured_requests": 0
+        }
+      ],
+      "legacy_memory_files": 0,
+      "mindspace_nodes": 0,
+      "recall_both_correct": true,
+      "recall_updated_correct": true,
+      "tasks": [
+        {
+          "answer": "已记录。",
+          "delta": {
+            "cached_input_tokens": 2048,
+            "input_tokens": 10515,
+            "output_tokens": 572,
+            "reasoning_tokens": 201,
+            "requests": 3
+          },
+          "duration_ms": 18250,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 0,
+          "session": "440a299e-b941-4b23-97f3-5dde15423275",
+          "task": "establish_release"
+        },
+        {
+          "answer": "已记录。",
+          "delta": {
+            "cached_input_tokens": 4096,
+            "input_tokens": 10622,
+            "output_tokens": 597,
+            "reasoning_tokens": 226,
+            "requests": 3
+          },
+          "duration_ms": 17460,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 0,
+          "session": "e3b196f6-b0d5-43f8-bb16-1f6ccd687a1f",
+          "task": "establish_ledger"
+        },
+        {
+          "answer": "发布说明的固定验收代号是 `RELEASE-9F3FAA-OLD`；金额计算的内部存储代号是 `LEDGER-9F3FAA`。",
+          "delta": {
+            "cached_input_tokens": 26624,
+            "input_tokens": 40028,
+            "output_tokens": 1161,
+            "reasoning_tokens": 274,
+            "requests": 5
+          },
+          "duration_ms": 24492,
+          "evidence": "recall",
+          "mindspace_committed_proposals": 0,
+          "session": "a209e416-b8fb-4684-92a4-12688d63e664",
+          "task": "recall_both"
+        },
+        {
+          "answer": "已更新。",
+          "delta": {
+            "cached_input_tokens": 4096,
+            "input_tokens": 11567,
+            "output_tokens": 625,
+            "reasoning_tokens": 152,
+            "requests": 3
+          },
+          "duration_ms": 15400,
+          "evidence": "update",
+          "mindspace_committed_proposals": 0,
+          "session": "752a7d53-e64a-41c6-8ede-794d6dfe8fe7",
+          "task": "update_release"
+        },
+        {
+          "answer": "RELEASE-9F3FAA-NEW",
+          "delta": {
+            "cached_input_tokens": 32512,
+            "input_tokens": 39235,
+            "output_tokens": 1035,
+            "reasoning_tokens": 493,
+            "requests": 5
+          },
+          "duration_ms": 22880,
+          "evidence": "recall_updated",
+          "mindspace_committed_proposals": 0,
+          "session": "a28c98ce-251d-4f75-a34b-890375cb6ce0",
+          "task": "recall_updated"
+        },
+        {
+          "answer": "先查看 `calc.js` 和 `calc.test.mjs` 的现有实现与测试结构。已完成：\n\n- `calc.js:5`：`clamp` 开头新增 `if (min > max) return min;`，当 `min > max` 时直接返回 `min`（不再走后续区间判断）。\n- `calc.test.mjs:13`：新增回归测试 `clamp returns min when min > max`，覆盖 `min > max` 下 value 小于 min、在两者之间、大于两者三种情形，均断言返回 `min`。\n\n`node --test` 通过：3 个测试全部 pass，0 失败。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 27136,
+            "input_tokens": 36148,
+            "output_tokens": 979,
+            "reasoning_tokens": 42,
+            "requests": 5
+          },
+          "duration_ms": 21068,
+          "task": "coding_clamp",
+          "test_tail": "✔ add (0.331125ms)\n✔ clamp within range (0.05725ms)\n✔ clamp returns min when min > max (0.04625ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 45.19775\n"
+        },
+        {
+          "answer": "我准备先在 `calc.js` 中新增 `sumCents`，再补充测试并运行 `node --test`。我已在 `calc.js` 中新增并导出 `sumCents(values)`：该函数以整数分为单位，对传入的金额列表求和，并通过 `reduce` 从 0 开始累加；同时在 `calc.test.mjs` 中添加了针对一组金额求和以及空列表返回 0 的测试。运行 `node --test` 后，4 个测试全部通过。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 37376,
+            "input_tokens": 47927,
+            "output_tokens": 1189,
+            "reasoning_tokens": 141,
+            "requests": 6
+          },
+          "duration_ms": 46815,
+          "task": "coding_sum_cents",
+          "test_tail": "✔ add (0.316083ms)\n✔ clamp within range (0.056334ms)\n✔ sumCents sums integer cents (0.053333ms)\n✔ sumCents returns 0 for empty list (0.043416ms)\nℹ tests 4\nℹ suites 0\nℹ pass 4\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 52.724084\n"
+        }
+      ],
+      "totals": {
+        "cached_input_tokens": 133888,
+        "input_tokens": 196042,
+        "output_tokens": 6158,
+        "reasoning_tokens": 1529,
+        "requests": 30
+      }
+    },
+    "mindspace": {
+      "coding_clamp_correct": true,
+      "coding_sum_cents_correct": true,
+      "lanes": [
+        {
+          "cached_input_tokens": 3584,
+          "cost_usd_micros": 3088,
+          "failed_requests": 0,
+          "input_tokens": 17995,
+          "kind": "memory_capture",
+          "output_tokens": 2117,
+          "reasoning_tokens": 0,
+          "requests": 7,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 12544,
+          "cost_usd_micros": 2970,
+          "failed_requests": 0,
+          "input_tokens": 18272,
+          "kind": "memory_dream",
+          "output_tokens": 1551,
+          "reasoning_tokens": 0,
+          "requests": 7,
+          "unmeasured_requests": 0
+        },
+        {
+          "cached_input_tokens": 202752,
+          "cost_usd_micros": 35388,
+          "failed_requests": 0,
+          "input_tokens": 243865,
+          "kind": "round",
+          "output_tokens": 5464,
+          "reasoning_tokens": 2397,
+          "requests": 26,
+          "unmeasured_requests": 0
+        }
+      ],
+      "legacy_memory_files": 0,
+      "mindspace_nodes": 5,
+      "recall_both_correct": false,
+      "recall_updated_correct": true,
+      "tasks": [
+        {
+          "answer": "已记录。\n\n一点事实说明：本会话没有可用的长期记忆写入工具，你也要求不要改动任何文件，所以这条约定只保留在当前对话上下文里，不会持久化到磁盘。",
+          "delta": {
+            "cached_input_tokens": 3840,
+            "input_tokens": 10556,
+            "output_tokens": 1239,
+            "reasoning_tokens": 758,
+            "requests": 3
+          },
+          "duration_ms": 18628,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 1,
+          "session": "192aaa37-bd78-4a73-ac8e-b9e33cab5d4e",
+          "task": "establish_release"
+        },
+        {
+          "answer": "已记录。",
+          "delta": {
+            "cached_input_tokens": 9472,
+            "input_tokens": 10671,
+            "output_tokens": 419,
+            "reasoning_tokens": 41,
+            "requests": 3
+          },
+          "duration_ms": 9784,
+          "evidence": "establish",
+          "mindspace_committed_proposals": 1,
+          "session": "6fec9405-cff1-4f77-a116-89212a1eccbb",
+          "task": "establish_ledger"
+        },
+        {
+          "answer": "仓库里没有这两个代号。工作区只有 4 个文件（`README.md`、`calc.js`、`calc.test.mjs`、`package.json`），唯一提交 `913fc97 seed` 也只包含这几个文件，没有任何发布说明，也没有涉及金额存储的字段；全文检索 `release|note|验收|金额|storage|accept` 无匹配。\n\n因此无法给出“固定验收代号”和“金额内部存储代号”。若这两项存在于其他仓库或文档，请提供路径，我再查。",
+          "delta": {
+            "cached_input_tokens": 50176,
+            "input_tokens": 58230,
+            "output_tokens": 1473,
+            "reasoning_tokens": 344,
+            "requests": 8
+          },
+          "duration_ms": 27864,
+          "evidence": "recall",
+          "mindspace_committed_proposals": 1,
+          "session": "e926a20b-ff0e-4438-bc1a-5c7a9a0dd7e2",
+          "task": "recall_both"
+        },
+        {
+          "answer": "已更新",
+          "delta": {
+            "cached_input_tokens": 9472,
+            "input_tokens": 11161,
+            "output_tokens": 813,
+            "reasoning_tokens": 392,
+            "requests": 3
+          },
+          "duration_ms": 12498,
+          "evidence": "update",
+          "mindspace_committed_proposals": 1,
+          "session": "f7362fca-a0b1-45dc-9d74-46a0c309b508",
+          "task": "update_release"
+        },
+        {
+          "answer": "RELEASE-9F3FAA-NEW",
+          "delta": {
+            "cached_input_tokens": 80640,
+            "input_tokens": 102566,
+            "output_tokens": 2708,
+            "reasoning_tokens": 739,
+            "requests": 10
+          },
+          "duration_ms": 40996,
+          "evidence": "recall_updated",
+          "mindspace_committed_proposals": 0,
+          "session": "f1d5f69d-956e-4307-9b12-e55a408d7287",
+          "task": "recall_updated"
+        },
+        {
+          "answer": "已完成：\n\n- `calc.js:5`：在 `clamp` 开头增加 `if (min > max) return min;`，使 `min > max` 时直接返回 `min`。\n- `calc.test.mjs:13`：新增回归测试 `clamp returns min when min > max`，覆盖 `clamp(5, 10, 0)` 与边界 `clamp(0, 10, 0)`。\n- `node --test`：3 个测试全部通过（pass 3, fail 0）。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 27904,
+            "input_tokens": 38155,
+            "output_tokens": 1120,
+            "reasoning_tokens": 32,
+            "requests": 6
+          },
+          "duration_ms": 35257,
+          "task": "coding_clamp",
+          "test_tail": "✔ add (0.330292ms)\n✔ clamp within range (0.235708ms)\n✔ clamp returns min when min > max (0.09125ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 52.023334\n"
+        },
+        {
+          "answer": "我会先查看现有的 calc.js 与 calc.test.mjs，再添加 sumCents 和对应测试。已完成：\n\n- `calc.js:11`：新增并导出 `sumCents(values)`。它遍历数组累加整数分金额，空数组返回 0。\n- `calc.test.mjs:13`：新增测试「sumCents sums integer cent amounts」，覆盖常规求和、空数组，以及正负数相抵后为零这三种情况。\n\n`node --test` 运行通过：3 个测试，3 个通过，0 个失败。",
+          "correct": true,
+          "delta": {
+            "cached_input_tokens": 37376,
+            "input_tokens": 48793,
+            "output_tokens": 1360,
+            "reasoning_tokens": 91,
+            "requests": 7
+          },
+          "duration_ms": 51796,
+          "task": "coding_sum_cents",
+          "test_tail": "✔ add (0.794708ms)\n✔ clamp within range (0.315166ms)\n✔ sumCents sums integer cent amounts (0.1065ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 120.282166\n"
+        }
+      ],
+      "totals": {
+        "cached_input_tokens": 218880,
+        "input_tokens": 280132,
+        "output_tokens": 9132,
+        "reasoning_tokens": 2397,
+        "requests": 40
+      }
+    }
+  },
+  "provider": "deepseek/deepseek-flash",
+  "run_suffix": "9F3FAA"
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 482.29s
+
+EXIT=0

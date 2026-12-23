@@ -1,0 +1,19 @@
+{
+  "scope": "real configured provider (DEEPSEEK_API_KEY via api_key_env), isolated HOME/Vault/workspace, real Electron+bridge+Runtime",
+  "space_id": "sp_01magk6p7jejcg2z0fj05w3bc6",
+  "passed": true,
+  "asset_id": "ast_01magk6qcak4t2qsmf8n8amjzn",
+  "pdf_import_parse_preview": true,
+  "proposal_attempt_1": "资料知识提案：Organizer created 1 proposal(s) with document source lineage.\n×",
+  "proposal_evidence_and_lineage": true,
+  "committed_file": "04-Resources/部署与回滚手册摘录.md",
+  "committed_has_reference": true,
+  "evidence_jump_to_page": true,
+  "asset_search_page": 1,
+  "recall_status": "已回答",
+  "recall_answer": "ALPHA_R4_PDF 在《manual-zh.pdf》的第 1 页。\n\n来源：\n\n知识空间笔记《部署与回滚手册摘录（manual-zh.pdf）》的「第 1 页 · 部署窗口」一节，该节记载了「标记：ALPHA_R4_PDF」： ~/.leveler-r4-real-68AGYj/home/mindspace/vault/04-Resources/部署与回滚手册摘录.md\n原始 PDF 文件： ~/.leveler-r4-real-68AGYj/home/mindspace/vault/04-Resources/Assets/ast_01magk6qcak4t2qsmf8n8amjzn/manual-zh.pdf\n\n我直接解析了该 PDF 进行核对：这份 PDF 共 2 页，页码顺序依次为页面对象 1 和 9。第 1 页的文本流包含 ALPHA_R4_PDF，第 2 页则包含 BETA_R4_PDF，与笔记一致。",
+  "real_provider_recall": true,
+  "legacy_memory_files": 0,
+  "reload_persistence": true,
+  "page_errors": []
+}

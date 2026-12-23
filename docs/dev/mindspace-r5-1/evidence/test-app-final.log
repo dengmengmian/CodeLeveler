@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.41s
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-4e9cb231bb21c223)
+
+running 17 tests
+test chinese_natural_language_query_recalls_topic_after_generic_prefix ... ok
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test r3_space_queries_reject_unknown_and_read_denied_spaces ... ok
+test r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.81s
+
+     Running tests/mindspace_r51_maintenance.rs (target/debug/deps/mindspace_r51_maintenance-9de5341ba74c4268)
+
+running 1 test
+test maintenance_commands_backup_restore_cutover_and_usage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+

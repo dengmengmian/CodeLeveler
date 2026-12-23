@@ -182,3 +182,9 @@ leveler-chat-*.md
 !/docs/dev/browser-capability-r4/evidence/*/*.txt
 !/docs/dev/browser-capability-r4/evidence/*/*.png
 !/docs/dev/browser-capability-r4/evidence/*/*.jsonl
+
+# MindSpace R5.1 (Desktop maintenance, backup/restore, cutover, Token usage,
+# Organizer cost and compatibility regression) is the durable implementation
+# record: keep sanitized reports, acceptance evidence and screenshots.
+!/docs/dev/mindspace-r5-1/
+!/docs/dev/mindspace-r5-1/**

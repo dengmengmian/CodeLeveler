@@ -1,0 +1,133 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-core)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-definition-trust)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-execution)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-schedule)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.45s
+     Running tests/mindspace_switch.rs (target/debug/deps/mindspace_switch-bf003c3b9f196da0)
+
+running 1 test
+test backend_switch_never_dual_writes_or_backfills_the_other_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.97s
+     Running tests/mindspace_disabled.rs (target/debug/deps/mindspace_disabled-09aa861eadbd0819)
+
+running 1 test
+test default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.08s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.81s
+     Running tests/mindspace_fail_closed.rs (target/debug/deps/mindspace_fail_closed-2d3d91154fc0c515)
+
+running 1 test
+test enabled_without_initialized_space_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.02s
+     Running tests/mindspace_watcher.rs (target/debug/deps/mindspace_watcher-192c81a6f077e655)
+
+running 1 test
+test watcher_reconciles_external_edits_debounces_and_ignores_self_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.74s
+     Running tests/mindspace_integration.rs (target/debug/deps/mindspace_integration-4e9cb231bb21c223)
+
+running 16 tests
+test dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_proposal ... ok
+test file_tools_cannot_directly_write_managed_vault_even_in_full_access ... ok
+test organizer_noop_defer_and_conflict_are_surfaced_without_vault_writes ... ok
+test captured_secret_shapes_are_redacted_before_state_and_vault_storage ... ok
+test high_risk_proposal_requires_approval_and_human_edit_conflicts ... ok
+test r3_conflicted_proposal_can_be_reassessed_into_controlled_new_proposal ... ok
+test r3_space_queries_reject_unknown_and_read_denied_spaces ... ok
+test restart_recovery_imports_committed_capture_and_dreams_durable_inbox ... ok
+test capture_dream_proposal_commit_and_cross_session_recall_closed_loop ... ok
+test r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip ... ok
+test forgotten_content_is_not_resurrected_by_later_capture_or_proposal ... ok
+test approved_update_proposal_conflicts_with_human_edit_without_overwriting ... ok
+test restart_recovery_resumes_persisted_external_plan_without_model_call ... ok
+test recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_injected ... ok
+test r3_dream_defer_and_conflict_issues_persist_and_no_op_creates_nothing ... ok
+test r3_low_risk_auto_commit_is_opt_in_and_applies_only_eligible_inbox_creates ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.44s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.72s
+     Running tests/mindspace_assets.rs (target/debug/deps/mindspace_assets-fd3fae84a2b124fa)
+
+running 4 tests
+test r4_asset_proposal_refuses_credential_like_document_evidence ... ok
+test r4_organizer_rejects_model_supplied_asset_or_source_identity_fields ... ok
+test r4_asset_commands_import_preview_search_and_forget ... ok
+test r4_asset_proposal_uses_host_bound_evidence_and_is_recalled ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.31s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.00s
+     Running tests/mindspace_visual.rs (target/debug/deps/mindspace_visual-2a4d27f19a910c75)
+
+running 7 tests
+test visual_requires_authorized_external_asset_and_active_asset ... ok
+test visual_request_validation_and_budgets_are_explicit ... ok
+test visual_ocr_chunks_enter_organizer_proposals_with_model_derived_lineage ... ok
+test pdf_text_pages_skip_ocr_but_render_for_understanding ... ok
+test vision_fail_closed_on_transport_format_rejection_and_missing_consent ... ok
+test visual_schema_retry_provider_failure_and_recovery_are_explicit ... ok
+test visual_requires_consent_then_sends_real_image_and_indexes_result ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.82s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.33s
+     Running tests/mindspace_scheduler.rs (target/debug/deps/mindspace_scheduler-aa9bf03ac7fa2e9e)
+
+running 2 tests
+test daily_and_weekly_maintenance_are_persisted_and_idempotent ... ok
+test idle_scheduler_triggers_dream_below_count_threshold ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.11s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.16s
+     Running tests/memory_disabled_integration.rs (target/debug/deps/memory_disabled_integration-1a0a9792bace968b)
+
+running 3 tests
+test an_off_rollout_cannot_be_promoted_by_the_session_toggle ... ok
+test an_off_rollout_does_not_touch_prompt_store_or_automatic_work ... ok
+test explicit_remember_is_the_one_write_that_survives_an_off_rollout ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.54s
+     Running tests/mindspace_language.rs (target/debug/deps/mindspace_language-9d26eee908c567e0)
+
+running 1 test
+test language_snapshot_zh_en_env_override_and_existing_notes_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.91s
+

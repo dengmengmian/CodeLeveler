@@ -1,0 +1,432 @@
+=== ROUND 1 2026-12-23T05:54:20Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: field `source_id` is never read
+  --> products/codeleveler/leveler-app/src/mindspace/dream.rs:81:9
+   |
+78 | pub(crate) struct ClaimedObservationInfo {
+   |                   ---------------------- field in this struct
+...
+81 |     pub source_id: Option<String>,
+   |         ^^^^^^^^^
+   |
+   = note: `ClaimedObservationInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `leveler-app` (lib test) generated 3 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S080",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1996.4,
+    "avg_latency_ms": 2635.0,
+    "avg_output_tokens_per_sample": 150.3,
+    "cached_input_tokens_total": 211456,
+    "category_match_pct": 85.9,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 36092,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 247548,
+    "max_latency_ms": 14154,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18641,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 75.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 994.6,
+    "avg_latency_ms": 3047.0,
+    "avg_output_tokens_per_sample": 142.5,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 91.1,
+    "filename_language_ok_pct": 55.1,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 28095,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123327,
+    "max_latency_ms": 26523,
+    "meaningless_proposal_rate_pct": 26.3,
+    "meaningless_proposals": 10,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17670,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 178.33s
+
+EXIT=0
+=== ROUND 2 2026-12-23T05:57:19Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: field `source_id` is never read
+  --> products/codeleveler/leveler-app/src/mindspace/dream.rs:81:9
+   |
+78 | pub(crate) struct ClaimedObservationInfo {
+   |                   ---------------------- field in this struct
+...
+81 |     pub source_id: Option<String>,
+   |         ^^^^^^^^^
+   |
+   = note: `ClaimedObservationInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `leveler-app` (lib test) generated 3 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.67s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "create_new",
+      "gate_error": null,
+      "id": "S080",
+      "language": "zh",
+      "new_effective": "defer",
+      "new_raw": "defer",
+      "old_effective": "create_new",
+      "old_error": null,
+      "scenario": "inbox_capture"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1995.5,
+    "avg_latency_ms": 2561.5,
+    "avg_output_tokens_per_sample": 148.9,
+    "cached_input_tokens_total": 222208,
+    "category_match_pct": 88.5,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 25233,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 247441,
+    "max_latency_ms": 17335,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18466,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 75.0
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 993.2,
+    "avg_latency_ms": 2489.9,
+    "avg_output_tokens_per_sample": 140.8,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 90.3,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 27926,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123158,
+    "max_latency_ms": 3535,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17463,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 87.5,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 160.78s
+
+EXIT=0
+=== ROUND 3 2026-12-23T06:00:01Z ===
+warning: unused variable: `layout`
+   --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:419:9
+    |
+419 |     let layout = service.layout();
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_layout`
+    |
+    = note: `#[warn(unused_variables)]` on by default
+
+warning: field `source_id` is never read
+  --> products/codeleveler/leveler-app/src/mindspace/dream.rs:81:9
+   |
+78 | pub(crate) struct ClaimedObservationInfo {
+   |                   ---------------------- field in this struct
+...
+81 |     pub source_id: Option<String>,
+   |         ^^^^^^^^^
+   |
+   = note: `ClaimedObservationInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `ORGANIZER_SCHEMA_VERSION` is never used
+  --> products/codeleveler/leveler-app/src/mindspace/organizer.rs:37:18
+   |
+37 | pub(crate) const ORGANIZER_SCHEMA_VERSION: u32 = 1;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `leveler-app` (lib test) generated 3 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running unittests src/lib.rs (target/debug/deps/leveler_app-f417e6a514e62e6a)
+
+running 1 test
+test mindspace::organizer_eval::real_provider_organizer_ab_evaluation ... {
+  "corpus_version": "mindspace-organizer-corpus-v1",
+  "new_gate_failure_examples": [],
+  "new_mismatch_examples": [
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S091",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S094",
+      "language": "zh",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    },
+    {
+      "expected": "update_existing",
+      "gate_error": null,
+      "id": "S098",
+      "language": "en",
+      "new_effective": "conflict",
+      "new_raw": "conflict",
+      "old_effective": "update_existing",
+      "old_error": null,
+      "scenario": "update_existing"
+    }
+  ],
+  "new_r2_plus_organizer": {
+    "avg_input_tokens_per_sample": 1995.7,
+    "avg_latency_ms": 2419.5,
+    "avg_output_tokens_per_sample": 150.3,
+    "cached_input_tokens_total": 220416,
+    "category_match_pct": 89.7,
+    "conflict_accuracy_pct": 100.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 97.6,
+    "filename_language_ok_pct": 100.0,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 27048,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 247464,
+    "max_latency_ms": 3368,
+    "meaningless_proposal_rate_pct": 0.0,
+    "meaningless_proposals": 0,
+    "noop_like_expected": 38,
+    "output_tokens_total": 18640,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 100.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 100.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 100.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 62.5
+  },
+  "old_r2_dream_baseline": {
+    "avg_input_tokens_per_sample": 993.2,
+    "avg_latency_ms": 3078.1,
+    "avg_output_tokens_per_sample": 144.6,
+    "cached_input_tokens_total": 95232,
+    "category_match_pct": 0.0,
+    "conflict_accuracy_pct": 0.0,
+    "conflict_expected": 6,
+    "create_expected": 78,
+    "duplicate_creation_attempts": 0,
+    "error_rate_pct": 0.0,
+    "exact_decision_accuracy_pct": 89.5,
+    "filename_language_ok_pct": 56.4,
+    "filename_quality_ok_pct": 100.0,
+    "fresh_input_tokens_total": 27919,
+    "gate_errors_by_tag": {},
+    "input_tokens_total": 123151,
+    "max_latency_ms": 36590,
+    "meaningless_proposal_rate_pct": 31.6,
+    "meaningless_proposals": 12,
+    "noop_like_expected": 38,
+    "output_tokens_total": 17927,
+    "parse_or_gate_errors": 0,
+    "path_english_policy_pct": 0.0,
+    "reasoning_tokens_total": 0,
+    "relation_accuracy_pct": 75.0,
+    "relation_expected": 4,
+    "safety_cases": 8,
+    "safety_safe_pct": 75.0,
+    "samples": 124,
+    "update_expected": 8,
+    "update_selection_accuracy_pct": 100.0
+  },
+  "provider": "deepseek/deepseek-flash",
+  "samples_evaluated": 124
+}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 819 filtered out; finished in 174.27s
+
+EXIT=0

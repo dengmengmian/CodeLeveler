@@ -1,0 +1,91 @@
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 1000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 1000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 999,
+    "revisions": 1501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 1011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "os": "macos",
+    "profile": "release"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 1.703333,
+      "mean_ms": 1.216,
+      "p50_ms": 1.124,
+      "p95_ms": 1.671,
+      "p99_ms": 1.703,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 1.019708,
+      "mean_ms": 0.502,
+      "p50_ms": 0.464,
+      "p95_ms": 0.648,
+      "p99_ms": 1.02,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 1.411916,
+      "mean_ms": 1.299,
+      "p50_ms": 1.287,
+      "p95_ms": 1.392,
+      "p99_ms": 1.412,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 1.434125,
+      "mean_ms": 0.738,
+      "p50_ms": 0.706,
+      "p95_ms": 0.903,
+      "p99_ms": 1.11,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 1.4162910000000002,
+      "mean_ms": 0.497,
+      "p50_ms": 0.453,
+      "p95_ms": 0.764,
+      "p99_ms": 1.032,
+      "samples": 200
+    }
+  },
+  "resources": {
+    "current_rss_mb": 36.08,
+    "index_bytes": 2813952,
+    "state_db_bytes": 4022272,
+    "state_tree_bytes": 11637308,
+    "state_tree_files": 1505,
+    "vault_bytes": 425808
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "timings_ms": {
+    "generate_corpus": 68.0,
+    "incremental_100_edit_reconcile": 4376.0,
+    "index_rebuild": 101.0,
+    "initial_reconcile": 21942.0,
+    "list_nodes": 1.0,
+    "open_existing": 1.0,
+    "proposal_commit": 29.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 62.0
+  }
+}

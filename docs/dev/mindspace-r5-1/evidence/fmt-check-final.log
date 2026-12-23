@@ -1,0 +1,518 @@
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:514:
+     format!("setting.auto_commit_low_auto.{space_id}")
+ }
+ 
+[31m-pub fn auto_commit_low_auto_enabled(
+(B[m[31m-    state: &StateStore,
+(B[m[31m-    space_id: &str,
+(B[m[31m-) -> MindSpaceResult<bool> {
+(B[m[32m+pub fn auto_commit_low_auto_enabled(state: &StateStore, space_id: &str) -> MindSpaceResult<bool> {
+(B[m     Ok(state
+         .get_meta(&auto_commit_meta_key(space_id))?
+         .is_some_and(|value| value == "enabled"))
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:601:
+         return false;
+     }
+     let inbox = crate::layout::VaultSystemDir::Inbox.dir_name(layout);
+[31m-    let Some(rest) = path.strip_prefix(inbox).and_then(|rest| rest.strip_prefix('/')) else {
+(B[m[32m+    let Some(rest) = path
+(B[m[32m+        .strip_prefix(inbox)
+(B[m[32m+        .and_then(|rest| rest.strip_prefix('/'))
+(B[m[32m+    else {
+(B[m         return false;
+     };
+     !rest.is_empty()
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:861:
+         DecisionAction::Reject => {
+             if !matches!(
+                 current.state,
+[31m-                ProposalState::Pending
+(B[m[31m-                    | ProposalState::Deferred
+(B[m[31m-                    | ProposalState::Conflicted
+(B[m[32m+                ProposalState::Pending | ProposalState::Deferred | ProposalState::Conflicted
+(B[m             ) {
+                 return Err(MindSpaceError::Proposal(format!(
+                     "cannot reject proposal in state {}",
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:2341:
+     };
+     let hash = hash_bytes(&bytes);
+     let truncated = bytes.len() as u64 > max_bytes;
+[31m-    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX).min(bytes.len());
+(B[m[32m+    let limit = usize::try_from(max_bytes)
+(B[m[32m+        .unwrap_or(usize::MAX)
+(B[m[32m+        .min(bytes.len());
+(B[m     let (text, cut) = match String::from_utf8(bytes[..limit].to_vec()) {
+         Ok(text) => (text, truncated),
+         Err(error) => {
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:2374:
+         .and_then(|target| target.path.clone())
+         .unwrap_or_default();
+     if path.is_empty()
+[31m-        && let Some(Change::WriteNode { path: change_path, .. }) = first_change
+(B[m[32m+        && let Some(Change::WriteNode {
+(B[m[32m+            path: change_path, ..
+(B[m[32m+        }) = first_change
+(B[m     {
+         path = change_path.clone();
+     }
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:2402:
+         }
+     };
+     let current_exists = current_node.is_some() || current_file_hash.is_some();
+[31m-    let current_content_hash = current_file_hash.or_else(|| {
+(B[m[31m-        current_node.as_ref().map(|node| node.content_hash.clone())
+(B[m[31m-    });
+(B[m[32m+    let current_content_hash =
+(B[m[32m+        current_file_hash.or_else(|| current_node.as_ref().map(|node| node.content_hash.clone()));
+(B[m     let current_revision_id = current_node
+         .as_ref()
+         .map(|node| node.current_revision_id.clone());
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/proposal.rs:2480:
+                         _ => None,
+                     })
+                 })
+[31m-                .or_else(|| {
+(B[m[31m-                    first_target.and_then(|target| target.base_content_hash.clone())
+(B[m[31m-                });
+(B[m[32m+                .or_else(|| first_target.and_then(|target| target.base_content_hash.clone()));
+(B[m             let (base_text, base_cut) = match base_hash.as_deref() {
+                 Some(hash) => match blobs.get(hash) {
+                     Ok(bytes) => match String::from_utf8(bytes) {
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:226:
+         mapping.insert(serde_yaml::Value::String(key.to_owned()), value);
+     };
+     insert("mkp_version", serde_yaml::Value::Number(1.into()));
+[31m-    insert(
+(B[m[31m-        "mkp_space",
+(B[m[31m-        serde_yaml::Value::String(space_id.to_owned()),
+(B[m[31m-    );
+(B[m[32m+    insert("mkp_space", serde_yaml::Value::String(space_id.to_owned()));
+(B[m     insert("mkp_node", serde_yaml::Value::String(node_id.to_owned()));
+     insert("mkp_type", serde_yaml::Value::String("note".to_owned()));
+     insert("mkp_title", serde_yaml::Value::String(title.clone()));
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:236:
+[31m-    insert(
+(B[m[31m-        "mkp_status",
+(B[m[31m-        serde_yaml::Value::String("active".to_owned()),
+(B[m[31m-    );
+(B[m[32m+    insert("mkp_status", serde_yaml::Value::String("active".to_owned()));
+(B[m     insert("mkp_created", serde_yaml::Value::String(now.to_owned()));
+     insert("mkp_updated", serde_yaml::Value::String(now.to_owned()));
+     let yaml = serde_yaml::to_string(&mapping)
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:253:
+     Ok(content)
+ }
+ 
+[31m-fn authorize_write(
+(B[m[31m-    service: &MindSpaceService,
+(B[m[31m-    principal: &str,
+(B[m[31m-    path: &str,
+(B[m[31m-) -> MindSpaceResult<()> {
+(B[m[32m+fn authorize_write(service: &MindSpaceService, principal: &str, path: &str) -> MindSpaceResult<()> {
+(B[m     let space = service.space();
+     let policy = match space.default_policy_id.as_deref() {
+         Some(policy_id) => service.state().get_access_policy(policy_id)?,
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:355:
+             }
+         }
+         CommitOutcome::AlreadyApplied { .. } => {
+[31m-            let node = node_id
+(B[m[31m-                .and_then(|id| {
+(B[m[31m-                    service
+(B[m[31m-                        .state()
+(B[m[31m-                        .get_node(&service.space().space_id, id)
+(B[m[31m-                        .ok()
+(B[m[31m-                        .flatten()
+(B[m[31m-                });
+(B[m[32m+            let node = node_id.and_then(|id| {
+(B[m[32m+                service
+(B[m[32m+                    .state()
+(B[m[32m+                    .get_node(&service.space().space_id, id)
+(B[m[32m+                    .ok()
+(B[m[32m+                    .flatten()
+(B[m[32m+            });
+(B[m             UserNoteOutcome {
+                 status: "unchanged".to_owned(),
+                 node_id: node_id.map(str::to_owned),
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:380:
+             proposal,
+             actual_hash,
+         } => {
+[31m-            let node = node_id
+(B[m[31m-                .and_then(|id| {
+(B[m[31m-                    service
+(B[m[31m-                        .state()
+(B[m[31m-                        .get_node(&service.space().space_id, id)
+(B[m[31m-                        .ok()
+(B[m[31m-                        .flatten()
+(B[m[31m-                });
+(B[m[32m+            let node = node_id.and_then(|id| {
+(B[m[32m+                service
+(B[m[32m+                    .state()
+(B[m[32m+                    .get_node(&service.space().space_id, id)
+(B[m[32m+                    .ok()
+(B[m[32m+                    .flatten()
+(B[m[32m+            });
+(B[m             let reason = proposal
+                 .last_error
+                 .clone()
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/src/user.rs:394:
+                 .unwrap_or_else(|| "commit conflict".to_owned());
+             let actual = actual_hash.or_else(|| current_file_hash(service, path));
+             conflicted(
+[31m-                node_id.map(str::to_owned).or_else(|| proposal.changes[0].target_node_id().map(str::to_owned)),
+(B[m[32m+                node_id
+(B[m[32m+                    .map(str::to_owned)
+(B[m[32m+                    .or_else(|| proposal.changes[0].target_node_id().map(str::to_owned)),
+(B[m                 path.to_owned(),
+                 expected_hash.map(str::to_owned),
+                 expected_revision_id.map(str::to_owned),
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:1:
+ mod common;
+ 
+[32m+use leveler_mindspace::ids::new_id;
+(B[m use leveler_mindspace::model::{
+[31m-    BaseTarget, Change, EvidenceLevel, NodeStatus, Observation, ObservationKind,
+(B[m[31m-    ObservationStatus, ProposalKind, ProposalOrigin, ProposalRisk, ProposalState, RevisionReason,
+(B[m[31m-    Source, SourceKind, SourceStatus, now_utc_rfc3339,
+(B[m[32m+    BaseTarget, Change, EvidenceLevel, NodeStatus, Observation, ObservationKind, ObservationStatus,
+(B[m[32m+    ProposalKind, ProposalOrigin, ProposalRisk, ProposalState, RevisionReason, Source, SourceKind,
+(B[m[32m+    SourceStatus, now_utc_rfc3339,
+(B[m };
+ use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
+ use leveler_mindspace::state::IssueUserAction;
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:11:
+     UserNoteDraft, create_user_note, restore_user_revision, update_user_note,
+ };
+ use leveler_mindspace::{IssueKind, IssueStatus, StateStore};
+[31m-use leveler_mindspace::ids::new_id;
+(B[m 
+ fn now() -> String {
+     now_utc_rfc3339()
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:18:
+ }
+ 
+[31m-fn insert_evidence(
+(B[m[31m-    state: &StateStore,
+(B[m[31m-    space_id: &str,
+(B[m[31m-    statement: &str,
+(B[m[31m-) -> (String, String) {
+(B[m[32m+fn insert_evidence(state: &StateStore, space_id: &str, statement: &str) -> (String, String) {
+(B[m     let source_id = new_id("src").unwrap();
+     state
+         .insert_source(&Source {
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:104:
+     assert!(!created);
+     assert_eq!(same.issue_id, defer.issue_id);
+     assert_eq!(same.reason.as_deref(), Some("still insufficient evidence"));
+[31m-    assert_eq!(state.list_knowledge_issues(space_id, None, None).unwrap().len(), 1);
+(B[m[32m+    assert_eq!(
+(B[m[32m+        state
+(B[m[32m+            .list_knowledge_issues(space_id, None, None)
+(B[m[32m+            .unwrap()
+(B[m[32m+            .len(),
+(B[m[32m+        1
+(B[m[32m+    );
+(B[m     assert_eq!(state.list_issue_events(&defer.issue_id).unwrap().len(), 2);
+ 
+     // A conflict targets the existing node and keeps its own kind/row.
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:128:
+     // Reopen state from disk (process restart stand-in): both issues remain.
+     drop(state);
+     let reopened = StateStore::open_existing(&fx.config.state_db_path()).unwrap();
+[31m-    assert_eq!(reopened.list_knowledge_issues(space_id, None, None).unwrap().len(), 2);
+(B[m[32m+    assert_eq!(
+(B[m[32m+        reopened
+(B[m[32m+            .list_knowledge_issues(space_id, None, None)
+(B[m[32m+            .unwrap()
+(B[m[32m+            .len(),
+(B[m[32m+        2
+(B[m[32m+    );
+(B[m     let fetched = reopened
+         .get_knowledge_issue(space_id, &defer.issue_id)
+         .unwrap()
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:162:
+         .unwrap();
+     assert_eq!(repeated.revision, stale.revision);
+     let events = reopened.list_issue_events(&defer.issue_id).unwrap();
+[31m-    assert_eq!(events.iter().filter(|event| event.action == "resolved").count(), 1);
+(B[m[32m+    assert_eq!(
+(B[m[32m+        events
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|event| event.action == "resolved")
+(B[m[32m+            .count(),
+(B[m[32m+        1
+(B[m[32m+    );
+(B[m 
+     let conflict_resolved = reopened
+         .decide_knowledge_issue(
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:210:
+         )
+         .unwrap();
+     assert_eq!(started.status, IssueStatus::Reassessing);
+[31m-    assert_eq!(started.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        started.reassessment_operation_id.as_deref(),
+(B[m[32m+        Some("op_reassess_a")
+(B[m[32m+    );
+(B[m     // Repeated request while in flight returns the same attempt.
+     let repeated = state
+         .begin_issue_reassessment(
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:222:
+             &now(),
+         )
+         .unwrap();
+[31m-    assert_eq!(repeated.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        repeated.reassessment_operation_id.as_deref(),
+(B[m[32m+        Some("op_reassess_a")
+(B[m[32m+    );
+(B[m     // User status decisions are refused while reassessment runs.
+[31m-    assert!(state
+(B[m[31m-        .decide_knowledge_issue(
+(B[m[31m-            space_id,
+(B[m[31m-            &issue.issue_id,
+(B[m[31m-            repeated.revision,
+(B[m[31m-            IssueUserAction::Resolve,
+(B[m[31m-            "usr_local",
+(B[m[31m-            None,
+(B[m[31m-            &now(),
+(B[m[31m-        )
+(B[m[31m-        .is_err());
+(B[m[32m+    assert!(
+(B[m[32m+        state
+(B[m[32m+            .decide_knowledge_issue(
+(B[m[32m+                space_id,
+(B[m[32m+                &issue.issue_id,
+(B[m[32m+                repeated.revision,
+(B[m[32m+                IssueUserAction::Resolve,
+(B[m[32m+                "usr_local",
+(B[m[32m+                None,
+(B[m[32m+                &now(),
+(B[m[32m+            )
+(B[m[32m+            .is_err()
+(B[m[32m+    );
+(B[m 
+     // Simulate a process restart mid-reassessment.
+[31m-    let recovered = state.recover_interrupted_reassessments(space_id, &now()).unwrap();
+(B[m[32m+    let recovered = state
+(B[m[32m+        .recover_interrupted_reassessments(space_id, &now())
+(B[m[32m+        .unwrap();
+(B[m     assert_eq!(recovered.len(), 1);
+     assert_eq!(recovered[0].status, IssueStatus::Open);
+[31m-    assert_eq!(recovered[0].reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        recovered[0].reassessment_operation_id.as_deref(),
+(B[m[32m+        Some("op_reassess_a")
+(B[m[32m+    );
+(B[m 
+     // Retry reuses the persisted operation id for deterministic proposal ids.
+     let retry = state
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:253:
+             &now(),
+         )
+         .unwrap();
+[31m-    assert_eq!(retry.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        retry.reassessment_operation_id.as_deref(),
+(B[m[32m+        Some("op_reassess_a")
+(B[m[32m+    );
+(B[m     let finished = state
+         .finish_issue_reassessment(
+             space_id,
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:273:
+     );
+     let events = state.list_issue_events(&issue.issue_id).unwrap();
+     assert!(events.iter().any(|event| event.action == "reassessed"));
+[31m-    assert!(events.iter().any(|event| event.action == "reassessment_interrupted"));
+(B[m[32m+    assert!(
+(B[m[32m+        events
+(B[m[32m+            .iter()
+(B[m[32m+            .any(|event| event.action == "reassessment_interrupted")
+(B[m[32m+    );
+(B[m }
+ 
+ #[test]
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:304:
+     assert!(first_content.contains("mkp_node:"));
+     let node = service.get_node(&node_id).unwrap();
+     assert_eq!(node.status, NodeStatus::Active);
+[31m-    assert_eq!(node.current_revision_id, created.revision_id.clone().unwrap());
+(B[m[32m+    assert_eq!(
+(B[m[32m+        node.current_revision_id,
+(B[m[32m+        created.revision_id.clone().unwrap()
+(B[m[32m+    );
+(B[m     let revisions = service
+         .state()
+         .list_revisions_for_node(&fx.space.space_id, &node_id)
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:360:
+         .list_revisions_for_node(&fx.space.space_id, &node_id)
+         .unwrap();
+     assert_eq!(revisions.len(), 2);
+[31m-    assert_eq!(revisions[1].parent_revision_id.as_deref(), Some(node.current_revision_id.as_str()));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        revisions[1].parent_revision_id.as_deref(),
+(B[m[32m+        Some(node.current_revision_id.as_str())
+(B[m[32m+    );
+(B[m     assert_eq!(revisions[1].reason, RevisionReason::Edit);
+     assert_eq!(
+         std::fs::read_to_string(fx.config.vault_path.join(&path)).unwrap(),
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:392:
+     assert_eq!(revisions.len(), 3);
+     assert_eq!(revisions[2].reason, RevisionReason::Revert);
+     assert_eq!(revisions[2].content_hash, node.content_hash);
+[31m-    assert_eq!(restored_node.current_revision_id, restored.revision_id.unwrap());
+(B[m[32m+    assert_eq!(
+(B[m[32m+        restored_node.current_revision_id,
+(B[m[32m+        restored.revision_id.unwrap()
+(B[m[32m+    );
+(B[m 
+     // Edit history is audited for the user principal.
+     let audits = service
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:399:
+         .state()
+         .list_audit_entries(
+             &fx.space.space_id,
+[31m-            &["user_note_created", "user_note_updated", "revision_restored"],
+(B[m[32m+            &[
+(B[m[32m+                "user_note_created",
+(B[m[32m+                "user_note_updated",
+(B[m[32m+                "revision_restored",
+(B[m[32m+            ],
+(B[m             20,
+         )
+         .unwrap();
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:412:
+     let service = common::service(&fx);
+     let principal = service.space().principal_id.clone();
+ 
+[31m-    for directory in ["../outside", "/abs", "03-Knowledge/../evil", ".obsidian", "a\\b"] {
+(B[m[32m+    for directory in [
+(B[m[32m+        "../outside",
+(B[m[32m+        "/abs",
+(B[m[32m+        "03-Knowledge/../evil",
+(B[m[32m+        ".obsidian",
+(B[m[32m+        "a\\b",
+(B[m[32m+    ] {
+(B[m         let outcome = create_user_note(
+             &service,
+             UserNoteDraft {
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:578:
+             source_ids: vec![source_id.clone()],
+             supersedes: None,
+         };
+[31m-        let created = create_proposal(
+(B[m[31m-            service.state(),
+(B[m[31m-            &fx.space.space_id,
+(B[m[31m-            draft,
+(B[m[31m-            &now(),
+(B[m[31m-            false,
+(B[m[31m-        )
+(B[m[31m-        .unwrap();
+(B[m[32m+        let created =
+(B[m[32m+            create_proposal(service.state(), &fx.space.space_id, draft, &now(), false).unwrap();
+(B[m         leveler_mindspace::proposal::decide_proposal(
+             service.state(),
+             &fx.space.space_id,
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-mindspace/tests/r3_direct_and_attention.rs:635:
+         ProposalState::Applied
+     );
+     // High-risk / manual-only proposal was not touched.
+[31m-    assert!(!fx.config.vault_path.join("00-Inbox/manual-only.md").exists());
+(B[m[32m+    assert!(
+(B[m[32m+        !fx.config
+(B[m[32m+            .vault_path
+(B[m[32m+            .join("00-Inbox/manual-only.md")
+(B[m[32m+            .exists()
+(B[m[32m+    );
+(B[m     assert_eq!(
+         service
+             .state()
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli/tests/mindspace_commands.rs:859:
+     ));
+     assert_eq!(created["outcome"]["status"], "applied", "{created}");
+     let node_id = created["outcome"]["node_id"].as_str().unwrap().to_owned();
+[31m-    let first_revision = created["outcome"]["revision_id"].as_str().unwrap().to_owned();
+(B[m[31m-    let first_hash = created["outcome"]["content_hash"].as_str().unwrap().to_owned();
+(B[m[32m+    let first_revision = created["outcome"]["revision_id"]
+(B[m[32m+        .as_str()
+(B[m[32m+        .unwrap()
+(B[m[32m+        .to_owned();
+(B[m[32m+    let first_hash = created["outcome"]["content_hash"]
+(B[m[32m+        .as_str()
+(B[m[32m+        .unwrap()
+(B[m[32m+        .to_owned();
+(B[m     let note_path = vault.join("03-Knowledge/cli-note.md");
+     let first_content = std::fs::read_to_string(&note_path).unwrap();
+     assert!(first_content.contains("first body line"));
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli/tests/mindspace_commands.rs:878:
+             "--json",
+         ],
+     ));
+[31m-    assert!(list
+(B[m[31m-        .as_array()
+(B[m[31m-        .unwrap()
+(B[m[31m-        .iter()
+(B[m[31m-        .any(|node| node["node_id"] == node_id));
+(B[m[32m+    assert!(
+(B[m[32m+        list.as_array()
+(B[m[32m+            .unwrap()
+(B[m[32m+            .iter()
+(B[m[32m+            .any(|node| node["node_id"] == node_id)
+(B[m[32m+    );
+(B[m 
+     let shown = json(&leveler(
+         &root,
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli/tests/mindspace_commands.rs:898:
+             "--json",
+         ],
+     ));
+[31m-    assert!(shown["content"].as_str().unwrap().contains("first body line"));
+(B[m[32m+    assert!(
+(B[m[32m+        shown["content"]
+(B[m[32m+            .as_str()
+(B[m[32m+            .unwrap()
+(B[m[32m+            .contains("first body line")
+(B[m[32m+    );
+(B[m 
+     // Stale expected hash is a conflict: non-zero exit, no overwrite.
+     let stale = leveler(
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli/tests/mindspace_commands.rs:945:
+         ],
+     ));
+     assert_eq!(edited["outcome"]["status"], "applied", "{edited}");
+[31m-    let second_revision = edited["outcome"]["revision_id"].as_str().unwrap().to_owned();
+(B[m[31m-    let second_hash = edited["outcome"]["content_hash"].as_str().unwrap().to_owned();
+(B[m[31m-    assert!(std::fs::read_to_string(&note_path)
+(B[m[32m+    let second_revision = edited["outcome"]["revision_id"]
+(B[m[32m+        .as_str()
+(B[m         .unwrap()
+[31m-        .contains("second body line"));
+(B[m[32m+        .to_owned();
+(B[m[32m+    let second_hash = edited["outcome"]["content_hash"]
+(B[m[32m+        .as_str()
+(B[m[32m+        .unwrap()
+(B[m[32m+        .to_owned();
+(B[m[32m+    assert!(
+(B[m[32m+        std::fs::read_to_string(&note_path)
+(B[m[32m+            .unwrap()
+(B[m[32m+            .contains("second body line")
+(B[m[32m+    );
+(B[m 
+     let revisions = json(&leveler(
+         &root,
+Diff in /Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli/tests/mindspace_commands.rs:987:
+         ],
+     ));
+     assert_eq!(restored["outcome"]["status"], "applied", "{restored}");
+[31m-    assert!(std::fs::read_to_string(&note_path)
+(B[m[31m-        .unwrap()
+(B[m[31m-        .contains("first body line"));
+(B[m[32m+    assert!(
+(B[m[32m+        std::fs::read_to_string(&note_path)
+(B[m[32m+            .unwrap()
+(B[m[32m+            .contains("first body line")
+(B[m[32m+    );
+(B[m 
+     let issues = json(&leveler(
+         &root,

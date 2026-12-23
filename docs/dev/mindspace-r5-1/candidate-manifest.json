@@ -1,0 +1,59 @@
+{
+  "program": "CodeLeveler MindSpace R5.1 — Local V1 Product Closure & Memory Efficiency",
+  "created_utc": "2026-12-23T07:59:48Z",
+  "platform": "macOS Darwin 25.6.0 arm64",
+  "branch": "mindspace-r5-1",
+  "worktree": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1",
+  "base_main_commit": "a4358a53",
+  "merged_main_commit": "258e25c8",
+  "head_commit": "b625916be36debc546eede6385f48995728d6f33",
+  "production_source_commit": "fbc2deabe68c5b800aad6cd34cc21674123710b8",
+  "local_main_commit": "258e25c80cb00f06ee099c21acc61ba35ae46d89",
+  "status": {
+    "IMPLEMENTATION COMPLETE": true,
+    "VALIDATION COMPLETE": "true with Phase 6 deferred by user and full 100/10 matrix NOT_RUN",
+    "COMMITTED": true,
+    "PUSHED": false,
+    "INTEGRATED": "false — local main has uncommitted parallel TUI changes and running daemon; main worktree preserved untouched",
+    "RELEASED": false,
+    "INSTALLED": false
+  },
+  "artifacts": {
+    "release_binary": {
+      "path": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/target/release/leveler",
+      "bytes": 107184384,
+      "sha256": "ba7d0b6b1aba1feb9c00fa60931fa796ace7a3f52bdb1ca6d9cbcf06d4cbc0e8",
+      "version": "1.0.30 (fbc2deabe68c)",
+      "built_from": "fbc2deabe68c5b800aad6cd34cc21674123710b8"
+    },
+    "debug_binary": {
+      "path": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/target/debug/leveler",
+      "bytes": 352663592,
+      "sha256": "40b8fc7b9c0637bba85e0c14afed15d6db27cd94d7ed3fcd1efd8341ae291db3",
+      "version": "1.0.30 (fbc2deabe68c)",
+      "built_from": "fbc2deabe68c5b800aad6cd34cc21674123710b8"
+    },
+    "evidence_dir": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/docs/dev/mindspace-r5-1/evidence",
+    "evidence_manifest": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/docs/dev/mindspace-r5-1/EVIDENCE_MANIFEST.md",
+    "acceptance_matrix": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/docs/dev/mindspace-r5-1/acceptance-matrix.json"
+  },
+  "gates": {
+    "workspace_check_all_features": "PASS",
+    "clippy_affected": "PASS (0 warnings)",
+    "arch": "PASS",
+    "schema_export": "PASS 3/3",
+    "fmt_touched_files": "PASS",
+    "fmt_workspace": "FAIL (4 pre-existing untouched baseline files)",
+    "unit_integration": "PASS selected (see full-regression-report.md)",
+    "real_desktop": "PASS (passed=true, page_errors=[], 20 screenshots)",
+    "real_obsidian": "PASS 26/26",
+    "tui_pty": "PASS",
+    "organizer_ab": "PASS (median total -30.94%, fresh -67.05%, quality 97.6% >= 96%, safety 100%)",
+    "lifecycle_ab": "PASS 3 modes x 7 tasks; full 100 dialogues/10 coding tasks NOT_RUN",
+    "release_scale": "PASS 1k/5k/10k default + 20k raised cap; 20k default explicit truncation guard recorded",
+    "phase6_soak_24h": "DEFERRED/NOT_RUN",
+    "phase6_dogfood_3day": "DEFERRED/NOT_RUN",
+    "release_lab_gates": "NOT_RUN"
+  },
+  "limitations_pointer": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/docs/dev/mindspace-r5-1/remaining-gaps.md"
+}

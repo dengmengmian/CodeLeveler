@@ -1,0 +1,62 @@
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-app)
+   Compiling leveler-runtime-host v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-runtime-host)
+   Compiling leveler-server v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-server)
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 48.50s
+     Running tests/mindspace_r5_commands.rs (target/debug/deps/mindspace_r5_commands-e285c018409c1727)
+
+running 4 tests
+test usage_command_reports_empty_ledger_without_creating_workspace_database ... ok
+test restore_cli_blocks_forget_revival_until_explicitly_allowed ... ok
+test backup_verify_restore_preflight_and_new_home_restore ... ok
+test cutover_preflight_apply_status_and_rollback_preserve_both_backends ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.35s
+
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.67s
+     Running tests/mindspace_commands.rs (target/debug/deps/mindspace_commands-b6a75fc5ccf68200)
+
+running 6 tests
+test help_lists_mindspace_subcommands_without_starting_runtime ... ok
+test proposals_and_observations_cli_are_hash_bound_and_commit_through_authority ... ok
+test status_is_disabled_by_default_and_creates_nothing ... ok
+test notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract ... ok
+test init_reconcile_search_graph_health_rebuild_and_forget_end_to_end ... ok
+test migrate_layout_dry_run_apply_preserves_identity_and_blocks_unsafe_conflicts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.27s
+
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+     Running tests/mindspace_assets_commands.rs (target/debug/deps/mindspace_assets_commands-64d6a2c34dd742f7)
+
+running 2 tests
+test assets_help_lists_subcommands_and_external_reference_flow ... ok
+test assets_import_show_search_verify_retry_and_forget_cli_contract ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.05s
+
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running tests/mindspace_visual_commands.rs (target/debug/deps/mindspace_visual_commands-1b875ed76ca11ed0)
+
+running 2 tests
+test visual_analyze_rejects_unsupported_model_and_bad_selection ... ok
+test visual_analyze_consent_show_and_cancel_over_cli ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.98s
+
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-r5-1/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.49s
+     Running tests/mindspace_visual_runtime_kill.rs (target/debug/deps/mindspace_visual_runtime_kill-72c0f17ac4df17b2)
+
+running 1 test
+test real_runtime_sigkill_preserves_completed_pages_and_forget_blocks_writeback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.77s
+

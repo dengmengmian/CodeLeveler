@@ -1,0 +1,17 @@
+
+running 1 test
+test r5_scale_benchmark ... 
+thread 'r5_scale_benchmark' panicked at capabilities/leveler-mindspace/tests/r5_scale.rs:450:5:
+assertion `left == right` failed: ReconcileReport { scanned_files: 10000, unchanged: 0, adopted: 0, adopted_existing_identity: 0, external_edits: 0, moves: 0, renames: 0, deleted: 0, revived: 0, parse_errors: 0, identity_conflicts: 0, pending_adoptions: 0, truncated: true, index_synced: true, index_error: None, intent_recovery: RecoveryReport { rolled_forward: [], aborted: [], conflicted: [], critical: [] }, forget_recovery: ForgetRecovery { completed: [], failed: [] }, warnings: ["file limit 10000 reached"] }
+  left: 0
+ right: 20000
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    r5_scale_benchmark
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.38s
+
