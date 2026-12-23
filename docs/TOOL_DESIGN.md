@@ -82,3 +82,13 @@ Desktop references bind to a session, window and observation generation. Image c
 `computer_verify` checks a window previously observed by the session. The host binds the window and process. Window actions can use the same conditions in `computer_act.verify`, bound before dispatch. All 1–8 window or element predicates must hold together within at most 10 seconds. A zero `timeout_ms` takes one sample. Keep `computer_action` and `computer_verification` separate. Only `satisfied` confirms the expectation. An unmet or unknown condition never triggers an action replay.
 
 On macOS with Companion configured, Companion captures video. The `computer_record` tool retains session ownership, cancellation, duration limits and control over the final output path.
+
+## Session schedules
+
+`session_schedule` gets the session identity from the top-level tool context. The model cannot specify a target session. Child agents cannot call this tool. Creation requires `prompt` and `interval_secs` and accepts an optional `name`. Omit expiry or provide exactly one of `expires_in_secs` and an RFC 3339 `expires_at`. The `list` action takes only the action name. The `pause`, `resume` and `cancel` actions also require a task `id` from this session.
+
+```json
+{"action":"create","interval_secs":60,"prompt":"Check this project and report new changes in this conversation."}
+```
+
+The runtime claims each batch of due triggers atomically before submitting a turn, so each batch can start at most one turn. A process exit after the claim can lose that report. The `trigger_count` field counts claims and cannot prove delivery. See the [usage guide](USAGE.md#session-level-wakeups).

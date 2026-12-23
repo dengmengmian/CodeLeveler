@@ -208,7 +208,7 @@ impl RunOutcome {
 /// The global schedule store. One SQLite file under the Leveler home.
 #[derive(Debug, Clone)]
 pub struct ScheduleStore {
-    pool: Pool<Sqlite>,
+    pub(crate) pool: Pool<Sqlite>,
 }
 
 impl ScheduleStore {

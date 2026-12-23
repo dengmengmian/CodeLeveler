@@ -72,7 +72,7 @@ impl CapabilityId {
             .find(|id| id.as_str() == value)
             .ok_or_else(|| format!("unknown capability: {value}"))
     }
-    fn description(self) -> &'static str {
+    pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Browser => "Browse/interact with pages",
             Self::ComputerUse => "Observe/control the desktop",
@@ -85,7 +85,10 @@ impl CapabilityId {
             Self::Authoring => "Manage agents/skills",
             Self::HostInteraction => "Ask the user",
             Self::ExternalTools => "Connected MCP tools",
-            Self::Schedule => "Manage scheduled automation",
+            Self::Schedule => {
+                "Use session_schedule for periodic checks and reports in this conversation \
+                without shell sleep loops. Also supports independent scheduled automation."
+            }
             Self::Secrets => "Configure credentials",
         }
     }
@@ -112,7 +115,7 @@ pub fn tool_capability(name: &str) -> Option<CapabilityId> {
         }
         "request_user_input" => Some(CapabilityId::HostInteraction),
         "secret_apply" | "secret_inspect" | "secret_generate" => Some(CapabilityId::Secrets),
-        "schedule_inspect" | "schedule_manage" => Some(CapabilityId::Schedule),
+        "schedule_inspect" | "schedule_manage" | "session_schedule" => Some(CapabilityId::Schedule),
         name if name.starts_with("mcp__") => Some(CapabilityId::ExternalTools),
         _ => None,
     }
@@ -1213,6 +1216,7 @@ mod on_demand_pack_tests {
         for (tool, id) in [
             ("schedule_inspect", CapabilityId::Schedule),
             ("schedule_manage", CapabilityId::Schedule),
+            ("session_schedule", CapabilityId::Schedule),
             ("secret_apply", CapabilityId::Secrets),
             ("secret_inspect", CapabilityId::Secrets),
             ("secret_generate", CapabilityId::Secrets),

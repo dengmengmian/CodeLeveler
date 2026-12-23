@@ -23,7 +23,9 @@ use leveler_client_protocol::schedule::{
 };
 use leveler_execution::RiskLevel;
 use leveler_project::Layout;
-use leveler_schedule::ScheduleManager;
+use leveler_schedule::{
+    NewSessionWakeup, ScheduleId, ScheduleManager, ScheduleStore, SessionWakeup,
+};
 use leveler_tools::{Tool, ToolContext, ToolError, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -221,6 +223,489 @@ impl Tool for ScheduleInspectTool {
             response = self.manager.handle(request) => response,
         };
         Ok(render_response(response))
+    }
+}
+
+// ── session_schedule ────────────────────────────────────────────────────────
+
+/// What to do with a session-scoped wakeup.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SessionScheduleAction {
+    Create,
+    List,
+    Pause,
+    Resume,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionScheduleInput {
+    action: SessionScheduleAction,
+    /// Wakeup id from `create` or `list`; required by `pause`, `resume` and `cancel`.
+    #[serde(default)]
+    id: Option<String>,
+    /// `create`: short display name (defaults to "scheduled wakeup").
+    #[serde(default)]
+    name: Option<String>,
+    /// `create`: instruction for the new turn triggered on this conversation's
+    /// model. State what to check and what to report back here.
+    #[serde(default)]
+    prompt: Option<String>,
+    /// `create`: fixed interval in whole seconds, at least 1.
+    #[serde(default)]
+    interval_secs: Option<u64>,
+    /// `create`: optional lifetime in seconds from now (at most one year).
+    /// Expired wakeups never fire again and cannot be resumed.
+    #[serde(default)]
+    expires_in_secs: Option<u64>,
+    /// `create`: optional absolute expiry as an RFC3339 instant; mutually
+    /// exclusive with `expires_in_secs`.
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+pub(crate) struct SessionScheduleTool {
+    store: Arc<ScheduleStore>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl SessionScheduleTool {
+    pub(crate) fn new(store: Arc<ScheduleStore>, notify: Arc<tokio::sync::Notify>) -> Self {
+        Self { store, notify }
+    }
+
+    async fn run(
+        &self,
+        session_id: &leveler_client_protocol::SessionId,
+        input: SessionScheduleInput,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ToolOutput, ToolError> {
+        validate_session_action_fields(self.name(), &input)?;
+        let output = match input.action {
+            SessionScheduleAction::Create => {
+                let prompt = require_session_field("create", "prompt", input.prompt)?;
+                let interval_secs = input.interval_secs.ok_or_else(|| {
+                    invalid(
+                        self.name(),
+                        "`create` requires `interval_secs` (whole seconds, at least 1)",
+                    )
+                })?;
+                if interval_secs == 0
+                    || interval_secs > leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS
+                {
+                    return Err(invalid(
+                        self.name(),
+                        format!(
+                            "`interval_secs` must be between 1 and {} seconds (one year)",
+                            leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS
+                        ),
+                    ));
+                }
+                let expires_at = match (input.expires_in_secs, input.expires_at) {
+                    (Some(_), Some(_)) => {
+                        return Err(invalid(
+                            self.name(),
+                            "`create` accepts either `expires_in_secs` or `expires_at`, not both",
+                        ));
+                    }
+                    (Some(secs), None) => {
+                        if secs == 0 {
+                            return Err(invalid(
+                                self.name(),
+                                "`expires_in_secs` must be at least 1",
+                            ));
+                        }
+                        if secs > leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS {
+                            return Err(invalid(
+                                self.name(),
+                                format!(
+                                    "`expires_in_secs` may not exceed {} seconds (one year)",
+                                    leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS
+                                ),
+                            ));
+                        }
+                        let duration = chrono::Duration::seconds(secs as i64);
+                        Some(now + duration)
+                    }
+                    (None, Some(raw)) => {
+                        let raw = raw.trim();
+                        let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+                            .map(|value| value.with_timezone(&chrono::Utc))
+                            .map_err(|error| {
+                                invalid(
+                                    self.name(),
+                                    format!(
+                                        "`expires_at` must be an RFC3339 instant such as \
+                                         2030-01-01T00:00:00Z: {error}"
+                                    ),
+                                )
+                            })?;
+                        if parsed.signed_duration_since(now).num_seconds()
+                            > leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS as i64
+                        {
+                            return Err(invalid(
+                                self.name(),
+                                format!(
+                                    "`expires_at` may not be more than {} seconds (one year) \
+                                     from now",
+                                    leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS
+                                ),
+                            ));
+                        }
+                        Some(parsed)
+                    }
+                    (None, None) => None,
+                };
+                let name = input.name.unwrap_or_else(|| "scheduled wakeup".to_string());
+                let created = match self
+                    .store
+                    .create_session_wakeup(NewSessionWakeup {
+                        session_id: session_id.clone(),
+                        name,
+                        prompt,
+                        interval_secs,
+                        expires_at,
+                    })
+                    .await
+                {
+                    Ok(created) => created,
+                    Err(error) => {
+                        return Ok(ToolOutput::error(format!(
+                            "session schedule request failed: {error}"
+                        )));
+                    }
+                };
+                self.notify.notify_one();
+                let view = session_wakeup_json(&created, now);
+                ToolOutput::ok(format!(
+                    "created: {}\n{}",
+                    created.id,
+                    render_session_wakeup(&created, now)
+                ))
+                .with_metadata(serde_json::json!({
+                    "kind": "changed",
+                    "schedule": view,
+                }))
+            }
+            SessionScheduleAction::List => {
+                let wakes = match self.store.session_wakeups(session_id).await {
+                    Ok(wakes) => wakes,
+                    Err(error) => {
+                        return Ok(ToolOutput::error(format!(
+                            "session schedule request failed: {error}"
+                        )));
+                    }
+                };
+                let views: Vec<serde_json::Value> = wakes
+                    .iter()
+                    .map(|wake| session_wakeup_json(wake, now))
+                    .collect();
+                let mut content = format!("schedules: {}\n", wakes.len());
+                if wakes.is_empty() {
+                    content.push_str("(no session schedules)\n");
+                }
+                for wake in &wakes {
+                    content.push_str(&format!(
+                        "- id={} name={} status={} interval_secs={} next_run_at={} \
+                         expires_at={} pending={} trigger_count={}\n  prompt: {}\n",
+                        wake.id,
+                        wake.name,
+                        wake.status(now).as_str(),
+                        wake.interval_secs,
+                        rfc3339(wake.next_run_at),
+                        wake.expires_at
+                            .map(rfc3339)
+                            .unwrap_or_else(|| "none".into()),
+                        wake.pending_since.is_some(),
+                        wake.trigger_count,
+                        wake.prompt.replace('\n', " "),
+                    ));
+                }
+                ToolOutput::ok(content).with_metadata(serde_json::json!({
+                    "kind": "list",
+                    "schedules": views,
+                }))
+            }
+            SessionScheduleAction::Pause => {
+                let id = require_session_id(self.name(), "pause", input.id)?;
+                match self.store.pause_session_wakeup(session_id, &id).await {
+                    Ok(Some(wake)) => {
+                        self.notify.notify_one();
+                        let view = session_wakeup_json(&wake, now);
+                        ToolOutput::ok(format!(
+                            "paused: {}\n{}",
+                            wake.id,
+                            render_session_wakeup(&wake, now)
+                        ))
+                        .with_metadata(serde_json::json!({
+                            "kind": "changed",
+                            "schedule": view,
+                        }))
+                    }
+                    Ok(None) => ToolOutput::error(format!(
+                        "session wakeup {id} was not found in this conversation"
+                    )),
+                    Err(error) => {
+                        ToolOutput::error(format!("session schedule request failed: {error}"))
+                    }
+                }
+            }
+            SessionScheduleAction::Resume => {
+                let id = require_session_id(self.name(), "resume", input.id)?;
+                match self.store.resume_session_wakeup(session_id, &id, now).await {
+                    Ok(wake) => {
+                        self.notify.notify_one();
+                        let view = session_wakeup_json(&wake, now);
+                        ToolOutput::ok(format!(
+                            "resumed: {}\n{}",
+                            wake.id,
+                            render_session_wakeup(&wake, now)
+                        ))
+                        .with_metadata(serde_json::json!({
+                            "kind": "changed",
+                            "schedule": view,
+                        }))
+                    }
+                    Err(leveler_schedule::ScheduleError::NotFound(_)) => ToolOutput::error(
+                        format!("session wakeup {id} was not found in this conversation"),
+                    ),
+                    Err(error) => {
+                        ToolOutput::error(format!("session schedule request failed: {error}"))
+                    }
+                }
+            }
+            SessionScheduleAction::Cancel => {
+                let id = require_session_id(self.name(), "cancel", input.id)?;
+                match self.store.remove_session_wakeup(session_id, &id).await {
+                    Ok(true) => {
+                        self.notify.notify_one();
+                        ToolOutput::ok(format!("cancelled: {id}\n")).with_metadata(
+                            serde_json::json!({
+                                "kind": "removed",
+                                "id": id.as_str(),
+                            }),
+                        )
+                    }
+                    Ok(false) => ToolOutput::error(format!(
+                        "session wakeup {id} was not found in this conversation"
+                    )),
+                    Err(error) => {
+                        ToolOutput::error(format!("session schedule request failed: {error}"))
+                    }
+                }
+            }
+        };
+        Ok(output)
+    }
+}
+
+fn validate_session_action_fields(
+    tool: &str,
+    input: &SessionScheduleInput,
+) -> Result<(), ToolError> {
+    if matches!(input.action, SessionScheduleAction::Create) {
+        if input.id.is_some() {
+            return Err(invalid(tool, "create does not accept id"));
+        }
+    } else {
+        if matches!(input.action, SessionScheduleAction::List) && input.id.is_some() {
+            return Err(invalid(tool, "list does not accept id"));
+        }
+        if input.name.is_some()
+            || input.prompt.is_some()
+            || input.interval_secs.is_some()
+            || input.expires_in_secs.is_some()
+            || input.expires_at.is_some()
+        {
+            return Err(invalid(
+                tool,
+                "only create accepts name, prompt, interval_secs or expiry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn require_session_field(
+    action: &str,
+    field: &str,
+    value: Option<String>,
+) -> Result<String, ToolError> {
+    value.ok_or_else(|| invalid("session_schedule", format!("`{action}` requires `{field}`")))
+}
+
+fn require_session_id(
+    tool: &str,
+    action: &str,
+    id: Option<String>,
+) -> Result<ScheduleId, ToolError> {
+    let id = require_field(tool, action, "id", id)?;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(invalid(
+            tool,
+            format!("`{action}` requires `id`; call `list` to find the wakeup id"),
+        ));
+    }
+    Ok(ScheduleId::new(id))
+}
+
+fn rfc3339(value: chrono::DateTime<chrono::Utc>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn session_wakeup_json(
+    wake: &SessionWakeup,
+    now: chrono::DateTime<chrono::Utc>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": wake.id.as_str(),
+        "session_id": wake.session_id.as_str(),
+        "name": wake.name,
+        "prompt": wake.prompt,
+        "interval_secs": wake.interval_secs,
+        "status": wake.status(now).as_str(),
+        "enabled": wake.enabled,
+        "next_run_at": rfc3339(wake.next_run_at),
+        "expires_at": wake.expires_at.map(rfc3339),
+        "pending": wake.pending_since.is_some(),
+        "pending_since": wake.pending_since.map(rfc3339),
+        "pending_merged": wake.pending_merged,
+        "trigger_count": wake.trigger_count,
+        "last_triggered_at": wake.last_triggered_at.map(rfc3339),
+        "last_error": wake.last_error,
+        "created_at": rfc3339(wake.created_at),
+    })
+}
+
+fn render_session_wakeup(wake: &SessionWakeup, now: chrono::DateTime<chrono::Utc>) -> String {
+    format!(
+        "id: {}\nname: {}\nstatus: {}\nenabled: {}\ninterval_secs: {}\n\
+         next_run_at: {}\nexpires_at: {}\npending: {}\npending_merged: {}\n\
+         trigger_count: {}\nlast_triggered_at: {}\nlast_error: {}\nprompt: {}\n",
+        wake.id,
+        wake.name,
+        wake.status(now).as_str(),
+        wake.enabled,
+        wake.interval_secs,
+        rfc3339(wake.next_run_at),
+        wake.expires_at
+            .map(rfc3339)
+            .unwrap_or_else(|| "none".into()),
+        wake.pending_since.is_some(),
+        wake.pending_merged,
+        wake.trigger_count,
+        wake.last_triggered_at
+            .map(rfc3339)
+            .unwrap_or_else(|| "none".into()),
+        wake.last_error.as_deref().unwrap_or("none"),
+        wake.prompt,
+    )
+}
+
+#[async_trait]
+impl Tool for SessionScheduleTool {
+    fn name(&self) -> &str {
+        "session_schedule"
+    }
+
+    fn description(&self) -> &str {
+        "Schedule, inspect, pause, resume or cancel periodic wakeups for THIS conversation. \
+         A wakeup starts a new turn in this same session at a fixed interval, using this \
+         session's model and permissions and the normal approval flow. Use it when the user \
+         asks to watch or follow something over time and report back in this conversation \
+         (for example checking another agent's project for changes every minute) instead of \
+         running a long-lived shell loop. No model or shell runs between triggers; when a \
+         turn is already running, due triggers wait at low priority and coalesce into one \
+         later follow-up turn. Schedules persist but only fire while this session is open; \
+         reopening it restores unexpired schedules. Pause stops firing; resume restarts the \
+         interval from the resume time; cancel removes the schedule; expired schedules never \
+         fire. This tool cannot target another session and is unavailable to subagents. For \
+         user-global unattended automations, reminders, shell commands or email, use \
+         schedule_manage instead."
+    }
+
+    fn requires_workspace(&self) -> bool {
+        false
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        let mut schema = leveler_tools::tools::schema_of::<SessionScheduleInput>();
+        for field in ["interval_secs", "expires_in_secs"] {
+            schema["properties"][field]["minimum"] = serde_json::json!(1);
+            schema["properties"][field]["maximum"] =
+                serde_json::json!(leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS);
+        }
+        schema["allOf"] = serde_json::json!([
+            {
+                "if": {"properties":{"action":{"const":"create"}}},
+                "then": {
+                    "required":["prompt","interval_secs"],
+                    "properties":{
+                        "id":false, "prompt":{"type":"string","minLength":1},
+                        "interval_secs":{"type":"integer"}
+                    },
+                    "not":{"required":["expires_at","expires_in_secs"]}
+                },
+                "else":{"properties":{"name":false,"prompt":false,"interval_secs":false,
+                                      "expires_at":false,"expires_in_secs":false}}
+            },
+            {
+                "if":{"properties":{"action":{"enum":["pause","resume","cancel"]}}},
+                "then":{"required":["id"],"properties":{"id":{"type":"string","minLength":1}}},
+                "else":{"properties":{"id":false}}
+            }
+        ]);
+        schema
+    }
+
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::WorkspaceWrite
+    }
+
+    fn approval_reason(&self, input: &serde_json::Value, _context: &ToolContext) -> Option<String> {
+        let input: SessionScheduleInput = serde_json::from_value(input.clone()).ok()?;
+        if !matches!(input.action, SessionScheduleAction::Create) {
+            return None;
+        }
+        let name = input.name.as_deref().unwrap_or("scheduled wakeup");
+        let interval = input
+            .interval_secs
+            .map(|secs| format!("每 {secs} 秒"))
+            .unwrap_or_else(|| "(未指定间隔)".into());
+        Some(format!(
+            "在本会话创建定时唤醒「{name}」:{interval}。触发时会在当前会话发起新回合,\
+             沿用本会话的模型与权限;不创建无人值守授权。"
+        ))
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        context: ToolContext,
+        cancellation: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let input: SessionScheduleInput = leveler_tools::tools::parse_input(self.name(), input)?;
+        if context.writer_scope.is_some() {
+            return Ok(ToolOutput::error(
+                "session_schedule is available only to the top-level agent; a delegated \
+                 child cannot create or manage session wakeups",
+            ));
+        }
+        let Some(session_id) = context.session_scope.as_deref() else {
+            return Ok(ToolOutput::error(
+                "session_schedule requires an active conversation; no session is attached",
+            ));
+        };
+        let session_id = leveler_client_protocol::SessionId::new(session_id.to_string());
+        let now = leveler_core::now();
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Ok(ToolOutput::error("session schedule request cancelled")),
+            result = self.run(&session_id, input, now) => result,
+        }
     }
 }
 
@@ -1655,6 +2140,408 @@ mod tests {
             created.content
         );
         assert!(created.content.contains("requires_regrant=true"));
+    }
+
+    #[tokio::test]
+    async fn the_session_schedule_schema_is_scoped_to_the_current_session() {
+        let fixture = fixture().await;
+        let schema = session_tool(&fixture).input_schema();
+        let conditions = schema["allOf"]
+            .as_array()
+            .expect("action-specific requirements");
+        assert!(
+            conditions.iter().any(
+                |rule| rule["if"]["properties"]["action"]["const"] == "create"
+                    && rule["then"]["required"] == json!(["prompt", "interval_secs"])
+            )
+        );
+        assert!(
+            conditions
+                .iter()
+                .any(|rule| rule["if"]["properties"]["action"]["enum"]
+                    == json!(["pause", "resume", "cancel"])
+                    && rule["then"]["required"] == json!(["id"]))
+        );
+        let properties = schema["properties"].as_object().expect("object schema");
+        assert!(
+            !properties.contains_key("session_id"),
+            "the model must not choose a target session: {schema}"
+        );
+        let actions = schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("action enum: {}", schema["properties"]["action"]));
+        assert_eq!(
+            actions,
+            &vec![
+                json!("create"),
+                json!("list"),
+                json!("pause"),
+                json!("resume"),
+                json!("cancel")
+            ]
+        );
+        for key in ["interval_secs", "expires_in_secs"] {
+            assert_eq!(
+                properties[key]["maximum"],
+                json!(leveler_schedule::MAX_SESSION_WAKEUP_LIFETIME_SECS),
+                "{key}"
+            );
+        }
+        assert!(properties.contains_key("prompt"));
+        assert!(properties.contains_key("expires_at"));
+        assert!(properties.contains_key("expires_in_secs"));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert!(
+            session_tool(&fixture)
+                .description()
+                .contains("this same session")
+        );
+    }
+
+    fn session_context(session: &str) -> ToolContext {
+        context().with_session_scope(session)
+    }
+
+    fn session_tool(fixture: &Fixture) -> SessionScheduleTool {
+        SessionScheduleTool::new(
+            fixture.manager.store().clone(),
+            Arc::new(tokio::sync::Notify::new()),
+        )
+    }
+
+    async fn run_in_session(
+        tool: &SessionScheduleTool,
+        session: &str,
+        args: Value,
+    ) -> Result<ToolOutput, ToolError> {
+        tool.execute(args, session_context(session), CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn session_schedule_create_list_pause_resume_and_cancel_round_trip() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let created = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "name": "watch peer",
+                "prompt": "Check the other project for changes and report them here.",
+                "interval_secs": 60,
+                "expires_in_secs": 3600,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!created.is_error, "{}", created.content);
+        assert!(
+            created.content.contains("watch peer"),
+            "{}",
+            created.content
+        );
+        assert!(
+            created.content.contains("status: active"),
+            "{}",
+            created.content
+        );
+        assert!(
+            created.content.contains("interval_secs: 60"),
+            "{}",
+            created.content
+        );
+        assert!(created.metadata["schedule"]["id"].is_string());
+        assert!(
+            !fixture
+                .manager
+                .store()
+                .session_wakeups(&leveler_client_protocol::SessionId::new("session-a"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let id = created.metadata["schedule"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let listed = run_in_session(&tool, "session-a", json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(!listed.is_error, "{}", listed.content);
+        assert!(listed.content.contains(&id), "{}", listed.content);
+        assert!(
+            listed.content.contains("Check the other project"),
+            "{}",
+            listed.content
+        );
+
+        let paused = run_in_session(&tool, "session-a", json!({"action": "pause", "id": id}))
+            .await
+            .unwrap();
+        assert!(!paused.is_error, "{}", paused.content);
+        assert!(
+            paused.content.contains("status: paused"),
+            "{}",
+            paused.content
+        );
+
+        let resumed = run_in_session(&tool, "session-a", json!({"action": "resume", "id": id}))
+            .await
+            .unwrap();
+        assert!(!resumed.is_error, "{}", resumed.content);
+        assert!(
+            resumed.content.contains("status: active"),
+            "{}",
+            resumed.content
+        );
+
+        let cancelled = run_in_session(&tool, "session-a", json!({"action": "cancel", "id": id}))
+            .await
+            .unwrap();
+        assert!(!cancelled.is_error, "{}", cancelled.content);
+        assert!(cancelled.content.contains(&id), "{}", cancelled.content);
+        let listed = run_in_session(&tool, "session-a", json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(
+            listed.content.contains("schedules: 0"),
+            "{}",
+            listed.content
+        );
+
+        let again = run_in_session(&tool, "session-a", json!({"action": "cancel", "id": id}))
+            .await
+            .unwrap();
+        assert!(again.is_error, "{}", again.content);
+    }
+
+    #[tokio::test]
+    async fn session_schedule_cannot_reach_another_session() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let created = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "name": "watch",
+                "prompt": "report changes",
+                "interval_secs": 30,
+            }),
+        )
+        .await
+        .unwrap();
+        let id = created.metadata["schedule"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let listed = run_in_session(&tool, "session-b", json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(!listed.is_error);
+        assert!(
+            listed.content.contains("schedules: 0"),
+            "{}",
+            listed.content
+        );
+        for action in ["pause", "resume", "cancel"] {
+            let output = run_in_session(&tool, "session-b", json!({"action": action, "id": id}))
+                .await
+                .unwrap();
+            assert!(
+                output.is_error,
+                "{action} must be refused: {}",
+                output.content
+            );
+        }
+        let stored = fixture
+            .manager
+            .store()
+            .session_wakeup(
+                &leveler_client_protocol::SessionId::new("session-a"),
+                &leveler_schedule::ScheduleId::new(id),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.enabled);
+    }
+
+    #[tokio::test]
+    async fn session_schedule_refuses_child_and_sessionless_contexts() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let args = json!({
+            "action": "create",
+            "name": "watch",
+            "prompt": "report changes",
+            "interval_secs": 30,
+        });
+        let child = tool
+            .execute(
+                args.clone(),
+                session_context("session-a").with_writer_scope("child-1"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(child.is_error, "{}", child.content);
+        let sessionless = tool
+            .execute(args, context(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(sessionless.is_error, "{}", sessionless.content);
+        assert!(
+            fixture
+                .manager
+                .store()
+                .session_wakeups(&leveler_client_protocol::SessionId::new("session-a"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn session_schedule_is_separate_from_unattended_automation() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let created = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "name": "watch",
+                "prompt": "report changes",
+                "interval_secs": 30,
+                "mode": "assisted",
+            }),
+        )
+        .await;
+        let error = created.expect_err("unknown fields are refused, never silently dropped");
+        assert!(error.to_string().contains("mode"), "{error}");
+        let created = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "name": "watch",
+                "prompt": "report changes",
+                "interval_secs": 30,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!created.is_error, "{}", created.content);
+        let listed = fixture
+            .manager
+            .handle(ScheduleRequest::List { filter: None })
+            .await;
+        match listed {
+            ScheduleResponse::List { schedules } => assert!(
+                schedules.is_empty(),
+                "a session wakeup must not create an unattended definition: {schedules:?}"
+            ),
+            other => panic!("unexpected list response: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn session_schedule_rejects_out_of_range_deadlines() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let result = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action":"create", "prompt":"report", "interval_secs":60,
+                "expires_in_secs": 10_000_000_000_000_u64
+            }),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn session_schedule_rejects_creation_fields_on_list() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let result = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action":"list", "prompt":"report", "interval_secs":60
+            }),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn session_schedule_validates_expiry_inputs() {
+        let fixture = fixture().await;
+        let tool = session_tool(&fixture);
+        let past = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "prompt": "report",
+                "interval_secs": 30,
+                "expires_in_secs": 0,
+            }),
+        )
+        .await
+        .expect_err("zero expiry is refused");
+        assert!(past.to_string().contains("expires_in_secs"), "{past}");
+        let both = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "prompt": "report",
+                "interval_secs": 30,
+                "expires_in_secs": 60,
+                "expires_at": "2030-01-01T00:00:00Z",
+            }),
+        )
+        .await
+        .expect_err("two expiry sources are refused");
+        assert!(both.to_string().contains("expires_in_secs"), "{both}");
+        let bad = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "prompt": "report",
+                "interval_secs": 30,
+                "expires_at": "not-a-time",
+            }),
+        )
+        .await
+        .expect_err("an unparseable expiry is refused");
+        assert!(bad.to_string().contains("expires_at"), "{bad}");
+        let already_past = run_in_session(
+            &tool,
+            "session-a",
+            json!({
+                "action": "create",
+                "prompt": "report",
+                "interval_secs": 30,
+                "expires_at": "2000-01-01T00:00:00Z",
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(already_past.is_error, "{}", already_past.content);
+        assert!(
+            already_past.content.contains("expiry"),
+            "{}",
+            already_past.content
+        );
     }
 
     #[tokio::test]

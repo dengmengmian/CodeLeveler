@@ -292,8 +292,8 @@ impl Executor {
         if self.depth > 0 && crate::child_profile::PARENT_ONLY_TOOLS.contains(&call.name.as_str()) {
             return Err(AdmitError::Refused {
                 reason: format!(
-                    "`{}` manages user-global schedules and is available only to the \
-                     top-level agent; a delegated child cannot inspect or change them",
+                    "`{}` manages scheduled automation and is available only to the \
+                     top-level agent; a delegated child cannot use it",
                     call.name
                 ),
                 call,

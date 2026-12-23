@@ -32,6 +32,7 @@ mod review_git;
 mod review_memory;
 mod review_prefetch;
 mod session_history;
+mod session_wakeups;
 
 use async_trait::async_trait;
 use tokio::sync::{broadcast, oneshot};
@@ -915,6 +916,8 @@ pub struct InProcessRuntimeClient {
     /// notification) were already announced, so a watcher and an explicit
     /// `/reload` observing the same generation announce it once.
     config_announced: Arc<std::sync::atomic::AtomicU64>,
+    /// Guards spawning one session-wakeup driver loop for this runtime.
+    session_wakeups_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type ChildCancels = Arc<Mutex<HashMap<SessionId, HashMap<String, CancellationToken>>>>;
@@ -2491,6 +2494,7 @@ impl InProcessRuntimeClient {
             tool_call_yields: Arc::new(Mutex::new(HashMap::new())),
             auxiliary_assists: Arc::new(AuxiliaryAssists::default()),
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             user_shells: Arc::new(crate::user_shell::UserShellStore::default()),
             checkpoints: Arc::new(crate::checkpoints::CheckpointStore::default()),
             live_views: Arc::new(crate::live_view::LiveViews::default()),
@@ -10674,6 +10678,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     self.notify_error(&session_id, format!("归档会话失败: {error}"));
                     return Ok(());
                 }
+                self.app.session_wakeup_notify().notify_one();
                 let _ = self.events.send(RuntimeEvent::SessionList {
                     sessions: self.list_sessions(true).await?,
                 });
@@ -10692,6 +10697,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     self.notify_error(&session_id, format!("恢复归档失败: {error}"));
                     return Ok(());
                 }
+                self.app.session_wakeup_notify().notify_one();
                 let _ = self.events.send(RuntimeEvent::SessionList {
                     sessions: self.list_sessions(true).await?,
                 });
@@ -14003,7 +14009,9 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
     }
 
     fn subscribe_session(&self, session_id: &SessionId) -> broadcast::Receiver<RuntimeEvent> {
-        self.events_for(session_id).subscribe()
+        let receiver = self.events_for(session_id).subscribe();
+        self.app.session_wakeup_notify().notify_one();
+        receiver
     }
 
     async fn snapshot(&self, session_id: &SessionId) -> Result<UiSessionSnapshot, ClientError> {

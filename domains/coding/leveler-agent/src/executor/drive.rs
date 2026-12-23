@@ -12926,6 +12926,14 @@ pub(crate) fn model_step_note(used: u32, ceiling: u32, already_sent: bool) -> Op
     ))
 }
 
+#[test]
+fn session_schedule_is_discoverable_before_enabling_the_pack() {
+    use crate::capability::CapabilityId;
+    let offer = capability_discovery_fact(&[(CapabilityId::Schedule, 3)]);
+    assert!(offer.contains("session_schedule"), "{offer}");
+    assert!(!capability_discovery_fact(&[(CapabilityId::Web, 1)]).contains("session_schedule"));
+}
+
 /// The capability-discovery fact for one request's session prefix.
 ///
 /// Two shapes, because they answer different questions. With nothing on offer
@@ -12951,7 +12959,12 @@ fn capability_discovery_fact(inventory: &[(crate::capability::CapabilityId, usiz
     );
     for (id, count) in inventory {
         let noun = if *count == 1 { "tool" } else { "tools" };
-        text.push_str(&format!("- {} ({count} {noun})\n", id.as_str()));
+        text.push_str(&format!("- {} ({count} {noun})", id.as_str()));
+        if *id == crate::capability::CapabilityId::Schedule {
+            text.push_str(" — ");
+            text.push_str(id.description());
+        }
+        text.push('\n');
     }
     text.push_str(
         "capability(action=\"list\") says what each pack is and why one is not on offer; \

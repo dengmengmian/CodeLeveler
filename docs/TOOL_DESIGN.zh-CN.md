@@ -82,3 +82,13 @@ Tool 实现 / 注入定义
 `computer_verify` 只读检查当前会话观察过的窗口，由宿主绑定窗口 ID 和进程。窗口操作可用 `computer_act.verify` 复用相同的检查条件，目标取自动作前的观察。支持 1–8 条同时成立的窗口或控件条件，最长等待 10 秒。`timeout_ms=0` 只采样一次。分别保留 `computer_action` 和 `computer_verification`，仅 `satisfied` 确认预期。未满足或未知不会触发动作重放。
 
 配置了 Companion 的 macOS 会话由 Companion 采集视频，`computer_record` 保留会话归属、取消、时限和最终路径控制。
+
+## 会话定时任务
+
+`session_schedule` 从顶层工具上下文取得会话身份。模型不能传入目标会话，子 Agent 无权调用。创建时必须提供 `prompt` 和 `interval_secs`，可选 `name`。到期时间可以省略，或在 `expires_in_secs` 和 RFC 3339 格式的 `expires_at` 中选一项。`list` 只接收动作名，`pause`、`resume`、`cancel` 还需要当前会话内的任务 `id`。
+
+```json
+{"action":"create","interval_secs":60,"prompt":"检查本项目的改动，在当前对话汇报新增变化。"}
+```
+
+运行时在提交回合前原子领取到期任务。同一批触发最多提交一次。领取后进程退出可能丢失当次汇报，`trigger_count` 记录领取次数，不能证明模型已完成汇报。详见[使用说明](USAGE.zh-CN.md#会话级定时唤醒)。

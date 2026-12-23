@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- **会话级定时唤醒。** 新增 `session_schedule` 工具，用于创建、查询、暂停、恢复、取消当前会话的定时唤醒（`create` 接收 `prompt` 与 `interval_secs`，可选名称和最长一年的过期时间）。到点后在原会话沿用该会话模型、实时权限与正常审批流程发起新回合，不需要无人值守授权，也不会创建全局定时定义。会话忙碌时到点触发以低优先级等待并合并为之后一次回合，用户输入优先；空闲时不占用模型或 shell。唤醒仅在会话打开且未归档时触发：关闭会话停止触发，重新打开恢复未过期任务（最多补触发一次），过期后不再触发，删除会话会清理；子代理与其他会话不能创建或管理。`schedule_inspect` / `schedule_manage` 与独立无人值守自动化语义保持不变。
 - **最小工具面。** 普通 Chat / Goal 默认执行面收敛为 `read`、`write`、`edit`、`command` 四个工具。`delete_file`、`move_file` 退役：删除与移动统一由 `command` 承载，继续受 Workspace Scope、审批与 Git snapshot 约束，但不复刻逐文件 CAS 与 no-clobber。`grep`、`find`、`ls`、`git_status`、`git_diff` 不再对普通会话广告，只保留给无法运行 `command` 的只读角色（Explorer / Reviewer / Investigator）。未新增 navigation 包或只读 Shell 别名。历史 transcript 仅保留显示用旧名称。 这五个工具的最终退役以 Windows 只读网络隔离为前提，当前标记为 BLOCKED；角色投影是阻塞状态下的实现，不是平台专属回退。
 - **Goal effect 绑定。** Goal 模式的 `command` 调用携带广告中的 `effect_id` 或 `escalate` 时，现在能通过 Registry 校验：执行器先完成验证与绑定，工具在封闭 Schema 校验前移除这两个 admission 字段。此前模型按广告传入 `effect_id` 会收到 `Additional properties are not allowed` 拒绝。
 - **桌面用户 Shell。** 输入框支持 `!command`。普通命令直接执行，显示真实输出、退出状态和停止操作；需要终端的命令打开现有集成终端，运行在 Runtime 持有的 PTY 上，退出后焦点回到输入框。两条路径都不产生模型请求。终端输入与字节不持久化；另一客户端只看到命令、cwd、状态和退出码。每个会话同时只有一个前台用户命令。

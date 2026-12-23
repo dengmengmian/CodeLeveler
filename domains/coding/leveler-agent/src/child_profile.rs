@@ -10,16 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use leveler_tools::ToolRegistry;
 
-/// Tools that act on user-global state outside this session and therefore
-/// belong to the top-level agent only.
-///
-/// Schedules are user-global (one store for every project and session). A
-/// delegated child that inherited `schedule_manage` could create, edit or
-/// remove automations the user never attached to this task, and read the whole
-/// schedule store through `schedule_inspect`. Neither is part of the work the
-/// parent delegated, so both are removed from every child class and refused at
-/// admission even when the session profile is Full.
-pub(crate) const PARENT_ONLY_TOOLS: &[&str] = &["schedule_inspect", "schedule_manage"];
+/// Tools that manage schedules outside the one task a child was delegated.
+/// User-global schedules are top-level work, and a session wakeup creates
+/// future turns in the parent conversation; neither belongs to a delegated
+/// child. Both are removed from every child class and refused at admission
+/// even when the session profile is Full.
+pub(crate) const PARENT_ONLY_TOOLS: &[&str] =
+    &["schedule_inspect", "schedule_manage", "session_schedule"];
 
 /// A sub-agent's role: its toolset and how it is prompted. Delegation is
 /// CC-style star topology — the parent spawns focused workers/explorers and
@@ -767,7 +764,12 @@ mod tests {
         }
 
         let mut registry = ToolRegistry::new();
-        for name in ["schedule_inspect", "schedule_manage", "read"] {
+        for name in [
+            "schedule_inspect",
+            "schedule_manage",
+            "session_schedule",
+            "read",
+        ] {
             registry.register(std::sync::Arc::new(NamedTool(name)));
         }
         for role in [

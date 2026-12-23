@@ -885,6 +885,7 @@ impl Application {
         // the id as evidence.
         let manager = self.schedule_manager().await?;
         manager.store().clear_session(session_id).await?;
+        manager.store().clear_session_wakeups(session_id).await?;
         let db = self.open_database().await?;
         let deleted = SessionRepository::new(&db).delete(session_id).await?;
         if deleted {
