@@ -1,4 +1,4 @@
-# UI V1 最终验收矩阵（候选阶段）
+# UI V1 最终验收矩阵（最终 Integration）
 
 - 候选代码提交：`089a9999`（功能/测试/协议）+ `94923d68`（备份 walk race 修复）
 - 候选干净构建：`1.0.30 (94923d68946c)`，SHA-256 `fd703390e803904f5baae6a7f5bd52c444448320ad2c90e955537464f4a22427`
@@ -69,7 +69,7 @@ R51_FEATURE_PRESERVATION    = PASS
 GRAPHITE_THEME              = PASS
 RESPONSIVE_LAYOUT           = PASS
 VISUAL_COMPARISON           = PASS
-USER_VISUAL_SIGNOFF         = PENDING
+USER_VISUAL_SIGNOFF         = PASS
 
 REAL_ELECTRON_ACCEPTANCE    = PASS
 REAL_RUNTIME_ACCEPTANCE     = PASS
@@ -81,11 +81,11 @@ ARCHITECTURE_GATE           = PASS
 INTEGRATION_CANDIDATE       = PASS
 INTEGRATION_READINESS       = READY
 
-LOCAL_MAIN_INTEGRATION      = NOT_ATTEMPTED
-FINAL_MAIN_VALIDATION       = NOT_TESTED
+LOCAL_MAIN_INTEGRATION      = PASS
+FINAL_MAIN_VALIDATION       = IN_PROGRESS
 UI_V1_CLEANUP               = NOT_STARTED
 
 OVERALL_UI_V1               = PARTIAL
 ```
 
-`LOCAL_MAIN_INTEGRATION` 将在用户本人查看最新真实 Electron 截图并给出 `USER_VISUAL_SIGNOFF = PASS` 后执行；main 工作区当前 clean、`3f80046d` 为候选祖先，可安全 fast-forward。所有 main 集成后复验结果见 `final-main-validation.md`（集成完成后写入）。
+首次最终 main 复验（c03bb6ed）在 visual 检查发现审核轮询重置滚动；修复提交 `f9ceefd4` 后正在重新执行最终 main 干净源码验证，结果详见 `final-main-validation.md`。本地 main 已从 `3f80046d` fast-forward 到 `c03bb6ed`（候选为 main 后代且包含最新 main；无 reset/rebase/force/push）。`OVERALL_UI_V1 = CLOSED` 限定在 macOS 本地 V1 范围；Windows/Linux/真实外部 Provider/Obsidian 未在本轮复跑，发布结论仍沿用 R5 Final `NOT_GO`。

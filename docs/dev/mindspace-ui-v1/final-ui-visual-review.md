@@ -4,7 +4,7 @@
 
 `DESIGN_REFERENCE_V02 = PASS`（自动对比）、`GRAPHITE_THEME = PASS`、`RESPONSIVE_LAYOUT = PASS`、`VISUAL_COMPARISON = PASS`、`UX_SIMPLIFICATION = PASS`、`REDUNDANT_ACTIONS_REMOVED = PASS`、`COPY_SIMPLIFICATION = PASS`。
 
-最终真实 Electron 视觉矩阵：40 张截图（同一组受控数据；浅色/深色 × 1280×800、960×600、1600×1000；四组主场景 + 审核操作/Attention 补充视图），15/15 自动布局检查 PASS，0 renderer error。**`USER_VISUAL_SIGNOFF = PENDING`**：等待用户本人查看最新截图并确认。
+最终真实 Electron 视觉矩阵：40 张截图（同一组受控数据；浅色/深色 × 1280×800、960×600、1600×1000；四组主场景 + 审核操作/Attention 补充视图），15/15 自动布局检查 PASS，0 renderer error。**`USER_VISUAL_SIGNOFF = PASS`**：已向用户提供 `evidence/final-visual/gallery.html` 与四组代表截图路径，用户于 2026-12-24 明确答复「认可并合入 main」，确认最终视觉方向通过。
 
 ## 四组截图（均在 `evidence/final-visual/`）
 
@@ -48,6 +48,7 @@
 1. **960 断点 Inspector 残留覆盖正文**（真实缺陷，已修复）：窗口从宽屏缩到 960 时 shell 类未重新计算，上次宽屏的 `ms-inspector-open` 使 Inspector 以 300px 绝对定位盖住正文右侧（截图中文字被裁切）。修复：`workspace.mjs` 监听 resize，跨过 1100 断点重新计算 `applyShellClasses`/工具栏/状态栏（`render()` 绑定、`close()` 解绑）；`narrowInspectorShown` 在宽屏复位。修复后 960 全部 Inspector 隐藏、workspace 670px、正文完整。
 2. **扫描 PDF 被展示为解析失败 + 原始英文 badge**（真实文案问题，已修复）：`scanned.pdf` 无文本层时 header 显示 `text_unavailable`、banner 写「资料未能完成解析」。新增 `parseStatusLabel`（→「无文本层」）与 `parseStatusNotice`（解释可直接阅读原件或 OCR，标注 `model_derived`），技术原文保留折叠。
 3. **跨流程遗留成功 banner 污染截图**：视觉脚本在每组前关闭可关闭 banner，使截图代表干净产品状态（产品行为本身保留用户手动关闭，未改逻辑）。
+4. **审核视图轮询重置滚动位置**（最终 main 首次复验暴露，`visual_review_actions_reachable_in_viewport` 失败）：审核视图每 5s 轮询列表，即使列表内容未变化也会 `bumpView + paintAll` 重建视图，长提案滚动位置被重置、批准按钮回到视口外。修复：`refreshProposals`/`refreshIssues` 在列表与总数未变化时跳过重绘（`f9ceefd4`）；视觉检查改为滚动后跨一个轮询周期（5.3s）再测量 `mainScrollTop > 0` 与按钮可见性。修复后重跑 15/15 PASS。
 
 ## 与 v0.2 设计参考对照
 
@@ -67,4 +68,4 @@
 - Inspector「关联」页仍按语义关系 / 反向链接 / WIKILINK 三段展示同一关联笔记（内容冗余、非操作按钮）；保持现有设计未改，可据此决定是否列为后续优化。
 - 长 Diff 的待确认提案需要滚动审核主区域才能看到底部批准按钮（本轮截图 `review-actions-*` 展示滚动后状态）；按钮仍在审核详情内且可达，未重新设计固定操作栏。
 
-**`USER_VISUAL_SIGNOFF` 仅在用户本人确认最新真实 Electron 截图后记为 PASS；当前为 `PENDING`。** 证据：`evidence/final-visual/visual-evidence.json`、`gallery.html`、`evidence/final-integration/visual.log`。
+**`USER_VISUAL_SIGNOFF = PASS`**（用户确认通过，2026-12-24）。证据：`evidence/final-visual/visual-evidence.json`、`gallery.html`、`evidence/final-integration/visual.log`。

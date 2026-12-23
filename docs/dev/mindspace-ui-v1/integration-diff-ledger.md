@@ -12,6 +12,8 @@
 
 未使用 reset/rebase/force；未触碰 main 工作区；未触碰其他 worktree（`mindspace-r0`）与 `mindspace-ui-v1` 原分支/工作树；未删除/改写 R5 Final 或并行任务提交。
 
+**集成结果**：本地 main 已从 `3f80046d` 安全 fast-forward 到 `c03bb6edb459ccf16da96ae1df672c0f2efbdb84`（Tree `ac9b8a06337a2f41fd1073e69826bd0179464c35`），候选提交 `089a9999`、`94923d68`、`c03bb6ed` 全部进入本地 main；未 push（`origin/main` 仍为 `3f80046d`）。最终 main 首次复验发现审核轮询（列表无变化仍重绘）会重置滚动位置，追加最小修复 `f9ceefd4`（`workspace.mjs` 无变化跳过重绘 + 视觉检查跨轮询验证）进入本地 main；随后从 `f9ceefd4`（含 docs 提交）重新构建复验。其后仅追加 docs/evidence 收尾提交（非 `docs/dev/` 源码差异为 0）。候选 worktree/分支与 UI V1 worktree/已合入分支在确认无未集成提交后清理，见 `cleanup-report.md`。
+
 ## 祖先继承核对
 
 | 提交 | 含义 | 是否为候选祖先 |
