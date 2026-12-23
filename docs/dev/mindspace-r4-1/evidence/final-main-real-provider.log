@@ -1,0 +1,32 @@
+   Compiling leveler-coding-core v1.0.30 (<final-main-verify>/domains/coding/leveler-coding-core)
+   Compiling cua-driver-sdk v0.78.0 (<final-main-verify>/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-execution v1.0.30 (<final-main-verify>/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (<final-main-verify>/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (<final-main-verify>/domains/coding/leveler-project)
+   Compiling leveler-client-protocol v1.0.30 (<final-main-verify>/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-storage v1.0.30 (<final-main-verify>/domains/coding/leveler-storage)
+   Compiling leveler-lsp v1.0.30 (<final-main-verify>/domains/coding/leveler-lsp)
+   Compiling leveler-skills v1.0.30 (<final-main-verify>/domains/coding/leveler-skills)
+   Compiling leveler-coding-context v1.0.30 (<final-main-verify>/domains/coding/leveler-coding-context)
+   Compiling leveler-native v1.0.30 (<final-main-verify>/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (<final-main-verify>/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (<final-main-verify>/domains/coding/leveler-vcs)
+   Compiling leveler-local-transport v1.0.30 (<final-main-verify>/products/codeleveler/leveler-local-transport)
+   Compiling leveler-schedule v1.0.30 (<final-main-verify>/products/codeleveler/leveler-schedule)
+   Compiling leveler-cua v1.0.30 (<final-main-verify>/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (<final-main-verify>/domains/coding/leveler-tools)
+   Compiling leveler-agent v1.0.30 (<final-main-verify>/domains/coding/leveler-agent)
+   Compiling leveler-app v1.0.30 (<final-main-verify>/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.31s
+     Running tests/mindspace_visual_real_provider.rs (target/debug/deps/mindspace_visual_real_provider-f8f7995d3270b1b2)
+
+running 1 test
+REAL_R41_IMAGE_ASSET=ast_01magaca9tqe9mxway5rfa85s9
+REAL_R41_IMAGE_OCR elapsed_ms=3983 status=completed model_derived=true usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1091, output_tokens: 276, cached_input_tokens: 768, cache_creation_input_tokens: 0, total_tokens: 1367, estimated_cost_usd_micros: Some(228), latency_ms: 3864 } text=Some(UiMindSpaceVisualResult { visible_text: "部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效", has_readable_text: true, text_regions: ["部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效"], visual_description: "A mostly blank white page with a single line of black text near the top-left corner.", elements: [UiMindSpaceVisualElement { kind: "text", label: "Header line", detail: "Single line of black text near the top-left of an otherwise blank white page." }], interpretations: [], unknowns: [], unreadable_regions: [], answer: None })
+REAL_R41_SCAN_ASSET=ast_01magace78204snrrfb6c0x2zs
+REAL_R41_SCAN_OCR elapsed_ms=6877 status=completed page=Some(1) usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1773, output_tokens: 275, cached_input_tokens: 1536, cache_creation_input_tokens: 0, total_tokens: 2048, estimated_cost_usd_micros: Some(323), latency_ms: 3367 } text=Some("部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效")
+REAL_R41_UNDERSTAND status=completed usage=UiMindSpaceVisualUsage { requests: 1, input_tokens: 1126, output_tokens: 648, cached_input_tokens: 768, cache_creation_input_tokens: 0, total_tokens: 1774, estimated_cost_usd_micros: Some(336), latency_ms: 5446 } visible_text=Some("部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效") description=Some("这是一张竖向的白色文档页面截图，整体几乎完全空白。仅在页面左上角靠近顶部的位置有一行黑色小号文字，横向排列，内容为“部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效”。页面其余区域（中部、下部、右侧）均为纯白，没有任何图表、表格、图片、页码、边框或其他可见元素。") answer=Some("这张页面几乎全为空白，只在左上角有一行黑色文字：“部署手册 第一页 部署窗口 ALPHA_R4_PDF 在 2026 年生效”。内容表明这是《部署手册》的第一页，涉及部署窗口标识 ALPHA_R4_PDF，并注明于 2026 年生效。页面其余部分没有任何其他文字、图表或图形。")
+test real_provider_vision_ocr_image_and_scanned_pdf ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.52s
+

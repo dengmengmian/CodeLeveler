@@ -85,6 +85,21 @@ R5_READINESS                = READY
 
 真实 Anthropic/其他视觉线路；Windows/Linux Desktop 与正式打包安装；Provider 最终账单对账；更细 SIGKILL 窗口；对抗性真实 Prompt Injection 图像；单页 CPU 渲染独立超时；超大文件/32MiB 长时压力；全 workspace 全部测试/Release/发布级 dogfood（按项目规则不在本轮）。
 
-## 集成与最终 main
+## 集成与最终 main（2026-12-23）
 
-待本候选合入最新本地 main 后记录最终 main Commit/Tree、二进制 SHA-256、最终 main 真实复验及清理状态。
+- 本地 main 集成：**Fast-Forward** 合入候选 `a0b98642`；随后并行任务将 `origin/main` 合入本地 main 形成 merge commit `73ab658a0008be8c0fb3155e99e3ffa999362247`（Tree `579578572555113110113ba07ec62cd7b4bffc79`），R4.1 提交 `971b02c7`/`a0b98642` 为其第一父线祖先；R4.1 文档/证据均已被 Git 跟踪。
+- **最终 main 干净构建**：为避开本地 main 工作区中另一并行任务尚未提交的 TUI/CUA 改动（未触碰、未清理其改动，按用户“不得覆盖其他任务改动”保留），从 main HEAD `73ab658a` 创建干净临时副本（非 `/tmp` 路径，避免测试环境的临时目录判定），`cargo build -p leveler-cli --locked` 从零构建 PASS：日志 `evidence/final-main-clean-build.log`，`leveler --version` = `1.0.30 (73ab658a0008)`，二进制 SHA-256 `ed697e436487b950c53b69626842d2072283de2b2f17187beabc836484323956`。
+- 最终 main 复验（全部在 `73ab658a` 干净副本上运行，日志均在 `evidence/final-main-*`）：
+  - 核心 crates（mindspace/media/memory/model/protocol/provider/storage）PASS；
+  - app lib **811 passed / 4 ignored**；MindSpace/Memory/R4.1 integration 11 targets PASS（含 mindspace_integration 16、mindspace_assets 4、mindspace_visual 7、memory_integration 28）；
+  - CLI 6/2/4/2/1 PASS，TUI **1981 passed / 23 ignored**，Coding Agent **787 passed**，protocol 167 + schema 3 PASS；
+  - workspace check PASS，`./dev arch` PASS（50 packages/64 rules/0 ratchet），受影响 8 crates clippy `-D warnings` PASS；
+  - 真实 DeepSeek Provider 测试 PASS（3 次调用；日志 `final-main-real-provider.log`）；
+  - 真实 10 类视觉样本评测 PASS（11 次调用，日志 `final-main-visual-eval.log` 与最终 `evidence/visual-eval/`）；
+  - 真实 Electron R4.1 E2E PASS（`final-main-desktop-real-run.log`，含笔记确认/Revision/CAS/原件不变/legacy 0/reload，`page_errors=[]`）；
+  - 真实 TUI PTY PASS（`final-main-tui-pty.log`，`passed=true`、`requests=2`）；
+  - R3 Desktop fixture E2E PASS（`final-main-r3-desktop.log`，note/revision/restore/conflict/search/graph/remember/reload/runtime+bridge recovery）；
+  - Desktop build + node 421 tests PASS（`final-main-desktop-tests.log`）。
+- 失败历史（最终 main 验证过程中的环境性失败，不隐藏）：首次在 `/tmp` 下临时副本运行集成测试时，`mindspace_disabled`/`mindspace_switch`/`mindspace_language`/`memory_integration` 失败；根因是既有 `is_ephemeral_cwd` 将 `/tmp` 下的工作区视为临时工作区而禁用 legacy memory capture（测试环境因素，非产品回归）；将干净副本移至非临时路径后同名测试全部 PASS（`final-main-app-integration.log`）。该记录不修改产品逻辑。
+- 未触碰其他任务：主工作区中并行任务的未提交 TUI/CUA/USAGE 改动保持原样；未执行 reset/clean/stash 清理它们，未替换 Homebrew、未 push/tag/release。R4.1 专属 worktree / 临时 clone 将在最终收口后清理。
+- 最终 main 的文档/证据收口提交为包含本报告的提交；验证代码源 commit 为 `73ab658a`（文档提交不改变产品代码/二进制）。

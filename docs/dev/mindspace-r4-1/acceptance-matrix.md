@@ -1,7 +1,7 @@
 # R4.1 需求 → 实现 → 验证矩阵
 
 候选 Commit：`971b02c7e0e2a00956e2ca3a6e603f8ada3db65a`（Tree `700e3bc394f101103a6a4cddb29ed017ffde94fd`），基于 main `26438902`。
-状态：PASS = 有当前候选上的日志/真实输出；PARTIAL = 有实现但真实覆盖有限；NOT_TESTED 单独列出。最终 main 复验见 `report.md` 与 `evidence/final-main-*`。
+状态：PASS = 有当前候选上的日志/真实输出；PARTIAL = 有实现但真实覆盖有限；NOT_TESTED 单独列出。最终 main `73ab658a`（非临时路径干净副本）复验全部 PASS，见 `report.md` 与 `evidence/final-main-*`。
 
 | 需求 | 实现 | 候选证据 | 状态 |
 | --- | --- | --- | --- |
