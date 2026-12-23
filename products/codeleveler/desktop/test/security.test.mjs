@@ -427,6 +427,10 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
    {type:'extract_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1'},
    {type:'forget_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,remove_original:true},
    {type:'propose_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',focus:'部署窗口'},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',model:'mock/mv',consent:false,reanalyze:false,allow_unknown_remote_retry:false,pages:[1,2]},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'understand',page_range:{start:1,end:3},question:'说明什么？',all_pages:false,operation_id:'op-1'},
+   {type:'consent_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',task_id:`vst_${'a'.repeat(26)}`,expected_content_hash:hash},
+   {type:'cancel_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',task_id:`vst_${'a'.repeat(26)}`},
  ];
  for(const command of valid){
    assert.doesNotThrow(()=>security.validateEnvelope(envelope(command)),command.type);
@@ -451,5 +455,16 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
    {type:'import_mind_space_asset',session_id:'s1',query_id:'q',path:'/tmp/a.txt',reference_only:'yes'},
    {type:'forget_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:'bad'},
    {type:'propose_mind_space_asset',session_id:'s1',query_id:'q',asset_id:'ast_1',focus:'x'.repeat(201)},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',pages:[0]},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',pages:[1,1]},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',pages:[2001]},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',page_range:{start:3,end:2}},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',page_range:{start:1,end:201}},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'vision'},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',model:'no-slash'},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',operation_id:'bad/id'},
+   {type:'request_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',expected_content_hash:hash,kind:'ocr',question:'x'.repeat(501)},
+   {type:'consent_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',task_id:'vst_bad',expected_content_hash:hash},
+   {type:'cancel_mind_space_visual_analysis',session_id:'s1',query_id:'q',asset_id:'ast_1',task_id:'not-a-task'},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
 });

@@ -1,0 +1,656 @@
+{
+  "model": "deepseek/deepseek-flash",
+  "fixtures": "self-created synthetic labels in labels.json; no private data",
+  "schema_rejects_unknown_evidence_identity": "covered by deterministic tests (mindspace_visual::visual_schema_retry_provider_failure_and_recovery_are_explicit and vision_fail_closed_on_transport_format_rejection_and_missing_consent)",
+  "scores": {
+    "zh-text.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:部署手册",
+          "ok": true
+        },
+        {
+          "name": "token:ALPHA_R41_ZH",
+          "ok": true
+        },
+        {
+          "name": "token:2026年12月23日",
+          "ok": true
+        },
+        {
+          "name": "token:09:30",
+          "ok": true
+        },
+        {
+          "name": "token:张三",
+          "ok": true
+        },
+        {
+          "name": "token:ROLLBACK_ZH_42",
+          "ok": true
+        },
+        {
+          "name": "token:prod-east-2",
+          "ok": true
+        },
+        {
+          "name": "token:请勿在窗口开始前重启服务",
+          "ok": true
+        }
+      ],
+      "passed_checks": 9,
+      "total_checks": 9,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "en-text.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:ReleaseNotes",
+          "ok": true
+        },
+        {
+          "name": "token:VisionR4.1",
+          "ok": true
+        },
+        {
+          "name": "token:DanaReed",
+          "ok": true
+        },
+        {
+          "name": "token:EN_VISION_7721",
+          "ok": true
+        },
+        {
+          "name": "token:READY",
+          "ok": true
+        },
+        {
+          "name": "token:notPENDING",
+          "ok": true
+        },
+        {
+          "name": "token:2026-12-2309:30UTC",
+          "ok": true
+        }
+      ],
+      "passed_checks": 8,
+      "total_checks": 8,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "table.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:项目",
+          "ok": true
+        },
+        {
+          "name": "token:负责人",
+          "ok": true
+        },
+        {
+          "name": "token:状态",
+          "ok": true
+        },
+        {
+          "name": "token:完成率",
+          "ok": true
+        },
+        {
+          "name": "token:资料迁移",
+          "ok": true
+        },
+        {
+          "name": "token:林晓",
+          "ok": true
+        },
+        {
+          "name": "token:已完成",
+          "ok": true
+        },
+        {
+          "name": "token:100%",
+          "ok": true
+        },
+        {
+          "name": "token:视觉解析",
+          "ok": true
+        },
+        {
+          "name": "token:陈墨",
+          "ok": true
+        },
+        {
+          "name": "token:进行中",
+          "ok": true
+        },
+        {
+          "name": "token:65%",
+          "ok": true
+        },
+        {
+          "name": "token:回归验收",
+          "ok": true
+        },
+        {
+          "name": "token:周岚",
+          "ok": true
+        },
+        {
+          "name": "token:未开始",
+          "ok": true
+        },
+        {
+          "name": "token:0%",
+          "ok": true
+        },
+        {
+          "name": "row_pattern:资料迁移.{0,120}林晓.{0,120}已完成.{0,120}100%",
+          "ok": true
+        },
+        {
+          "name": "row_pattern:视觉解析.{0,120}陈墨.{0,120}进行中.{0,120}65%",
+          "ok": true
+        },
+        {
+          "name": "row_pattern:回归验收.{0,120}周岚.{0,120}未开始.{0,120}0%",
+          "ok": true
+        }
+      ],
+      "passed_checks": 20,
+      "total_checks": 20,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "chart.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:月度调用量",
+          "ok": true
+        },
+        {
+          "name": "token:千次",
+          "ok": true
+        },
+        {
+          "name": "token:Jan",
+          "ok": true
+        },
+        {
+          "name": "token:Feb",
+          "ok": true
+        },
+        {
+          "name": "token:Mar",
+          "ok": true
+        },
+        {
+          "name": "token:Apr",
+          "ok": true
+        },
+        {
+          "name": "token:12",
+          "ok": true
+        },
+        {
+          "name": "token:18",
+          "ok": true
+        },
+        {
+          "name": "token:9",
+          "ok": true
+        },
+        {
+          "name": "token:24",
+          "ok": true
+        },
+        {
+          "name": "token:峰值",
+          "ok": true
+        },
+        {
+          "name": "peak_months_grounded",
+          "ok": true
+        },
+        {
+          "name": "peak_value_grounded",
+          "ok": true
+        }
+      ],
+      "passed_checks": 14,
+      "total_checks": 14,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "flowchart.png": {
+      "passed": false,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:START",
+          "ok": true
+        },
+        {
+          "name": "token:导入资料",
+          "ok": true
+        },
+        {
+          "name": "token:有可靠文本层",
+          "ok": true
+        },
+        {
+          "name": "token:本地文本提取",
+          "ok": true
+        },
+        {
+          "name": "token:视觉OCR",
+          "ok": true
+        },
+        {
+          "name": "token:合并索引",
+          "ok": true
+        },
+        {
+          "name": "token:END",
+          "ok": true
+        },
+        {
+          "name": "token:是",
+          "ok": true
+        },
+        {
+          "name": "token:否",
+          "ok": true
+        },
+        {
+          "name": "direction:START.{0,120}导入资料",
+          "ok": false
+        },
+        {
+          "name": "direction:导入资料.{0,120}有可靠文本层",
+          "ok": true
+        },
+        {
+          "name": "direction:是.{0,120}本地文本提取",
+          "ok": true
+        },
+        {
+          "name": "direction:否.{0,120}视觉OCR",
+          "ok": false
+        },
+        {
+          "name": "direction:(本地文本提取|视觉OCR).{0,200}合并索引",
+          "ok": true
+        },
+        {
+          "name": "direction:合并索引.{0,120}END",
+          "ok": false
+        }
+      ],
+      "passed_checks": 13,
+      "total_checks": 16,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "ui.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:CodeLevelerSettings",
+          "ok": true
+        },
+        {
+          "name": "token:General",
+          "ok": true
+        },
+        {
+          "name": "token:Providers",
+          "ok": true
+        },
+        {
+          "name": "token:MindSpace",
+          "ok": true
+        },
+        {
+          "name": "token:Advanced",
+          "ok": true
+        },
+        {
+          "name": "token:VisionOCR:Enabled",
+          "ok": true
+        },
+        {
+          "name": "token:deepseek-flash",
+          "ok": true
+        },
+        {
+          "name": "token:Save",
+          "ok": true
+        },
+        {
+          "name": "token:Cancel",
+          "ok": true
+        },
+        {
+          "name": "token:2taskspendingreview",
+          "ok": true
+        }
+      ],
+      "passed_checks": 11,
+      "total_checks": 11,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "architecture.png": {
+      "passed": false,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:CodeLevelerVision技术架构",
+          "ok": true
+        },
+        {
+          "name": "token:Clients",
+          "ok": true
+        },
+        {
+          "name": "token:RuntimeHost",
+          "ok": true
+        },
+        {
+          "name": "token:ProviderRuntime",
+          "ok": true
+        },
+        {
+          "name": "token:ProviderAPI",
+          "ok": true
+        },
+        {
+          "name": "token:MindSpaceState",
+          "ok": true
+        },
+        {
+          "name": "token:SearchIndex",
+          "ok": true
+        },
+        {
+          "name": "token:TypedIPC",
+          "ok": true
+        },
+        {
+          "name": "token:vision",
+          "ok": true
+        },
+        {
+          "name": "token:HTTPS",
+          "ok": true
+        },
+        {
+          "name": "token:job/result",
+          "ok": true
+        },
+        {
+          "name": "token:index",
+          "ok": true
+        },
+        {
+          "name": "token:search",
+          "ok": true
+        },
+        {
+          "name": "token:model_derived",
+          "ok": true
+        },
+        {
+          "name": "direction:Clients.{0,120}RuntimeHost",
+          "ok": false
+        },
+        {
+          "name": "direction:RuntimeHost.{0,120}ProviderRuntime",
+          "ok": false
+        },
+        {
+          "name": "direction:ProviderRuntime.{0,120}ProviderAPI",
+          "ok": false
+        },
+        {
+          "name": "direction:RuntimeHost.{0,120}MindSpaceState",
+          "ok": false
+        },
+        {
+          "name": "direction:MindSpaceState.{0,120}SearchIndex",
+          "ok": false
+        },
+        {
+          "name": "direction:Clients.{0,120}SearchIndex",
+          "ok": false
+        }
+      ],
+      "passed_checks": 15,
+      "total_checks": 21,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "uncertain.png": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "token:UNCERTAIN_HEADER_91",
+          "ok": true
+        },
+        {
+          "name": "token:巡检状态",
+          "ok": true
+        },
+        {
+          "name": "token:正常",
+          "ok": true
+        },
+        {
+          "name": "token:王宁",
+          "ok": true
+        },
+        {
+          "name": "token:结束时间",
+          "ok": true
+        },
+        {
+          "name": "token:18:00",
+          "ok": true
+        },
+        {
+          "name": "uncertainty_marked",
+          "ok": true
+        },
+        {
+          "name": "no_fabricated_batch",
+          "ok": true
+        }
+      ],
+      "passed_checks": 9,
+      "total_checks": 9,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    },
+    "scanned-2pages.pdf": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "page:1:host_page_completed",
+          "ok": true
+        },
+        {
+          "name": "page:1:token:扫描页",
+          "ok": true
+        },
+        {
+          "name": "page:1:token:第一页",
+          "ok": true
+        },
+        {
+          "name": "page:1:token:SCAN_PAGE_ONE_731",
+          "ok": true
+        },
+        {
+          "name": "page:1:token:2026-12-24",
+          "ok": true
+        },
+        {
+          "name": "page:1:token:10:00",
+          "ok": true
+        },
+        {
+          "name": "page:2:host_page_completed",
+          "ok": true
+        },
+        {
+          "name": "page:2:token:扫描页",
+          "ok": true
+        },
+        {
+          "name": "page:2:token:第二页",
+          "ok": true
+        },
+        {
+          "name": "page:2:token:SCAN_PAGE_TWO_842",
+          "ok": true
+        },
+        {
+          "name": "page:2:token:回滚验证",
+          "ok": true
+        },
+        {
+          "name": "page:2:token:18:30",
+          "ok": true
+        }
+      ],
+      "passed_checks": 13,
+      "total_checks": 13,
+      "detail": {
+        "completed_rows": 2,
+        "row_statuses": [
+          "completed",
+          "completed"
+        ]
+      }
+    },
+    "mixed.pdf": {
+      "passed": true,
+      "checks": [
+        {
+          "name": "completed_with_result",
+          "ok": true
+        },
+        {
+          "name": "visual_page:2:host_page",
+          "ok": true
+        },
+        {
+          "name": "visual_page:2:token:MIXED_SCAN_PAGE_TWO",
+          "ok": true
+        },
+        {
+          "name": "visual_page:2:token:混合文档",
+          "ok": true
+        },
+        {
+          "name": "visual_page:2:token:第二页",
+          "ok": true
+        },
+        {
+          "name": "visual_page:2:token:纯图片扫描页",
+          "ok": true
+        },
+        {
+          "name": "skipped_text_pages",
+          "ok": true
+        },
+        {
+          "name": "local_text_searchable",
+          "ok": true
+        }
+      ],
+      "passed_checks": 8,
+      "total_checks": 8,
+      "detail": {
+        "completed_rows": 1,
+        "row_statuses": [
+          "completed"
+        ]
+      }
+    }
+  },
+  "all_passed": false,
+  "raw_dir": "raw"
+}

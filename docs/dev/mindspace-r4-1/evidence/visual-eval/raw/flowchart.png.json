@@ -1,0 +1,220 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_4r3ef5d5stzsfpeywfb7qf3ssk",
+      "asset_id": "ast_01mag57gqccr9xxf2184tgtgx8",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_4zs9jpy8dwfh0013vzx7v8wam3"
+      ],
+      "completed_at": "2026-12-23T00:36:21Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:13Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 70665,
+      "input_meta": {
+        "height": 640,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "eb54bd5abbd2b4b0d24431537d325b3444d3a269deb3e626adc6e8f439db4aec",
+        "width": 1120
+      },
+      "input_sha256": "6deb7454c289b123b0358b5f48304acda126f4a5c459cb67a5d81be65f574f48",
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-understand-v1",
+      "provider": "deepseek",
+      "question": "请按箭头方向描述流程，说明判断节点“有可靠文本层?”的两个分支及最终汇合点。",
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": "流程按箭头方向为：START → 导入资料 → 判断节点“有可靠文本层?”。该判断有两个分支：①“是”分支（向右上）→ 本地文本提取；②“否”分支（向右下）→ 视觉 OCR。两条分支随后汇合到“合并索引”（本地文本提取经一条向左下的斜箭头、视觉 OCR 经一条向左的箭头进入），再由“合并索引”指向 END 结束。",
+        "elements": [
+          {
+            "detail": "左上角黑色粗体标题：资料视觉解析流程",
+            "kind": "text",
+            "label": "标题"
+          },
+          {
+            "detail": "左侧中部圆角矩形，浅蓝底蓝边，文字 START",
+            "kind": "diagram_node",
+            "label": "START"
+          },
+          {
+            "detail": "START 右侧圆角矩形，文字 导入资料",
+            "kind": "diagram_node",
+            "label": "导入资料"
+          },
+          {
+            "detail": "中部菱形判断节点，文字 有可靠文本层?",
+            "kind": "diagram_node",
+            "label": "有可靠文本层?"
+          },
+          {
+            "detail": "右上方圆角矩形，文字 本地文本提取",
+            "kind": "diagram_node",
+            "label": "本地文本提取"
+          },
+          {
+            "detail": "右下方圆角矩形，文字 视觉 OCR",
+            "kind": "diagram_node",
+            "label": "视觉 OCR"
+          },
+          {
+            "detail": "左下方圆角矩形，文字 合并索引",
+            "kind": "diagram_node",
+            "label": "合并索引"
+          },
+          {
+            "detail": "最左下方圆角矩形，文字 END",
+            "kind": "diagram_node",
+            "label": "END"
+          },
+          {
+            "detail": "水平向右的绿色箭头",
+            "kind": "diagram_edge",
+            "label": "START → 导入资料"
+          },
+          {
+            "detail": "水平向右的绿色箭头，指向菱形左顶点",
+            "kind": "diagram_edge",
+            "label": "导入资料 → 有可靠文本层?"
+          },
+          {
+            "detail": "从菱形右顶点向右上方的绿色箭头，旁标绿色文字“是”",
+            "kind": "diagram_edge",
+            "label": "有可靠文本层? —是→ 本地文本提取"
+          },
+          {
+            "detail": "从菱形右顶点向右下方的绿色箭头，旁标绿色文字“否”",
+            "kind": "diagram_edge",
+            "label": "有可靠文本层? —否→ 视觉 OCR"
+          },
+          {
+            "detail": "从右上框底部向左下方斜行的绿色箭头，指向合并索引框右侧",
+            "kind": "diagram_edge",
+            "label": "本地文本提取 → 合并索引"
+          },
+          {
+            "detail": "从右下框底部向左（略向下）的绿色箭头，指向合并索引框右侧",
+            "kind": "diagram_edge",
+            "label": "视觉 OCR → 合并索引"
+          },
+          {
+            "detail": "水平向左的绿色箭头",
+            "kind": "diagram_edge",
+            "label": "合并索引 → END"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [
+          "这是一张资料视觉解析（文档解析）流程图：先导入资料，再判断是否存在可靠文本层，据此选择本地文本提取或视觉 OCR 两条路径，最后合并索引并结束。",
+          "判断节点“有可靠文本层?”的两个分支分别标注“是”和“否”，是→本地文本提取，否→视觉 OCR。",
+          "两条分支的最终汇合点是“合并索引”，之后流向 END。",
+          "两条汇合箭头在图中交叉（本地文本提取的斜箭头与“否”分支箭头相交），但交叉处无节点，仅为连线交叉。"
+        ],
+        "text_regions": [
+          "左上角标题：资料视觉解析流程",
+          "START",
+          "导入资料",
+          "有可靠文本层?",
+          "是",
+          "否",
+          "本地文本提取",
+          "视觉 OCR",
+          "合并索引",
+          "END"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "资料视觉解析流程\nSTART\n导入资料\n有可靠文本层?\n是\n否\n本地文本提取\n视觉 OCR\n合并索引\nEND",
+        "visual_description": "白色背景上的一张流程图，左上角有黑色粗体标题“资料视觉解析流程”。图中节点均为浅蓝色填充、蓝色描边的圆角矩形（判断节点为菱形），文字为深蓝色粗体；连接线为绿色细箭头，分支标签“是”“否”为绿色文字。布局：左侧中部为 START，向右依次为“导入资料”和菱形判断节点“有可靠文本层?”；判断节点右上方为“本地文本提取”，右下方为“视觉 OCR”；左下方为“合并索引”，其左侧为 END。箭头方向：START→导入资料→有可靠文本层?；判断节点“是”分支向右上指向本地文本提取，“否”分支向右下指向视觉 OCR；本地文本提取有一条向左下的斜箭头指向合并索引，视觉 OCR 有一条向左的箭头指向合并索引；合并索引再向左指向 END。两条汇合箭头在图中部偏右处交叉。"
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_3zh1dm3sss34tnvtsjj6qh92nz"
+      ],
+      "status": "completed",
+      "task_id": "vst_0p5gkkefm6f00h11rf7bc9w6y4",
+      "updated_at": "2026-12-23T00:36:21Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 1024,
+        "estimated_cost_usd_micros": 506,
+        "input_tokens": 1287,
+        "latency_ms": 7813,
+        "output_tokens": 1179,
+        "requests": 1,
+        "total_tokens": 2466
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag57gqccr9xxf2184tgtgx8",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "eb54bd5abbd2b4b0d24431537d325b3444d3a269deb3e626adc6e8f439db4aec",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_0p5gkkefm6f00h11rf7bc9w6y4",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_4r3ef5d5stzsfpeywfb7qf3ssk"
+    ],
+    "visual_consent": {
+      "action_description": "将把「flowchart.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "flowchart.png",
+      "asset_id": "ast_01mag57gqccr9xxf2184tgtgx8",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 71563,
+      "image_count": 1,
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_0p5gkkefm6f00h11rf7bc9w6y4",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_0p5gkkefm6f00h11rf7bc9w6y4",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

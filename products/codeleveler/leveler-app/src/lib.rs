@@ -3929,3 +3929,113 @@ pub fn companion_executable() -> Result<Option<std::path::PathBuf>, String> {
     Ok(leveler_os_helper::installed_companion()?
         .map(|app| app.join("Contents/MacOS/leveler-desktop-host")))
 }
+
+/// Public CLI/embedding entry points for MindSpace R4.1 model-native vision.
+/// The Desktop/TUI paths use the same host orchestration through typed
+/// protocol commands; CLI explicit-path commands share this exact code path.
+pub mod mindspace_visual {
+    use super::Application;
+    pub use crate::mindspace::visual::{
+        VisualCancelOutcome, VisualConfirmInput, VisualPlanOutcome, VisualRequestInput,
+    };
+    use crate::mindspace::visual::{
+        VisualScope, VisualWorkerContext, analysis_views, cancel_visual_task, confirm_visual_task,
+        plan_visual_analysis, run_visual_task_worker, runtime_default_model,
+        vision_models_for_runtime,
+    };
+
+    pub fn models(
+        app: &Application,
+    ) -> (
+        Vec<leveler_client_protocol::UiMindSpaceVisionModel>,
+        Option<String>,
+        Option<String>,
+    ) {
+        vision_models_for_runtime(app.mindspace())
+    }
+
+    pub fn plan_explicit(
+        app: &Application,
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+        input: VisualRequestInput,
+    ) -> VisualPlanOutcome {
+        let scope = VisualScope::Explicit { config, space_id };
+        let registry = app.registry();
+        let default = runtime_default_model(app.mindspace());
+        plan_visual_analysis(&scope, registry.as_ref(), default.as_ref(), input)
+    }
+
+    pub fn confirm_explicit(
+        app: &Application,
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+        input: VisualConfirmInput,
+    ) -> VisualPlanOutcome {
+        let _ = app;
+        let scope = VisualScope::Explicit { config, space_id };
+        confirm_visual_task(&scope, input)
+    }
+
+    pub fn cancel_explicit(
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+        asset_id: &str,
+        task_id: Option<&str>,
+    ) -> VisualCancelOutcome {
+        let scope = VisualScope::Explicit { config, space_id };
+        cancel_visual_task(&scope, asset_id, task_id)
+    }
+
+    pub fn show_explicit(
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+        asset_id: &str,
+    ) -> Result<Vec<leveler_client_protocol::UiMindSpaceVisualAnalysis>, String> {
+        let scope = VisualScope::Explicit { config, space_id };
+        let service = scope.open()?;
+        analysis_views(&service, asset_id)
+    }
+
+    pub fn recover_explicit(
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+    ) -> Result<
+        (
+            leveler_mindspace::VisualRecoveryReport,
+            Vec<(String, String)>,
+        ),
+        String,
+    > {
+        let scope = VisualScope::Explicit { config, space_id };
+        crate::mindspace::visual::recover_and_list_pending_tasks(&scope)
+    }
+
+    pub async fn run_explicit(
+        app: &Application,
+        config: leveler_mindspace::MindSpaceConfig,
+        space_id: Option<String>,
+        task_id: String,
+    ) -> Result<(), String> {
+        let scope = VisualScope::Explicit { config, space_id };
+        let resolved = {
+            let scope = scope.clone();
+            tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let service = scope.open()?;
+                Ok(service.space().space_id.clone())
+            })
+            .await
+            .map_err(|error| format!("visual run task failed: {error}"))??
+        };
+        let db = app.open_database().await.ok();
+        let ctx = VisualWorkerContext {
+            scope,
+            space_id: resolved,
+            registry: app.registry(),
+            db,
+            session_id: None,
+        };
+        run_visual_task_worker(ctx, task_id, None).await;
+        Ok(())
+    }
+}

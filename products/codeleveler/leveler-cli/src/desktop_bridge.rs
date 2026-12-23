@@ -651,6 +651,74 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && focus.as_ref().is_none_or(|value| {
                 value.chars().count() <= 200 && !value.chars().any(char::is_control)
             }) => {}
+        ClientCommand::RequestMindSpaceVisualAnalysis {
+            query_id,
+            space_id,
+            asset_id,
+            expected_content_hash,
+            kind,
+            pages,
+            page_range,
+            model,
+            question,
+            operation_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && valid_mindspace_hash(expected_content_hash)
+            && matches!(kind.as_str(), "ocr" | "understand")
+            && pages.as_ref().is_none_or(|values| {
+                values.len()
+                    <= usize::from(leveler_client_protocol::MINDSPACE_VISUAL_PAGES_HARD_MAX)
+                    && values.iter().all(|page| (1..=2000).contains(page))
+            })
+            && page_range.as_ref().is_none_or(|range| {
+                range.start >= 1
+                    && range.end >= range.start
+                    && range.end <= 2000
+                    && range.end - range.start
+                        < u32::from(leveler_client_protocol::MINDSPACE_VISUAL_PAGES_HARD_MAX)
+            })
+            && model.as_ref().is_none_or(|value| {
+                value.len() <= 128 && value.contains('/') && !value.chars().any(char::is_control)
+            })
+            && question.as_ref().is_none_or(|value| {
+                value.chars().count()
+                    <= leveler_client_protocol::MINDSPACE_VISUAL_QUESTION_MAX_CHARS as usize
+                    && !value.chars().any(char::is_control)
+            })
+            && operation_id.as_ref().is_none_or(|value| {
+                !value.is_empty()
+                    && value.len() <= 128
+                    && value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                    })
+            }) => {}
+        ClientCommand::ConsentMindSpaceVisualAnalysis {
+            query_id,
+            space_id,
+            asset_id,
+            task_id,
+            expected_content_hash,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && leveler_mindspace::ids::validate_id("vst", task_id).is_ok()
+            && valid_mindspace_hash(expected_content_hash) => {}
+        ClientCommand::CancelMindSpaceVisualAnalysis {
+            query_id,
+            space_id,
+            asset_id,
+            task_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(asset_id)
+            && task_id
+                .as_ref()
+                .is_none_or(|value| leveler_mindspace::ids::validate_id("vst", value).is_ok()) => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {

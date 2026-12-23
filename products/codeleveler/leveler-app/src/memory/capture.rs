@@ -180,6 +180,7 @@ impl crate::Application {
         if self.mindspace.enabled() {
             if self.mindspace.route(None).backend == crate::mindspace::KnowledgeBackend::MindSpace {
                 self.mindspace.recover(model).await;
+                crate::mindspace::visual::recover_on_startup(self, model).await;
             }
             return;
         }

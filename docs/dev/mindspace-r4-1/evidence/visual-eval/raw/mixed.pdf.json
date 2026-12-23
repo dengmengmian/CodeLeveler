@@ -1,0 +1,140 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_60hst2n688z2hbw7cj44x9mq5y",
+      "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_2tvj0y3cfeyy0gx6w0cpca2tm0"
+      ],
+      "completed_at": "2026-12-23T00:37:06Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:37:00Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 223724,
+      "input_meta": {
+        "height": 1000,
+        "mime": "image/png",
+        "page_count": 2,
+        "page_identity": "page:2",
+        "page_number": 2,
+        "render_max_edge": 1600,
+        "render_version": "media-pdf-render-v1",
+        "renderer": "hayro-raster-0.5",
+        "source_asset_hash": "c1fb8120377c87367371cdfb9f45e25499a2a018fefd8b8520350b14d1a1b18f",
+        "width": 1600
+      },
+      "input_sha256": "8d8422ab8f9e10c6ad33ed47a8368445996c570b27618d6f78e09c48a087818a",
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "page:2",
+      "page_number": 2,
+      "prompt_version": "mindspace-visual-ocr-v1",
+      "provider": "deepseek",
+      "question": null,
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": null,
+        "elements": [],
+        "has_readable_text": true,
+        "interpretations": [],
+        "text_regions": [
+          "混合文档 第二页",
+          "MIXED_SCAN_PAGE_TWO",
+          "说明：本页为纯图片扫描页，无文本层。"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "混合文档 第二页\nMIXED_SCAN_PAGE_TWO\n说明：本页为纯图片扫描页，无文本层。",
+        "visual_description": ""
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_4c31srbcbjsa8yt9cvj2804v9h"
+      ],
+      "status": "completed",
+      "task_id": "vst_639jsadmwae87q63g921ms9rtf",
+      "updated_at": "2026-12-23T00:37:06Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 768,
+        "estimated_cost_usd_micros": 282,
+        "input_tokens": 1753,
+        "latency_ms": 3418,
+        "output_tokens": 140,
+        "requests": 1,
+        "total_tokens": 1893
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+    "asset_parse_status": "parsed",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "c1fb8120377c87367371cdfb9f45e25499a2a018fefd8b8520350b14d1a1b18f",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_639jsadmwae87q63g921ms9rtf；跳过 1 个有可靠文本层的页面（使用本地文本提取）",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [
+      1
+    ],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_60hst2n688z2hbw7cj44x9mq5y"
+    ],
+    "visual_consent": {
+      "action_description": "将把「mixed.pdf」的 第 2 页 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "mixed.pdf",
+      "asset_id": "ast_01mag58ya826tsjv8sdw0sfk2p",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 1500000,
+      "image_count": 1,
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [
+        2
+      ],
+      "provider": "deepseek",
+      "task_id": "vst_639jsadmwae87q63g921ms9rtf",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_639jsadmwae87q63g921ms9rtf",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

@@ -676,6 +676,39 @@ impl MindSpaceService {
         Ok(finalized.asset)
     }
 
+    /// Read the verified original bytes for a host-owned analysis path
+    /// (for example model-native visual analysis). External references still
+    /// require their explicit extraction authorization; availability is
+    /// re-inspected and the bytes are re-hashed on every call.
+    pub fn visual_asset_bytes(&self, asset_id: &str) -> MindSpaceResult<(Asset, Vec<u8>)> {
+        let asset = self.get_asset(asset_id)?;
+        if !asset.is_active() {
+            return Err(MindSpaceError::NotFound(format!(
+                "active asset {asset_id} not found"
+            )));
+        }
+        if asset.storage_kind == AssetStorageKind::External
+            && !asset
+                .metadata
+                .get("extraction_authorized")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            return Err(MindSpaceError::Forbidden(
+                "external reference extraction requires explicit authorization".to_owned(),
+            ));
+        }
+        let (state_code, available, detail) = inspect_asset_storage(&asset, self.vault());
+        if !available {
+            return Err(MindSpaceError::InvalidModel(format!(
+                "asset original cannot be verified: {}",
+                detail.unwrap_or(state_code)
+            )));
+        }
+        let bytes = self.read_asset_bytes_verified(&asset)?;
+        Ok((asset, bytes))
+    }
+
     fn read_asset_bytes_verified(&self, asset: &Asset) -> MindSpaceResult<Vec<u8>> {
         let bytes = match asset.storage_kind {
             AssetStorageKind::Managed => {

@@ -1,0 +1,257 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_0cej42yvamqzv7cep0pjh4710a",
+      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_2z7655y47y9z9csbs0aktqxfyh"
+      ],
+      "completed_at": "2026-12-23T00:36:53Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:46Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 216533,
+      "input_meta": {
+        "height": 1000,
+        "mime": "image/png",
+        "page_count": 2,
+        "page_identity": "page:1",
+        "page_number": 1,
+        "render_max_edge": 1600,
+        "render_version": "media-pdf-render-v1",
+        "renderer": "hayro-raster-0.5",
+        "source_asset_hash": "d771a805671ad01d46fc287c8c9879f37f0c87f8bb0c82621736e92b4d01d6d9",
+        "width": 1600
+      },
+      "input_sha256": "2f87ad26c58978c8597587cd08092766b9b258cd17c7d16d25792e5ef09c3207",
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "page:1",
+      "page_number": 1,
+      "prompt_version": "mindspace-visual-ocr-v1",
+      "provider": "deepseek",
+      "question": null,
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": null,
+        "elements": [
+          {
+            "detail": "Bold black Chinese heading at upper left: 扫描页 第一页",
+            "kind": "text",
+            "label": "Heading"
+          },
+          {
+            "detail": "Bold blue uppercase identifier: SCAN_PAGE_ONE_731",
+            "kind": "text",
+            "label": "Identifier"
+          },
+          {
+            "detail": "Black text: 内容： 部署窗口 2026-12-24 10:00",
+            "kind": "text",
+            "label": "Content line"
+          },
+          {
+            "detail": "Gray page indicator near lower left: 第1页/共2页",
+            "kind": "text",
+            "label": "Footer"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [],
+        "text_regions": [
+          "扫描页 第一页",
+          "SCAN_PAGE_ONE_731",
+          "内容： 部署窗口 2026-12-24 10:00",
+          "第1页/共2页"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "扫描页 第一页\nSCAN_PAGE_ONE_731\n内容： 部署窗口 2026-12-24 10:00\n第1页/共2页",
+        "visual_description": "A plain off-white page with four left-aligned lines of text: a bold black Chinese heading, a bold blue uppercase identifier, a black content line with a date and time, and a smaller gray page indicator near the bottom left."
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_5a1rq7rvs7av8cjgz2ac86x88p"
+      ],
+      "status": "completed",
+      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+      "updated_at": "2026-12-23T00:36:53Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 512,
+        "estimated_cost_usd_micros": 366,
+        "input_tokens": 1753,
+        "latency_ms": 4140,
+        "output_tokens": 440,
+        "requests": 1,
+        "total_tokens": 2193
+      },
+      "validation_status": "model_derived"
+    },
+    {
+      "analysis_id": "vsa_4vq2vfdf7m4fw9x8hx283zw72v",
+      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_2ha631qmj55qgxn5msabqs9vwm"
+      ],
+      "completed_at": "2026-12-23T00:37:00Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:46Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 237033,
+      "input_meta": {
+        "height": 1000,
+        "mime": "image/png",
+        "page_count": 2,
+        "page_identity": "page:2",
+        "page_number": 2,
+        "render_max_edge": 1600,
+        "render_version": "media-pdf-render-v1",
+        "renderer": "hayro-raster-0.5",
+        "source_asset_hash": "d771a805671ad01d46fc287c8c9879f37f0c87f8bb0c82621736e92b4d01d6d9",
+        "width": 1600
+      },
+      "input_sha256": "948b63e6d0ac412cf215767648f4f1085fcc431b92bd9cdf324f46ee27db1179",
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "page:2",
+      "page_number": 2,
+      "prompt_version": "mindspace-visual-ocr-v1",
+      "provider": "deepseek",
+      "question": null,
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": null,
+        "elements": [
+          {
+            "detail": "Bold black Chinese heading at upper left",
+            "kind": "text",
+            "label": "Heading"
+          },
+          {
+            "detail": "Bold reddish-brown uppercase identifier with underscores",
+            "kind": "text",
+            "label": "Identifier"
+          },
+          {
+            "detail": "Black Chinese sentence with a time value",
+            "kind": "text",
+            "label": "Body line"
+          },
+          {
+            "detail": "Gray page indicator at lower left",
+            "kind": "text",
+            "label": "Footer"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [],
+        "text_regions": [
+          "扫描页 第二页",
+          "SCAN_PAGE_TWO_842",
+          "内容：回滚验证通过，结束时间 18:30",
+          "第 2 页 / 共 2 页"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "扫描页 第二页\nSCAN_PAGE_TWO_842\n内容：回滚验证通过，结束时间 18:30\n第 2 页 / 共 2 页",
+        "visual_description": "A plain off-white page with four left-aligned lines of text: a bold black Chinese heading, a bold reddish-brown identifier, a black Chinese sentence, and a smaller gray page footer near the bottom left."
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_0gqqybkrsy4991vg2y8kgtzwwm"
+      ],
+      "status": "completed",
+      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+      "updated_at": "2026-12-23T00:37:00Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 512,
+        "estimated_cost_usd_micros": 356,
+        "input_tokens": 1753,
+        "latency_ms": 3600,
+        "output_tokens": 404,
+        "requests": 1,
+        "total_tokens": 2157
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+    "asset_parse_status": "text_unavailable",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "d771a805671ad01d46fc287c8c9879f37f0c87f8bb0c82621736e92b4d01d6d9",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 2 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_4g91z7qppksn9ryfpq0mbtymsw",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_0cej42yvamqzv7cep0pjh4710a",
+      "vsa_4vq2vfdf7m4fw9x8hx283zw72v"
+    ],
+    "visual_consent": {
+      "action_description": "将把「scanned-2pages.pdf」的 第 1、2 页 渲染/压缩为 PNG 图片（2 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "scanned-2pages.pdf",
+      "asset_id": "ast_01mag58gsg41rnh11xer6aak29",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 1028,
+      "estimated_tokens": 5600,
+      "estimated_upload_bytes": 3000000,
+      "image_count": 2,
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "page_count": 2,
+      "page_numbers": [
+        1,
+        2
+      ],
+      "provider": "deepseek",
+      "task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_4g91z7qppksn9ryfpq0mbtymsw",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

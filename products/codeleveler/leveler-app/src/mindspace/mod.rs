@@ -20,6 +20,7 @@ mod quality;
 pub(crate) mod r3;
 pub(crate) mod reassessment;
 mod recall;
+pub(crate) mod visual;
 mod watcher;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -177,6 +178,8 @@ pub(crate) struct MindSpaceRuntime {
     watcher_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     watcher_status: Arc<Mutex<watcher::WatcherStatus>>,
     reassessment_tasks: Arc<Mutex<HashSet<String>>>,
+    visual_workers: Arc<Mutex<HashSet<String>>>,
+    visual_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
     last_activity_at: Arc<Mutex<i64>>,
     process_started: leveler_core::Timestamp,
@@ -205,9 +208,47 @@ impl MindSpaceRuntime {
             watcher_token: Arc::new(tokio::sync::Mutex::new(None)),
             watcher_status: Arc::new(Mutex::new(watcher::WatcherStatus::default())),
             reassessment_tasks: Arc::new(Mutex::new(HashSet::new())),
+            visual_workers: Arc::new(Mutex::new(HashSet::new())),
+            visual_cancels: Arc::new(Mutex::new(HashMap::new())),
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
             process_started: leveler_core::now(),
+        }
+    }
+
+    pub(crate) fn try_claim_visual_task(&self, key: &str) -> bool {
+        self.visual_workers
+            .lock()
+            .map(|mut set| set.insert(key.to_owned()))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn finish_visual_task(&self, key: &str) {
+        if let Ok(mut set) = self.visual_workers.lock() {
+            set.remove(key);
+        }
+    }
+
+    pub(crate) fn register_visual_cancel(&self, analysis_id: &str, token: CancellationToken) {
+        if let Ok(mut tokens) = self.visual_cancels.lock() {
+            tokens.insert(analysis_id.to_owned(), token);
+        }
+    }
+
+    pub(crate) fn clear_visual_cancel(&self, analysis_id: &str) {
+        if let Ok(mut tokens) = self.visual_cancels.lock() {
+            tokens.remove(analysis_id);
+        }
+    }
+
+    pub(crate) fn cancel_visual_token(&self, analysis_id: &str) {
+        let token = self
+            .visual_cancels
+            .lock()
+            .ok()
+            .and_then(|tokens| tokens.get(analysis_id).cloned());
+        if let Some(token) = token {
+            token.cancel();
         }
     }
 

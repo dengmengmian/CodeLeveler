@@ -4731,3 +4731,13 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .knowledge-asset-image, .knowledge-asset-pdf { border-radius: 8px; border: 1px solid var(--border-subtle, var(--border)); background: var(--bg-layer-1); }
 .knowledge-asset-preview { min-height: 40px; }
 .knowledge-asset-detail .knowledge-evidence { margin-bottom: 8px; }
+
+/* MindSpace R4.1 model-native vision/OCR */
+.knowledge-visual-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1100px){.knowledge-visual-split{grid-template-columns:minmax(0,1fr)}}
+.knowledge-visual-controls{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.knowledge-visual-row{margin-top:10px;padding:10px;border:1px solid var(--border,#d8dbe2);border-radius:10px;background:var(--panel-bg,#fff)}
+.knowledge-visual-result{margin-top:8px}
+.knowledge-visual-list{margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.5}
+.knowledge-field-label{font-size:12px;font-weight:600;color:var(--text-muted,#5b6573);margin-top:6px}
+.confirm-body{white-space:pre-line}

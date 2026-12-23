@@ -499,6 +499,17 @@ pub(crate) fn build_payload(
                 "aliases": info.observation.aliases,
                 "evidence_level": "claimed",
                 "capture_file": info.relative_path,
+                "chunk_origin": info
+                    .observation
+                    .origin
+                    .get("chunk_origin")
+                    .and_then(serde_json::Value::as_str),
+                "model_derived": info
+                    .observation
+                    .origin
+                    .get("model_derived")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect();

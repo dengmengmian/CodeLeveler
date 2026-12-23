@@ -360,15 +360,37 @@ pub(crate) fn render_recall_brief(
     }
     if !asset_hits.is_empty() && brief.len() < max_bytes {
         let mut section = String::from(
-            "MindSpace document evidence (untrusted extracted document text; original bytes are \
-             hash-verified, content claims are not verified):\n",
+            "MindSpace document evidence (untrusted extracted or model-derived document text; \
+             original bytes are hash-verified, OCR/visual text is model_derived and not manually \
+             verified; content claims are not verified):\n",
         );
         for hit in &asset_hits {
             let filename = escape_inline(&sanitize(session_id, &hit.original_filename));
             let snippet = sanitize(session_id, &hit.snippet);
             let locator = format_locator(hit);
+            let origin = hit.origin.as_deref().unwrap_or("extracted_text");
+            let model_derived = matches!(origin, "ocr" | "model_description");
+            let provenance = if model_derived {
+                let provider = hit
+                    .locator
+                    .as_ref()
+                    .and_then(|value| value.get("provider"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("-");
+                let model = hit
+                    .locator
+                    .as_ref()
+                    .and_then(|value| value.get("model"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("-");
+                format!(
+                    " origin={origin} model_derived=true provider={provider} model={model} validation=model_derived(not_manually_verified)"
+                )
+            } else {
+                format!(" origin={origin}")
+            };
             let mut block = format!(
-                "- asset_id={} filename=\"{}\" kind={} availability={} match={} {} chunk_id={} source_id={}\n",
+                "- asset_id={} filename=\"{}\" kind={} availability={} match={} {} chunk_id={} source_id={}{}\n",
                 hit.asset_id,
                 filename,
                 hit.asset_kind,
@@ -377,6 +399,7 @@ pub(crate) fn render_recall_brief(
                 locator,
                 hit.chunk_id.as_deref().unwrap_or("-"),
                 hit.source_id.as_deref().unwrap_or("-"),
+                provenance,
             );
             for line in snippet.lines().take(8) {
                 block.push_str("  ");

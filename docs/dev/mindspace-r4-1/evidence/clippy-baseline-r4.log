@@ -1,0 +1,108 @@
+    Checking smallvec v1.15.2
+    Checking zerofrom v0.1.8
+    Checking stable_deref_trait v1.2.1
+    Checking flate2 v1.1.9
+    Checking bytemuck v1.25.0
+    Checking arrayvec v0.7.8
+   Compiling platform-macos v0.78.0 (/tmp/r41-clippy-baseline/vendor/cua-driver/rust/crates/platform-macos)
+    Checking leveler-definition-trust v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-definition-trust)
+   Compiling cua-driver-sdk v0.78.0 (/tmp/r41-clippy-baseline/vendor/cua-driver/rust/crates/cua-driver-sdk)
+    Checking yoke v0.8.3
+    Checking parking_lot_core v0.9.12
+    Checking blake3 v1.8.7
+    Checking tiny-skia-path v0.11.4
+   Compiling icu_normalizer v2.1.1
+    Checking compression-codecs v0.4.38
+    Checking zerovec v0.11.6
+    Checking parking_lot v0.12.5
+    Checking zerotrie v0.2.4
+    Checking tiff v0.10.3
+    Checking tokio v1.54.1
+    Checking png v0.18.1
+   Compiling idna_adapter v1.2.1
+    Checking futures-intrusive v0.5.0
+    Checking referencing v0.46.10
+   Compiling idna v1.1.0
+    Checking tinystr v0.8.3
+    Checking icu_locale_core v2.1.1
+    Checking potential_utf v0.1.5
+    Checking tiny-skia v0.11.4
+    Checking rusqlite v0.32.1
+    Checking leveler-skills v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-skills)
+   Compiling url v2.5.9
+    Checking image v0.25.9
+    Checking icu_collections v2.1.1
+    Checking lopdf v0.48.0
+    Checking icu_provider v2.1.1
+   Compiling sqlx-core v0.8.6
+    Checking zip v6.0.0
+    Checking icu_properties v2.1.2
+    Checking clipboard-rs v0.3.5
+    Checking leveler-media v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-media)
+    Checking arboard v3.6.1
+    Checking jsonschema v0.46.10
+    Checking tokio-util v0.7.18
+    Checking hyper v1.10.1
+    Checking async-compression v0.4.42
+    Checking tower v0.5.3
+    Checking tokio-stream v0.1.18
+    Checking tokio-rustls v0.26.4
+   Compiling sqlx-sqlite v0.8.6
+    Checking async-compat v0.2.5
+    Checking leveler-model v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-model)
+    Checking tower-http v0.6.11
+    Checking uniffi_core v0.31.0
+    Checking tokio-native-tls v0.3.1
+    Checking hyper-util v0.1.20
+    Checking tokio-tungstenite v0.24.0
+    Checking uniffi v0.31.0
+    Checking leveler-execution v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-execution)
+    Checking cua-driver-contract v0.78.0 (/tmp/r41-clippy-baseline/vendor/cua-driver/rust/crates/cua-driver-contract)
+    Checking leveler-os-helper v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-os-helper)
+    Checking regorus v0.10.2
+    Checking tokio-tungstenite v0.26.2
+    Checking leveler-memory v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-memory)
+    Checking hyper-rustls v0.27.9
+    Checking reqwest v0.12.28
+   Compiling sqlx-macros-core v0.8.6
+    Checking jsonschema v0.26.2
+    Checking reqwest v0.13.5
+   Compiling sqlx-macros v0.8.6
+    Checking leveler-browser v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-browser)
+    Checking leveler-context v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-context)
+    Checking leveler-coding-context v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-coding-context)
+    Checking leveler-agent-core v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-agent-core)
+    Checking sqlx v0.8.6
+    Checking rmcp v3.9.0
+    Checking leveler-runtime-storage v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-runtime-storage)
+    Checking leveler-protocol v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-protocol)
+    Checking leveler-client-protocol v1.0.30 (/tmp/r41-clippy-baseline/products/codeleveler/leveler-client-protocol)
+    Checking leveler-lsp v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-lsp)
+    Checking leveler-triggers v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-triggers)
+    Checking leveler-provider v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-provider)
+    Checking leveler-mindspace v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-mindspace)
+    Checking leveler-model-catalog v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-model-catalog)
+    Checking cua-driver-core v0.78.0 (/tmp/r41-clippy-baseline/vendor/cua-driver/rust/crates/cua-driver-core)
+    Checking leveler-native v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-native)
+    Checking leveler-vcs v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-vcs)
+    Checking leveler-storage v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-storage)
+    Checking leveler-engine-core v1.0.30 (/tmp/r41-clippy-baseline/runtime/leveler-engine-core)
+    Checking leveler-coding-engine v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-engine)
+    Checking leveler-local-transport v1.0.30 (/tmp/r41-clippy-baseline/products/codeleveler/leveler-local-transport)
+    Checking cursor-overlay v0.78.0 (/tmp/r41-clippy-baseline/vendor/cua-driver/rust/crates/cursor-overlay)
+    Checking leveler-schedule v1.0.30 (/tmp/r41-clippy-baseline/products/codeleveler/leveler-schedule)
+    Checking leveler-cua v1.0.30 (/tmp/r41-clippy-baseline/capabilities/leveler-cua)
+    Checking leveler-tools v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-tools)
+    Checking leveler-agent v1.0.30 (/tmp/r41-clippy-baseline/domains/coding/leveler-agent)
+    Checking leveler-app v1.0.30 (/tmp/r41-clippy-baseline/products/codeleveler/leveler-app)
+warning: redundant closure
+     --> products/codeleveler/leveler-app/src/interactive.rs:12304:41
+      |
+12304 | ...                   .is_none_or(|value| mindspace_id_ok(value));
+      |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace the closure with the function itself: `mindspace_id_ok`
+      |
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#redundant_closure
+      = note: `#[warn(clippy::redundant_closure)]` on by default
+
+warning: `leveler-app` (lib) generated 1 warning (run `cargo clippy --fix --lib -p leveler-app` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 45.29s

@@ -43,7 +43,15 @@ impl MindSpaceRuntime {
         max_chunks: u16,
     ) -> Result<UiMindSpaceAssetDetail, String> {
         let opened = self.open_service_for_space(requested_space)?;
-        projection::read_asset(&opened.service, asset_id, max_original_bytes, max_chunks)
+        let mut detail =
+            projection::read_asset(&opened.service, asset_id, max_original_bytes, max_chunks)?;
+        detail.visual_analyses = super::visual::analysis_views(&opened.service, asset_id)?;
+        let (models, default_model, unavailable_reason) =
+            super::visual::vision_models_for_runtime(self);
+        detail.vision_models = models;
+        detail.default_vision_model = default_model;
+        detail.vision_unavailable_reason = unavailable_reason;
+        Ok(detail)
     }
 
     pub(crate) fn search_assets(
@@ -677,6 +685,12 @@ async fn run_asset_proposal_inner(
                             "source_id": chunk.source_id,
                             "page": chunk.page_number,
                             "paragraph": chunk.paragraph_index,
+                            "chunk_origin": chunk.origin.as_str(),
+                            "model_derived": matches!(
+                                chunk.origin,
+                                leveler_mindspace::asset::ChunkOrigin::Ocr
+                                    | leveler_mindspace::asset::ChunkOrigin::ModelDescription
+                            ),
                             "operation_id": operation_id,
                             "focus": focus,
                         }),
@@ -724,7 +738,7 @@ async fn run_asset_proposal_inner(
         .map_err(|error| format!("no model is available for asset proposal: {error}"))?;
     let registry = app.config_manager().snapshot().registry.clone();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let raw = dream::request_plan(
+    let raw = dream::request_asset_plan(
         &registry,
         &model,
         &db,

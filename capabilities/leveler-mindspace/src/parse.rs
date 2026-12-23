@@ -11,6 +11,7 @@ use std::panic::AssertUnwindSafe;
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -1017,4 +1018,63 @@ fn normalize_pdf_text(raw: &str) -> String {
 
 fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Per-page text-layer outline used to route scanned pages to model vision
+/// while keeping reliable text-layer pages on the local parser path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfPageTextInfo {
+    pub page_number: u32,
+    pub text_chars: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl PdfPageTextInfo {
+    pub fn has_reliable_text(&self) -> bool {
+        self.error.is_none() && self.text_chars > 0
+    }
+}
+
+/// Inspect each PDF page's normalized text layer without writing or indexing
+/// anything. Corrupt/encrypted/password-protected PDFs fail explicitly; page
+/// identity is the PDF's 1-based page order (`lopdf::Document::get_pages`).
+pub fn pdf_page_outline(bytes: &[u8]) -> Result<Vec<PdfPageTextInfo>, String> {
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err("PDF exceeds the maximum supported size".to_owned());
+    }
+    let pdf = lopdf::Document::load_mem(bytes)
+        .map_err(|error| format!("PDF is corrupt or unreadable: {error}"))?;
+    if pdf.is_encrypted() {
+        return Err("encrypted PDF is not supported without explicit credentials".to_owned());
+    }
+    let pages = pdf.get_pages();
+    if pages.is_empty() {
+        return Err("PDF contains no pages".to_owned());
+    }
+    if pages.len() > MAX_PDF_PAGES {
+        return Err(format!(
+            "PDF has {} pages, exceeding the {MAX_PDF_PAGES} page limit",
+            pages.len()
+        ));
+    }
+    let mut outline = Vec::with_capacity(pages.len());
+    for page_number in pages.keys().copied() {
+        match pdf.extract_text_with_limit(&[page_number], MAX_PDF_PAGE_DECOMPRESSED_BYTES) {
+            Ok(text) => {
+                let normalized = normalize_pdf_text(&text);
+                outline.push(PdfPageTextInfo {
+                    page_number,
+                    text_chars: normalized.trim().chars().count(),
+                    error: None,
+                });
+            }
+            Err(error) => outline.push(PdfPageTextInfo {
+                page_number,
+                text_chars: 0,
+                error: Some(error.to_string()),
+            }),
+        }
+    }
+    Ok(outline)
 }

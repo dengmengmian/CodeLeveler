@@ -40,7 +40,10 @@ fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::process::ExitCode> {
+pub async fn cmd_mindspace(
+    layout: leveler_project::Layout,
+    command: MindspaceCommand,
+) -> anyhow::Result<std::process::ExitCode> {
     match command {
         MindspaceCommand::Init {
             paths,
@@ -488,7 +491,7 @@ pub async fn cmd_mindspace(command: MindspaceCommand) -> anyhow::Result<std::pro
                 Ok(std::process::ExitCode::SUCCESS)
             }
         },
-        MindspaceCommand::Assets { command } => cmd_assets(command).await,
+        MindspaceCommand::Assets { command } => cmd_assets(layout, command).await,
         MindspaceCommand::Notes { command } => cmd_notes(command).await,
         MindspaceCommand::Issues { command } => cmd_issues(command).await,
         MindspaceCommand::AutoCommit { paths, mode, json } => {
@@ -1061,7 +1064,10 @@ fn decide_cli(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::process::ExitCode> {
+async fn cmd_assets(
+    layout: leveler_project::Layout,
+    command: MindspaceAssetsCommand,
+) -> anyhow::Result<std::process::ExitCode> {
     match command {
         MindspaceAssetsCommand::List {
             paths,
@@ -1123,6 +1129,12 @@ async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::proc
             let links = service
                 .state()
                 .list_asset_source_links(&service.space().space_id, &asset_id)?;
+            let visual_analyses = leveler_app::mindspace_visual::show_explicit(
+                config.clone(),
+                paths.space.clone(),
+                &asset_id,
+            )
+            .unwrap_or_default();
             if json {
                 print_json(&serde_json::json!({
                     "asset": asset,
@@ -1133,6 +1145,7 @@ async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::proc
                     "chunks_truncated": truncated,
                     "chunks": chunk_items,
                     "sources": links,
+                    "visual_analyses": visual_analyses,
                 }))?;
             } else {
                 println!("asset: {}", asset.asset_id);
@@ -1173,6 +1186,23 @@ async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::proc
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                if !visual_analyses.is_empty() {
+                    println!("visual analyses: {}", visual_analyses.len());
+                    for analysis in &visual_analyses {
+                        println!(
+                            "- {} [{}] {} {} {}/{} run={} usage req={} tokens={}",
+                            analysis.analysis_id,
+                            analysis.kind,
+                            analysis.page_identity,
+                            analysis.status,
+                            analysis.provider,
+                            analysis.model,
+                            analysis.run_index,
+                            analysis.usage.requests,
+                            analysis.usage.total_tokens
+                        );
+                    }
+                }
                 for chunk in &chunk_items {
                     let location = chunk
                         .page_number
@@ -1455,6 +1485,358 @@ async fn cmd_assets(command: MindspaceAssetsCommand) -> anyhow::Result<std::proc
             } else {
                 std::process::ExitCode::from(2)
             })
+        }
+        MindspaceAssetsCommand::VisualAnalyze {
+            paths,
+            asset_id,
+            kind,
+            model,
+            pages,
+            range,
+            all_pages,
+            question,
+            consent,
+            reanalyze,
+            allow_unknown_remote_retry,
+            operation_id,
+            expected_hash,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let _ = leveler_app::mindspace_visual::recover_explicit(
+                config.clone(),
+                paths.space.clone(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let asset = service.get_asset(&asset_id)?;
+            if let Some(expected) = expected_hash.as_deref()
+                && expected != asset.content_hash
+            {
+                anyhow::bail!("asset hash does not match the inspected hash");
+            }
+            let page_range = match range.as_deref() {
+                None => None,
+                Some(text) => Some(parse_page_range(text)?),
+            };
+            let input = leveler_app::mindspace_visual::VisualRequestInput {
+                asset_id,
+                expected_content_hash: asset.content_hash,
+                kind,
+                pages,
+                page_range,
+                all_pages,
+                model,
+                question,
+                consent,
+                reanalyze,
+                allow_unknown_remote_retry,
+                operation_id,
+            };
+            let app = leveler_app::Application::assemble(layout)?;
+            let outcome = leveler_app::mindspace_visual::plan_explicit(
+                &app,
+                config.clone(),
+                paths.space.clone(),
+                input,
+            );
+            if !outcome.result.ok {
+                if json {
+                    print_json(&outcome.result)?;
+                } else {
+                    println!("{}", outcome.result.message);
+                }
+                return Ok(std::process::ExitCode::from(2));
+            }
+            if outcome.worker_needed
+                && let Some(task_id) = outcome.task_id.clone()
+            {
+                leveler_app::mindspace_visual::run_explicit(
+                    &app,
+                    config.clone(),
+                    paths.space.clone(),
+                    task_id.clone(),
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+                let analyses = leveler_app::mindspace_visual::show_explicit(
+                    config.clone(),
+                    paths.space.clone(),
+                    &outcome.result.asset_id.clone().unwrap_or_default(),
+                )
+                .unwrap_or_default();
+                let analyses: Vec<_> = analyses
+                    .into_iter()
+                    .filter(|row| row.task_id == task_id)
+                    .collect();
+                if json {
+                    print_json(&serde_json::json!({
+                        "result": outcome.result,
+                        "analyses": analyses,
+                    }))?;
+                } else {
+                    print_visual_result_text(&outcome.result);
+                    for analysis in &analyses {
+                        print_visual_analysis(analysis);
+                    }
+                }
+            } else if json {
+                print_json(&serde_json::json!({
+                    "result": outcome.result,
+                    "analyses": [],
+                }))?;
+            } else {
+                print_visual_result_text(&outcome.result);
+                if outcome.result.consent_required
+                    && let Some(task_id) = outcome.result.visual_task_id.as_deref()
+                {
+                    println!(
+                        "next: leveler mindspace assets visual consent --task {task_id} --asset-id {}",
+                        outcome.result.asset_id.as_deref().unwrap_or("<asset_id>")
+                    );
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::VisualConsent {
+            paths,
+            asset_id,
+            task,
+            expected_hash,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
+            let asset = service.get_asset(&asset_id)?;
+            if let Some(expected) = expected_hash.as_deref()
+                && expected != asset.content_hash
+            {
+                anyhow::bail!("asset hash does not match the inspected hash");
+            }
+            let app = leveler_app::Application::assemble(layout)?;
+            let outcome = leveler_app::mindspace_visual::confirm_explicit(
+                &app,
+                config.clone(),
+                paths.space.clone(),
+                leveler_app::mindspace_visual::VisualConfirmInput {
+                    asset_id: asset_id.clone(),
+                    task_id: task.clone(),
+                    expected_content_hash: asset.content_hash,
+                },
+            );
+            if !outcome.result.ok {
+                if json {
+                    print_json(&outcome.result)?;
+                } else {
+                    println!("{}", outcome.result.message);
+                }
+                return Ok(std::process::ExitCode::from(2));
+            }
+            if outcome.worker_needed {
+                leveler_app::mindspace_visual::run_explicit(
+                    &app,
+                    config.clone(),
+                    paths.space.clone(),
+                    task.clone(),
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            }
+            let analyses = leveler_app::mindspace_visual::show_explicit(
+                config.clone(),
+                paths.space.clone(),
+                &asset_id,
+            )
+            .unwrap_or_default();
+            let analyses: Vec<_> = analyses
+                .into_iter()
+                .filter(|row| row.task_id == task)
+                .collect();
+            if json {
+                print_json(&serde_json::json!({
+                    "result": outcome.result,
+                    "analyses": analyses,
+                }))?;
+            } else {
+                print_visual_result_text(&outcome.result);
+                for analysis in &analyses {
+                    print_visual_analysis(analysis);
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceAssetsCommand::VisualCancel {
+            paths,
+            asset_id,
+            task,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let outcome = leveler_app::mindspace_visual::cancel_explicit(
+                config,
+                paths.space.clone(),
+                &asset_id,
+                task.as_deref(),
+            );
+            if json {
+                print_json(&outcome.result)?;
+            } else {
+                print_visual_result_text(&outcome.result);
+            }
+            Ok(if outcome.result.ok {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::from(2)
+            })
+        }
+        MindspaceAssetsCommand::VisualShow {
+            paths,
+            asset_id,
+            task,
+            json,
+        } => {
+            let config = build_config(&paths);
+            let mut analyses = leveler_app::mindspace_visual::show_explicit(
+                config,
+                paths.space.clone(),
+                &asset_id,
+            )
+            .map_err(anyhow::Error::msg)?;
+            if let Some(task) = task.as_deref() {
+                analyses.retain(|row| row.task_id == task);
+            }
+            if json {
+                print_json(&serde_json::json!({
+                    "asset_id": asset_id,
+                    "analyses": analyses,
+                }))?;
+            } else {
+                for analysis in &analyses {
+                    print_visual_analysis(analysis);
+                }
+                if analyses.is_empty() {
+                    println!("no visual analyses for {asset_id}");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn parse_page_range(text: &str) -> anyhow::Result<leveler_client_protocol::UiMindSpacePageRange> {
+    let (start, end) = text
+        .split_once('-')
+        .ok_or_else(|| anyhow::anyhow!("range must look like start-end (e.g. 2-5)"))?;
+    let start: u32 = start.trim().parse()?;
+    let end: u32 = end.trim().parse()?;
+    Ok(leveler_client_protocol::UiMindSpacePageRange { start, end })
+}
+
+fn print_visual_result_text(result: &leveler_client_protocol::UiMindSpaceActionResult) {
+    println!("{} [{}]: {}", result.action, result.status, result.message);
+    if let Some(code) = &result.error_code {
+        println!("error_code: {code}");
+    }
+    if let Some(consent) = &result.visual_consent {
+        println!("--- consent summary ---");
+        println!("task: {}", consent.task_id);
+        println!("asset: {} ({})", consent.asset_filename, consent.asset_id);
+        println!("provider/model: {}/{}", consent.provider, consent.model);
+        println!(
+            "kind: {}  pages: {}  images: {}",
+            consent.kind, consent.page_count, consent.image_count
+        );
+        if !consent.page_numbers.is_empty() {
+            println!("page_numbers: {:?}", consent.page_numbers);
+        }
+        println!(
+            "estimated upload bytes: {} (estimate={})",
+            consent.estimated_upload_bytes, consent.upload_estimate_is_estimate
+        );
+        println!(
+            "estimated tokens: {:?}  estimated cost micro-USD: {:?}",
+            consent.estimated_tokens, consent.estimated_cost_usd_micros
+        );
+        println!("cost note: {}", consent.cost_estimate_note);
+        println!("action: {}", consent.action_description);
+    }
+    if !result.skipped_text_pages.is_empty() {
+        println!("skipped text-layer pages: {:?}", result.skipped_text_pages);
+    }
+}
+
+fn print_visual_analysis(analysis: &leveler_client_protocol::UiMindSpaceVisualAnalysis) {
+    println!(
+        "--- {} [{}] {} {} {}/{} run={} attempt={} validation={} ---",
+        analysis.analysis_id,
+        analysis.kind,
+        analysis.page_identity,
+        analysis.status,
+        analysis.provider,
+        analysis.model,
+        analysis.run_index,
+        analysis.attempt,
+        analysis.validation_status
+    );
+    println!(
+        "usage: requests={} input={} output={} cached={} total={} latency_ms={} estimated_cost_usd_micros={:?}",
+        analysis.usage.requests,
+        analysis.usage.input_tokens,
+        analysis.usage.output_tokens,
+        analysis.usage.cached_input_tokens,
+        analysis.usage.total_tokens,
+        analysis.usage.latency_ms,
+        analysis.usage.estimated_cost_usd_micros
+    );
+    println!(
+        "model_derived={} consented={} request_dispatched={} remote_result_unknown={} input_bytes={:?} input_sha256={:?}",
+        analysis.model_derived,
+        analysis.consented,
+        analysis.request_dispatched,
+        analysis.remote_result_unknown,
+        analysis.input_bytes,
+        analysis.input_sha256
+    );
+    if let Some(error_code) = &analysis.error_code {
+        println!(
+            "error: {}: {}",
+            error_code,
+            analysis.error_message.as_deref().unwrap_or("-")
+        );
+    }
+    if !analysis.source_ids.is_empty() {
+        println!("sources: {}", analysis.source_ids.join(", "));
+    }
+    if !analysis.chunk_ids.is_empty() {
+        println!("chunks: {}", analysis.chunk_ids.join(", "));
+    }
+    if let Some(result) = &analysis.result {
+        println!("model-derived result (not manually verified):");
+        if !result.visible_text.is_empty() {
+            println!("visible_text: {}", result.visible_text);
+        } else if !result.has_readable_text {
+            println!("visible_text: (model reported no readable text)");
+        }
+        if !result.visual_description.is_empty() {
+            println!("visual_description: {}", result.visual_description);
+        }
+        for element in &result.elements {
+            println!(
+                "element [{}] {} {}",
+                element.kind, element.label, element.detail
+            );
+        }
+        for item in &result.interpretations {
+            println!("interpretation (unconfirmed): {item}");
+        }
+        for item in &result.unknowns {
+            println!("unknown: {item}");
+        }
+        for item in &result.unreadable_regions {
+            println!("unreadable: {item}");
+        }
+        if let Some(answer) = &result.answer {
+            println!("answer (model): {answer}");
         }
     }
 }

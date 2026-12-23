@@ -1,0 +1,14 @@
+{
+  "fixtures": [
+    {
+      "file": "scan-zh-p1.pdf",
+      "bytes": 15175,
+      "sha256": "b20e558416475ffddfa0d056d4a18b6af9061a0abdfc10bcb55b3e852237abd8"
+    },
+    {
+      "file": "text-zh-p1.png",
+      "bytes": 14121,
+      "sha256": "5049d7ef268e912ae96b4bc7973bebcaf571c046dc7c939a884afc7a0b8c0c1f"
+    }
+  ]
+}

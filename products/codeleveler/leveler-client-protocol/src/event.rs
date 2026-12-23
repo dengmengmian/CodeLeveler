@@ -1567,6 +1567,17 @@ pub enum RuntimeEvent {
         asset_id: String,
         result: Box<crate::UiMindSpaceActionResult>,
     },
+    /// Live update for one durable model-native vision/OCR analysis row
+    /// (claimed/running/completed/failed/cancelled/unknown).
+    MindSpaceVisualAnalysisUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        asset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        analysis: Option<Box<crate::UiMindSpaceVisualAnalysis>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 /// The current contents and controls of an undelivered input.

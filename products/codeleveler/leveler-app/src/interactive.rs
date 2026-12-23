@@ -12299,9 +12299,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 let result = match mindspace_optional_space(&space_id) {
                     Err(error) => Err(error),
                     Ok(space) => {
-                        let filter_ok = parse_status
-                            .as_deref()
-                            .is_none_or(|value| mindspace_id_ok(value));
+                        let filter_ok = parse_status.as_deref().is_none_or(mindspace_id_ok);
                         if !filter_ok {
                             Err("invalid parse_status filter".to_owned())
                         } else {
@@ -12673,6 +12671,336 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         }
                     }
                 }
+                Ok(())
+            }
+            ClientCommand::RequestMindSpaceVisualAnalysis {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                expected_content_hash,
+                kind,
+                pages,
+                page_range,
+                all_pages,
+                model,
+                question,
+                consent,
+                reanalyze,
+                allow_unknown_remote_retry,
+                operation_id,
+            } => {
+                let validation =
+                    (|| -> Result<crate::mindspace::visual::VisualRequestInput, String> {
+                        let space = mindspace_optional_space(&space_id)?;
+                        let _ = space;
+                        if !mindspace_id_ok(&asset_id) {
+                            return Err("invalid asset_id".to_owned());
+                        }
+                        if !mindspace_hash_ok(&expected_content_hash) {
+                            return Err("invalid expected_content_hash".to_owned());
+                        }
+                        if pages.as_ref().is_some_and(|values| {
+                            values.len()
+                                > usize::from(
+                                    leveler_client_protocol::MINDSPACE_VISUAL_PAGES_HARD_MAX,
+                                )
+                                || values.iter().any(|page| *page == 0 || *page > 2000)
+                        }) {
+                            return Err("pages list is out of bounds".to_owned());
+                        }
+                        if let Some(range) = page_range
+                            && (range.start == 0
+                                || range.end < range.start
+                                || range.end > 2000
+                                || range.end - range.start + 1
+                                    > u32::from(
+                                        leveler_client_protocol::MINDSPACE_VISUAL_PAGES_HARD_MAX,
+                                    ))
+                        {
+                            return Err("page_range is out of bounds".to_owned());
+                        }
+                        if let Some(question) = &question
+                            && (question.chars().count()
+                                > leveler_client_protocol::MINDSPACE_VISUAL_QUESTION_MAX_CHARS
+                                    as usize
+                                || question.chars().any(char::is_control))
+                        {
+                            return Err(
+                                "question is too long or contains control characters".to_owned()
+                            );
+                        }
+                        if let Some(model) = &model
+                            && (model.len() > 128 || model.chars().any(char::is_control))
+                        {
+                            return Err("model reference is invalid".to_owned());
+                        }
+                        if let Some(operation_id) = &operation_id
+                            && (operation_id.is_empty()
+                                || operation_id.len() > 128
+                                || operation_id.chars().any(char::is_control))
+                        {
+                            return Err("operation_id is invalid".to_owned());
+                        }
+                        Ok(crate::mindspace::visual::VisualRequestInput {
+                            asset_id,
+                            expected_content_hash,
+                            kind,
+                            pages,
+                            page_range,
+                            all_pages,
+                            model,
+                            question,
+                            consent,
+                            reanalyze,
+                            allow_unknown_remote_retry,
+                            operation_id,
+                        })
+                    })();
+                let outcome = match validation {
+                    Err(error) => {
+                        let mut result = mindspace_failed_action("visual_analysis", &error);
+                        result.error_code = Some("VISUAL_INVALID_REQUEST".to_owned());
+                        crate::mindspace::visual::VisualPlanOutcome {
+                            result,
+                            queued_analysis_ids: Vec::new(),
+                            space_id: None,
+                            task_id: None,
+                            worker_needed: false,
+                        }
+                    }
+                    Ok(input) => {
+                        let app = self.app.clone();
+                        let requested_space = space_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let runtime = app.mindspace();
+                            let scope = crate::mindspace::visual::VisualScope::Runtime {
+                                runtime: runtime.clone(),
+                                requested_space,
+                            };
+                            let registry = app.registry();
+                            let default = crate::mindspace::visual::runtime_default_model(runtime);
+                            crate::mindspace::visual::plan_visual_analysis(
+                                &scope,
+                                registry.as_ref(),
+                                default.as_ref(),
+                                input,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            let mut result = mindspace_failed_action(
+                                "visual_analysis",
+                                &format!("visual planning task failed: {error}"),
+                            );
+                            result.error_code = Some("VISUAL_WORKER_FAILED".to_owned());
+                            crate::mindspace::visual::VisualPlanOutcome {
+                                result,
+                                queued_analysis_ids: Vec::new(),
+                                space_id: None,
+                                task_id: None,
+                                worker_needed: false,
+                            }
+                        })
+                    }
+                };
+                let action = outcome.result.action.clone();
+                let queued = outcome.worker_needed;
+                let task_id = outcome.task_id.clone();
+                let space_for_worker = outcome.space_id.clone();
+                let event = RuntimeEvent::MindSpaceActionFinished {
+                    query_id,
+                    action,
+                    result: Box::new(outcome.result),
+                };
+                let events = self.events_for(&session_id);
+                let _ = events.send(event);
+                if queued
+                    && let Some(task_id) = task_id
+                    && let Some(space_id) = space_for_worker
+                {
+                    let app = self.app.clone();
+                    let db = app.open_database().await.ok();
+                    let scope = crate::mindspace::visual::VisualScope::Runtime {
+                        runtime: app.mindspace().clone(),
+                        requested_space: Some(space_id.clone()),
+                    };
+                    let ctx = crate::mindspace::visual::VisualWorkerContext {
+                        scope,
+                        space_id,
+                        registry: app.registry(),
+                        db: db.clone(),
+                        session_id: Some(session_id.clone()),
+                    };
+                    crate::mindspace::visual::spawn_visual_worker(ctx, task_id, Some(events));
+                }
+                Ok(())
+            }
+            ClientCommand::ConsentMindSpaceVisualAnalysis {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                task_id,
+                expected_content_hash,
+            } => {
+                let validation = (|| -> Result<(), String> {
+                    let _ = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&asset_id) {
+                        return Err("invalid asset_id".to_owned());
+                    }
+                    if leveler_mindspace::ids::validate_id("vst", &task_id).is_err() {
+                        return Err("invalid visual task_id".to_owned());
+                    }
+                    if !mindspace_hash_ok(&expected_content_hash) {
+                        return Err("invalid expected_content_hash".to_owned());
+                    }
+                    Ok(())
+                })();
+                let outcome = match validation {
+                    Err(error) => {
+                        let mut result = mindspace_failed_action("visual_consent", &error);
+                        result.error_code = Some("VISUAL_INVALID_REQUEST".to_owned());
+                        crate::mindspace::visual::VisualPlanOutcome {
+                            result,
+                            queued_analysis_ids: Vec::new(),
+                            space_id: None,
+                            task_id: None,
+                            worker_needed: false,
+                        }
+                    }
+                    Ok(()) => {
+                        let app = self.app.clone();
+                        let requested_space = space_id.clone();
+                        let input = crate::mindspace::visual::VisualConfirmInput {
+                            asset_id,
+                            task_id,
+                            expected_content_hash,
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            let scope = crate::mindspace::visual::VisualScope::Runtime {
+                                runtime: app.mindspace().clone(),
+                                requested_space,
+                            };
+                            crate::mindspace::visual::confirm_visual_task(&scope, input)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            let mut result = mindspace_failed_action(
+                                "visual_consent",
+                                &format!("visual consent task failed: {error}"),
+                            );
+                            result.error_code = Some("VISUAL_WORKER_FAILED".to_owned());
+                            crate::mindspace::visual::VisualPlanOutcome {
+                                result,
+                                queued_analysis_ids: Vec::new(),
+                                space_id: None,
+                                task_id: None,
+                                worker_needed: false,
+                            }
+                        })
+                    }
+                };
+                let action = outcome.result.action.clone();
+                let queued = outcome.worker_needed;
+                let task_id = outcome.task_id.clone();
+                let space_for_worker = outcome.space_id.clone();
+                let event = RuntimeEvent::MindSpaceActionFinished {
+                    query_id,
+                    action,
+                    result: Box::new(outcome.result),
+                };
+                let events = self.events_for(&session_id);
+                let _ = events.send(event);
+                if queued
+                    && let Some(task_id) = task_id
+                    && let Some(space_id) = space_for_worker
+                {
+                    let app = self.app.clone();
+                    let db = app.open_database().await.ok();
+                    let scope = crate::mindspace::visual::VisualScope::Runtime {
+                        runtime: app.mindspace().clone(),
+                        requested_space: Some(space_id.clone()),
+                    };
+                    let ctx = crate::mindspace::visual::VisualWorkerContext {
+                        scope,
+                        space_id,
+                        registry: app.registry(),
+                        db: db.clone(),
+                        session_id: Some(session_id.clone()),
+                    };
+                    crate::mindspace::visual::spawn_visual_worker(ctx, task_id, Some(events));
+                }
+                Ok(())
+            }
+            ClientCommand::CancelMindSpaceVisualAnalysis {
+                session_id,
+                query_id,
+                space_id,
+                asset_id,
+                task_id,
+            } => {
+                let validation = (|| -> Result<(), String> {
+                    let _ = mindspace_optional_space(&space_id)?;
+                    if !mindspace_id_ok(&asset_id) {
+                        return Err("invalid asset_id".to_owned());
+                    }
+                    if let Some(task_id) = &task_id
+                        && leveler_mindspace::ids::validate_id("vst", task_id).is_err()
+                    {
+                        return Err("invalid visual task_id".to_owned());
+                    }
+                    Ok(())
+                })();
+                let outcome = match validation {
+                    Err(error) => crate::mindspace::visual::VisualCancelOutcome {
+                        result: {
+                            let mut result = mindspace_failed_action("visual_cancel", &error);
+                            result.error_code = Some("VISUAL_INVALID_REQUEST".to_owned());
+                            result
+                        },
+                        running_analysis_ids: Vec::new(),
+                    },
+                    Ok(()) => {
+                        let app = self.app.clone();
+                        let requested_space = space_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let scope = crate::mindspace::visual::VisualScope::Runtime {
+                                runtime: app.mindspace().clone(),
+                                requested_space,
+                            };
+                            crate::mindspace::visual::cancel_visual_task(
+                                &scope,
+                                &asset_id,
+                                task_id.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            crate::mindspace::visual::VisualCancelOutcome {
+                                result: {
+                                    let mut result = mindspace_failed_action(
+                                        "visual_cancel",
+                                        &format!("visual cancel task failed: {error}"),
+                                    );
+                                    result.error_code = Some("VISUAL_WORKER_FAILED".to_owned());
+                                    result
+                                },
+                                running_analysis_ids: Vec::new(),
+                            }
+                        })
+                    }
+                };
+                for analysis_id in &outcome.running_analysis_ids {
+                    self.app.mindspace().cancel_visual_token(analysis_id);
+                }
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: outcome.result.action.clone(),
+                        result: Box::new(outcome.result),
+                    });
                 Ok(())
             }
             ClientCommand::RunMemoryDream {

@@ -6539,6 +6539,51 @@
               ]
             }
           }
+        },
+        {
+          "description": "Live update for one durable model-native vision/OCR analysis row (claimed/running/completed/failed/cancelled/unknown).",
+          "type": "object",
+          "required": [
+            "asset_id",
+            "type"
+          ],
+          "properties": {
+            "analysis": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiMindSpaceVisualAnalysis"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "asset_id": {
+              "type": "string"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_visual_analysis_updated"
+              ]
+            }
+          }
         }
       ]
     },
@@ -10551,6 +10596,10 @@
             "null"
           ]
         },
+        "consent_required": {
+          "default": false,
+          "type": "boolean"
+        },
         "content": {
           "default": null,
           "type": [
@@ -10576,6 +10625,13 @@
           "default": null,
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -10673,9 +10729,50 @@
             "null"
           ]
         },
+        "skipped_text_pages": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
         "status": {
           "description": "`applied`, `unchanged`, `conflicted`, `accepted`, `rejected`, `already_applied`, or `failed`.",
           "type": "string"
+        },
+        "vision_model": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visual_analysis_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "visual_consent": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceVisualConsent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visual_task_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "warnings": {
           "default": [],
@@ -10908,6 +11005,13 @@
         "chunks_truncated": {
           "type": "boolean"
         },
+        "default_vision_model": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "original_base64": {
           "description": "Base64 original bytes when bounded and verified; the UI labels original preview separately from extracted text.",
           "default": null,
@@ -10939,6 +11043,29 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/UiMindSpaceSource"
+          }
+        },
+        "vision_models": {
+          "description": "Configured routes whose model + protocol actually support image input.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceVisionModel"
+          }
+        },
+        "vision_unavailable_reason": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visual_analyses": {
+          "description": "Durable model-native vision/OCR runs for this asset (including superseded history). Results are model-derived, never verified text.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceVisualAnalysis"
           }
         }
       }
@@ -13206,6 +13333,455 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "UiMindSpaceVisionModel": {
+      "type": "object",
+      "required": [
+        "model",
+        "model_id",
+        "model_ref",
+        "protocol",
+        "provider"
+      ],
+      "properties": {
+        "is_default": {
+          "default": false,
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "model_ref": {
+          "description": "`provider/model` route reference.",
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceVisualAnalysis": {
+      "type": "object",
+      "required": [
+        "analysis_id",
+        "asset_id",
+        "attempt",
+        "created_at",
+        "index_state",
+        "kind",
+        "model",
+        "page_identity",
+        "prompt_version",
+        "provider",
+        "result_schema_version",
+        "run_index",
+        "status",
+        "task_id",
+        "updated_at",
+        "validation_status"
+      ],
+      "properties": {
+        "analysis_id": {
+          "type": "string"
+        },
+        "asset_id": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "cancel_requested": {
+          "default": false,
+          "type": "boolean"
+        },
+        "chunk_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "completed_at": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consented": {
+          "default": false,
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index_state": {
+          "type": "string"
+        },
+        "input_bytes": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "input_meta": {
+          "default": null
+        },
+        "input_sha256": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "model_derived": {
+          "default": false,
+          "type": "boolean"
+        },
+        "page_identity": {
+          "type": "string"
+        },
+        "page_number": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "prompt_version": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "question": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remote_result_unknown": {
+          "default": false,
+          "type": "boolean"
+        },
+        "request_dispatched": {
+          "default": false,
+          "type": "boolean"
+        },
+        "result": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceVisualResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "run_index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "source_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "usage": {
+          "default": {
+            "cache_creation_input_tokens": 0,
+            "cached_input_tokens": 0,
+            "estimated_cost_usd_micros": null,
+            "input_tokens": 0,
+            "latency_ms": 0,
+            "output_tokens": 0,
+            "requests": 0,
+            "total_tokens": 0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceVisualUsage"
+            }
+          ]
+        },
+        "validation_status": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceVisualConsent": {
+      "type": "object",
+      "required": [
+        "action_description",
+        "asset_filename",
+        "asset_id",
+        "cost_estimate_note",
+        "estimated_upload_bytes",
+        "image_count",
+        "kind",
+        "model",
+        "page_count",
+        "provider",
+        "task_id",
+        "upload_estimate_is_estimate"
+      ],
+      "properties": {
+        "action_description": {
+          "type": "string"
+        },
+        "asset_filename": {
+          "type": "string"
+        },
+        "asset_id": {
+          "type": "string"
+        },
+        "cost_estimate_note": {
+          "type": "string"
+        },
+        "estimated_cost_usd_micros": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "estimated_tokens": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "estimated_upload_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "image_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "kind": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "page_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "page_numbers": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
+        "provider": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "upload_estimate_is_estimate": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UiMindSpaceVisualElement": {
+      "type": "object",
+      "required": [
+        "kind",
+        "label"
+      ],
+      "properties": {
+        "detail": {
+          "default": "",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceVisualResult": {
+      "type": "object",
+      "properties": {
+        "answer": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elements": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceVisualElement"
+          }
+        },
+        "has_readable_text": {
+          "default": false,
+          "type": "boolean"
+        },
+        "interpretations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text_regions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknowns": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unreadable_regions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "visible_text": {
+          "default": "",
+          "type": "string"
+        },
+        "visual_description": {
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
+    "UiMindSpaceVisualUsage": {
+      "type": "object",
+      "properties": {
+        "cache_creation_input_tokens": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "cached_input_tokens": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "estimated_cost_usd_micros": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "input_tokens": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "latency_ms": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "output_tokens": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "requests": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_tokens": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

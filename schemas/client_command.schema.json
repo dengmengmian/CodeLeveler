@@ -3935,6 +3935,202 @@
           ]
         }
       }
+    },
+    {
+      "description": "Request model-native OCR or image understanding for an image asset or selected PDF pages. `consent = false` only creates waiting rows and returns the consent summary; no file bytes leave the host until a later explicit consent command (or `consent = true` here).",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "expected_content_hash",
+        "kind",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "all_pages": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allow_unknown_remote_retry": {
+          "default": false,
+          "type": "boolean"
+        },
+        "asset_id": {
+          "type": "string"
+        },
+        "consent": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expected_content_hash": {
+          "description": "Exact asset content hash inspected by the client.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "`ocr` or `understand`.",
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page_range": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpacePageRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pages": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reanalyze": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "request_mind_space_visual_analysis"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Grant the previewed remote-processing consent for one visual request task (bound to the asset's current content hash).",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "expected_content_hash",
+        "session_id",
+        "task_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "expected_content_hash": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "consent_mind_space_visual_analysis"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Cancel queued visual pages and ask any in-flight request to stop. Completed pages keep their valid results; an in-flight unknown outcome is recorded as unknown, never as success.",
+      "type": "object",
+      "required": [
+        "asset_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "cancel_mind_space_visual_analysis"
+          ]
+        }
+      }
     }
   ],
   "x-snapshot-versioned-commands": [
@@ -5640,6 +5836,25 @@
         "ignore",
         "reopen"
       ]
+    },
+    "UiMindSpacePageRange": {
+      "type": "object",
+      "required": [
+        "end",
+        "start"
+      ],
+      "properties": {
+        "end": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "start": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
     },
     "UiMindSpaceProposalAction": {
       "description": "One proposal decision requested by a person.",

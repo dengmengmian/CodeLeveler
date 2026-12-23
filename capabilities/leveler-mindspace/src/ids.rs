@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const ID_LENGTH: usize = 26;
 pub const ID_PREFIXES: &[&str] = &[
     "sp", "nd", "rel", "src", "rev", "obs", "prop", "op", "pol", "att", "iss", "ast", "imp", "chk",
+    "vsa", "vst",
 ];
 const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 

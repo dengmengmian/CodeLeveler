@@ -30,6 +30,9 @@ pub const MINDSPACE_GRAPH_EDGE_DEFAULT: u16 = 240;
 pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 600;
 pub const MINDSPACE_CONTENT_MAX_BYTES: u32 = 256 * 1024;
 pub const MINDSPACE_HEALTH_FINDINGS_MAX: u16 = 200;
+pub const MINDSPACE_VISUAL_PAGES_HARD_MAX: u16 = 200;
+pub const MINDSPACE_VISUAL_QUESTION_MAX_CHARS: u32 = 500;
+pub const MINDSPACE_VISUAL_ANALYSES_MAX: u16 = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -320,6 +323,17 @@ pub struct UiMindSpaceAssetDetail {
     pub original_truncated: bool,
     /// `original`, `extracted_text`, or `unavailable`.
     pub preview_mode: String,
+    /// Durable model-native vision/OCR runs for this asset (including
+    /// superseded history). Results are model-derived, never verified text.
+    #[serde(default)]
+    pub visual_analyses: Vec<UiMindSpaceVisualAnalysis>,
+    /// Configured routes whose model + protocol actually support image input.
+    #[serde(default)]
+    pub vision_models: Vec<UiMindSpaceVisionModel>,
+    #[serde(default)]
+    pub default_vision_model: Option<String>,
+    #[serde(default)]
+    pub vision_unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -374,6 +388,157 @@ pub struct UiMindSpaceAssetSearchPage {
     pub items: Vec<UiMindSpaceAssetSearchHit>,
     #[serde(default)]
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisualResult {
+    #[serde(default)]
+    pub visible_text: String,
+    #[serde(default)]
+    pub has_readable_text: bool,
+    #[serde(default)]
+    pub text_regions: Vec<String>,
+    #[serde(default)]
+    pub visual_description: String,
+    #[serde(default)]
+    pub elements: Vec<UiMindSpaceVisualElement>,
+    #[serde(default)]
+    pub interpretations: Vec<String>,
+    #[serde(default)]
+    pub unknowns: Vec<String>,
+    #[serde(default)]
+    pub unreadable_regions: Vec<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisualElement {
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisualUsage {
+    #[serde(default)]
+    pub requests: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub estimated_cost_usd_micros: Option<u64>,
+    #[serde(default)]
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisualAnalysis {
+    pub analysis_id: String,
+    pub task_id: String,
+    pub asset_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub page_number: Option<u32>,
+    pub page_identity: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt_version: String,
+    pub result_schema_version: u32,
+    #[serde(default)]
+    pub question: Option<String>,
+    pub status: String,
+    pub validation_status: String,
+    pub run_index: u32,
+    pub attempt: u32,
+    #[serde(default)]
+    pub model_derived: bool,
+    #[serde(default)]
+    pub consented: bool,
+    #[serde(default)]
+    pub request_dispatched: bool,
+    #[serde(default)]
+    pub cancel_requested: bool,
+    #[serde(default)]
+    pub remote_result_unknown: bool,
+    #[serde(default)]
+    pub input_sha256: Option<String>,
+    #[serde(default)]
+    pub input_bytes: Option<u64>,
+    #[serde(default)]
+    pub input_meta: Option<serde_json::Value>,
+    #[serde(default)]
+    pub result: Option<UiMindSpaceVisualResult>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub usage: UiMindSpaceVisualUsage,
+    pub index_state: String,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub chunk_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisionModel {
+    /// `provider/model` route reference.
+    pub model_ref: String,
+    pub provider: String,
+    pub model: String,
+    pub model_id: String,
+    pub protocol: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceVisualConsent {
+    pub task_id: String,
+    pub asset_id: String,
+    pub asset_filename: String,
+    pub kind: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub page_numbers: Vec<u32>,
+    pub page_count: u32,
+    pub image_count: u32,
+    pub estimated_upload_bytes: u64,
+    pub upload_estimate_is_estimate: bool,
+    #[serde(default)]
+    pub estimated_tokens: Option<u64>,
+    #[serde(default)]
+    pub estimated_cost_usd_micros: Option<u64>,
+    pub cost_estimate_note: String,
+    pub action_description: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpacePageRange {
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -945,6 +1110,20 @@ pub struct UiMindSpaceActionResult {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub proposal_ids: Vec<String>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub visual_task_id: Option<String>,
+    #[serde(default)]
+    pub visual_analysis_ids: Vec<String>,
+    #[serde(default)]
+    pub vision_model: Option<String>,
+    #[serde(default)]
+    pub consent_required: bool,
+    #[serde(default)]
+    pub visual_consent: Option<UiMindSpaceVisualConsent>,
+    #[serde(default)]
+    pub skipped_text_pages: Vec<u32>,
 }
 
 /// One issue status decision requested by a person.

@@ -1,0 +1,159 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_62sa6tv01ecn53p3ydck81qrxa",
+      "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_2f5psc82wp2y8smpxjs5pkkrza"
+      ],
+      "completed_at": "2026-12-23T00:36:07Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:01Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 51769,
+      "input_meta": {
+        "height": 520,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "5d2cfaa6c7e8ef1ff6d8d18c7005eba415f6ba0295f6b22e5b137b296b668e0b",
+        "width": 1000
+      },
+      "input_sha256": "a4513db1d1fb316bbce8605aaeebde090ba60222a686a4dac0b093900ca3361a",
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-understand-v1",
+      "provider": "deepseek",
+      "question": "请逐行逐列转写表格内容，并说明每列标题。",
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": "表格标题：季度发布计划\n\n列标题（共4列）：项目、负责人、状态、完成率\n\n逐行内容：\n第1行（表头）：项目 | 负责人 | 状态 | 完成率\n第2行：资料迁移 | 林晓 | 已完成 | 100%\n第3行：视觉解析 | 陈墨 | 进行中 | 65%\n第4行：回归验收 | 周岚 | 未开始 | 0%\n\n各列含义：项目=任务名称；负责人=责任人姓名；状态=当前进度状态；完成率=百分比进度。",
+        "elements": [
+          {
+            "detail": "季度发布计划（左上角黑色粗体）",
+            "kind": "text",
+            "label": "标题"
+          },
+          {
+            "detail": "4列×4行（含表头）。表头：项目、负责人、状态、完成率。数据行：资料迁移/林晓/已完成/100%；视觉解析/陈墨/进行中/65%；回归验收/周岚/未开始/0%。",
+            "kind": "table",
+            "label": "季度发布计划表"
+          },
+          {
+            "detail": "项目、负责人、状态、完成率（蓝底白字）",
+            "kind": "text",
+            "label": "表头单元格"
+          },
+          {
+            "detail": "资料迁移、林晓、已完成、100%、视觉解析、陈墨、进行中、65%、回归验收、周岚、未开始、0%",
+            "kind": "text",
+            "label": "数据单元格"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [
+          "这是一张季度发布计划的进度跟踪表，共3个任务项，按完成率从高到低排列（100%、65%、0%）。",
+          "状态与完成率对应：已完成=100%，进行中=65%，未开始=0%。",
+          "表格采用蓝色表头、浅色交替行底纹的简洁演示文稿风格。"
+        ],
+        "text_regions": [
+          "左上角标题：季度发布计划",
+          "表头行：项目 | 负责人 | 状态 | 完成率",
+          "第1数据行：资料迁移 | 林晓 | 已完成 | 100%",
+          "第2数据行：视觉解析 | 陈墨 | 进行中 | 65%",
+          "第3数据行：回归验收 | 周岚 | 未开始 | 0%"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "季度发布计划\n\n项目 | 负责人 | 状态 | 完成率\n资料迁移 | 林晓 | 已完成 | 100%\n视觉解析 | 陈墨 | 进行中 | 65%\n回归验收 | 周岚 | 未开始 | 0%",
+        "visual_description": "白色背景的幻灯片式页面。左上角为黑色粗体标题“季度发布计划”。页面中部偏下是一张4列4行（含表头）的表格：表头行为深蓝色底、白色粗体文字，依次为“项目”“负责人”“状态”“完成率”；下方三行数据为浅灰/白色交替底纹、黑色文字，带细灰色边框。表格横向几乎占满画面宽度，右侧边缘贴近画面右边界。"
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_7kg8wtr8k56wr30ypgr7d6vdv6"
+      ],
+      "status": "completed",
+      "task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
+      "updated_at": "2026-12-23T00:36:07Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 1024,
+        "estimated_cost_usd_micros": 384,
+        "input_tokens": 1156,
+        "latency_ms": 6200,
+        "output_tokens": 804,
+        "requests": 1,
+        "total_tokens": 1960
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "5d2cfaa6c7e8ef1ff6d8d18c7005eba415f6ba0295f6b22e5b137b296b668e0b",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3637frwmzz82fzwmye6a2aw3fn",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_62sa6tv01ecn53p3ydck81qrxa"
+    ],
+    "visual_consent": {
+      "action_description": "将把「table.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "table.png",
+      "asset_id": "ast_01mag574jdqsh4gdnphmnbnkv2",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 46906,
+      "image_count": 1,
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_3637frwmzz82fzwmye6a2aw3fn",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

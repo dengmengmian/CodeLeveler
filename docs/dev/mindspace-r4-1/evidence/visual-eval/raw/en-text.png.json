@@ -1,0 +1,160 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_6y73hc0r9dqj6j8yze3nfxt26w",
+      "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_3ry97491m0808y2drwe6z6t6sw"
+      ],
+      "completed_at": "2026-12-23T00:36:01Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:35:57Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 51074,
+      "input_meta": {
+        "height": 400,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "8644b1536f79f9489db1cd7c99ba76ff82a9682816b653480852c97cc42db3b7",
+        "width": 1000
+      },
+      "input_sha256": "f6362e7dc7bc55bef9cc8e8bef3eaef78fd0407286df3551919733a7ef350973",
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-ocr-v1",
+      "provider": "deepseek",
+      "question": null,
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": null,
+        "elements": [
+          {
+            "detail": "Bold black heading at top left: Release Notes — Vision R4.1",
+            "kind": "text",
+            "label": "Heading"
+          },
+          {
+            "detail": "Regular black text: Owner: Dana Reed",
+            "kind": "text",
+            "label": "Owner line"
+          },
+          {
+            "detail": "Bold black text: Deploy token: EN_VISION_7721",
+            "kind": "text",
+            "label": "Deploy token line"
+          },
+          {
+            "detail": "Regular black text: Status: READY (not PENDING)",
+            "kind": "text",
+            "label": "Status line"
+          },
+          {
+            "detail": "Gray text: Window: 2026-12-23 09:30 UTC",
+            "kind": "text",
+            "label": "Window line"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [],
+        "text_regions": [
+          "Release Notes — Vision R4.1",
+          "Owner: Dana Reed",
+          "Deploy token: EN_VISION_7721",
+          "Status: READY (not PENDING)",
+          "Window: 2026-12-23 09:30 UTC"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "Release Notes — Vision R4.1\n\nOwner: Dana Reed\n\nDeploy token: EN_VISION_7721\n\nStatus: READY (not PENDING)\n\nWindow: 2026-12-23 09:30 UTC",
+        "visual_description": "A white rectangular card with a thin light-gray border on a white background. Five left-aligned lines of sans-serif text are stacked vertically: a bold heading, an owner line, a bold deploy token line, a status line, and a gray window line."
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_1jgxtfhbkjfysxdckwwqczzpxy"
+      ],
+      "status": "completed",
+      "task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+      "updated_at": "2026-12-23T00:36:01Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 768,
+        "estimated_cost_usd_micros": 280,
+        "input_tokens": 1037,
+        "latency_ms": 3607,
+        "output_tokens": 491,
+        "requests": 1,
+        "total_tokens": 1528
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "8644b1536f79f9489db1cd7c99ba76ff82a9682816b653480852c97cc42db3b7",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_6y73hc0r9dqj6j8yze3nfxt26w"
+    ],
+    "visual_consent": {
+      "action_description": "将把「en-text.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "en-text.png",
+      "asset_id": "ast_01mag570wgh4nt6cbwdpdjz5g5",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 37176,
+      "image_count": 1,
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_5zzy1hh75rhh5vvpxbztnvrsdz",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

@@ -446,6 +446,61 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
             }
             state.mindspace.assets_loaded = false;
         }
+        RuntimeEvent::MindSpaceVisualAnalysisUpdated {
+            asset_id,
+            analysis,
+            error,
+            ..
+        } => {
+            if let Some(error) = error {
+                state.mindspace.error = Some(format!("visual analysis {asset_id}: {error}"));
+                return;
+            }
+            let Some(analysis) = analysis else {
+                return;
+            };
+            if let Some(detail) = state.mindspace.asset_detail.as_mut()
+                && detail.asset.asset_id == asset_id
+            {
+                if let Some(existing) = detail
+                    .visual_analyses
+                    .iter_mut()
+                    .find(|row| row.analysis_id == analysis.analysis_id)
+                {
+                    *existing = (*analysis).clone();
+                } else {
+                    detail.visual_analyses.push((*analysis).clone());
+                    detail.visual_analyses.sort_by(|left, right| {
+                        left.page_identity
+                            .cmp(&right.page_identity)
+                            .then_with(|| left.kind.cmp(&right.kind))
+                            .then_with(|| left.run_index.cmp(&right.run_index))
+                    });
+                }
+                let row = &detail.visual_analyses;
+                let latest = row
+                    .iter()
+                    .find(|item| item.analysis_id == analysis.analysis_id)
+                    .map(|item| {
+                        format!(
+                            "{} {}",
+                            item.status,
+                            item.error_code.clone().unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_default();
+                state.mindspace.notice =
+                    Some(format!("视觉解析更新：{asset_id} {}", latest.trim()));
+                state.mindspace.error = None;
+            } else if state.mindspace.selected_asset < state.mindspace.assets.len()
+                && state.mindspace.assets[state.mindspace.selected_asset].asset_id == asset_id
+            {
+                state.mindspace.asset_detail = None;
+                if let Some(effect) = request_asset_detail(state) {
+                    let _ = effect;
+                }
+            }
+        }
         RuntimeEvent::MindSpaceHealthLoaded {
             query_id, error, ..
         } => {
@@ -2233,6 +2288,236 @@ fn asset_detail_lines(
             width,
         );
     }
+    let vision_line = if detail.vision_models.is_empty() {
+        detail
+            .vision_unavailable_reason
+            .clone()
+            .unwrap_or_else(|| "no configured vision-capable model".to_owned())
+    } else {
+        format!(
+            "vision models: {} (default: {})",
+            detail
+                .vision_models
+                .iter()
+                .map(|model| format!(
+                    "{}{}",
+                    model.model_ref,
+                    if model.is_default { " [default]" } else { "" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+            detail.default_vision_model.as_deref().unwrap_or("-")
+        )
+    };
+    push_wrapped(
+        &mut lines,
+        &vision_line,
+        Style::default().fg(theme.text.muted),
+        width,
+    );
+    if let Some(reason) = &detail.vision_unavailable_reason
+        && !detail.vision_models.is_empty()
+    {
+        push_wrapped(
+            &mut lines,
+            reason,
+            Style::default().fg(theme.status.warning),
+            width,
+        );
+    }
+    if !detail.visual_analyses.is_empty() {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "视觉解析（模型派生，未经人工逐字核验）· {} 条",
+                detail.visual_analyses.len()
+            ),
+            Style::default().fg(theme.accent.primary),
+            width,
+        );
+    }
+    for analysis in detail.visual_analyses.iter().rev().take(12) {
+        let location = analysis
+            .page_number
+            .map(|page| format!("page {page}"))
+            .unwrap_or_else(|| analysis.page_identity.clone());
+        let usage = format!(
+            "requests {} · tokens {} (in {} / out {}) · cached {} · latency {}ms{}",
+            analysis.usage.requests,
+            analysis.usage.total_tokens,
+            analysis.usage.input_tokens,
+            analysis.usage.output_tokens,
+            analysis.usage.cached_input_tokens,
+            analysis.usage.latency_ms,
+            analysis
+                .usage
+                .estimated_cost_usd_micros
+                .map(|micros| format!(" · est cost {} micro-USD", micros))
+                .unwrap_or_else(|| " · cost unknown".to_owned())
+        );
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "── {} · {} · {} · {} · {}{} · {}",
+                analysis.kind,
+                location,
+                analysis.status,
+                analysis.provider,
+                analysis.model,
+                if analysis.model_derived {
+                    " · model_derived"
+                } else {
+                    ""
+                },
+                analysis.validation_status
+            ),
+            Style::default().fg(if analysis.status == "completed" {
+                theme.status.success
+            } else if matches!(analysis.status.as_str(), "failed" | "unknown_remote_result") {
+                theme.status.error
+            } else {
+                theme.status.warning
+            }),
+            width,
+        );
+        if let Some(page) = analysis.page_number {
+            push_wrapped(
+                &mut lines,
+                &format!(
+                    "source page: {page} · run {} · attempt {}",
+                    analysis.run_index, analysis.attempt
+                ),
+                Style::default().fg(theme.text.muted),
+                width,
+            );
+        }
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "{usage} · schema {} · prompt {}",
+                analysis.result_schema_version, analysis.prompt_version
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        if let Some(code) = &analysis.error_code {
+            push_wrapped(
+                &mut lines,
+                &format!(
+                    "error {code}: {}",
+                    analysis.error_message.as_deref().unwrap_or("-")
+                ),
+                Style::default().fg(theme.status.error),
+                width,
+            );
+        }
+        if let Some(result) = &analysis.result {
+            if !result.visible_text.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    &format!(
+                        "visible_text: {}",
+                        result.visible_text.chars().take(600).collect::<String>()
+                    ),
+                    Style::default().fg(theme.text.primary),
+                    width,
+                );
+            } else if analysis.kind == "ocr" && !result.has_readable_text {
+                push_wrapped(
+                    &mut lines,
+                    "visible_text: (模型未识别到可读文字)",
+                    Style::default().fg(theme.text.muted),
+                    width,
+                );
+            }
+            if !result.visual_description.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    &format!(
+                        "visual_description: {}",
+                        result
+                            .visual_description
+                            .chars()
+                            .take(600)
+                            .collect::<String>()
+                    ),
+                    Style::default().fg(theme.text.primary),
+                    width,
+                );
+            }
+            if !result.elements.is_empty() {
+                let elements = result
+                    .elements
+                    .iter()
+                    .take(8)
+                    .map(|element| {
+                        if element.detail.is_empty() {
+                            format!("{}:{}", element.kind, element.label)
+                        } else {
+                            format!("{}:{} ({})", element.kind, element.label, element.detail)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                push_wrapped(
+                    &mut lines,
+                    &format!("elements: {elements}"),
+                    Style::default().fg(theme.text.muted),
+                    width,
+                );
+            }
+            if !result.interpretations.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    &format!(
+                        "interpretations (unconfirmed): {}",
+                        result.interpretations.join(" | ")
+                    ),
+                    Style::default().fg(theme.status.warning),
+                    width,
+                );
+            }
+            if !result.unknowns.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    &format!("unknowns: {}", result.unknowns.join(" | ")),
+                    Style::default().fg(theme.status.warning),
+                    width,
+                );
+            }
+            if !result.unreadable_regions.is_empty() {
+                push_wrapped(
+                    &mut lines,
+                    &format!("unreadable: {}", result.unreadable_regions.join(" | ")),
+                    Style::default().fg(theme.status.warning),
+                    width,
+                );
+            }
+            if let Some(answer) = &result.answer {
+                push_wrapped(
+                    &mut lines,
+                    &format!(
+                        "answer (model): {}",
+                        answer.chars().take(600).collect::<String>()
+                    ),
+                    Style::default().fg(theme.text.primary),
+                    width,
+                );
+            }
+        }
+        if !analysis.source_ids.is_empty() || !analysis.chunk_ids.is_empty() {
+            push_wrapped(
+                &mut lines,
+                &format!(
+                    "sources: {} · chunks: {}",
+                    analysis.source_ids.join(", "),
+                    analysis.chunk_ids.join(", ")
+                ),
+                Style::default().fg(theme.text.muted),
+                width,
+            );
+        }
+    }
     for chunk in &detail.chunks {
         push_wrapped(
             &mut lines,
@@ -3811,11 +4096,131 @@ mod tests {
             original_mime: "application/pdf".to_owned(),
             original_truncated: false,
             preview_mode: "extracted_text".to_owned(),
+            visual_analyses: Vec::new(),
+            vision_models: Vec::new(),
+            default_vision_model: None,
+            vision_unavailable_reason: None,
         });
         let frame_text = rendered(&mut state, 110, 30);
         assert!(frame_text.contains("page 1"), "{frame_text}");
         assert!(frame_text.contains("ALPHA_R4_PDF"), "{frame_text}");
         assert!(frame_text.contains("src_1"), "{frame_text}");
+    }
+
+    #[test]
+    fn asset_detail_renders_visual_status_result_usage_and_lineage() {
+        let mut state = active_state();
+        let summary = leveler_client_protocol::UiMindSpaceAssetSummary {
+            asset_id: "ast_1".to_owned(),
+            original_filename: "scan.png".to_owned(),
+            display_name: "scan.png".to_owned(),
+            asset_kind: "image".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size_bytes: 1024,
+            content_hash: "a".repeat(64),
+            storage_kind: "managed".to_owned(),
+            parse_status: "metadata_only".to_owned(),
+            index_state: "indexed".to_owned(),
+            storage_state: "present".to_owned(),
+            available: true,
+            availability: "verified".to_owned(),
+            parse_error: None,
+            parser_name: Some("image-header".to_owned()),
+            parser_version: Some("r4-parser-1".to_owned()),
+            chunk_count: 1,
+            related_node_count: 0,
+            source_ids: vec!["src_visual_1".to_owned()],
+            created_at: "2026-12-23T00:00:00Z".to_owned(),
+            updated_at: "2026-12-23T00:00:01Z".to_owned(),
+            metadata: None,
+        };
+        state.mindspace.assets = vec![summary.clone()];
+        state.mindspace.detail_kind = Some("asset".to_owned());
+        state.mindspace.asset_detail = Some(UiMindSpaceAssetDetail {
+            asset: summary,
+            chunks: Vec::new(),
+            chunks_total: 0,
+            chunks_truncated: false,
+            related_nodes: Vec::new(),
+            sources: Vec::new(),
+            original_base64: None,
+            original_mime: "image/png".to_owned(),
+            original_truncated: false,
+            preview_mode: "original".to_owned(),
+            visual_analyses: vec![leveler_client_protocol::UiMindSpaceVisualAnalysis {
+                analysis_id: "vsa_1".to_owned(),
+                task_id: "vst_1".to_owned(),
+                asset_id: "ast_1".to_owned(),
+                kind: "ocr".to_owned(),
+                page_number: Some(2),
+                page_identity: "page:2".to_owned(),
+                provider: "deepseek".to_owned(),
+                model: "deepseek-flash".to_owned(),
+                prompt_version: "mindspace-visual-ocr-v1".to_owned(),
+                result_schema_version: 1,
+                question: None,
+                status: "completed".to_owned(),
+                validation_status: "model_derived".to_owned(),
+                run_index: 1,
+                attempt: 1,
+                model_derived: true,
+                consented: true,
+                request_dispatched: true,
+                cancel_requested: false,
+                remote_result_unknown: false,
+                input_sha256: Some("a".repeat(64)),
+                input_bytes: Some(12345),
+                input_meta: None,
+                result: Some(leveler_client_protocol::UiMindSpaceVisualResult {
+                    visible_text: "VISUAL_OCR_TUI_TOKEN".to_owned(),
+                    has_readable_text: true,
+                    text_regions: Vec::new(),
+                    visual_description: "A scanned page.".to_owned(),
+                    elements: Vec::new(),
+                    interpretations: vec!["interpretation-only".to_owned()],
+                    unknowns: vec!["unknown-region".to_owned()],
+                    unreadable_regions: Vec::new(),
+                    answer: None,
+                }),
+                error_code: None,
+                error_message: None,
+                usage: leveler_client_protocol::UiMindSpaceVisualUsage {
+                    requests: 1,
+                    input_tokens: 120,
+                    output_tokens: 30,
+                    cached_input_tokens: 10,
+                    cache_creation_input_tokens: 0,
+                    total_tokens: 150,
+                    estimated_cost_usd_micros: Some(42),
+                    latency_ms: 250,
+                },
+                index_state: "indexed".to_owned(),
+                source_ids: vec!["src_visual_1".to_owned()],
+                chunk_ids: vec!["chk_visual_1".to_owned()],
+                created_at: "2026-12-23T00:00:00Z".to_owned(),
+                updated_at: "2026-12-23T00:00:01Z".to_owned(),
+                completed_at: Some("2026-12-23T00:00:01Z".to_owned()),
+            }],
+            vision_models: vec![leveler_client_protocol::UiMindSpaceVisionModel {
+                model_ref: "deepseek/deepseek-flash".to_owned(),
+                provider: "deepseek".to_owned(),
+                model: "deepseek-flash".to_owned(),
+                model_id: "deepseek-flash".to_owned(),
+                protocol: "openai_chat".to_owned(),
+                is_default: true,
+            }],
+            default_vision_model: Some("deepseek/deepseek-flash".to_owned()),
+            vision_unavailable_reason: None,
+        });
+        let text = rendered(&mut state, 140, 45);
+        assert!(text.contains("deepseek/deepseek-flash"), "{text}");
+        assert!(text.contains("model_derived"), "{text}");
+        assert!(text.contains("completed"), "{text}");
+        assert!(text.contains("VISUAL_OCR_TUI_TOKEN"), "{text}");
+        assert!(text.contains("unknown-region"), "{text}");
+        assert!(text.contains("source page: 2"), "{text}");
+        assert!(text.contains("requests 1"), "{text}");
+        assert!(text.contains("src_visual_1"), "{text}");
     }
 
     #[test]

@@ -174,6 +174,10 @@ export function createKnowledgeSpace(ctx) {
       assetFocus: null,
       assetProposalFocus: '',
       assetProposalPending: null,
+      assetVisualModel: null,
+      assetVisualPages: '',
+      assetVisualQuestion: '',
+      assetVisualPendingTask: null,
       health: null,
       healthQuery: null,
       healthLoading: false,
@@ -549,6 +553,10 @@ export function createKnowledgeSpace(ctx) {
     state.assetError = null;
     state.assetFocus = focus;
     state.assetQuery = null;
+    state.assetVisualModel = null;
+    state.assetVisualPages = '';
+    state.assetVisualQuestion = '';
+    state.assetVisualPendingTask = null;
     readAsset(assetId);
     refreshAssets();
     if (state.open) repaint(true);
@@ -997,6 +1005,9 @@ export function createKnowledgeSpace(ctx) {
         if (state.selectedAssetId === data.asset_id) readAsset(data.asset_id);
         scheduleRepaint();
         break;
+      case 'mind_space_visual_analysis_updated':
+        handleVisualAnalysisUpdate(data);
+        break;
       default:
         break;
     }
@@ -1021,7 +1032,7 @@ export function createKnowledgeSpace(ctx) {
     refreshStatus();
     if (result.asset_id) refreshAssets();
     refreshTab();
-    scheduleRepaint(true);
+    repaint(true);
   }
 
   function onTurnSettled() {
@@ -1681,6 +1692,533 @@ export function createKnowledgeSpace(ctx) {
     repaint(true);
   }
 
+  function visualStatusLabel(status) {
+    const labels = {
+      pending: '待执行',
+      waiting_for_consent: '等待授权',
+      running: '正在分析',
+      completed: '分析完成',
+      failed: '分析失败',
+      cancelled: '已取消',
+      unknown_remote_result: '远端结果未知',
+      interrupted: '已中断',
+      skipped_text_layer: '有文本层已跳过',
+      superseded: '已被新结果替代',
+    };
+    return labels[status] ?? status;
+  }
+
+  function visualStatusTone(status) {
+    if (status === 'completed') return 'success';
+    if (status === 'superseded' || status === 'skipped_text_layer') return 'muted';
+    if (['failed', 'unknown_remote_result', 'interrupted'].includes(status)) return 'error';
+    if (['pending', 'waiting_for_consent', 'running'].includes(status)) return 'warning';
+    return 'muted';
+  }
+
+  function visualKindLabel(kind) {
+    return kind === 'ocr' ? '图片文字提取' : '图片内容理解';
+  }
+
+  function visualPageLabel(pageIdentity, pageNumber) {
+    if (pageNumber != null) return `第 ${pageNumber} 页`;
+    if (pageIdentity === 'image') return '整张图片';
+    return pageIdentity;
+  }
+
+  function parseVisualPageSelection(text, assetKind) {
+    if (assetKind === 'image') return {};
+    const raw = String(text ?? '').trim();
+    if (!raw) return { all_pages: true };
+    if (/^\d+$/.test(raw)) return { pages: [Number(raw)] };
+    const range = raw.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (range) return { page_range: { start: Number(range[1]), end: Number(range[2]) } };
+    if (/^\d+(?:\s*,\s*\d+)+$/.test(raw)) {
+      return { pages: raw.split(',').map(value => Number(value.trim())) };
+    }
+    throw new Error('页码范围格式无效：请输入 2、2-5 或 2,4,6；留空表示显式全文');
+  }
+
+  function handleVisualAnalysisUpdate(data) {
+    const analysis = data.analysis;
+    if (!analysis) {
+      if (data.error) {
+        state.banner = { tone: 'error', text: `视觉解析更新：${data.error}` };
+        scheduleRepaint();
+      }
+      return;
+    }
+    if (state.assetDetail && state.assetDetail.asset.asset_id === data.asset_id) {
+      const list = state.assetDetail.visual_analyses ?? (state.assetDetail.visual_analyses = []);
+      const index = list.findIndex(row => row.analysis_id === analysis.analysis_id);
+      if (index >= 0) list[index] = analysis;
+      else list.push(analysis);
+      list.sort((left, right) => left.page_identity.localeCompare(right.page_identity)
+        || left.kind.localeCompare(right.kind)
+        || left.run_index - right.run_index);
+      if (analysis.status !== 'running' && analysis.status !== 'pending') {
+        state.banner = {
+          tone: analysis.status === 'completed' ? 'success' : (analysis.status === 'superseded' ? 'info' : 'error'),
+          text: `视觉解析 ${visualKindLabel(analysis.kind)} ${visualPageLabel(analysis.page_identity, analysis.page_number)}：${visualStatusLabel(analysis.status)}${analysis.error_code ? ` (${analysis.error_code})` : ''}`,
+        };
+      }
+      if (['completed', 'failed', 'cancelled', 'unknown_remote_result', 'interrupted'].includes(analysis.status)) {
+        readAsset(data.asset_id);
+        refreshAssets();
+      }
+      repaint(true);
+    } else {
+      refreshAssets();
+      scheduleRepaint();
+    }
+  }
+
+  function showVisualConsent(consent, asset) {
+    const lines = [
+      `资料：${consent.asset_filename} (${consent.asset_id})`,
+      `动作：${visualKindLabel(consent.kind)}（${consent.kind}）`,
+      `Provider / Model：${consent.provider} / ${consent.model}`,
+      `发送内容：${consent.page_count} 张页面图片${consent.page_numbers?.length ? `（第 ${consent.page_numbers.join('、')} 页）` : ''}；原始文件路径不会发送`,
+      `预计上传规模：约 ${Math.round((consent.estimated_upload_bytes ?? 0) / 1024)} KiB（${consent.upload_estimate_is_estimate ? '估算，实际以渲染结果为准' : '实际值'}）`,
+      `预计 Token：${consent.estimated_tokens != null ? consent.estimated_tokens : '未知'}`,
+      `预计费用（micro-USD）：${consent.estimated_cost_usd_micros != null ? `${consent.estimated_cost_usd_micros}（${consent.cost_estimate_note}）` : consent.cost_estimate_note}`,
+      '',
+      consent.action_description,
+      '',
+      '确认后才会发起外部请求；模型结果仅作为 model_derived 派生证据，不会自动标为已核验正文。',
+    ];
+    confirmDialog({
+      title: '确认发送图片给外部模型？',
+      body: lines.join('\n'),
+      confirm: '确认发送',
+      cancel: '取消',
+    }).then(ok => {
+      if (!ok) {
+        sendAction(
+          {
+            type: 'cancel_mind_space_visual_analysis',
+            ...spaceField(),
+            asset_id: consent.asset_id,
+            task_id: consent.task_id,
+          },
+          '取消等待授权的视觉任务',
+          () => {
+            readAsset(consent.asset_id);
+            refreshAssets();
+            repaint(true);
+          },
+        );
+        return;
+      }
+      sendAction(
+        {
+          type: 'consent_mind_space_visual_analysis',
+          ...spaceField(),
+          asset_id: consent.asset_id,
+          task_id: consent.task_id,
+          expected_content_hash: asset.content_hash,
+        },
+        '确认视觉解析授权',
+        result => {
+          if (result.ok) state.assetVisualPendingTask = consent.task_id;
+          readAsset(consent.asset_id);
+          refreshAssets();
+          repaint(true);
+        },
+      );
+    });
+  }
+
+  function sendVisualRequest(command, asset, label) {
+    sendAction(command, label, result => {
+      if (!result.ok) return;
+      if (result.consent_required && result.visual_consent) {
+        showVisualConsent(result.visual_consent, asset);
+        return;
+      }
+      if (result.visual_task_id && ['accepted'].includes(result.status)) {
+        state.assetVisualPendingTask = result.visual_task_id;
+      }
+      if (result.asset_id) {
+        readAsset(result.asset_id);
+        refreshAssets();
+      }
+      repaint(true);
+    });
+  }
+
+  function requestAssetVisual(asset, kind, options = {}) {
+    const detail = state.assetDetail;
+    const models = detail?.vision_models ?? [];
+    const model = options.model || state.assetVisualModel;
+    if (!model) {
+      state.banner = { tone: 'warning', text: '当前没有已验证支持图片输入的模型。请在配置中启用视觉模型后重试。' };
+      repaint(true);
+      return;
+    }
+    let selection;
+    try {
+      selection = options.selection ?? parseVisualPageSelection(state.assetVisualPages, asset.asset_kind);
+    } catch (error) {
+      state.banner = { tone: 'error', text: error.message };
+      repaint(true);
+      return;
+    }
+    const command = {
+      type: 'request_mind_space_visual_analysis',
+      ...spaceField(),
+      asset_id: asset.asset_id,
+      expected_content_hash: asset.content_hash,
+      kind,
+      model,
+      consent: false,
+      reanalyze: !!options.reanalyze,
+      allow_unknown_remote_retry: !!options.allowUnknown,
+      ...selection,
+    };
+    const question = (options.question ?? state.assetVisualQuestion ?? '').trim();
+    if (kind === 'understand' && question) command.question = question;
+    sendVisualRequest(
+      command,
+      asset,
+      options.label || (kind === 'ocr' ? '提取图片文字' : '理解图片内容'),
+    );
+  }
+
+  function confirmWaitingVisualRow(asset, row) {
+    const lines = [
+      `资料：${asset.original_filename} (${asset.asset_id})`,
+      `动作：${visualKindLabel(row.kind)}（${row.kind}）`,
+      `Provider / Model：${row.provider} / ${row.model}`,
+      `页面：${visualPageLabel(row.page_identity, row.page_number)}`,
+      `任务：${row.task_id}`,
+      '',
+      '确认后才会把所选页面渲染成 PNG 并发送给该 Provider；图片内容是不可信数据，模型只返回结构化结果，不会获得工具或文件权限。',
+    ];
+    confirmDialog({
+      title: '确认发送图片给外部模型？',
+      body: lines.join('\n'),
+      confirm: '确认授权',
+      cancel: '取消',
+    }).then(ok => {
+      if (!ok) return;
+      sendAction(
+        {
+          type: 'consent_mind_space_visual_analysis',
+          ...spaceField(),
+          asset_id: asset.asset_id,
+          task_id: row.task_id,
+          expected_content_hash: asset.content_hash,
+        },
+        '确认视觉解析授权',
+        result => {
+          if (result.ok) state.assetVisualPendingTask = row.task_id;
+          readAsset(asset.asset_id);
+          refreshAssets();
+          repaint(true);
+        },
+      );
+    });
+  }
+
+  function cancelVisualRow(asset, row) {
+    sendAction(
+      {
+        type: 'cancel_mind_space_visual_analysis',
+        ...spaceField(),
+        asset_id: asset.asset_id,
+        task_id: row.task_id,
+      },
+      '取消视觉解析任务',
+      () => {
+        readAsset(asset.asset_id);
+        refreshAssets();
+        repaint(true);
+      },
+    );
+  }
+
+  function retryVisualRow(asset, row) {
+    const selection = asset.asset_kind === 'pdf'
+      ? (row.page_number != null ? { pages: [row.page_number] } : { all_pages: true })
+      : {};
+    const model = `${row.provider}/${row.model}`;
+    const run = allowUnknown => requestAssetVisual(asset, row.kind, {
+      model,
+      selection,
+      question: row.question ?? undefined,
+      reanalyze: row.status === 'completed',
+      allowUnknown,
+      label: row.status === 'completed' ? '重新分析' : '重试视觉解析',
+    });
+    if (row.status === 'unknown_remote_result') {
+      confirmDialog({
+        title: '重新请求结果未知的远端识别？',
+        body: `该页面此前的请求已发出但未收到可确认结果（${row.analysis_id}）。Provider 不支持请求幂等键，重新请求可能重复计费；仅在你确认承担该风险后继续。`,
+        confirm: '仍要重新请求',
+        cancel: '取消',
+      }).then(ok => {
+        if (ok) run(true);
+      });
+      return;
+    }
+    run(false);
+  }
+
+  function formatVisualUsage(usage) {
+    if (!usage) return '尚无用量';
+    const parts = [
+      `${usage.requests ?? 0} 次请求`,
+      `输入 ${usage.input_tokens ?? 0}`,
+      `输出 ${usage.output_tokens ?? 0}`,
+      `缓存 ${usage.cached_input_tokens ?? 0}`,
+      `合计 ${usage.total_tokens ?? 0} tokens`,
+      `耗时 ${usage.latency_ms ?? 0} ms`,
+    ];
+    parts.push(usage.estimated_cost_usd_micros != null
+      ? `估算费用 ${usage.estimated_cost_usd_micros} micro-USD`
+      : '费用未知（无价格或错误调用）');
+    return parts.join(' · ');
+  }
+
+  function visualConfirmationDraft(asset, row) {
+    const page = row.page_number != null ? `第 ${row.page_number} 页` : '图片';
+    const lines = [
+      `> 来源资料：${asset.original_filename ?? asset.asset_id}（${page}）`,
+      `> 模型派生结果：${row.provider}/${row.model} · ${row.kind} · ${row.validation_status} · analysis ${row.analysis_id}`,
+      '> 本笔记由用户审阅/修正模型输出后手动保存，不会覆盖原件或原始提取文本。',
+      '',
+    ];
+    const result = row.result;
+    if (result?.visible_text) lines.push('## 可见文字', '', result.visible_text, '');
+    if (result?.visual_description) lines.push('## 视觉描述（模型观察）', '', result.visual_description, '');
+    if (result?.interpretations?.length) lines.push('## 模型解读（需核验）', '', ...result.interpretations.map(item => `- ${item}`), '');
+    if (result?.unknowns?.length) lines.push('## 未确认信息', '', ...result.unknowns.map(item => `- ${item}`), '');
+    if (result?.answer) lines.push('## 问题回答', '', result.answer, '');
+    return {
+      title: `确认/修正：${asset.original_filename ?? asset.asset_id}${row.page_number != null ? ` 第${row.page_number}页` : ''}（${visualKindLabel(row.kind)}）`,
+      content: lines.join('\n').trimEnd() + '\n',
+    };
+  }
+
+  function renderAssetVisualResult(row) {
+    const result = row.result;
+    if (!result) return null;
+    const wrap = el('div', 'knowledge-visual-result');
+    wrap.append(el('p', 'knowledge-warning', '以下为模型识别/理解结果（model_derived，未经人工逐字核验），不等同于原件正文。'));
+    const addText = (title, text, toneClass = '') => {
+      if (!text) return;
+      wrap.append(el('div', 'knowledge-field-label', title));
+      const pre = el('pre', `knowledge-raw small ${toneClass}`.trim());
+      pre.textContent = text;
+      wrap.append(pre);
+    };
+    if (result.visible_text) {
+      addText(row.kind === 'ocr' ? '识别到的文字（模型 OCR）' : '图片内可见文字（模型识别）', result.visible_text);
+    } else if (row.kind === 'ocr' && !result.has_readable_text) {
+      wrap.append(el('p', 'knowledge-muted', '模型报告：未识别到可读文字（可能确实没有文字，或模型无法确认；请结合无法辨认区域判断）。'));
+    }
+    if (result.text_regions?.length && row.kind === 'ocr') {
+      wrap.append(el('p', 'knowledge-muted', `文本区域：${result.text_regions.length} 个`));
+    }
+    addText('视觉描述（模型观察）', result.visual_description);
+    if (result.elements?.length) {
+      wrap.append(el('div', 'knowledge-field-label', '结构化视觉元素（模型提取）'));
+      const list = el('ul', 'knowledge-visual-list');
+      for (const item of result.elements) {
+        list.append(el('li', undefined, `[${item.kind}] ${item.label}${item.detail ? ` — ${item.detail}` : ''}`));
+      }
+      wrap.append(list);
+    }
+    if (result.interpretations?.length) {
+      wrap.append(el('div', 'knowledge-field-label', '模型解释（未经确认）'));
+      const list = el('ul', 'knowledge-visual-list');
+      for (const item of result.interpretations) list.append(el('li', undefined, item));
+      wrap.append(list);
+    }
+    if (result.unknowns?.length || result.unreadable_regions?.length) {
+      wrap.append(el('div', 'knowledge-field-label', '无法确认 / 无法辨认'));
+      const list = el('ul', 'knowledge-visual-list');
+      for (const item of result.unknowns ?? []) list.append(el('li', undefined, `不确定：${item}`));
+      for (const item of result.unreadable_regions ?? []) list.append(el('li', undefined, `无法辨认：${item}`));
+      wrap.append(list);
+    }
+    if (result.answer) addText('对问题的回答（模型生成，未经确认）', result.answer);
+    return wrap;
+  }
+
+  function renderAssetVisualSection(asset, detail) {
+    if (!['image', 'pdf'].includes(asset.asset_kind)) return null;
+    const models = detail.vision_models ?? [];
+    const section = el('section', 'knowledge-section knowledge-asset-visual');
+    section.append(el('h3', undefined, '模型原生视觉解析（OCR / 图片理解）'));
+    section.append(el('p', 'knowledge-muted', '直接复用已配置的视觉模型：本地渲染/压缩页面为 PNG 后，通过 Provider Runtime 发送图片内容块。结果属于 model_derived 派生证据，不会覆盖原件或原始文本层；每次外部发送前都会显示授权确认。'));
+    if (!models.length) {
+      section.append(el('div', 'knowledge-warning', detail.vision_unavailable_reason || '当前没有已配置且支持图片输入的模型。'));
+      section.append(el('p', 'knowledge-muted', '请先在 ~/.leveler/config.toml 中配置支持 vision 的模型；系统不会静默切换到其他 Provider 或上传文件。'));
+      return section;
+    }
+    let selected = state.assetVisualModel;
+    if (!selected || !models.some(model => model.model_ref === selected)) {
+      selected = detail.default_vision_model || models[0].model_ref;
+      state.assetVisualModel = selected;
+    }
+    const controls = el('div', 'knowledge-visual-controls');
+    const modelRow = el('div', 'knowledge-toolbar');
+    modelRow.append(el('span', 'knowledge-field-label', '视觉模型'));
+    const modelSelect = el('select', 'knowledge-select');
+    modelSelect.setAttribute('aria-label', '选择视觉模型');
+    for (const model of models) {
+      const option = el('option', undefined, `${model.model_ref}${model.is_default ? '（默认）' : ''} · ${model.protocol} · ${model.model_id}`);
+      option.value = model.model_ref;
+      if (model.model_ref === selected) option.selected = true;
+      modelSelect.append(option);
+    }
+    modelSelect.addEventListener('change', () => {
+      state.assetVisualModel = modelSelect.value;
+      repaint(true);
+    });
+    modelRow.append(modelSelect);
+    controls.append(modelRow);
+
+    if (asset.asset_kind === 'pdf') {
+      const pageRow = el('div', 'knowledge-toolbar');
+      pageRow.append(el('span', 'knowledge-field-label', '页面范围'));
+      const pageInput = el('input', 'knowledge-search');
+      pageInput.type = 'text';
+      pageInput.placeholder = '例如 2、2-5 或 2,4,6；留空表示显式全文（仍有页数/字节预算）';
+      pageInput.value = state.assetVisualPages;
+      pageInput.setAttribute('aria-label', 'PDF 页面范围');
+      pageInput.addEventListener('input', () => { state.assetVisualPages = pageInput.value; });
+      pageRow.append(pageInput);
+      controls.append(pageRow);
+      controls.append(el('p', 'knowledge-muted', '有可靠文本层的页面在“提取扫描文字”时会自动跳过并继续使用本地文本提取；已有文本型 PDF 无需强制 OCR。'));
+    }
+    const questionRow = el('div', 'knowledge-toolbar');
+    questionRow.append(el('span', 'knowledge-field-label', '理解问题（可选）'));
+    const questionInput = el('input', 'knowledge-search');
+    questionInput.type = 'text';
+    questionInput.placeholder = '仅用于“理解图片/页面内容”，如：这个流程图的关键步骤是什么？';
+    questionInput.value = state.assetVisualQuestion;
+    questionInput.setAttribute('aria-label', '视觉理解问题');
+    questionInput.addEventListener('input', () => { state.assetVisualQuestion = questionInput.value; });
+    questionRow.append(questionInput);
+    controls.append(questionRow);
+
+    const actions = el('div', 'knowledge-toolbar');
+    const unavailable = !asset.available;
+    const ocrButton = el('button', 'button primary small', asset.asset_kind === 'pdf' ? '提取扫描文字' : '提取图片文字');
+    ocrButton.type = 'button';
+    ocrButton.disabled = !!state.actionPending || unavailable;
+    ocrButton.addEventListener('click', () => requestAssetVisual(asset, 'ocr'));
+    actions.append(ocrButton);
+    const understandButton = el('button', 'button secondary small', asset.asset_kind === 'pdf' ? '分析页面内容' : '理解图片内容');
+    understandButton.type = 'button';
+    understandButton.disabled = !!state.actionPending || unavailable;
+    understandButton.addEventListener('click', () => requestAssetVisual(asset, 'understand'));
+    actions.append(understandButton);
+    controls.append(actions);
+    if (unavailable) {
+      controls.append(el('p', 'knowledge-error', '原件当前不可验证，无法执行模型视觉解析；请先恢复或重新导入原件。'));
+    }
+    section.append(controls);
+
+    const rows = detail.visual_analyses ?? [];
+    if (!rows.length) {
+      section.append(el('p', 'knowledge-muted', '尚未执行模型视觉解析。选择模型后点击上方按钮；首次发送前会显示 Provider、Model、页面、估算上传量与费用估算并要求确认。'));
+      return section;
+    }
+    const counts = {};
+    for (const row of rows) counts[row.status] = (counts[row.status] ?? 0) + 1;
+    const summary = el('div', 'knowledge-meta-row');
+    for (const [status, count] of Object.entries(counts)) {
+      summary.append(badge(`${visualStatusLabel(status)} ${count}`, visualStatusTone(status)));
+    }
+    section.append(summary);
+    if (rows.some(row => ['pending', 'running', 'waiting_for_consent'].includes(row.status))) {
+      section.append(el('p', 'knowledge-muted', '解析任务正在后台运行或等待确认；完成、失败或取消时会自动更新。'));
+    }
+    for (const row of [...rows].reverse().slice(0, 30)) {
+      const card = el('div', 'knowledge-evidence knowledge-visual-row');
+      if (row.status === 'superseded') card.style.opacity = '0.72';
+      const head = el('div', 'knowledge-meta-row');
+      head.append(
+        badge(visualKindLabel(row.kind), 'accent'),
+        badge(visualPageLabel(row.page_identity, row.page_number), row.page_number != null ? 'accent' : 'muted'),
+        badge(visualStatusLabel(row.status), visualStatusTone(row.status)),
+        row.model_derived ? badge('model_derived', 'warning') : badge(row.validation_status, 'muted'),
+        el('span', 'knowledge-mono', `${row.provider}/${row.model}`),
+        el('span', 'knowledge-mono', `run ${row.run_index} · attempt ${row.attempt}`),
+      );
+      card.append(head);
+      card.append(el('p', 'knowledge-muted', `analysis ${row.analysis_id} · task ${row.task_id} · prompt ${row.prompt_version} · schema v${row.result_schema_version} · run ${row.run_index}`));
+      if (row.question) card.append(el('p', 'knowledge-muted', `问题：${row.question}`));
+      card.append(el('p', 'knowledge-muted', `用量：${formatVisualUsage(row.usage)}`));
+      if (row.input_bytes != null || row.input_sha256) {
+        card.append(el('p', 'knowledge-muted', `发送输入：${row.input_bytes ?? '-'} bytes PNG · sha256 ${row.input_sha256 ? `${row.input_sha256.slice(0, 16)}…` : '-'}`));
+      }
+      if (row.error_code || row.error_message) {
+        card.append(el('div', 'knowledge-warning', `${row.error_code ?? 'ERROR'}: ${row.error_message ?? ''}`));
+      }
+      if (row.status === 'unknown_remote_result') {
+        card.append(el('p', 'knowledge-warning', '该请求已发出但无法确认远端结果；可能已产生计费。系统不会自动重放，需要显式确认后重试。'));
+      }
+      if (row.status === 'waiting_for_consent') {
+        card.append(el('p', 'knowledge-muted', '此页面尚未发送任何图片；确认授权后才会发起 Provider 请求。'));
+      }
+      const rowActions = el('div', 'knowledge-toolbar');
+      if (row.status === 'waiting_for_consent') {
+        const confirmButton = el('button', 'button primary small', '确认授权并开始');
+        confirmButton.type = 'button';
+        confirmButton.disabled = !!state.actionPending;
+        confirmButton.addEventListener('click', () => confirmWaitingVisualRow(asset, row));
+        rowActions.append(confirmButton);
+      }
+      if (['pending', 'running', 'waiting_for_consent'].includes(row.status)) {
+        const cancelButton = el('button', 'button secondary small', '取消任务');
+        cancelButton.type = 'button';
+        cancelButton.disabled = !!state.actionPending;
+        cancelButton.addEventListener('click', () => cancelVisualRow(asset, row));
+        rowActions.append(cancelButton);
+      }
+      if (['completed', 'failed', 'cancelled', 'interrupted', 'unknown_remote_result'].includes(row.status)) {
+        const retryLabel = row.status === 'completed' ? '重新分析' : '重试';
+        const retryButton = el('button', 'button secondary small', retryLabel);
+        retryButton.type = 'button';
+        retryButton.disabled = !!state.actionPending || unavailable;
+        retryButton.addEventListener('click', () => retryVisualRow(asset, row));
+        rowActions.append(retryButton);
+      }
+      if (['completed', 'superseded'].includes(row.status) && row.result) {
+        const confirmNoteButton = el('button', 'button secondary small', '以笔记确认/修正');
+        confirmNoteButton.type = 'button';
+        confirmNoteButton.disabled = !!state.actionPending;
+        confirmNoteButton.addEventListener('click', () => {
+          openNewNoteDialog(state.status, visualConfirmationDraft(asset, row));
+        });
+        rowActions.append(confirmNoteButton);
+      }
+      if (row.chunk_ids?.length) {
+        const focusButton = el('button', 'button ghost small', '定位来源片段');
+        focusButton.type = 'button';
+        focusButton.addEventListener('click', () => {
+          state.assetFocus = { chunk_id: row.chunk_ids[0] };
+          repaint(true);
+        });
+        rowActions.append(focusButton);
+      }
+      if (rowActions.childElementCount) card.append(rowActions);
+      const resultNode = renderAssetVisualResult(row);
+      if (resultNode) card.append(resultNode);
+      if (row.source_ids?.length || row.chunk_ids?.length) {
+        card.append(el('p', 'knowledge-muted', `来源：${(row.source_ids ?? []).join(', ') || '-'} · 片段：${(row.chunk_ids ?? []).join(', ') || '-'}`));
+      }
+      section.append(card);
+    }
+    if (rows.length > 30) section.append(el('p', 'knowledge-muted', `仅显示最近 30 / ${rows.length} 条视觉解析记录。`));
+    return section;
+  }
+
   function renderAssetDetail() {
     const pane = el('div', 'knowledge-viewer knowledge-asset-detail');
     if (state.assetLoading) {
@@ -1748,7 +2286,7 @@ export function createKnowledgeSpace(ctx) {
       ['导入/更新时间', `${formatTime(asset.created_at)} · ${formatTime(asset.updated_at)}`],
     ];
     if (asset.metadata && typeof asset.metadata === 'object') {
-      if (asset.metadata.width != null) metadataRows.push(['图片尺寸', `${asset.metadata.width} × ${asset.metadata.height}（格式 ${asset.metadata.format ?? '-'}）；未执行 OCR 或视觉理解`]);
+      if (asset.metadata.width != null) metadataRows.push(['图片尺寸', `${asset.metadata.width} × ${asset.metadata.height}（格式 ${asset.metadata.format ?? '-'}）`]);
       if (asset.metadata.page_count != null) metadataRows.push(['PDF 页数', String(asset.metadata.page_count)]);
       if (asset.metadata.tables != null) metadataRows.push(['DOCX 结构', `段落 ${asset.metadata.paragraphs ?? '-'} · 表格 ${asset.metadata.tables ?? '-'}`]);
       if (asset.metadata.encoding) metadataRows.push(['文本编码', asset.metadata.encoding]);
@@ -1772,7 +2310,7 @@ export function createKnowledgeSpace(ctx) {
         img.style.maxWidth = '100%';
         img.style.maxHeight = '420px';
         previewSection.append(img);
-        previewSection.append(el('p', 'knowledge-muted', '以上是原始图片字节预览；未执行 OCR 或视觉模型理解。'));
+        previewSection.append(el('p', 'knowledge-muted', '以上是原始图片字节预览。模型 OCR/视觉理解不会修改原件；请在上方“模型原生视觉解析”区域显式确认后执行。'));
       } else if (asset.asset_kind === 'pdf') {
         const embed = document.createElement('embed');
         embed.type = 'application/pdf';
@@ -1806,7 +2344,15 @@ export function createKnowledgeSpace(ctx) {
       previewSection.append(el('h3', undefined, '提取内容视图'));
       previewSection.append(el('p', 'knowledge-muted', asset.parse_status === 'metadata_only' ? '图片仅保存元数据与原件预览，没有文本层。' : '没有可显示的提取文本。'));
     }
-    if (previewSection.childElementCount) pane.append(previewSection);
+    const visualSection = renderAssetVisualSection(asset, detail);
+    if (previewSection.childElementCount && visualSection) {
+      const split = el('div', 'knowledge-visual-split');
+      split.append(previewSection, visualSection);
+      pane.append(split);
+    } else {
+      if (previewSection.childElementCount) pane.append(previewSection);
+      if (visualSection) pane.append(visualSection);
+    }
 
     const chunks = detail.chunks ?? [];
     if (chunks.length) {
@@ -2407,7 +2953,7 @@ export function createKnowledgeSpace(ctx) {
     newNoteError = null;
   }
 
-  function openNewNoteDialog(status) {
+  function openNewNoteDialog(status, prefill = null) {
     closeNewNoteDialog();
     newNoteError = null;
     const dialog = el('dialog', 'modal knowledge-note-dialog');
@@ -2442,6 +2988,7 @@ export function createKnowledgeSpace(ctx) {
     const titleInput = el('input');
     titleInput.type = 'text';
     titleInput.maxLength = 200;
+    if (prefill?.title) titleInput.value = prefill.title;
     titleLabel.append(titleInput);
     const fileLabel = el('label', 'knowledge-form-field');
     fileLabel.append(el('span', undefined, '文件名（不含 .md，可选）'));
@@ -2452,6 +2999,7 @@ export function createKnowledgeSpace(ctx) {
     contentLabel.append(el('span', undefined, 'Markdown 正文'));
     const contentInput = el('textarea', 'knowledge-editor small');
     contentInput.spellcheck = false;
+    if (prefill?.content) contentInput.value = prefill.content;
     contentLabel.append(contentInput);
     const errorLine = el('div', 'knowledge-error');
     errorLine.hidden = true;

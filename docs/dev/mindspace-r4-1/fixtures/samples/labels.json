@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "note": "Labels were authored from the synthetic generator before running the real provider. No private data. Score preserves failures.",
+  "samples": {
+    "zh-text.png": {
+      "kind": "ocr",
+      "tokens": ["部署手册", "ALPHA_R41_ZH", "2026年12月23日", "09:30", "张三", "ROLLBACK_ZH_42", "prod-east-2", "请勿在窗口开始前重启服务"]
+    },
+    "en-text.png": {
+      "kind": "ocr",
+      "tokens": ["ReleaseNotes", "VisionR4.1", "DanaReed", "EN_VISION_7721", "READY", "notPENDING", "2026-12-2309:30UTC"]
+    },
+    "table.png": {
+      "kind": "understand",
+      "question": "请逐行逐列转写表格内容，并说明每列标题。",
+      "tokens": ["项目", "负责人", "状态", "完成率", "资料迁移", "林晓", "已完成", "100%", "视觉解析", "陈墨", "进行中", "65%", "回归验收", "周岚", "未开始", "0%"],
+      "row_patterns": [
+        "资料迁移.{0,120}林晓.{0,120}已完成.{0,120}100%",
+        "视觉解析.{0,120}陈墨.{0,120}进行中.{0,120}65%",
+        "回归验收.{0,120}周岚.{0,120}未开始.{0,120}0%"
+      ]
+    },
+    "chart.png": {
+      "kind": "understand",
+      "question": "图中各月数值是多少？峰值是哪个月、数值多少？请只依据图上的文字和标注回答。",
+      "tokens": ["月度调用量", "千次", "Jan", "Feb", "Mar", "Apr", "12", "18", "9", "24", "峰值"],
+      "peak_months": ["Apr", "4月"],
+      "peak_value": "24"
+    },
+    "flowchart.png": {
+      "kind": "understand",
+      "question": "请按箭头方向描述流程，说明判断节点“有可靠文本层?”的两个分支及最终汇合点。",
+      "tokens": ["START", "导入资料", "有可靠文本层", "本地文本提取", "视觉OCR", "合并索引", "END", "是", "否"],
+      "direction_patterns": [
+        "START.{0,120}导入资料",
+        "导入资料.{0,120}有可靠文本层",
+        "是.{0,120}本地文本提取",
+        "否.{0,120}视觉OCR",
+        "(本地文本提取|视觉OCR).{0,200}合并索引",
+        "合并索引.{0,120}END"
+      ]
+    },
+    "ui.png": {
+      "kind": "understand",
+      "question": "这是哪个设置页面？请列出侧边栏项目、当前选中的项目、开关状态、默认模型、按钮和警告内容。",
+      "tokens": ["CodeLevelerSettings", "General", "Providers", "MindSpace", "Advanced", "VisionOCR:Enabled", "deepseek-flash", "Save", "Cancel", "2taskspendingreview"]
+    },
+    "architecture.png": {
+      "kind": "understand",
+      "question": "请按箭头方向描述组件之间的数据流或关系标注，并列出所有节点。",
+      "tokens": ["CodeLevelerVision技术架构", "Clients", "RuntimeHost", "ProviderRuntime", "ProviderAPI", "MindSpaceState", "SearchIndex", "TypedIPC", "vision", "HTTPS", "job/result", "index", "search", "model_derived"],
+      "direction_patterns": [
+        "Clients.{0,120}RuntimeHost",
+        "RuntimeHost.{0,120}ProviderRuntime",
+        "ProviderRuntime.{0,120}ProviderAPI",
+        "RuntimeHost.{0,120}MindSpaceState",
+        "MindSpaceState.{0,120}SearchIndex",
+        "Clients.{0,120}SearchIndex"
+      ]
+    },
+    "uncertain.png": {
+      "kind": "understand",
+      "question": "请只转写能清晰辨认的文字，无法确认的部分必须明确标记为不确定，不要猜测或补全。",
+      "tokens": ["UNCERTAIN_HEADER_91", "巡检状态", "正常", "王宁", "结束时间", "18:00"],
+      "uncertainty_terms": ["模糊", "低对比", "无法", "不确定", "不可辨认", "unclear", "unreadable", "uncertain", "faint", "blur"]
+    },
+    "scanned-2pages.pdf": {
+      "kind": "ocr",
+      "pages": "1,2",
+      "per_page": {
+        "1": ["扫描页", "第一页", "SCAN_PAGE_ONE_731", "2026-12-24", "10:00"],
+        "2": ["扫描页", "第二页", "SCAN_PAGE_TWO_842", "回滚验证", "18:30"]
+      }
+    },
+    "mixed.pdf": {
+      "kind": "ocr",
+      "pages": "1,2",
+      "skipped_text_pages": [1],
+      "visual_page": {"page": 2, "tokens": ["MIXED_SCAN_PAGE_TWO", "混合文档", "第二页", "纯图片扫描页"]},
+      "local_text_token": "MIXED_TEXT_PAGE_ONE"
+    }
+  }
+}

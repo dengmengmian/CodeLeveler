@@ -483,7 +483,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         },
         Command::Sessions(sc) => cmd_sessions(layout, sc).await,
         Command::Memory(command) => memory_cmd::cmd_memory(layout, command).await,
-        Command::Mindspace(command) => mindspace_cmd::cmd_mindspace(command).await,
+        Command::Mindspace(command) => mindspace_cmd::cmd_mindspace(layout, command).await,
         Command::Background(bc) => background_cmd::cmd_background(layout, bc).await,
         Command::Clean {
             safe,

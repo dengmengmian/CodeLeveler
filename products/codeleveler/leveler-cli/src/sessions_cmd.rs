@@ -85,6 +85,8 @@ fn summarize_usage_by_kind(requests: &[leveler_storage::ModelRequestRecord]) -> 
             ModelCallKind::Advisory => "advisory",
             ModelCallKind::MemoryCapture => "memory_capture",
             ModelCallKind::MemoryDream => "memory_dream",
+            ModelCallKind::MindSpaceVisual => "mindspace_visual",
+            ModelCallKind::MindSpaceAssetProposal => "mindspace_asset_proposal",
         };
         let lane = lanes.entry(kind).or_insert_with(|| KindUsage {
             kind: kind.to_string(),

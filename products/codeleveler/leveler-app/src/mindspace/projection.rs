@@ -1678,6 +1678,10 @@ pub(crate) fn read_asset(
         original_mime: asset.mime_type.clone(),
         original_truncated: preview.original_truncated,
         preview_mode,
+        visual_analyses: Vec::new(),
+        vision_models: Vec::new(),
+        default_vision_model: None,
+        vision_unavailable_reason: None,
     })
 }
 

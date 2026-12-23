@@ -1,0 +1,160 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_7cb50r64kpcd0r52mmb8gjnphv",
+      "asset_id": "ast_01mag56wk8n3p8m74vbm69qaep",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_4s7nrmnch1178pvax0b66pzn9h"
+      ],
+      "completed_at": "2026-12-23T00:35:57Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:35:53Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 72285,
+      "input_meta": {
+        "height": 420,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "457b3988e77712ed3fe4325096d75fa8af7d20625562ac1321ebec4637f89de1",
+        "width": 1000
+      },
+      "input_sha256": "9a1d89af070f121252475debe847b5e32f68cc7b2b2772cf9b7e8dab02152768",
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-ocr-v1",
+      "provider": "deepseek",
+      "question": null,
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": null,
+        "elements": [
+          {
+            "detail": "White bold text on dark blue banner: 部署手册 · 发布窗口",
+            "kind": "text",
+            "label": "Header bar"
+          },
+          {
+            "detail": "第一行：部署窗口 ALPHA_R41_ZH 在 2026 年 12 月 23 日 09:30 开始",
+            "kind": "text",
+            "label": "Body line 1"
+          },
+          {
+            "detail": "第二行：负责人 张三 · 回滚标记 ROLLBACK_ZH_42",
+            "kind": "text",
+            "label": "Body line 2"
+          },
+          {
+            "detail": "第三行：环境 生产集群 prod-east-2",
+            "kind": "text",
+            "label": "Body line 3"
+          },
+          {
+            "detail": "Gray smaller text: 备注：请勿在窗口开始前重启服务。",
+            "kind": "text",
+            "label": "Note line"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [],
+        "text_regions": [
+          "部署手册 · 发布窗口",
+          "第一行：部署窗口 ALPHA_R41_ZH 在 2026 年 12 月 23 日 09:30 开始",
+          "第二行：负责人 张三 · 回滚标记 ROLLBACK_ZH_42",
+          "第三行：环境 生产集群 prod-east-2",
+          "备注：请勿在窗口开始前重启服务。"
+        ],
+        "unknowns": [],
+        "unreadable_regions": [],
+        "visible_text": "部署手册 · 发布窗口\n\n第一行：部署窗口 ALPHA_R41_ZH 在 2026 年 12 月 23 日 09:30 开始\n\n第二行：负责人 张三 · 回滚标记 ROLLBACK_ZH_42\n\n第三行：环境 生产集群 prod-east-2\n\n备注：请勿在窗口开始前重启服务。",
+        "visual_description": "A slide-like card with a dark blue header bar at the top containing white bold Chinese title text, and a light gray/white body area below with three left-aligned black text lines and a smaller gray note line at the bottom."
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_3n9kc9am4j2vsbye1kj8mvhcvb"
+      ],
+      "status": "completed",
+      "task_id": "vst_27b5z49yktxht90stwqsy3c2qy",
+      "updated_at": "2026-12-23T00:35:57Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 768,
+        "estimated_cost_usd_micros": 306,
+        "input_tokens": 1037,
+        "latency_ms": 4102,
+        "output_tokens": 583,
+        "requests": 1,
+        "total_tokens": 1620
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag56wk8n3p8m74vbm69qaep",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "457b3988e77712ed3fe4325096d75fa8af7d20625562ac1321ebec4637f89de1",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，ocr），任务 vst_27b5z49yktxht90stwqsy3c2qy",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_7cb50r64kpcd0r52mmb8gjnphv"
+    ],
+    "visual_consent": {
+      "action_description": "将把「zh-text.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「提取图片文字」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "zh-text.png",
+      "asset_id": "ast_01mag56wk8n3p8m74vbm69qaep",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 61848,
+      "image_count": 1,
+      "kind": "ocr",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_27b5z49yktxht90stwqsy3c2qy",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_27b5z49yktxht90stwqsy3c2qy",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

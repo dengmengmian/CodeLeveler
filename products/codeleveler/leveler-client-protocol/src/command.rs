@@ -1335,6 +1335,65 @@ pub enum ClientCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         focus: Option<String>,
     },
+    /// Request model-native OCR or image understanding for an image asset or
+    /// selected PDF pages. `consent = false` only creates waiting rows and
+    /// returns the consent summary; no file bytes leave the host until a
+    /// later explicit consent command (or `consent = true` here).
+    RequestMindSpaceVisualAnalysis {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        /// Exact asset content hash inspected by the client.
+        expected_content_hash: String,
+        /// `ocr` or `understand`.
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pages: Option<Vec<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page_range: Option<crate::UiMindSpacePageRange>,
+        #[serde(default)]
+        all_pages: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
+        #[serde(default)]
+        consent: bool,
+        #[serde(default)]
+        reanalyze: bool,
+        #[serde(default)]
+        allow_unknown_remote_retry: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+    },
+    /// Grant the previewed remote-processing consent for one visual request
+    /// task (bound to the asset's current content hash).
+    ConsentMindSpaceVisualAnalysis {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        task_id: String,
+        expected_content_hash: String,
+    },
+    /// Cancel queued visual pages and ask any in-flight request to stop.
+    /// Completed pages keep their valid results; an in-flight unknown outcome
+    /// is recorded as unknown, never as success.
+    CancelMindSpaceVisualAnalysis {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        asset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+    },
 }
 
 /// Commands replacing a user-selected setting require an observed snapshot version.
@@ -1505,6 +1564,9 @@ impl ClientCommand {
             | ClientCommand::ExtractMindSpaceAsset { session_id, .. }
             | ClientCommand::ForgetMindSpaceAsset { session_id, .. }
             | ClientCommand::ProposeMindSpaceAsset { session_id, .. }
+            | ClientCommand::RequestMindSpaceVisualAnalysis { session_id, .. }
+            | ClientCommand::ConsentMindSpaceVisualAnalysis { session_id, .. }
+            | ClientCommand::CancelMindSpaceVisualAnalysis { session_id, .. }
             | ClientCommand::QueryContext { session_id, .. } => Some(session_id),
             ClientCommand::QueryGlobalTasks { requester_session_id, .. }
             | ClientCommand::QueryDiagnostics {

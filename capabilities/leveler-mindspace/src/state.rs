@@ -23,6 +23,9 @@ use crate::model::{
     RelationStatus, RelationType, Revision, RevisionReason, Source, SourceKind, SourceStatus,
     Space, SpaceKind, SpaceStatus,
 };
+use crate::visual::{
+    VisualAnalysis, VisualAnalysisKind, VisualAnalysisStatus, VisualModelOutput, VisualUsage,
+};
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 
@@ -688,6 +691,47 @@ CREATE TABLE IF NOT EXISTS asset_sources (
     PRIMARY KEY(space_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_asset_sources_asset ON asset_sources(space_id, asset_id);
+
+CREATE TABLE IF NOT EXISTS asset_visual_analyses (
+    schema_version INTEGER NOT NULL,
+    analysis_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    space_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    asset_content_hash TEXT NOT NULL,
+    page_number INTEGER,
+    page_identity TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    result_schema_version INTEGER NOT NULL,
+    options_hash TEXT NOT NULL,
+    question TEXT,
+    run_index INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    validation_status TEXT NOT NULL,
+    consent_scope TEXT,
+    consented_at TEXT,
+    request_dispatched INTEGER NOT NULL,
+    cancel_requested INTEGER NOT NULL,
+    remote_result_unknown INTEGER NOT NULL,
+    input_sha256 TEXT,
+    input_bytes INTEGER,
+    input_meta_json TEXT NOT NULL,
+    result_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    usage_json TEXT NOT NULL,
+    index_state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_visual_analyses_asset ON asset_visual_analyses(space_id, asset_id);
+CREATE INDEX IF NOT EXISTS idx_visual_analyses_task ON asset_visual_analyses(space_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_visual_analyses_status ON asset_visual_analyses(space_id, status);
 "#
 }
 
@@ -3637,7 +3681,456 @@ fn asset_chunk_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetChunk>
     })
 }
 
+const VISUAL_SELECT: &str = "SELECT schema_version, analysis_id, task_id, space_id, asset_id, \
+    asset_content_hash, page_number, page_identity, kind, provider, model, prompt_version, \
+    result_schema_version, options_hash, question, run_index, attempt, status, validation_status, \
+    consent_scope, consented_at, request_dispatched, cancel_requested, remote_result_unknown, \
+    input_sha256, input_bytes, input_meta_json, result_json, error_code, error_message, \
+    usage_json, index_state, created_at, updated_at, completed_at FROM asset_visual_analyses";
+
+fn visual_analysis_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VisualAnalysis> {
+    let input_meta_json: String = row.get(26)?;
+    let result_json: Option<String> = row.get(27)?;
+    let usage_json: String = row.get(30)?;
+    let result = match result_json {
+        Some(text) => Some(
+            serde_json::from_str::<VisualModelOutput>(&text).map_err(|error| {
+                rusqlite::Error::InvalidParameterName(format!("visual result JSON: {error}"))
+            })?,
+        ),
+        None => None,
+    };
+    let usage = serde_json::from_str::<VisualUsage>(&usage_json).map_err(|error| {
+        rusqlite::Error::InvalidParameterName(format!("visual usage JSON: {error}"))
+    })?;
+    Ok(VisualAnalysis {
+        schema_version: row.get::<_, i64>(0)? as u32,
+        analysis_id: row.get(1)?,
+        task_id: row.get(2)?,
+        space_id: row.get(3)?,
+        asset_id: row.get(4)?,
+        asset_content_hash: row.get(5)?,
+        page_number: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
+        page_identity: row.get(7)?,
+        kind: parse_enum(row.get(8)?, VisualAnalysisKind::parse, "visual kind")?,
+        provider: row.get(9)?,
+        model: row.get(10)?,
+        prompt_version: row.get(11)?,
+        result_schema_version: row.get::<_, i64>(12)? as u32,
+        options_hash: row.get(13)?,
+        question: row.get(14)?,
+        run_index: row.get::<_, i64>(15)? as u32,
+        attempt: row.get::<_, i64>(16)? as u32,
+        status: parse_enum(row.get(17)?, VisualAnalysisStatus::parse, "visual status")?,
+        validation_status: row.get(18)?,
+        consent_scope: row.get(19)?,
+        consented_at: row.get(20)?,
+        request_dispatched: row.get::<_, i64>(21)? != 0,
+        cancel_requested: row.get::<_, i64>(22)? != 0,
+        remote_result_unknown: row.get::<_, i64>(23)? != 0,
+        input_sha256: row.get(24)?,
+        input_bytes: row.get::<_, Option<i64>>(25)?.map(|value| value as u64),
+        input_meta: serde_json::from_str(&input_meta_json).map_err(|error| {
+            rusqlite::Error::InvalidParameterName(format!("visual input meta JSON: {error}"))
+        })?,
+        result,
+        error_code: row.get(28)?,
+        error_message: row.get(29)?,
+        usage,
+        index_state: row.get(31)?,
+        created_at: row.get(32)?,
+        updated_at: row.get(33)?,
+        completed_at: row.get(34)?,
+    })
+}
+
+fn write_visual_analysis(
+    conn: &Connection,
+    analysis: &VisualAnalysis,
+    insert: bool,
+) -> MindSpaceResult<()> {
+    analysis.validate()?;
+    let result_json = match &analysis.result {
+        Some(result) => Some(to_json(result)?),
+        None => None,
+    };
+    let input_meta_json = to_json(&analysis.input_meta)?;
+    let usage_json = to_json(&analysis.usage)?;
+    let page_number = analysis.page_number.map(i64::from);
+    let input_bytes = analysis.input_bytes.map(|value| value as i64);
+    if insert {
+        conn.execute(
+            "INSERT INTO asset_visual_analyses(schema_version, analysis_id, task_id, space_id, \
+             asset_id, asset_content_hash, page_number, page_identity, kind, provider, model, \
+             prompt_version, result_schema_version, options_hash, question, run_index, attempt, \
+             status, validation_status, consent_scope, consented_at, request_dispatched, \
+             cancel_requested, remote_result_unknown, input_sha256, input_bytes, input_meta_json, \
+             result_json, error_code, error_message, usage_json, index_state, created_at, \
+             updated_at, completed_at) VALUES (:schema_version, :analysis_id, :task_id, \
+             :space_id, :asset_id, :asset_content_hash, :page_number, :page_identity, :kind, \
+             :provider, :model, :prompt_version, :result_schema_version, :options_hash, :question, \
+             :run_index, :attempt, :status, :validation_status, :consent_scope, :consented_at, \
+             :request_dispatched, :cancel_requested, :remote_result_unknown, :input_sha256, \
+             :input_bytes, :input_meta_json, :result_json, :error_code, :error_message, \
+             :usage_json, :index_state, :created_at, :updated_at, :completed_at)",
+            rusqlite::named_params! {
+                ":schema_version": analysis.schema_version as i64,
+                ":analysis_id": analysis.analysis_id,
+                ":task_id": analysis.task_id,
+                ":space_id": analysis.space_id,
+                ":asset_id": analysis.asset_id,
+                ":asset_content_hash": analysis.asset_content_hash,
+                ":page_number": page_number,
+                ":page_identity": analysis.page_identity,
+                ":kind": analysis.kind.as_str(),
+                ":provider": analysis.provider,
+                ":model": analysis.model,
+                ":prompt_version": analysis.prompt_version,
+                ":result_schema_version": analysis.result_schema_version as i64,
+                ":options_hash": analysis.options_hash,
+                ":question": analysis.question,
+                ":run_index": analysis.run_index as i64,
+                ":attempt": analysis.attempt as i64,
+                ":status": analysis.status.as_str(),
+                ":validation_status": analysis.validation_status,
+                ":consent_scope": analysis.consent_scope,
+                ":consented_at": analysis.consented_at,
+                ":request_dispatched": analysis.request_dispatched as i64,
+                ":cancel_requested": analysis.cancel_requested as i64,
+                ":remote_result_unknown": analysis.remote_result_unknown as i64,
+                ":input_sha256": analysis.input_sha256,
+                ":input_bytes": input_bytes,
+                ":input_meta_json": input_meta_json,
+                ":result_json": result_json,
+                ":error_code": analysis.error_code,
+                ":error_message": analysis.error_message,
+                ":usage_json": usage_json,
+                ":index_state": analysis.index_state,
+                ":created_at": analysis.created_at,
+                ":updated_at": analysis.updated_at,
+                ":completed_at": analysis.completed_at,
+            },
+        )?;
+    } else {
+        let changed = conn.execute(
+            "UPDATE asset_visual_analyses SET task_id = :task_id, asset_content_hash = \
+             :asset_content_hash, page_number = :page_number, page_identity = :page_identity, \
+             kind = :kind, provider = :provider, model = :model, prompt_version = :prompt_version, \
+             result_schema_version = :result_schema_version, options_hash = :options_hash, \
+             question = :question, run_index = :run_index, attempt = :attempt, status = :status, \
+             validation_status = :validation_status, consent_scope = :consent_scope, \
+             consented_at = :consented_at, request_dispatched = :request_dispatched, \
+             cancel_requested = CASE WHEN :cancel_requested = 1 THEN 1 \
+                 WHEN :status IN ('pending', 'waiting_for_consent') THEN 0 \
+                 ELSE cancel_requested END, \
+             remote_result_unknown = :remote_result_unknown, input_sha256 = :input_sha256, \
+             input_bytes = :input_bytes, input_meta_json = :input_meta_json, \
+             result_json = :result_json, error_code = :error_code, \
+             error_message = :error_message, usage_json = :usage_json, \
+             index_state = :index_state, updated_at = :updated_at, completed_at = :completed_at \
+             WHERE space_id = :space_id AND analysis_id = :analysis_id AND schema_version = \
+             :schema_version",
+            rusqlite::named_params! {
+                ":analysis_id": analysis.analysis_id,
+                ":schema_version": analysis.schema_version as i64,
+                ":space_id": analysis.space_id,
+                ":task_id": analysis.task_id,
+                ":asset_content_hash": analysis.asset_content_hash,
+                ":page_number": page_number,
+                ":page_identity": analysis.page_identity,
+                ":kind": analysis.kind.as_str(),
+                ":provider": analysis.provider,
+                ":model": analysis.model,
+                ":prompt_version": analysis.prompt_version,
+                ":result_schema_version": analysis.result_schema_version as i64,
+                ":options_hash": analysis.options_hash,
+                ":question": analysis.question,
+                ":run_index": analysis.run_index as i64,
+                ":attempt": analysis.attempt as i64,
+                ":status": analysis.status.as_str(),
+                ":validation_status": analysis.validation_status,
+                ":consent_scope": analysis.consent_scope,
+                ":consented_at": analysis.consented_at,
+                ":request_dispatched": analysis.request_dispatched as i64,
+                ":cancel_requested": analysis.cancel_requested as i64,
+                ":remote_result_unknown": analysis.remote_result_unknown as i64,
+                ":input_sha256": analysis.input_sha256,
+                ":input_bytes": input_bytes,
+                ":input_meta_json": input_meta_json,
+                ":result_json": result_json,
+                ":error_code": analysis.error_code,
+                ":error_message": analysis.error_message,
+                ":usage_json": usage_json,
+                ":index_state": analysis.index_state,
+                ":updated_at": analysis.updated_at,
+                ":completed_at": analysis.completed_at,
+            },
+        )?;
+        if changed != 1 {
+            return Err(MindSpaceError::NotFound(format!(
+                "visual analysis {}",
+                analysis.analysis_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl StateStore {
+    pub fn insert_visual_analysis(&self, analysis: &VisualAnalysis) -> MindSpaceResult<()> {
+        write_visual_analysis(&self.conn, analysis, true)
+    }
+
+    pub fn update_visual_analysis(&self, analysis: &VisualAnalysis) -> MindSpaceResult<()> {
+        write_visual_analysis(&self.conn, analysis, false)
+    }
+
+    pub fn get_visual_analysis(
+        &self,
+        space_id: &str,
+        analysis_id: &str,
+    ) -> MindSpaceResult<Option<VisualAnalysis>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{VISUAL_SELECT} WHERE space_id = ?1 AND analysis_id = ?2"),
+                params![space_id, analysis_id],
+                visual_analysis_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn list_visual_analyses_for_asset(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+    ) -> MindSpaceResult<Vec<VisualAnalysis>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{VISUAL_SELECT} WHERE space_id = ?1 AND asset_id = ?2 \
+             ORDER BY page_identity, kind, run_index, analysis_id"
+        ))?;
+        let rows = stmt.query_map(params![space_id, asset_id], visual_analysis_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_visual_analyses_for_task(
+        &self,
+        space_id: &str,
+        task_id: &str,
+    ) -> MindSpaceResult<Vec<VisualAnalysis>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{VISUAL_SELECT} WHERE space_id = ?1 AND task_id = ?2 \
+             ORDER BY page_identity, kind, analysis_id"
+        ))?;
+        let rows = stmt.query_map(params![space_id, task_id], visual_analysis_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_all_visual_analyses(&self, space_id: &str) -> MindSpaceResult<Vec<VisualAnalysis>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{VISUAL_SELECT} WHERE space_id = ?1 ORDER BY created_at, analysis_id"
+        ))?;
+        let rows = stmt.query_map(params![space_id], visual_analysis_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Atomically claim a pending visual analysis for one worker. Returns the
+    /// claimed row or `None` when another caller already claimed/changed it.
+    pub fn claim_visual_analysis(
+        &self,
+        space_id: &str,
+        analysis_id: &str,
+        now: &str,
+    ) -> MindSpaceResult<Option<VisualAnalysis>> {
+        let changed = self.conn.execute(
+            "UPDATE asset_visual_analyses SET status = 'running', attempt = attempt + 1, \
+             request_dispatched = 0, remote_result_unknown = 0, cancel_requested = 0, \
+             error_code = NULL, error_message = NULL, completed_at = NULL, updated_at = ?3 \
+             WHERE space_id = ?1 AND analysis_id = ?2 AND status = 'pending'",
+            params![space_id, analysis_id, now],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        self.get_visual_analysis(space_id, analysis_id)
+    }
+
+    pub fn mark_visual_cancel_requested(
+        &self,
+        space_id: &str,
+        analysis_id: &str,
+        now: &str,
+    ) -> MindSpaceResult<Option<VisualAnalysis>> {
+        self.conn.execute(
+            "UPDATE asset_visual_analyses SET cancel_requested = 1, updated_at = ?3 \
+             WHERE space_id = ?1 AND analysis_id = ?2 AND status = 'running'",
+            params![space_id, analysis_id, now],
+        )?;
+        self.get_visual_analysis(space_id, analysis_id)
+    }
+
+    /// Cancel all matching non-terminal visual analyses for an asset/task.
+    /// Pending/consent-waiting rows settle immediately as cancelled (no
+    /// provider request was sent); running rows are flagged for the worker to
+    /// stop and settle by observed delivery evidence.
+    pub fn request_cancel_visual_analyses(
+        &self,
+        space_id: &str,
+        asset_id: &str,
+        task_id: Option<&str>,
+        now: &str,
+    ) -> MindSpaceResult<Vec<VisualAnalysis>> {
+        if let Some(task_id) = task_id {
+            self.conn.execute(
+                "UPDATE asset_visual_analyses SET \
+                 status = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN 'cancelled' ELSE status END, \
+                 error_code = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN 'VISUAL_CANCELLED' ELSE error_code END, \
+                 error_message = CASE WHEN status IN ('pending', 'waiting_for_consent') \
+                     THEN 'cancelled before the provider request was sent' ELSE error_message END, \
+                 completed_at = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN ?4 ELSE completed_at END, \
+                 cancel_requested = CASE WHEN status = 'running' THEN 1 ELSE cancel_requested END, \
+                 updated_at = ?4 \
+                 WHERE space_id = ?1 AND asset_id = ?2 AND task_id = ?3 \
+                   AND status IN ('pending', 'waiting_for_consent', 'running')",
+                params![space_id, asset_id, task_id, now],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE asset_visual_analyses SET \
+                 status = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN 'cancelled' ELSE status END, \
+                 error_code = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN 'VISUAL_CANCELLED' ELSE error_code END, \
+                 error_message = CASE WHEN status IN ('pending', 'waiting_for_consent') \
+                     THEN 'cancelled before the provider request was sent' ELSE error_message END, \
+                 completed_at = CASE WHEN status IN ('pending', 'waiting_for_consent') THEN ?3 ELSE completed_at END, \
+                 cancel_requested = CASE WHEN status = 'running' THEN 1 ELSE cancel_requested END, \
+                 updated_at = ?3 \
+                 WHERE space_id = ?1 AND asset_id = ?2 \
+                   AND status IN ('pending', 'waiting_for_consent', 'running')",
+                params![space_id, asset_id, now],
+            )?;
+        }
+        self.list_visual_analyses_for_asset(space_id, asset_id)
+    }
+
+    /// Apply one completed visual result atomically: replace the previous
+    /// derived chunks for the same asset/page/kind, write host-owned sources
+    /// and the updated analysis row. The asset must still be active with the
+    /// same content hash, so a result can never attach to a replaced or
+    /// forgotten original.
+    pub fn apply_visual_analysis_rows(
+        &self,
+        asset: &Asset,
+        analysis: &VisualAnalysis,
+        replace_chunk_ids: &[String],
+        replace_source_ids: &[String],
+        chunks: &[AssetChunk],
+        sources: &[Source],
+        links: &[AssetSourceLink],
+    ) -> MindSpaceResult<()> {
+        analysis.validate()?;
+        let tx = self.begin_immediate()?;
+        let current: Option<(String, String)> = tx
+            .query_row(
+                "SELECT status, content_hash FROM assets WHERE space_id = ?1 AND asset_id = ?2",
+                params![asset.space_id, asset.asset_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, content_hash)) = current else {
+            return Err(MindSpaceError::NotFound(format!(
+                "asset {}",
+                asset.asset_id
+            )));
+        };
+        if status != "active" || content_hash != analysis.asset_content_hash {
+            return Err(MindSpaceError::InvalidModel(
+                "asset is forgotten or its original bytes changed; refusing to bind visual result"
+                    .to_owned(),
+            ));
+        }
+        for chunk_id in replace_chunk_ids {
+            tx.execute(
+                "DELETE FROM asset_chunks WHERE space_id = ?1 AND asset_id = ?2 AND chunk_id = ?3",
+                params![asset.space_id, asset.asset_id, chunk_id],
+            )?;
+            tx.execute(
+                "DELETE FROM asset_sources WHERE space_id = ?1 AND chunk_id = ?2",
+                params![asset.space_id, chunk_id],
+            )?;
+        }
+        for source_id in replace_source_ids {
+            tx.execute(
+                "UPDATE sources SET status = 'superseded' WHERE space_id = ?1 AND source_id = ?2",
+                params![asset.space_id, source_id],
+            )?;
+            tx.execute(
+                "DELETE FROM asset_sources WHERE space_id = ?1 AND source_id = ?2",
+                params![asset.space_id, source_id],
+            )?;
+        }
+        for source in sources {
+            source.validate()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO sources(source_id, space_id, kind, locator_json, content_hash, \
+                 artifact_ref, captured_at, evidence_level, verification_note, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    source.source_id,
+                    source.space_id,
+                    source.kind.as_str(),
+                    to_json(&source.locator)?,
+                    source.content_hash,
+                    source.artifact_ref,
+                    source.captured_at,
+                    source.evidence_level.as_str(),
+                    source.verification_note,
+                    source.status.as_str(),
+                ],
+            )?;
+        }
+        for chunk in chunks {
+            chunk.validate()?;
+            tx.execute(
+                "INSERT INTO asset_chunks(chunk_id, asset_id, space_id, chunk_index, page_number, \
+                 paragraph_index, char_start, char_end, locator_json, text, text_hash, origin, \
+                 source_id, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    chunk.chunk_id,
+                    chunk.asset_id,
+                    chunk.space_id,
+                    chunk.chunk_index as i64,
+                    chunk.page_number.map(i64::from),
+                    chunk.paragraph_index.map(i64::from),
+                    chunk.char_start.map(i64::from),
+                    chunk.char_end.map(i64::from),
+                    to_json(&chunk.locator)?,
+                    chunk.text,
+                    chunk.text_hash,
+                    chunk.origin.as_str(),
+                    chunk.source_id,
+                    chunk.created_at,
+                ],
+            )?;
+        }
+        for link in links {
+            tx.execute(
+                "INSERT OR REPLACE INTO asset_sources(space_id, asset_id, source_id, chunk_id, role) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    link.space_id,
+                    link.asset_id,
+                    link.source_id,
+                    link.chunk_id,
+                    link.role,
+                ],
+            )?;
+        }
+        write_visual_analysis(&tx, analysis, false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn insert_asset(&self, asset: &Asset) -> MindSpaceResult<()> {
         asset.validate()?;
         let source_locator = to_json(&asset.source_locator)?;
@@ -4175,6 +4668,10 @@ impl StateStore {
         )?;
         self.conn.execute(
             "DELETE FROM asset_sources WHERE space_id = ?1 AND asset_id = ?2",
+            params![space_id, asset_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM asset_visual_analyses WHERE space_id = ?1 AND asset_id = ?2",
             params![space_id, asset_id],
         )?;
         self.conn.execute(

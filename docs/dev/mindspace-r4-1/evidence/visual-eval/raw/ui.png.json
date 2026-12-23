@@ -1,0 +1,235 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_2kxvnqrcv44j90hr3preqdscgk",
+      "asset_id": "ast_01mag57rky5gbh9kferrd0yyfg",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_1arh9p6d8nby3de2ebm1b82y07",
+        "chk_664qtwjw0pqg3hv9b4v859evdf"
+      ],
+      "completed_at": "2026-12-23T00:36:31Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:21Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 75987,
+      "input_meta": {
+        "height": 680,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "b5e1b38054cc9218cf5b6bd71aa7ae9b378d67b6b485e0520d1f6f1230f83478",
+        "width": 1100
+      },
+      "input_sha256": "758ed517d5eb1c584107323a0b97d90feab9b1ff6d8df1bf58d94e1d03400093",
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-understand-v1",
+      "provider": "deepseek",
+      "question": "这是哪个设置页面？请列出侧边栏项目、当前选中的项目、开关状态、默认模型、按钮和警告内容。",
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": "这是 CodeLeveler 的设置页面，当前打开的是「MindSpace」设置页（副标题为 Resources & Model-Native Vision）。\n\n- 侧边栏项目：General、Providers、MindSpace、Advanced\n- 当前选中项目：MindSpace（浅蓝色高亮背景、蓝色加粗文字）\n- 开关状态：Feature toggle 处于开启状态（绿色开关，滑块在右侧），旁边文字为「Vision OCR: Enabled」\n- 默认模型：deepseek-flash（显示在输入框中）\n- 按钮：Cancel（白底灰边）、Save（蓝底白字）\n- 警告内容：黄色警告框内显示「⚠ 2 tasks pending review」（有 2 个任务待审核）",
+        "elements": [
+          {
+            "detail": "CodeLeveler Settings（深色标题栏左侧，白色加粗文字）",
+            "kind": "text",
+            "label": "窗口标题"
+          },
+          {
+            "detail": "三个浅灰色圆形按钮/指示点，位于标题栏右端",
+            "kind": "ui_control",
+            "label": "标题栏右侧圆点"
+          },
+          {
+            "detail": "未选中，灰色文字",
+            "kind": "ui_control",
+            "label": "侧边栏 General"
+          },
+          {
+            "detail": "未选中，灰色文字",
+            "kind": "ui_control",
+            "label": "侧边栏 Providers"
+          },
+          {
+            "detail": "当前选中，浅蓝色圆角高亮背景，蓝色加粗文字",
+            "kind": "ui_control",
+            "label": "侧边栏 MindSpace"
+          },
+          {
+            "detail": "未选中，灰色文字",
+            "kind": "ui_control",
+            "label": "侧边栏 Advanced"
+          },
+          {
+            "detail": "MindSpace（大号黑色加粗）",
+            "kind": "text",
+            "label": "页面标题"
+          },
+          {
+            "detail": "Resources & Model-Native Vision（灰色小字）",
+            "kind": "text",
+            "label": "页面副标题"
+          },
+          {
+            "detail": "Feature toggle（黑色加粗）",
+            "kind": "text",
+            "label": "Feature toggle 标签"
+          },
+          {
+            "detail": "绿色胶囊形开关，白色滑块位于右侧，表示开启",
+            "kind": "ui_control",
+            "label": "Feature toggle 开关"
+          },
+          {
+            "detail": "Vision OCR: Enabled",
+            "kind": "text",
+            "label": "开关状态说明"
+          },
+          {
+            "detail": "Default model（黑色加粗）",
+            "kind": "text",
+            "label": "Default model 标签"
+          },
+          {
+            "detail": "白底灰边圆角输入框，内容为 deepseek-flash",
+            "kind": "ui_control",
+            "label": "默认模型输入框"
+          },
+          {
+            "detail": "浅黄色背景、橙黄色边框的圆角提示框，左侧有三角形感叹号警告图标，文字为 2 tasks pending review（深黄褐色加粗）",
+            "kind": "object",
+            "label": "警告框"
+          },
+          {
+            "detail": "白底灰边圆角按钮，灰色文字 Cancel",
+            "kind": "ui_control",
+            "label": "Cancel 按钮"
+          },
+          {
+            "detail": "蓝色实心圆角按钮，白色加粗文字 Save",
+            "kind": "ui_control",
+            "label": "Save 按钮"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [
+          "这是一个桌面应用（CodeLeveler）的设置窗口，采用左侧导航栏 + 右侧内容区的经典布局。",
+          "当前处于 MindSpace 设置页，该页用于配置与模型原生视觉（Model-Native Vision）相关的资源，包括视觉 OCR 功能开关和默认模型。",
+          "Feature toggle 开关为绿色且滑块在右侧，结合文字 'Vision OCR: Enabled' 可判断该功能当前已启用。",
+          "默认模型字段当前值为 deepseek-flash。",
+          "黄色警告框提示有 2 个任务待审核（pending review），可能需要在保存或继续前处理。",
+          "底部 Cancel 与 Save 按钮用于取消或保存当前设置更改。"
+        ],
+        "text_regions": [
+          "CodeLeveler Settings",
+          "General",
+          "Providers",
+          "MindSpace",
+          "Advanced",
+          "Resources & Model-Native Vision",
+          "Feature toggle",
+          "Vision OCR: Enabled",
+          "Default model",
+          "deepseek-flash",
+          "2 tasks pending review",
+          "Cancel",
+          "Save"
+        ],
+        "unknowns": [
+          "标题栏右侧三个灰色圆点的具体功能（如窗口控制按钮或装饰元素）无法从图中确定。",
+          "警告框中的 2 个待审核任务的具体内容未在图中显示。"
+        ],
+        "unreadable_regions": [],
+        "visible_text": "CodeLeveler Settings\nGeneral\nProviders\nMindSpace\nAdvanced\nMindSpace\nResources & Model-Native Vision\nFeature toggle\nVision OCR: Enabled\nDefault model\ndeepseek-flash\n2 tasks pending review\nCancel\nSave",
+        "visual_description": "这是一张桌面应用设置窗口的截图。顶部是深灰蓝色标题栏，左侧显示白色加粗标题「CodeLeveler Settings」，右侧有三个浅灰色小圆点。窗口主体分为左右两栏：左侧是浅灰白色背景的垂直导航栏，自上而下排列四个菜单项 General、Providers、MindSpace、Advanced，其中 MindSpace 被浅蓝色圆角矩形高亮，文字为蓝色加粗，表示当前选中。右侧是白色背景的内容区：顶部为大号黑色加粗标题「MindSpace」，下方是灰色副标题「Resources & Model-Native Vision」。再往下是两行表单：第一行左侧标签「Feature toggle」，右侧是一个绿色开启状态的滑动开关（白色圆形滑块在右侧），开关右边文字为「Vision OCR: Enabled」；第二行左侧标签「Default model」，右侧是一个白底灰边的圆角输入框，内有文字「deepseek-flash」。表单下方是一个浅黄色背景、橙黄色边框的圆角警告框，左侧有三角形感叹号图标，文字为「2 tasks pending review」。内容区右下方并排放置两个按钮：左侧是白底灰边的「Cancel」按钮，右侧是蓝底白字的「Save」按钮。"
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_42zh7d5akwp6vm51pqbamfes36",
+        "src_1ecdftbvsc9ha62xmsqk1gnfnc"
+      ],
+      "status": "completed",
+      "task_id": "vst_3e50gcfbdr5vv7s416hssws8kb",
+      "updated_at": "2026-12-23T00:36:31Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 1024,
+        "estimated_cost_usd_micros": 576,
+        "input_tokens": 1319,
+        "latency_ms": 9074,
+        "output_tokens": 1413,
+        "requests": 1,
+        "total_tokens": 2732
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag57rky5gbh9kferrd0yyfg",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "b5e1b38054cc9218cf5b6bd71aa7ae9b378d67b6b485e0520d1f6f1230f83478",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3e50gcfbdr5vv7s416hssws8kb",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_2kxvnqrcv44j90hr3preqdscgk"
+    ],
+    "visual_consent": {
+      "action_description": "将把「ui.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "ui.png",
+      "asset_id": "ast_01mag57rky5gbh9kferrd0yyfg",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 68848,
+      "image_count": 1,
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_3e50gcfbdr5vv7s416hssws8kb",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_3e50gcfbdr5vv7s416hssws8kb",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

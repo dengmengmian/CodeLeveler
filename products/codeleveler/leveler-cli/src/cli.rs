@@ -1152,6 +1152,94 @@ pub enum MindspaceAssetsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Model-native OCR or image understanding for one asset/PDF page range.
+    VisualAnalyze {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// `ocr` (extract text) or `understand` (describe/interpret).
+        #[arg(long, default_value = "ocr")]
+        kind: String,
+        /// Explicit vision-capable model ref (provider/model).
+        #[arg(long)]
+        model: Option<String>,
+        /// One-based PDF pages, comma-separated (e.g. 1,3,5).
+        #[arg(long, value_delimiter = ',')]
+        pages: Option<Vec<u32>>,
+        /// One-based PDF page range (e.g. 2-5).
+        #[arg(long)]
+        range: Option<String>,
+        /// Explicit whole-document scope (still bounded by the hard page limit).
+        #[arg(long)]
+        all_pages: bool,
+        /// Question for image understanding only.
+        #[arg(long)]
+        question: Option<String>,
+        /// Confirm sending the selected image/page bytes to the provider.
+        /// Without this flag the command only prints the consent summary and
+        /// leaves the task waiting_for_consent.
+        #[arg(long)]
+        consent: bool,
+        /// Create a new run even when an identical completed result exists.
+        #[arg(long)]
+        reanalyze: bool,
+        /// Explicitly allow retrying unknown_remote_result rows (possible
+        /// duplicate provider charge).
+        #[arg(long)]
+        allow_unknown_remote_retry: bool,
+        /// Optional idempotent operation identity.
+        #[arg(long)]
+        operation_id: Option<String>,
+        /// Optional expected original hash guard.
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        expected_hash: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confirm previously previewed consent for a visual task and run it.
+    VisualConsent {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Visual task id (vst_...) returned by visual-analyze.
+        #[arg(long)]
+        task: String,
+        /// Optional expected original hash guard.
+        #[arg(long = "hash", value_name = "BLAKE3")]
+        expected_hash: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel waiting visual pages and flag any (local) in-flight requests.
+    VisualCancel {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Limit cancellation to one visual task id.
+        #[arg(long)]
+        task: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show durable visual analysis rows, results, provenance and usage.
+    VisualShow {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Asset id (ast_...).
+        asset_id: String,
+        /// Limit output to one visual task id.
+        #[arg(long)]
+        task: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

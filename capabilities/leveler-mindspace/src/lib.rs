@@ -25,6 +25,7 @@ pub mod service;
 pub mod state;
 pub mod user;
 pub mod vault;
+pub mod visual;
 
 pub use asset::{
     Asset, AssetChunk, AssetForgetOutcome, AssetImport, AssetImportMode, AssetImportOutcome,
@@ -46,3 +47,7 @@ pub use service::{
 pub use state::StateStore;
 pub use state::{AuditEntry, IssueEvent, IssueKind, IssueStatus, IssueUserAction, KnowledgeIssue};
 pub use user::{UserNoteDraft, UserNoteOutcome};
+pub use visual::{
+    VisualAnalysis, VisualAnalysisKind, VisualAnalysisStatus, VisualCompleteOutcome, VisualElement,
+    VisualModelOutput, VisualOutputError, VisualRecoveryReport, VisualUsage,
+};

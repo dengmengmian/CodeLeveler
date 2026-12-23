@@ -228,6 +228,16 @@ impl ProviderRegistry {
             .and_then(|entry| entry.profile.effective_route_capabilities().thinking_off)
     }
 
+    /// Synchronous snapshot of one configured model profile. Used by
+    /// composition-root capability checks (for example MindSpace vision model
+    /// selection) that are not on an async model runtime call.
+    pub fn profile_snapshot(
+        &self,
+        model: &ModelRef,
+    ) -> Result<leveler_model::ModelProfile, ModelError> {
+        self.entry(model).map(|entry| entry.profile.clone())
+    }
+
     /// List all configured model references.
     pub fn model_refs(&self) -> Vec<ModelRef> {
         self.models

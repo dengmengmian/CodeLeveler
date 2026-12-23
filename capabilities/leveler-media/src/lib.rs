@@ -22,6 +22,9 @@ use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 
+pub mod pdf_render;
+pub use pdf_render::{PDF_RENDERER_VERSION, PdfRenderError, RenderedPdfPage, render_pdf_page_png};
+
 /// Maximum accepted source file size (spec §41).
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// Maximum decoded pixel count, to defeat decompression bombs (spec §45).
@@ -124,6 +127,21 @@ pub struct ProcessedImage {
 /// was shown could be mislabelled, unbounded in pixels, and still carrying its
 /// EXIF.
 pub fn process_image(bytes: &[u8]) -> Result<ProcessedImage, MediaError> {
+    process_image_impl(bytes, false)
+}
+
+/// Vision variant of [`process_image`]: same bounded decode/downscale/EXIF
+/// strip, then composites any alpha onto an opaque white background so a
+/// transparent document scan cannot reach a model as black-on-black. The
+/// user's original asset bytes are never modified.
+pub fn process_image_for_vision(bytes: &[u8]) -> Result<ProcessedImage, MediaError> {
+    process_image_impl(bytes, true)
+}
+
+fn process_image_impl(
+    bytes: &[u8],
+    flatten_alpha_on_white: bool,
+) -> Result<ProcessedImage, MediaError> {
     let len = bytes.len() as u64;
     if len > MAX_IMAGE_BYTES {
         return Err(MediaError::TooLarge(len));
@@ -162,6 +180,23 @@ pub fn process_image(bytes: &[u8]) -> Result<ProcessedImage, MediaError> {
         decoded.resize(MAX_DIMENSION, MAX_DIMENSION, FilterType::Lanczos3)
     } else {
         decoded
+    };
+
+    let processed = if flatten_alpha_on_white && processed.color().has_alpha() {
+        let rgba = processed.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let rgb = image::RgbImage::from_fn(width, height, |x, y| {
+            let pixel = rgba.get_pixel(x, y);
+            let alpha = u32::from(pixel[3]);
+            let blend = |channel: u8| -> u8 {
+                let value = u32::from(channel) * alpha + 255 * (255 - alpha);
+                ((value + 127) / 255) as u8
+            };
+            image::Rgb([blend(pixel[0]), blend(pixel[1]), blend(pixel[2])])
+        });
+        image::DynamicImage::ImageRgb8(rgb)
+    } else {
+        processed
     };
 
     // Re-encode to PNG: deterministic and EXIF-free.
@@ -1208,5 +1243,27 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".png"))
             .count();
         assert_eq!(object_files, 1);
+    }
+}
+
+#[cfg(test)]
+mod vision_pipeline_tests {
+    use super::*;
+
+    #[test]
+    fn vision_processing_flattens_transparent_pixels_onto_white() {
+        let mut rgba = image::RgbaImage::new(2, 1);
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        rgba.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let processed = process_image_for_vision(&png).unwrap();
+        let decoded = image::load_from_memory(&processed.png).unwrap();
+        assert!(!decoded.color().has_alpha());
+        let rgb = decoded.to_rgb8();
+        assert_eq!(rgb.get_pixel(0, 0).0, [255, 0, 0]);
+        assert_eq!(rgb.get_pixel(1, 0).0, [255, 255, 255]);
     }
 }

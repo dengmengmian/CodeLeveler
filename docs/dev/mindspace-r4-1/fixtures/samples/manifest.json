@@ -1,0 +1,50 @@
+{
+  "files": {
+    "architecture.png": {
+      "sha256": "ae71c4ed7a4f571aa98475386292975ee0811b82eaf1a8e2960be566efaf58b6",
+      "size": 65637
+    },
+    "chart.png": {
+      "sha256": "00483c2aa3f532ce2ab6e32660877d57b6743f340c97f9fcb72ca960b3a5e162",
+      "size": 37688
+    },
+    "en-text.png": {
+      "sha256": "0a91e8b32d658306aa5231ab8e6091ecfb32f06060b14902da03de0f83dd5ad7",
+      "size": 37176
+    },
+    "flowchart.png": {
+      "sha256": "379a0972f6957427b48c5df23dcc4d169a3ee6e215336c90b1e708c6497a0b6f",
+      "size": 71563
+    },
+    "labels.json": {
+      "sha256": "f882acb1f48b35e181dcb80482f592892e8c4c5d9d5ea0a43b383e82d0190c45",
+      "size": 4166
+    },
+    "mixed.pdf": {
+      "sha256": "dc3188682d3cf3dd9fd11027862c71329bae5e8568926c6c020c58853aa9340f",
+      "size": 43711
+    },
+    "scanned-2pages.pdf": {
+      "sha256": "70d2d03df34fb7c6ef639ca23e43d1393ca3b7f99186144241c4a05941b9a0ea",
+      "size": 51621
+    },
+    "table.png": {
+      "sha256": "1dd1e316ad47361c14ed797a6e0a2c5a40d180793b5984a2b55f9268f872019b",
+      "size": 46906
+    },
+    "ui.png": {
+      "sha256": "48eff18719f03443d892024e1e0dbdaa0d6ed7ef84aa3997a873b659b614897e",
+      "size": 68848
+    },
+    "uncertain.png": {
+      "sha256": "c9ea3a4c440d7535bc5b3daf8f0ce42e52fa9ada28f7fdcfd7f452258613c6b9",
+      "size": 39836
+    },
+    "zh-text.png": {
+      "sha256": "8edf2c3a9111d9d08a5fe9c9aecfc674213db05c789520c2793319c5f964d3a7",
+      "size": 61848
+    }
+  },
+  "generator": "generate_visual_samples.swift",
+  "labels": "labels.json"
+}

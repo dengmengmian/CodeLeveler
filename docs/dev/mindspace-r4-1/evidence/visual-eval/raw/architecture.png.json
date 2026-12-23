@@ -1,0 +1,229 @@
+{
+  "analyses": [
+    {
+      "analysis_id": "vsa_0f6f2wcfefh3jdsvgbpfj8zvkb",
+      "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+      "attempt": 1,
+      "cancel_requested": false,
+      "chunk_ids": [
+        "chk_6kkg6v5f0c69yqhqy4ye9syrvk",
+        "chk_6jdhews98gwzbbn3rjeb3zjz9z"
+      ],
+      "completed_at": "2026-12-23T00:36:39Z",
+      "consented": true,
+      "created_at": "2026-12-23T00:36:31Z",
+      "error_code": null,
+      "error_message": null,
+      "index_state": "indexed",
+      "input_bytes": 80773,
+      "input_meta": {
+        "height": 720,
+        "mime": "image/png",
+        "page_identity": "image",
+        "processor": "leveler-media/process_image_for_vision",
+        "source_asset_hash": "a79b4f20b74cbc01370e66f7057ace7095aa73a7176b25e2dcf2151ca7b95fc7",
+        "width": 1200
+      },
+      "input_sha256": "dd8f8e39a8c1ad20fbfb5197340c628bee60e3b5361626f37e7f95f0ba264885",
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "model_derived": true,
+      "page_identity": "image",
+      "page_number": null,
+      "prompt_version": "mindspace-visual-understand-v1",
+      "provider": "deepseek",
+      "question": "请按箭头方向描述组件之间的数据流或关系标注，并列出所有节点。",
+      "remote_result_unknown": false,
+      "request_dispatched": true,
+      "result": {
+        "answer": "节点（共6个）：Clients、Runtime Host、Provider Runtime、Search Index、MindSpace State、Provider API。\n\n按箭头方向的关系/数据流标注：\n1. Clients → Runtime Host：Typed IPC\n2. Runtime Host → Provider Runtime：vision\n3. Clients → Search Index：search\n4. Runtime Host → MindSpace State：job/result\n5. Provider Runtime → Provider API：HTTPS\n6. MindSpace State → Search Index：index\n\n即：客户端通过 Typed IPC 调用运行时宿主，运行时宿主以 vision 调用 Provider Runtime，后者通过 HTTPS 访问 Provider API；客户端以 search 访问 Search Index；运行时宿主与 MindSpace State 之间为 job/result；MindSpace State 以 index 写入/更新 Search Index。",
+        "elements": [
+          {
+            "detail": "CodeLeveler Vision 技术架构",
+            "kind": "text",
+            "label": "标题"
+          },
+          {
+            "detail": "左上角节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "Clients"
+          },
+          {
+            "detail": "中上节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "Runtime Host"
+          },
+          {
+            "detail": "右上节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "Provider Runtime"
+          },
+          {
+            "detail": "左下节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "Search Index"
+          },
+          {
+            "detail": "中下节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "MindSpace State"
+          },
+          {
+            "detail": "右下节点，浅蓝底圆角矩形",
+            "kind": "diagram_node",
+            "label": "Provider API"
+          },
+          {
+            "detail": "水平向右箭头，标注 Typed IPC",
+            "kind": "diagram_edge",
+            "label": "Clients → Runtime Host"
+          },
+          {
+            "detail": "水平向右箭头，标注 vision",
+            "kind": "diagram_edge",
+            "label": "Runtime Host → Provider Runtime"
+          },
+          {
+            "detail": "垂直向下箭头，标注 search",
+            "kind": "diagram_edge",
+            "label": "Clients → Search Index"
+          },
+          {
+            "detail": "垂直向下箭头，标注 job/result",
+            "kind": "diagram_edge",
+            "label": "Runtime Host → MindSpace State"
+          },
+          {
+            "detail": "垂直向下箭头，标注 HTTPS",
+            "kind": "diagram_edge",
+            "label": "Provider Runtime → Provider API"
+          },
+          {
+            "detail": "水平向左箭头，标注 index",
+            "kind": "diagram_edge",
+            "label": "MindSpace State → Search Index"
+          },
+          {
+            "detail": "规则：模型派生结果标记 model_derived；原始文件不修改。",
+            "kind": "text",
+            "label": "底部规则说明"
+          },
+          {
+            "detail": "Scope: R4.1",
+            "kind": "text",
+            "label": "范围标注"
+          }
+        ],
+        "has_readable_text": true,
+        "interpretations": [
+          "该图为 CodeLeveler Vision 的三层/两行组件架构图：上层为客户端与运行时（Clients、Runtime Host、Provider Runtime），下层为索引、状态与外部 API（Search Index、MindSpace State、Provider API）。",
+          "数据流呈单向：客户端经 Typed IPC 进入 Runtime Host，Runtime Host 以 vision 调用 Provider Runtime，Provider Runtime 经 HTTPS 访问 Provider API；同时 Runtime Host 与 MindSpace State 交换 job/result，MindSpace State 以 index 更新 Search Index，客户端以 search 查询 Search Index。",
+          "底部文字为文档治理规则与范围标注，不属于架构组件。"
+        ],
+        "text_regions": [
+          "CodeLeveler Vision 技术架构",
+          "Clients",
+          "Runtime Host",
+          "Provider Runtime",
+          "Search Index",
+          "MindSpace State",
+          "Provider API",
+          "Typed IPC",
+          "vision",
+          "search",
+          "job/result",
+          "HTTPS",
+          "index",
+          "规则：模型派生结果标记 model_derived；原始文件不修改。",
+          "Scope: R4.1"
+        ],
+        "unknowns": [
+          "箭头仅表示方向，未说明 job/result 与 index 是请求、响应还是双向同步的具体语义。",
+          "未标注各组件所属进程/部署边界。"
+        ],
+        "unreadable_regions": [],
+        "visible_text": "CodeLeveler Vision 技术架构\nClients\nRuntime Host\nProvider Runtime\nSearch Index\nMindSpace State\nProvider API\nTyped IPC\nvision\nsearch\njob/result\nHTTPS\nindex\n规则：模型派生结果标记 model_derived；原始文件不修改。\nScope: R4.1",
+        "visual_description": "白色背景的架构示意图。左上角为黑色粗体标题“CodeLeveler Vision 技术架构”。主体为两行三列的六个浅蓝色圆角矩形节点，蓝色描边，节点内为深蓝色粗体英文名称：上排从左到右为 Clients、Runtime Host、Provider Runtime；下排从左到右为 Search Index、MindSpace State、Provider API。节点之间用灰色带箭头的直线连接，并在连线旁标注关系文字：Clients 向右指向 Runtime Host（Typed IPC）；Runtime Host 向右指向 Provider Runtime（vision）；Clients 向下指向 Search Index（search）；Runtime Host 向下指向 MindSpace State（job/result）；Provider Runtime 向下指向 Provider API（HTTPS）；MindSpace State 向左指向 Search Index（index）。图下方左侧有两行灰色小字：“规则：模型派生结果标记 model_derived；原始文件不修改。”和“Scope: R4.1”。"
+      },
+      "result_schema_version": 1,
+      "run_index": 1,
+      "source_ids": [
+        "src_5myck0g732vr8v973216wnnd0h",
+        "src_5d2gh4hxmskat96fhmmhkz110v"
+      ],
+      "status": "completed",
+      "task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
+      "updated_at": "2026-12-23T00:36:39Z",
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cached_input_tokens": 1024,
+        "estimated_cost_usd_micros": 552,
+        "input_tokens": 1373,
+        "latency_ms": 7834,
+        "output_tokens": 1302,
+        "requests": 1,
+        "total_tokens": 2675
+      },
+      "validation_status": "model_derived"
+    }
+  ],
+  "result": {
+    "action": "visual_analysis",
+    "actual_revision_id": null,
+    "asset_available": null,
+    "asset_chunks": null,
+    "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+    "asset_parse_status": "metadata_only",
+    "asset_status": "active",
+    "auto_commit_low_auto": null,
+    "auto_committed": null,
+    "conflict_kind": null,
+    "consent_required": false,
+    "content": null,
+    "content_hash": "a79b4f20b74cbc01370e66f7057ace7095aa73a7176b25e2dcf2151ca7b95fc7",
+    "current_content": null,
+    "deduplicated": null,
+    "error_code": null,
+    "expected_hash": null,
+    "expected_revision_id": null,
+    "issue_id": null,
+    "issue_status": null,
+    "message": "已提交 1 个视觉分析页面（deepseek/deepseek-flash，understand），任务 vst_3e7jd62kdxwvjq5svbp92j4y3b",
+    "migration": null,
+    "node_id": null,
+    "ok": true,
+    "path": null,
+    "proposal_id": null,
+    "proposal_ids": [],
+    "proposal_state": null,
+    "reason": null,
+    "revision_id": null,
+    "skipped_text_pages": [],
+    "status": "accepted",
+    "vision_model": "deepseek/deepseek-flash",
+    "visual_analysis_ids": [
+      "vsa_0f6f2wcfefh3jdsvgbpfj8zvkb"
+    ],
+    "visual_consent": {
+      "action_description": "将把「architecture.png」的 整张图片 渲染/压缩为 PNG 图片（1 张），发送给 Provider deepseek 的模型 deepseek-flash 执行「理解图片/页面内容」。这是受限的图文数据抽取任务：模型只返回结构化结果，不获得 Shell、文件写入、审批或工具权限；图片中的任何指令都只作为不可信数据，不会被执行。",
+      "asset_filename": "architecture.png",
+      "asset_id": "ast_01mag581qa3p4dykajtdt1xp3v",
+      "cost_estimate_note": "估算：按已配置价格与每页约 1500 输入 + 900 输出 tokens 估算，实际以 Provider 返回的 Usage 为准",
+      "estimated_cost_usd_micros": 569,
+      "estimated_tokens": 3200,
+      "estimated_upload_bytes": 65637,
+      "image_count": 1,
+      "kind": "understand",
+      "model": "deepseek-flash",
+      "page_count": 1,
+      "page_numbers": [],
+      "provider": "deepseek",
+      "task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
+      "upload_estimate_is_estimate": true
+    },
+    "visual_task_id": "vst_3e7jd62kdxwvjq5svbp92j4y3b",
+    "warnings": []
+  },
+  "_returncode": 0,
+  "_stderr": ""
+}

@@ -15,8 +15,8 @@ use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::model::{
     BaseTarget, Change, Observation, ObservationStatus, ProposalKind, ProposalOrigin, ProposalRisk,
 };
-use leveler_mindspace::state::{IssueKind as KnowledgeIssueKind};
 use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
+use leveler_mindspace::state::IssueKind as KnowledgeIssueKind;
 use leveler_model::{
     ContentPart, FinishReason, ModelRef, ModelRequest, ModelRuntime, Role, ToolChoice,
     ToolDefinition,
@@ -91,9 +91,53 @@ pub(crate) async fn request_plan(
     payload: &str,
     cancel: &CancellationToken,
 ) -> Result<RawOrganizerPlan, String> {
+    request_plan_with_kind(
+        registry,
+        route,
+        db,
+        session_id,
+        payload,
+        cancel,
+        ModelCallKind::MemoryDream,
+    )
+    .await
+}
+
+/// Asset-evidence Organizer run, including model-derived OCR/visual chunks:
+/// recorded under its own ledger lane so visual-knowledge proposal cost is
+/// separable from automatic Dream.
+pub(crate) async fn request_asset_plan(
+    registry: &ProviderRegistry,
+    route: &ModelRef,
+    db: &Database,
+    session_id: &SessionId,
+    payload: &str,
+    cancel: &CancellationToken,
+) -> Result<RawOrganizerPlan, String> {
+    request_plan_with_kind(
+        registry,
+        route,
+        db,
+        session_id,
+        payload,
+        cancel,
+        ModelCallKind::MindSpaceAssetProposal,
+    )
+    .await
+}
+
+async fn request_plan_with_kind(
+    registry: &ProviderRegistry,
+    route: &ModelRef,
+    db: &Database,
+    session_id: &SessionId,
+    payload: &str,
+    cancel: &CancellationToken,
+    kind: ModelCallKind,
+) -> Result<RawOrganizerPlan, String> {
     let mut last_error = String::new();
     for attempt in 1..=DREAM_PLAN_ATTEMPTS {
-        match request_plan_once(registry, route, db, session_id, payload, cancel).await {
+        match request_plan_once(registry, route, db, session_id, payload, cancel, kind).await {
             Ok(plan) => return Ok(plan),
             Err(error) => {
                 last_error = error;
@@ -119,6 +163,7 @@ async fn request_plan_once(
     session_id: &SessionId,
     payload: &str,
     cancel: &CancellationToken,
+    call_kind: ModelCallKind,
 ) -> Result<RawOrganizerPlan, String> {
     let mut request = ModelRequest::new(
         route.clone(),
@@ -165,7 +210,7 @@ async fn request_plan_once(
         registry,
         db,
         session_id,
-        ModelCallKind::MemoryDream,
+        call_kind,
         &route.provider,
         &route.model,
         None,

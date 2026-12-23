@@ -36,6 +36,11 @@ pub enum ModelCallKind {
     MemoryCapture,
     /// Memory Dream: consolidating captured observations into topics.
     MemoryDream,
+    /// MindSpace model-native vision/OCR call for one asset image or PDF page.
+    MindSpaceVisual,
+    /// MindSpace Organizer proposal built from asset evidence (including
+    /// model-derived OCR/visual chunks).
+    MindSpaceAssetProposal,
 }
 
 impl ModelCallKind {
@@ -52,6 +57,8 @@ impl ModelCallKind {
             Self::Advisory => "advisory",
             Self::MemoryCapture => "memory_capture",
             Self::MemoryDream => "memory_dream",
+            Self::MindSpaceVisual => "mindspace_visual",
+            Self::MindSpaceAssetProposal => "mindspace_asset_proposal",
         }
     }
 
@@ -71,6 +78,8 @@ impl ModelCallKind {
             "advisory" => Self::Advisory,
             "memory_capture" => Self::MemoryCapture,
             "memory_dream" => Self::MemoryDream,
+            "mindspace_visual" => Self::MindSpaceVisual,
+            "mindspace_asset_proposal" => Self::MindSpaceAssetProposal,
             _ => Self::Round,
         }
     }
