@@ -24,6 +24,11 @@ test('a failed tool row names the first real reason without repeating the full o
  const failed={name:'apply_patch',status:'failed',preview:'failed to apply hunk to src/math.mjs: could not find expected lines (searched from line 4):\nexport function add(left, right) {\n  return left - right;\n}\nNothing was written'};
  assert.equal(toolFailureReason(failed),'failed to apply hunk to src/math.mjs: could not find expected lines (searched from line 4):');
  assert.equal(toolFailureReason({name:'read_file',status:'failed',preview:'file not found: `missing-file.txt`.'}),'file not found: `missing-file.txt`.');
+ const refusal = {name:'update_goal',status:'failed',preview:'[goal_refused:verification_refused]\nVerification evidence is missing.'};
+ assert.equal(toolLabel(refusal), '更新目标');
+ assert.equal(toolFailureReason(refusal), '验收证据不成立');
+ assert.equal(toolFailureReason({...refusal, preview:'[goal_refused:future_gate]\nAdditional detail'}), '目标更新被拒绝');
+ assert.equal(toolFailureReason({...refusal, name:'read_file'}), '[goal_refused:verification_refused]');
  // A command's exit code is already its own badge; the first line `exit: 7` adds nothing.
  assert.equal(toolFailureReason({name:'run_command',status:'failed',exit_code:7,preview:'exit: 7\n--- stderr ---\nboom'}),'');
  // A successful or still-running tool has no failure reason.

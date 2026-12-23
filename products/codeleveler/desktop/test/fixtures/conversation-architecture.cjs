@@ -92,7 +92,11 @@ function duplicateAnswer(session) {
 function failingTurn(session) {
   assistant('fail-1', '部分输出后失败。');
   status = 'failed';
-  record(session, { type: 'turn_failed', error: 'synthetic provider exploded' });
+  record(session, {
+    type: 'turn_failed',
+    error: 'synthetic provider exploded',
+    failure: { summary: '模型服务暂时不可用。', detail: 'Fixture diagnostic: provider returned HTTP 503.' },
+  });
   sequence += 1;
   event(sessionId, { type: 'session_updated', session: snapshot() });
 }
@@ -134,6 +138,7 @@ function finishApproval(session, decision) {
   finish();
 }
 function runningTurn(session) {
+  event(session, { type: 'session_updated', session: snapshot() });
   toolStarted('run-1', 'run_command', { cmd: 'sleep 2' }, 1, 'work');
   record(sessionId, { type: 'command_progress', label: 'sleep 2', elapsed_ms: 1200 });
   setTimeout(() => {
@@ -143,6 +148,17 @@ function runningTurn(session) {
     assistant('run-2', '命令执行完成。');
     finish();
   }, 2500);
+}
+
+function mixedProgress(session) {
+  event(session, { type: 'session_updated', session: snapshot() });
+  toolStarted('missing', 'read_file', { path: 'missing.txt' }, 1, 'bookkeeping');
+  toolFinished('missing', { ok: false, preview: 'File not found: missing.txt' });
+  for (const stop of ['confirmed', 'unconfirmed']) {
+    toolStarted(stop, 'run_command', { cmd: 'test -f missing.txt' }, 1, 'work');
+    record(session, { type: 'tool_call_completed', id: stop, ok: false, preview: '', stop });
+  }
+  toolStarted('search', 'mcp__project_workspace__search_across_all_project_configuration_files', { query: 'configuration' }, 2, 'bookkeeping');
 }
 
 function typographyTurn() {
@@ -186,6 +202,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       else if (text.includes('调查')) investigation(session);
       else if (text.includes('审批')) approvalTurn(session);
       else if (text.includes('运行中')) runningTurn(session);
+      else if (text.includes('混合进度')) mixedProgress(session);
       else if (text.includes('排版验收')) typographyTurn();
       return;
     }

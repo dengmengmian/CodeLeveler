@@ -62,7 +62,7 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       const raw=entry.event ?? entry;
       if(raw.type==='user_message_added')anchor=raw.message.id;
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
-      const event={...raw,seq:index};
+      const event={...raw,seq:index,historyReplay:true};
       if(raw.type==='reasoning_started'||raw.type==='reasoning_delta'||raw.type==='reasoning_completed')state=applyEvent(state,event);
       else state=applyEvent(state,{...event,anchor});
       // The durable record supplies wall time; replay itself has no clock.
@@ -368,14 +368,15 @@ export function applyEvent(state,event) {
     next.deliverySeq=event.seq??next.nextSeq;
   }
   if(event.type==='turn_failed'){
-    const text=event.failure?.summary||event.error||'Runtime 执行失败';
+    const text=event.failure ? event.failure.summary??null : event.error??null;
+    const detail=event.failure?.detail??null;
     const anchor=event.anchor??[...next.messages].reverse().find(message=>message.role==='user')?.id??null;
     const seq=event.seq??next.nextSeq++;
     // A stable turn identity: the count of user messages consumed so far is
     // the same live and in a replay, so the merge below can recognise the
     // same error even though the synthetic seq/id differ.
     const turn=next.messages.filter(message=>message.role==='user').length;
-    next.turnErrors=[...(state.turnErrors??[]),{id:`turn-error-${seq}`,text,anchor,turn,seq}];
+    next.turnErrors=[...(state.turnErrors??[]),{id:`turn-error-${seq}`,text,detail,anchor,turn,seq,live:!event.historyReplay}];
   }
   if(event.type==='context_compacted'){
     // The semantic transcript keeps this runtime-authored context fact. The

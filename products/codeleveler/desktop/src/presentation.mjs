@@ -14,19 +14,52 @@ const toolNames={
  bash:'运行命令',command:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write:'写入文件',edit:'修改文件',write_file:'写入文件',edit_file:'修改文件',delete_file:'删除文件',move_file:'移动文件',apply_patch:'修改文件',
  web_search:'网页搜索',web_fetch:'网页获取',browser_navigate:'浏览网页',browser_click:'操作网页',browser_act:'操作网页',browser_inspect:'检查网页',browser_tab:'管理浏览器标签',
  load_skill:'使用技能',update_plan:'更新计划',request_user_input:'询问用户',spawn_agent:'创建子智能体',
+ create_goal:'创建目标',get_goal:'查看目标',update_goal:'更新目标',
  get_task:'查看任务',kill_task:'停止任务',wait_task:'等待任务',read_project_rules:'读取项目规则',
  find_references:'查找引用',find_symbol:'查找符号',read_symbol:'查看符号',view_image:'查看图片',
  git_diff:'查看变更',git_status:'查看状态',diagnostics:'运行诊断',blast_radius:'分析影响面',
 };
+const MCP_TOOL_NAME = /^mcp__(.+?)__(.+)$/;
 /** @param {ToolProjection} tool @returns {string} */
 export function toolLabel(tool){
   const name=tool.name??'';
-  const mcp=/^mcp__(.+?)__(.+)$/.exec(name);
+  const mcp=MCP_TOOL_NAME.exec(name);
   if(mcp)return `MCP · ${mcp[1]} / ${mcp[2]}`;
   return toolNames[name]??(name.startsWith('browser_')?'浏览器操作':'工具调用');
 }
+/** @param {ToolProjection} tool */
+export function liveToolLabel(tool) {
+  const name = tool.name ?? '';
+  const label = toolLabel(tool);
+  if (name === 'read_file' || name === 'read') return '正在读取文件';
+  if (MCP_TOOL_NAME.test(name)) return `正在调用 ${label}`;
+  if (Object.hasOwn(toolNames, name)) return `正在${label}`;
+  return name.startsWith('browser_') ? '正在操作浏览器' : '正在调用工具';
+}
+/** @param {ToolProjection} tool @returns {Record<string,unknown>|null} */
+function toolArgumentObject(tool) {
+  try {
+    const args = typeof tool.arguments === 'string' ? JSON.parse(tool.arguments) : tool.arguments;
+    return args && typeof args === 'object' ? args : null;
+  } catch { return null; }
+}
 /** @param {ToolProjection} tool @returns {string} */
-export function toolTarget(tool){try{const args=typeof tool.arguments==='string'?JSON.parse(tool.arguments):tool.arguments;if(!args||typeof args!=='object')return '';for(const key of ['path','command','cmd','pattern','query','url'])if(typeof args[key]==='string')return args[key];if(typeof args.program==='string')return [args.program,...(Array.isArray(args.args)?args.args.filter(/** @param {unknown} a */ a=>typeof a==='string'):[])].join(' ');return '';}catch{return '';}}
+export function toolTarget(tool) {
+  const args = toolArgumentObject(tool);
+  if (!args) return '';
+  for (const key of ['path', 'command', 'cmd', 'pattern', 'query', 'url']) {
+    const value = args[key];
+    if (typeof value === 'string') return value;
+  }
+  if (typeof args.program === 'string') {
+    return [args.program, ...(Array.isArray(args.args) ? args.args.filter(value => typeof value === 'string') : [])].join(' ');
+  }
+  return '';
+}
+/** @param {ToolProjection} tool */
+export function toolDisplayTarget(tool) {
+  return toolTarget(tool) || (toolLabel(tool) === '工具调用' ? tool.name ?? '' : '');
+}
 /** A failed tool's first reason line, for the collapsed row.
  *
  * The row already names the tool and target; a bare 失败 makes the reader
@@ -38,6 +71,20 @@ export function toolFailureReason(tool){
   if(contractToolStatus(tool?.status??'')!=='failed') return '';
   if(['command','run_command','shell_command','bash','shell'].includes(tool?.name??'')) return '';
   const preview=typeof tool.preview==='string'?tool.preview:'';
+  // The runtime prefixes rejected goal updates with the gate that refused them.
+  const refusal = tool.name === 'update_goal' && /^\[goal_refused:([^\]\r\n]+)\]/.exec(preview);
+  if (refusal) {
+    switch (refusal[1]) {
+      case 'outstanding_children': return '子任务仍在运行';
+      case 'user_pause_boundary': return '目标已暂停，等待授权继续';
+      case 'invalid_status': return '目标状态无效';
+      case 'invalid_verification':
+      case 'invalid_requirements': return '提交的验收说明无法解析';
+      case 'verification_refused': return '验收证据不成立';
+      case 'requirements_refused': return '用户要求的条件尚未全部满足';
+      default: return '目标更新被拒绝';
+    }
+  }
   const line=preview.split(/\r?\n/).map(value=>value.trim()).find(Boolean);
   if(!line) return '';
   const chars=Array.from(line.replace(/\s+/g,' '));
@@ -939,6 +986,24 @@ function statusCounts(tools) {
   };
 }
 
+/** @param {ExecutionToolRow} tool @param {Set<string>} approvalIds */
+function isRunningTool(tool, approvalIds) {
+  return contractToolStatus(tool.status) === 'running' && !approvalIds.has(String(tool.id));
+}
+
+/** Command progress has no call ID. Only attach it to a unique running command
+ * when the host's progress label agrees with its recorded command argument.
+ * @param {ExecutionToolRow[]} tools @param {Set<string>} approvalIds @param {unknown} label */
+export function commandProgressToolId(tools, approvalIds, label) {
+  if (typeof label !== 'string' || label.trim() === '') return null;
+  const runningCommands = tools.filter(tool => isCommandTool(tool.name) && isRunningTool(tool, approvalIds));
+  if (runningCommands.length !== 1) return null;
+  const [tool] = runningCommands;
+  const args = toolArgumentObject(/** @type {ToolProjection} */ (tool));
+  const command = args?.command ?? args?.cmd;
+  return typeof command === 'string' && command.trim() === label.trim() ? tool.id : null;
+}
+
 /** @param {ExecutionToolRow[]} tools */
 function groupedExploration(tools) {
   const receipt = groupExploration(/** @type {any[]} */ (tools))[0];
@@ -1013,7 +1078,9 @@ export function processActivityLabel(members) {
  */
 function viewForMembers(members, approvalIds) {
   const counts = statusCounts(members);
-  const waiting = members.some(tool => approvalIds.has(String(tool.id)));
+  const waitingTool = members.find(tool => approvalIds.has(String(tool.id)));
+  const runningTools = members.filter(tool => isRunningTool(tool, approvalIds));
+  const runningTool = runningTools.find(tool => isCommandTool(tool.name)) ?? runningTools[0];
   const status = counts.running ? 'running'
     : counts.failed ? 'failed'
       : counts.cancelled ? 'cancelled'
@@ -1034,13 +1101,15 @@ function viewForMembers(members, approvalIds) {
     toolIds: members.map(tool => tool.id),
     rounds: [...new Set(members.map(tool => tool.modelStep ?? null))],
     status,
-    running: counts.running,
+    running: runningTools.length > 0,
+    runningCount: runningTools.length,
     failed: counts.failed,
     cancelled: counts.cancelled,
     unknown: counts.unknown,
-    waiting,
+    waiting: !!waitingTool,
     commandGroup: isCommandGroup(members),
     collapsed: true,
+    liveToolId: runningTool?.id ?? null,
     liveAction: '',
     failure: '',
     label: '',
@@ -1067,9 +1136,13 @@ function viewForMembers(members, approvalIds) {
     const tool = members[0];
     view.label = toolLabel(/** @type {any} */ (tool));
   }
-  const runningTool = members.find(tool => contractToolStatus(tool.status) === 'running');
-  if (runningTool) {
-    view.liveAction = `${toolLabel(/** @type {any} */ (runningTool))} ${toolTarget(/** @type {any} */ (runningTool))}`.trim();
+  const featuredTool = runningTool ?? waitingTool;
+  if (featuredTool) {
+    const tool = /** @type {ToolProjection} */ (featuredTool);
+    const label = runningTool ? liveToolLabel(tool) : toolLabel(tool);
+    const target = toolDisplayTarget(tool);
+    if (!editGroup) view.label = label;
+    view.liveAction = editGroup ? `${label} ${target}`.trim() : target;
   }
   const failedTool = members.find(tool => contractToolStatus(tool.status) === 'failed');
   if (failedTool) view.failure = failureReason(failedTool.preview ?? '') ?? '';
@@ -1114,17 +1187,38 @@ export function mergeExecutionViews(views, tools, approvalIds) {
   return merged;
 }
 
+/** @param {ReturnType<typeof executionView>} view */
+export function executionStatusParts(view) {
+  const unit = view.commandGroup ? '条' : '项';
+  const parts = [];
+  if (view.waiting) parts.push({ kind: 'waiting', label: '等待审批' });
+  if (view.runningCount > 0) parts.push({ kind: 'running-count', label: `${view.runningCount} ${unit}运行中` });
+  if (view.failed > 0) parts.push({ kind: 'failure', label: `${view.failed} ${unit}失败` });
+  if (view.cancelled > 0) parts.push({ kind: 'stop', label: `${view.cancelled} ${unit}已停止` });
+  if (view.unknown > 0) parts.push({ kind: 'unknown', label: `${view.unknown} ${unit}结果未知` });
+  return parts;
+}
+
 /** The status words appended to a collapsed execution summary.
  * @param {ReturnType<typeof executionView>} view */
 export function executionStatusLabel(view) {
-  if (view.waiting) return '等待审批';
-  if (view.running) return '执行中';
-  const unit = view.commandGroup ? '条' : '项';
-  const parts = [];
-  if (view.failed > 0) parts.push(`${view.failed} ${unit}失败`);
-  if (view.cancelled > 0) parts.push(`${view.cancelled} ${unit}已停止`);
-  if (view.unknown > 0) parts.push(`${view.unknown} ${unit}结果未知`);
-  return parts.join(' · ');
+  return executionStatusParts(view).map(part => part.label).join(' · ');
+}
+
+/** @param {{text?: string|null, detail?: string|null}} error */
+function turnErrorCopy(error) {
+  const reason = sanitizeOutputText(error.text ?? '').trim();
+  const line = reason.split('\n', 1)[0].trim();
+  const characters = Array.from(line);
+  const summary = characters.length > 160 ? `${characters.slice(0, 160).join('')}…` : line;
+  const diagnostic = sanitizeOutputText(error.detail ?? '').trim();
+  const detail = [
+    reason !== summary ? reason : '',
+    diagnostic !== reason && diagnostic !== summary ? diagnostic : '',
+  ].filter(Boolean).join('\n\n');
+  // A legacy terminal without a recorded reason uses this fixed label.
+  const text = summary === '任务执行失败' ? '' : summary;
+  return { ...error, text, detail: detail || null };
 }
 
 /**
@@ -1225,7 +1319,7 @@ export function conversationItems(state) {
       items.push({ kind: 'execution', seq: block.seq, execution: view });
     }
     const turnErrors = (state.turnErrors ?? []).filter(error => inSegment({ seq: seqOf(error, 0) }));
-    for (const error of turnErrors) items.push({ kind: 'turn_error', seq: seqOf(error, 0), error });
+    for (const error of turnErrors) items.push({ kind: 'turn_error', seq: seqOf(error, 0), error: turnErrorCopy(error) });
     if (terminalRecord) {
       let status = terminalRecord.status;
       const hasFinal = items.some(item => item.kind === 'final'
@@ -1239,16 +1333,17 @@ export function conversationItems(state) {
         }
       }
       const receiptSeq = Number.isFinite(segment.end) ? segment.end - 0.5 : Number.MAX_SAFE_INTEGER - 3;
+      const hasInlineFailure = status === 'failed' && turnErrors.length > 0;
       items.push({
         kind: 'turn_receipt',
         seq: receiptSeq,
         terminal: {
           ...receiptMarker(status),
           status,
-          // The full terminal reason is in Trajectory. A failed turn already
-          // has a dedicated error row; a blocked or paused window has no
-          // separate approval until the runtime actually owns a waiter.
-          detail: (status === 'failed' && turnErrors.length > 0) || status === 'blocked' || status === 'paused'
+          hidden: hasInlineFailure,
+          // The failure row owns its reason. A blocked or paused window has
+          // no separate approval until the runtime actually owns a waiter.
+          detail: hasInlineFailure || status === 'blocked' || status === 'paused'
             ? null : terminalRecord.detail ?? null,
         },
       });

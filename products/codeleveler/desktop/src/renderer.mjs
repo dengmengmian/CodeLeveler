@@ -11,13 +11,13 @@ import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
-  modelLabel, workspaceLabel, toolLabel, toolTarget, toolFailureReason, browserActivity, sourceErrorSummary, conversationMarkdown, backgroundJobBadge,
+  modelLabel, workspaceLabel, toolLabel, liveToolLabel, toolTarget, toolDisplayTarget, toolFailureReason, browserActivity, sourceErrorSummary, conversationMarkdown, backgroundJobBadge,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
   splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
   attachmentErrorPresentation, slashIntent, commandCandidates, slashMenuCandidates, orderCommandGroups, composerCommandSpan, composerEditMenu, productVersionLabel,
-  contractToolStatus, displayPreview,
-  confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles, elapsedLabel,
+  contractToolStatus, displayPreview, commandProgressToolId,
+  confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusParts, confirmedChangeFiles, elapsedLabel,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   conversationPlan, planConfirmationText, planApprovalKey,
 } from './presentation.mjs';
@@ -761,17 +761,6 @@ function showError(message) {
   const banner = $('error-banner');
   banner.textContent = message;
   banner.hidden = !message;
-  if (!message) delete banner.dataset.turn;
-}
-function showTurnError(message) {
-  const banner = $('error-banner');
-  banner.textContent = message;
-  banner.hidden = false;
-  banner.dataset.turn = '1';
-}
-function clearTurnError() {
-  const banner = $('error-banner');
-  if (banner.dataset.turn) showError('');
 }
 function composerError(message) {
   const node = $('composer-error');
@@ -2264,14 +2253,6 @@ function installGoalStatus() {
   });
 }
 
-function reconcileTurnError() {
-  const banner = $('error-banner');
-  if (!banner.dataset.turn || !current) return;
-  // The event stream can replay the failed turn after a reconnect, sometimes
-  // after the recovered turn's success. The durable session status is the
-  // authority: an answered/completed current turn supersedes that error.
-  if (['answered', 'completed', 'idle'].includes(current.status)) showError('');
-}
 /** User-facing text for a structured live-switch rejection reason. */
 function modelRejectionLabel(reason) {
   switch (reason) {
@@ -2322,7 +2303,6 @@ function renderHeader() {
     : current.status === 'failed' ? 'error'
     : current.status === 'running' ? 'active' : current.approvals.length || current.clarifications.length ? 'waiting' : '';
   $('conversation-status').hidden = !stateSyncing;
-  reconcileTurnError();
   const children = current.children ?? [];
   const jobs = current.backgroundTasks ?? [];
   const settledJobs = current.settledBackgroundTasks ?? [];
@@ -3347,19 +3327,25 @@ function addCodeActions(body) {
   }
 }
 
-function liveThoughtNode(existing, text) {
+function liveThoughtNode(existing, text, showElapsed) {
   let node = existing.get('thought:live');
   if (!node) {
     node = el('div', 'thought-row thought-live');
     node.dataset.key = 'thought:live';
     const head = el('div', 'thought-summary');
-    head.append(iconNode('sparkle', { size: 14 }), el('span', 'thought-label', '正在分析请求'), el('span', 'thought-preview'));
+    head.append(
+      el('span', 'running-dot'),
+      el('span', 'thought-label', '正在分析请求'),
+      el('span', 'thought-preview'),
+      el('span', 'thought-elapsed'),
+    );
     node.append(head);
   }
   // The live row is one line of activity, not the analysis transcript: the
   // latest reasoning line is the signal, and the settled Thought keeps the body.
   const latest = text.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? '';
   node.querySelector('.thought-preview').textContent = latest;
+  node.querySelector('.thought-elapsed').hidden = !showElapsed;
   return node;
 }
 
@@ -3413,6 +3399,38 @@ function toolIconName(tool) {
   return 'wrench';
 }
 
+function liveToolElapsed(id) {
+  const start = current?.liveToolClocks?.get(id);
+  return start === undefined ? '' : `${Math.max(0, Math.floor((performance.now() - start) / 1000))}s`;
+}
+
+function setToolDuration(node, activeId, settled = '') {
+  if (activeId) node.dataset.liveToolClock = activeId;
+  else delete node.dataset.liveToolClock;
+  node.textContent = activeId ? liveToolElapsed(activeId) : settled;
+}
+
+function observeLiveToolClock(event) {
+  if (event.type === 'tool_call_started' && !current.approvals.some(item => item.call_id === event.id)) {
+    const clocks = current.liveToolClocks ??= new Map();
+    if (!clocks.has(event.id)) clocks.set(event.id, performance.now());
+  } else if (event.type === 'tool_call_completed') {
+    current.liveToolClocks?.delete(event.id);
+  } else if (event.type === 'approval_requested') {
+    current.liveToolClocks?.delete(event.request.call_id);
+  } else if (event.type === 'command_progress') {
+    const approvalIds = new Set(current.approvals.map(item => String(item.call_id ?? '')));
+    const id = commandProgressToolId(current.tools, approvalIds, event.label);
+    current.commandProgressCallId = id;
+    if (id && Number.isFinite(event.elapsed_ms) && event.elapsed_ms >= 0) {
+      (current.liveToolClocks ??= new Map()).set(id, performance.now() - event.elapsed_ms);
+    }
+  } else if (terminalEvents.has(event.type)) {
+    current.liveToolClocks?.clear();
+    current.commandProgressCallId = null;
+  }
+}
+
 function toolNode(existing, tool) {
   const key = `tool:${tool.id}`;
   let row = existing.get(key);
@@ -3429,22 +3447,20 @@ function toolNode(existing, tool) {
       if (row.open) renderToolDetails(row, tool.id);
     });
   }
-  const status = contractToolStatus(tool.status);
+  const waiting = current?.approvals.some(item => item.call_id === tool.id);
+  const status = waiting ? 'waiting' : contractToolStatus(tool.status);
   row.dataset.status = status;
   row.dataset.kind = toolKind(tool.name);
   // The structured model-facing name, for a client that must identity a tool
   // by server + remote name rather than by its display label.
   row.dataset.toolName = String(tool.name ?? '');
-  const waiting = current?.approvals.some(item => item.call_id === tool.id);
   const lead = row.querySelector('.tool-status');
-  lead.replaceChildren(iconNode(status === 'failed' && !waiting ? 'alert' : toolIconName(tool), { size: 14 }));
-  row.querySelector('.tool-label').textContent = waiting ? '等待审批' : toolLabel(tool);
-  const target = String(toolTarget(tool) ?? '')
-    || (toolLabel(tool) === '工具调用' ? String(tool.name ?? '') : '');
-  row.querySelector('.tool-target').textContent = waiting ? '等待你的批准' : target;
+  lead.replaceChildren(iconNode(status === 'failed' ? 'alert' : toolIconName(tool), { size: 14 }));
+  row.querySelector('.tool-label').textContent = status === 'running' ? liveToolLabel(tool) : toolLabel(tool);
+  row.querySelector('.tool-target').textContent = toolDisplayTarget(tool);
   const failureReason = status === 'failed' ? toolFailureReason(tool) : '';
   const state = row.querySelector('.tool-state');
-  state.textContent = waiting ? ''
+  state.textContent = waiting ? '等待审批'
     : status === 'failed' ? (failureReason ? `失败 · ${failureReason}` : '失败') : status === 'cancelled' ? '已停止'
       : status === 'unknown' ? '结果未知' : '';
   if (failureReason) state.title = failureReason;
@@ -3474,8 +3490,8 @@ function toolNode(existing, tool) {
     badge.title = '展开查看工具返回的图片';
     extras.append(badge);
   }
-  row.querySelector('.tool-duration').textContent = tool.durationMs
-    ? `${(tool.durationMs / 1000).toFixed(tool.durationMs < 10000 ? 1 : 0)}s` : '';
+  setToolDuration(row.querySelector('.tool-duration'), status === 'running' ? tool.id : null,
+    tool.durationMs && !waiting ? `${(tool.durationMs / 1000).toFixed(tool.durationMs < 10000 ? 1 : 0)}s` : '');
   if (browserActivity(tool)) {
     if (!row.querySelector('.browser-activity-link')) {
       const link = el('button', 'browser-activity-link', '查看活动');
@@ -3633,7 +3649,7 @@ function renderToolDetails(row, id) {
   } else if (kind === 'goal') {
     card = el('div', 'tool-details-card');
     const data = parseToolJson(output);
-    const title = { create_goal: '创建目标', get_goal: '查看目标', update_goal: '更新目标' }[tool.name] ?? '目标';
+    const title = toolLabel(tool);
     const head = el('div', 'tool-details-head');
     head.append(iconNode('compass', { size: 14 }), el('span', undefined, title));
     card.append(head);
@@ -3927,6 +3943,7 @@ function executionNode(existing, item) {
       el('span', 'execution-label'),
       el('span', 'execution-action'),
       el('span', 'execution-status'),
+      el('span', 'execution-duration'),
       el('span', 'execution-hint'),
     );
     node.append(summary, el('div', 'execution-body'));
@@ -3943,14 +3960,18 @@ function executionNode(existing, item) {
       const chevron = el('span', 'execution-chevron-wrap');
       chevron.append(iconNode('chevronDown', { size: 12 }));
       summary.append(chevron);
-    }
-    if (view.variant === 'edit') {
+    } else {
       const toggle = el('button', 'execution-toggle');
       toggle.type = 'button';
-      toggle.setAttribute('aria-label', '展开修改详情');
-      toggle.dataset.tooltip = '展开修改详情';
-      toggle.append(iconNode('chevronRight', { size: 12, className: 'execution-chevron' }));
-      summary.prepend(toggle);
+      const syncToggle = () => {
+        toggle.dataset.tooltip = node.open ? '收起修改详情' : '展开修改详情';
+        toggle.setAttribute('aria-label', toggle.dataset.tooltip);
+        toggle.setAttribute('aria-expanded', String(node.open));
+      };
+      syncToggle();
+      node.addEventListener('toggle', syncToggle);
+      toggle.append(iconNode('chevronDown', { size: 12, className: 'execution-chevron' }));
+      summary.append(toggle);
       summary.addEventListener('click', event => {
         if (event.target.closest('.execution-toggle')) {
           event.preventDefault();
@@ -3967,9 +3988,8 @@ function executionNode(existing, item) {
   node.dataset.status = view.waiting ? 'waiting' : view.status;
   node.dataset.tone = view.waiting ? 'warning' : view.running ? 'active' : view.failed ? 'error' : view.cancelled || view.unknown ? 'warning' : '';
   const summary = node.querySelector('.execution-summary');
-  // The leading mark names the work (reference activity icon); the row itself
-  // is the disclosure control, so a second caret is noise.
-  const member = current?.tools.find(tool => tool.id === view.tools[0]);
+  // Keep the activity mark separate from the trailing disclosure control.
+  const member = current?.tools.find(tool => tool.id === (view.liveToolId ?? view.tools[0]));
   const glyph = view.failed && !view.running && !view.waiting ? 'alert' : member ? toolIconName(member) : 'wrench';
   summary.querySelector('.execution-glyph').replaceChildren(iconNode(glyph, { size: 14 }));
   // Paint a trailing "+N / -M" diffstat in the add/delete tones.
@@ -3978,11 +3998,12 @@ function executionNode(existing, item) {
   const stat = /^(.*?)(\s*·\s*)(\+\d+)(\s*\/\s*)(-\d+)$/.exec(String(view.label ?? ''));
   if (stat) labelNode.replaceChildren(stat[1], el('span', 'execution-stat-sep', stat[2]), el('span', 'execution-stat add', stat[3]), el('span', 'execution-stat-sep', stat[4]), el('span', 'execution-stat del', stat[5]));
   else labelNode.textContent = view.label;
-  summary.querySelector('.execution-action').textContent = view.waiting
-    ? '等待你的批准'
-    : view.running ? view.liveAction : '';
-  const status = executionStatusLabel(view);
-  summary.querySelector('.execution-status').textContent = status ? `· ${status}` : '';
+  summary.querySelector('.execution-action').textContent = view.liveAction;
+  summary.querySelector('.execution-status').replaceChildren(...executionStatusParts(view).flatMap((part, index) => {
+    const status = el('span', `execution-${part.kind}`, part.label);
+    return index === 0 ? [status] : [' · ', status];
+  }));
+  setToolDuration(summary.querySelector('.execution-duration'), view.liveToolId);
   summary.querySelector('.execution-hint').textContent = view.variant === 'edit' ? '查看变更' : '';
   // Collapsed means nothing inside is painted: the real tool rows still exist
   // in the model's ledger and are built the moment the reader opens the group.
@@ -4006,7 +4027,7 @@ function turnReceiptNode(existing, item) {
   }
   row.dataset.status = terminal.status;
   row.dataset.tone = terminal.tone;
-  row.hidden = ['answered', 'completed'].includes(terminal.status) && !terminal.detail;
+  row.hidden = terminal.hidden || (['answered', 'completed'].includes(terminal.status) && !terminal.detail);
   row.querySelector('.turn-receipt-mark').textContent = terminal.glyph;
   row.querySelector('.turn-receipt-label').textContent = terminal.label;
   const detail = row.querySelector('.turn-receipt-detail');
@@ -4241,6 +4262,9 @@ function renderConversation() {
   const trailing = [];
   while (items.at(-1)?.kind === 'live_thought') trailing.unshift(items.pop());
   const approvalIds = new Set((current.approvals ?? []).map(item => String(item.call_id ?? '')));
+  let hasLiveTool = false;
+  let hasInlineToolStatus = false;
+  let showsCommandProgress = false;
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item.kind === 'thought') continue;
@@ -4267,6 +4291,9 @@ function renderConversation() {
         run.push(items[++index].execution);
       }
       const view = run.length > 1 ? mergeExecutionViews(run, current.tools, approvalIds) : item.execution;
+      hasLiveTool ||= view.running;
+      hasInlineToolStatus ||= view.running || view.waiting;
+      showsCommandProgress ||= !!view.liveToolId && view.liveToolId === current.commandProgressCallId;
       if (view.variant === 'tool') {
         const tool = current.tools.find(candidate => candidate.id === view.tools[0]);
         if (tool) nodes.push(toolNode(existing, tool));
@@ -4276,15 +4303,20 @@ function renderConversation() {
     } else if (item.kind === 'turn_receipt') {
       nodes.push(turnReceiptNode(existing, item));
     } else if (item.kind === 'turn_error') {
-      nodes.push(turnErrorNode(item.error));
+      nodes.push(turnErrorNode(existing, item.error));
     }
   }
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
   const goal = currentGoalStatus();
-  const running = current.status === 'running' && !goal && !stateSyncing;
+  const active = current.status === 'running' && !stateSyncing;
+  const running = active && !goal;
+  const activity = showsCommandProgress && current.activityElapsedMs != null ? '' : String(current.activity ?? '').trim();
+  const showThoughtElapsed = running && trailing.length > 0 && !hasInlineToolStatus && !activity && !modelRetry;
+  const showRunningRow = running && (activity || modelRetry || (!hasInlineToolStatus && !showThoughtElapsed));
   let runningRow = null;
-  if (running) {
-    runStartedAt ??= Date.now();
+  if (running) runStartedAt ??= Date.now();
+  else runStartedAt = null;
+  if (showRunningRow) {
     let row = existing.get('running');
     if (!row) {
       row = el('div', 'running-row');
@@ -4293,25 +4325,28 @@ function renderConversation() {
       content.append(el('span', 'running-dot'), el('span', 'running-text'));
       row.append(el('span', 'running-divider'), content);
     }
-    row.querySelector('.running-text').textContent = runningLabel();
+    row.dataset.activity = activity;
     runningRow = row;
   }
-  if (running && !runClockTimer) {
+  const clockNeeded = running || (active && hasLiveTool);
+  if (clockNeeded && !runClockTimer) {
     runClockTimer = setInterval(() => {
-      const text = $('conversation').querySelector('.running-row .running-text');
-      if (text) text.textContent = runningLabel();
+      for (const node of list.querySelectorAll('[data-live-tool-clock]')) {
+        node.textContent = liveToolElapsed(node.dataset.liveToolClock);
+      }
+      updateRunningClock(list);
     }, 1000);
   }
-  if (!running && runClockTimer) { clearInterval(runClockTimer); runClockTimer = null; runStartedAt = null; }
+  if (!clockNeeded && runClockTimer) { clearInterval(runClockTimer); runClockTimer = null; }
   for (const shell of current.session.user_shells ?? []) nodes.push(userShellNode(shell));
   const presented = presentedFilesCard(); if (presented) nodes.push(presented);
-  // The live analysis is the turn's latest activity: it sits above the running
-  // line, never above the answer it belongs to.
-  for (const item of trailing) nodes.push(liveThoughtNode(existing, item.text));
+  // Live analysis takes the place of generic progress, after the answer.
+  for (const item of trailing) nodes.push(liveThoughtNode(existing, item.text, showThoughtElapsed));
   if (runningRow) nodes.push(runningRow);
   const keep = new Set(nodes);
   for (const child of [...list.children]) if (!keep.has(child)) child.remove();
   for (let i = 0; i < nodes.length; i += 1) if (list.children[i] !== nodes[i]) list.insertBefore(nodes[i], list.children[i] ?? null);
+  if (running) updateRunningClock(list);
   if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
   if (!$('find-bar').hidden) updateFind();
   renderTurnRail();
@@ -4330,21 +4365,51 @@ function maxTokensNode() {
   return row;
 }
 
-function turnErrorNode(error) {
-  const row = el('div', 'turn-error-row');
-  row.dataset.key = `turn-error:${error.id}`;
-  row.append(el('span', 'turn-error-dot'), el('span', 'turn-error-title', '本轮失败'), el('span', 'turn-error-text', error.text));
+function turnErrorNode(existing, error) {
+  const key = `turn-error:${error.id}`;
+  let row = existing.get(key);
+  if (!row) {
+    row = el('div', 'turn-error-row');
+    row.dataset.key = key;
+    const copy = el('div', 'turn-error-copy');
+    const heading = el('div', 'turn-error-heading');
+    if (error.live) heading.setAttribute('role', 'alert');
+    heading.append(el('span', 'turn-error-title', '本轮执行失败'), el('span', 'turn-error-text'));
+    copy.append(heading);
+    row.append(iconNode('alert', { size: 14, className: 'turn-error-dot' }), copy);
+  }
+  if (!error.live) row.querySelector('.turn-error-heading').removeAttribute('role');
+  const text = row.querySelector('.turn-error-text');
+  if (text.textContent !== error.text) text.textContent = error.text;
+  text.hidden = !error.text;
+  let details = row.querySelector('.turn-error-details');
+  if (error.detail) {
+    if (!details) {
+      details = el('details', 'turn-error-details');
+      details.append(el('summary', 'turn-error-toggle', '查看详情'), el('pre', 'turn-error-diagnostic'));
+      row.querySelector('.turn-error-copy').append(details);
+    }
+    const diagnostic = details.querySelector('.turn-error-diagnostic');
+    if (diagnostic.textContent !== error.detail) diagnostic.textContent = error.detail;
+  } else {
+    details?.remove();
+  }
   return row;
 }
 
-function runningLabel() {
-  const elapsed = runStartedAt ? Math.floor((Date.now() - runStartedAt) / 1000) : 0;
+function updateRunningClock(list) {
+  const elapsed = runStartedAt ? Math.max(0, Math.floor((Date.now() - runStartedAt) / 1000)) : 0;
+  const thought = list.querySelector('.thought-live .thought-elapsed:not([hidden])');
+  if (thought) {
+    thought.textContent = `用时 ${elapsed}s`;
+    return;
+  }
+  const text = list.querySelector('.running-row .running-text');
+  if (!text) return;
   const clock = elapsed >= 1 ? `，用时 ${elapsed}s ···` : ' ···';
-  // Commands and other runtime activity own the line while they run; bare
-  // The bare processing label is only the fallback between activities.
-  const activity = String(current?.activity ?? '').trim();
-  const base = activity ? `${activity}${clock}` : `正在处理${clock}`;
-  return modelRetry ? `${base} 正在重试模型请求（${modelRetry.attempt}/${modelRetry.max}）` : base;
+  const activity = text.closest('.running-row').dataset.activity;
+  const retry = modelRetry && `正在重试模型请求（${modelRetry.attempt}/${modelRetry.max}）`;
+  text.textContent = `${activity || retry || '正在处理'}${clock}${activity && retry ? ` ${retry}` : ''}`;
 }
 
 function activityPill() {
@@ -17507,7 +17572,9 @@ api.onEvent(frame => {
   const pendingDiff = current.diffQuery?.status === 'pending' && event.query_id === current.diffQuery.id;
   const statusBefore = current.status;
   const activityBefore = current.activity;
+  const retryBefore = modelRetry;
   current = applyEvent(current, event);
+  observeLiveToolClock(event);
   if (event.type === 'context_compacted') {
     current = { ...current, contextUsage: null };
     renderContextMeter();
@@ -17634,7 +17701,7 @@ api.onEvent(frame => {
     renderConversation();
   }
   controls();
-  if (event.type === 'assistant_text_delta') scheduleStreamingPaint();
+  if (event.type === 'assistant_text_delta' && current.activity === activityBefore && modelRetry === retryBefore) scheduleStreamingPaint();
   else scheduleConversation();
   if ((event.type === 'plan_updated' && visiblePlanDetail()) || ['diff_updated', 'diff_failed'].includes(event.type)
     || (['tool_call_started', 'tool_call_completed'].includes(event.type)
@@ -17662,15 +17729,6 @@ api.onEvent(frame => {
     });
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
-  if (event.type === 'turn_failed') {
-    showTurnError(event.failure?.summary || event.error || 'Runtime 执行失败');
-  }
-  // A later successful turn supersedes the previous turn's error. Connection
-  // and source errors are not turn errors and stay until their own owner
-  // clears them.
-  if (['turn_completed', 'turn_completed_with_warnings', 'turn_completed_partially_unverified'].includes(event.type)) {
-    clearTurnError();
-  }
 });
 
 function applySubagentEvent(state, event) {
@@ -17791,8 +17849,6 @@ function renderStreamingMessage() {
   }
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
   assistantTextNode(new Map([[key, row]]), item);
-  const running = list.querySelector('.running-row .running-text');
-  if (running) running.textContent = runningLabel();
   if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
   if (!$('find-bar').hidden) updateFind();
   updateScrollBottom();

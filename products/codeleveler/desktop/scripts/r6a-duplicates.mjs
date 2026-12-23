@@ -101,18 +101,46 @@ try {
   assert.match(answer.finals[0], /唯一的最终答案/);
   assert.equal(answer.narrations.length, 1, 'the earlier block is narration');
 
+  await page.evaluate(() => {
+    const conversation = document.querySelector('#conversation');
+    const observer = new MutationObserver(() => {
+      if (!conversation.querySelector('.turn-error-heading[role="alert"]')) return;
+      conversation.dataset.liveFailureAnnounced = 'true';
+      observer.disconnect();
+    });
+    observer.observe(conversation, { childList: true, subtree: true });
+  });
   await send('失败重载');
-  // The failed terminal's label is the receipt's own status, not a page label.
-  await page.waitForFunction(() => [...document.querySelectorAll('#conversation .turn-receipt')].some(node => node.dataset.status === 'failed'), null, { timeout: 30000 });
-  await page.waitForTimeout(2500); // terminal → refreshSnapshot + loadHistory
-  const failure = await page.evaluate(() => ({
-    errors: [...document.querySelectorAll('#conversation .turn-error-row')].map(node => node.innerText),
-    receipts: [...document.querySelectorAll('#conversation .turn-receipt')].map(node => node.innerText),
-  }));
-  evidence.turn_error = failure;
+  const failureRow = page.locator('#conversation .turn-error-row');
+  const failedReceipt = page.locator('#conversation .turn-receipt[data-status="failed"]');
+  await failureRow.waitFor();
+  await failedReceipt.waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#conversation').getAttribute('data-live-failure-announced'), 'true', 'the live failure was never exposed as an alert');
+  assert.equal(await failedReceipt.isVisible(), false, 'the failed receipt repeats the inline failure');
+  assert.equal(await page.locator('#error-banner').isVisible(), false, 'the turn failure occupies the global error banner');
+  const toggle = failureRow.getByText('查看详情', { exact: true });
+  const diagnostic = failureRow.locator('.turn-error-diagnostic');
+  assert.equal(await diagnostic.isVisible(), false);
+  assert.equal(await failureRow.locator('.turn-error-title').textContent(), '本轮执行失败');
+  assert.equal(await failureRow.locator('.turn-error-text').textContent(), '模型服务暂时不可用。');
+  assert.doesNotMatch(await failureRow.innerText(), /synthetic provider exploded|HTTP 503/);
   await shot('duplicates-turn-error');
-  assert.equal(failure.errors.length, 1, 'the same durable failure appears once after the reload');
-  assert.match(failure.errors[0], /synthetic provider exploded/);
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await diagnostic.waitFor();
+  assert.match(await diagnostic.innerText(), /provider returned HTTP 503/);
+  evidence.turn_error = await failureRow.innerText();
+  await page.keyboard.press('Space');
+  await diagnostic.waitFor({ state: 'hidden' });
+  await page.reload();
+  await page.locator('.session-row[data-session-id="architecture"]').click();
+  await failureRow.waitFor();
+  assert.equal(await failureRow.count(), 1, 'the same durable failure appears once after reload');
+  assert.equal(await failureRow.locator('[role="alert"]').count(), 0, 'a historical failure announces itself as new');
+  assert.equal(await failedReceipt.isVisible(), false);
+  await toggle.press('Enter');
+  await diagnostic.waitFor();
+  assert.match(await diagnostic.innerText(), /provider returned HTTP 503/);
   // Delay the scan reply while recording submit IPC attempts.
   const repeatedDraft = '纯聊天发送反馈';
   const rejectedDraft = '纯聊天发送失败后重试';

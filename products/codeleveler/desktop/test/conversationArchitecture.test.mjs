@@ -217,6 +217,7 @@ test('a cancelled or failed turn keeps its own status word', () => {
   failed = send(failed, 'turn_failed', { error: 'provider down' });
   const receipt = conversationItems(failed).find(item => item.kind === 'turn_receipt');
   assert.equal(receipt.terminal.status, 'failed');
+  assert.equal(receipt.terminal.hidden, true, 'the receipt metadata must not repeat the inline failure');
   assert.equal(receipt.terminal.detail, null, 'the turn error already presents the reason');
   assert.equal(conversationItems(failed).find(item => item.kind === 'turn_error').error.text, 'provider down');
 });
@@ -236,11 +237,39 @@ test('an approval request is attached to the group that is waiting, once', () =>
   // summary, where the single decision card cannot be missed.
   const rows = [
     { id: 'x1', name: 'run_command', status: 'running', modelStep: 1, preview: '', seq: 1 },
-    { id: 'x2', name: 'run_command', status: 'ok', modelStep: 1, preview: 'ok', seq: 2 },
+    { id: 'x2', name: 'run_command', status: 'success', modelStep: 1, preview: 'ok', seq: 2 },
   ];
   const view = executionView({ kind: 'round', round: { modelStep: 1, tools: rows, status: 'running', allOk: false, batches: [] } }, rows, new Set(['x1']));
   assert.equal(view.waiting, true);
   assert.equal(executionStatusLabel(view), '等待审批');
+});
+
+test('a mixed live group names the operation and keeps every outcome visible', () => {
+  const tools = [
+    { id: 'live-read', name: 'read_file', arguments: '{"path":"src/active.rs"}', status: 'running' },
+    { id: 'bad', name: 'bash', status: 'failed' },
+    { id: 'stopped', name: 'bash', status: 'cancelled' },
+    { id: 'uncertain', name: 'bash', status: 'unknown' },
+    { id: 'live-other', name: 'read_file', status: 'running' },
+  ];
+  const view = executionView({ kind: 'round', round: { tools } }, tools, new Set());
+  assert.equal(view.label, '正在读取文件');
+  assert.equal(view.liveAction, 'src/active.rs');
+  assert.equal(view.liveToolId, 'live-read');
+  assert.equal(executionStatusLabel(view), '2 项运行中 · 1 项失败 · 1 项已停止 · 1 项结果未知');
+});
+
+test('unscoped command progress can attach only to a unique running command', async () => {
+  const { commandProgressToolId } = await import('../src/presentation.mjs');
+  const tools = [
+    { id: 'read', name: 'read_file', status: 'running' },
+    { id: 'command', name: 'command', arguments: '{"command":" sleep 2 "}', status: 'running' },
+    { id: 'completed', name: 'command', status: 'success' },
+  ];
+  assert.equal(commandProgressToolId(tools, new Set(), 'sleep 2'), 'command');
+  assert.equal(commandProgressToolId(tools, new Set(), 'sleep 3'), null);
+  assert.equal(commandProgressToolId(tools, new Set(['command']), 'sleep 2'), null);
+  assert.equal(commandProgressToolId([...tools, { id: 'other-command', name: 'bash', status: 'running' }], new Set(), 'sleep 2'), null);
 });
 
 test('process notices stay out of the conversation while compaction summaries remain', () => {
@@ -671,8 +700,28 @@ test('turn failure uses product summary before technical and legacy diagnostics'
   const failure = { summary: '用户提示', detail: 'technical' };
   const event = { type: 'turn_failed', failure, error: 'legacy' };
   const failed = applyEvent(state(), event);
-  assert.equal(failed.turnErrors.at(-1).text, failure.summary);
+  const restored = projectSnapshot({ id: 's', messages: [], task_status: 'failed' }, [{ event }]);
+  for (const [projected, live] of [[failed, true], [restored, false]]) {
+    const [{ error }] = conversationItems(projected).filter(item => item.kind === 'turn_error');
+    assert.equal(error.text, failure.summary);
+    assert.equal(error.detail, failure.detail);
+    assert.equal(error.live, live);
+  }
   assert.equal(failed.turnTerminals.at(-1).detail, failure.summary);
+});
+
+test('turn failure disclosure only shows diagnostics that add information', () => {
+  for (const { event, text, detail } of [
+    { event: {}, text: '', detail: null },
+    { event: { error: '任务执行失败' }, text: '', detail: null },
+    { event: { error: 'provider down' }, text: 'provider down', detail: null },
+    { event: { error: 'provider down\n\x1b[31mHTTP 503\x1b[0m' }, text: 'provider down', detail: 'provider down\nHTTP 503' },
+    { event: { failure: { summary: '无法连接模型服务。\n请确认配置。', detail: 'HTTP 503' } }, text: '无法连接模型服务。', detail: '无法连接模型服务。\n请确认配置。\n\nHTTP 503' },
+    { event: { failure: { summary: '无法连接模型服务。', detail: '无法连接模型服务。' } }, text: '无法连接模型服务。', detail: null },
+  ]) {
+    const [{ error }] = conversationItems(send(state(), 'turn_failed', event)).filter(item => item.kind === 'turn_error');
+    assert.deepEqual({ text: error.text, detail: error.detail }, { text, detail });
+  }
 });
 
 test('recovery progress gives way to the next response or tool', () => {

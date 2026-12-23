@@ -130,6 +130,8 @@ try {
   const scrollAfterExpand = await page.evaluate(() => document.querySelector('#conversation-scroll').scrollTop);
   assert.ok(Math.abs(scrollAfterExpand - scrollBeforeExpand) <= 2, `expanding moved the reader from ${scrollBeforeExpand} to ${scrollAfterExpand}`);
   await page.waitForFunction(() => document.querySelector('.execution-group.execution-tools .tool-row[data-tool-id="c2"]'));
+  assert.equal(await commands.locator('.execution-glyph').evaluate(node => getComputedStyle(node).opacity), '1',
+    'expanding a failed group hides its alert icon');
   const expandedCommands = await page.evaluate(() => {
     const groups = [...document.querySelectorAll('.execution-group.execution-tools')];
     const group = groups.at(-1);
@@ -178,6 +180,8 @@ try {
   assert.equal(approval.decisionCards, 1, 'the approval has no single decision entry');
   assert.equal(approval.inTranscript, 0, 'the approval is duplicated into the transcript');
   assert.match(approval.rowText ?? '', /等待审批/, 'the waiting tool is invisible');
+  assert.equal(approval.rowStatus, 'waiting');
+  assert.equal(await page.locator('.tool-row[data-tool-id="w1"] .tool-label').evaluate(node => getComputedStyle(node).animationName), 'none');
   assert.equal(approval.commandGroupStillOpen, true, 'a later event closed the group the reader opened');
   await shot('architecture-approval');
 
@@ -203,9 +207,10 @@ try {
   }));
   evidence.running = running;
   assert.equal(running.rowStatus, 'running');
-  assert.match(running.rowText ?? '', /运行命令/);
+  assert.match(running.rowText ?? '', /正在运行/);
   assert.match(running.rowText ?? '', /sleep 2/);
-  assert.match(running.running ?? '', /sleep 2/, 'the live status does not name the running command');
+  assert.match(running.rowText ?? '', /\d+s/, 'the live tool does not show its elapsed time');
+  assert.equal(running.running, null, 'the running line repeats the active tool');
   assert.equal(running.rowOpen, false, 'a running single command auto-opened its details');
   await shot('architecture-running');
   await page.getByRole('tab', { name: '轨迹' }).click();
@@ -221,6 +226,8 @@ try {
   await edit.locator('.execution-toggle').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.execution-group.execution-edit')].at(-1)?.open);
   await page.waitForFunction(() => document.querySelectorAll('.execution-group.execution-edit .execution-file-row').length === 3);
+  assert.equal(await edit.locator('.execution-glyph').evaluate(node => getComputedStyle(node).opacity), '1');
+  assert.equal(await edit.locator('.execution-toggle').getAttribute('aria-expanded'), 'true');
   const fileRows = await page.evaluate(() => [...document.querySelectorAll('.execution-group.execution-edit .execution-file-row')].map(node => node.innerText));
   evidence.fileRows = fileRows;
   assert.equal(fileRows.length, 3, `the edit summary lists ${fileRows.length} files`);
@@ -272,7 +279,7 @@ try {
 
   // Only the final answer carries message actions (reference AssistantNodeView
   // renders none for interim narration); copying it must be undecorated.
-  const finals = await page.locator('.message.assistant.final').allInnerTexts();
+  const finals = await page.locator('.message.assistant.final .markdown').allInnerTexts();
   await page.locator('.message.assistant.final').last().locator('.message-copy').first().click();
   await page.waitForTimeout(150);
   assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), finals.at(-1));
@@ -346,7 +353,9 @@ try {
     const answer = getComputedStyle([...document.querySelectorAll('.message.assistant.final .markdown')].at(-1));
     return { prose: { font: prose.fontSize, line: prose.lineHeight, color: prose.color }, answer: { font: answer.fontSize, line: answer.lineHeight, color: answer.color } };
   });
-  assert.deepEqual(typography.prose, typography.answer, 'prose must retain the same readable body typography as the answer');
+  assert.equal(typography.prose.font, typography.answer.font);
+  assert.equal(typography.prose.line, typography.answer.line);
+  assert.notEqual(typography.prose.color, typography.answer.color, 'interim narration must remain distinct from the final answer');
   evidence.typography = typography;
   await page.locator('.message.assistant.final').last().scrollIntoViewIfNeeded();
   await shot('typography-light');
@@ -361,6 +370,35 @@ try {
   await refusal.locator('.tool-summary').click();
   await page.locator('.tool-row[data-tool-id="layout-refusal"]').waitFor();
   assert.match(await refusal.locator('.tool-details').innerText(), /goal_refused:verification_refused/);
+
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(520, 900));
+  await page.waitForFunction(() => innerWidth === 520);
+  await send('混合进度');
+  const mixed = page.locator('.execution-group[data-group-id="missing"]');
+  const summary = mixed.locator('.execution-summary');
+  await summary.waitFor();
+  const status = await summary.locator('.execution-status').innerText();
+  for (const outcome of ['运行中', '1 项失败', '1 项已停止', '1 项结果未知']) {
+    assert.ok(status.includes(outcome), `missing ${outcome} in ${status}`);
+  }
+  assert.equal(await summary.evaluate(node => node.scrollWidth <= node.clientWidth), true, 'mixed status clips the disclosure arrow');
+  assert.equal(await summary.evaluate(node => {
+    const center = selector => {
+      const rect = node.querySelector(selector).getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    return ['.execution-label', '.execution-duration', '.execution-chevron-wrap'].every(selector =>
+      Math.abs(center(selector) - center('.execution-glyph')) < 1);
+  }), true, 'a long tool name pushed the clock or arrow off the activity line');
+  await mixed.scrollIntoViewIfNeeded();
+  await shot('architecture-mixed-collapsed');
+  await summary.press('Enter');
+  const missing = mixed.locator('.tool-row[data-tool-id="missing"]');
+  await missing.waitFor();
+  assert.equal(await missing.evaluate(node => node.querySelector('.tool-state').getBoundingClientRect().left
+    - node.querySelector('.tool-label').getBoundingClientRect().left), 0, 'the failure reason is misaligned');
+  await mixed.scrollIntoViewIfNeeded();
+  await shot('architecture-mixed-progress');
 
   assert.deepEqual(errors, []);
   evidence.passed = true;
