@@ -1,0 +1,2 @@
+d57fface56c5e4fcf9a9865fec9cf563cb1fee172ce80eba6387a3e71fac4fad  target/debug/leveler
+commit=403ba26f9030351df8e7dd444a6c75cd958242d9 tree=15a5ee7f7aa97bde18fa4846e3ef1564bea970ea rustc=rustc 1.90.0 (1159e78c4 2025-09-14)

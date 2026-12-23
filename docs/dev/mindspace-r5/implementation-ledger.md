@@ -29,7 +29,8 @@
 
 1. `cfee61b4f2cbeb04e231b6d9d888be8971363c1f` — `feat(mindspace): add R5 consistent backup, cutover and usage accounting`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`，18 files +5450/-5）
 2. `05101ac1a19e1e4aa1ea8e107f9b6c9b7f5b0299` — `docs(mindspace): record R5 validation reports and evidence`（Tree `5509df03bdb186811a226b3b070c23aea4df3ad1`，40 files）
-3. `537f19672dd7cccecc81920cece8ca803ced7376` — `Merge main into mindspace-r5 before R5 integration`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`；第二父 `22b5c558`，无冲突）
-4. 最终文档收尾提交（main 末位；不改产品代码/二进制）见 `report.md` 第 6 节与 `git log main`。
+3. `537f19672dd7cccecc81920cece8ca803ced7376` — `Merge main into mindspace-r5 before R5 integration`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`；第二父 `22b5c558`）
+4. `403ba26f9030351df8e7dd444a6c75cd958242d9` — `Merge latest main into mindspace-r5`（Tree `15a5ee7f7aa97bde18fa4846e3ef1564bea970ea`；并入 `origin/main` 合并 `3cbe7c3f`，无冲突）
+5. 最终文档收尾提交（main 末位；不改产品代码/二进制）见 `report.md` 第 6 节与 `git log main`。
 
 主工作区并行任务提交 `22b5c558` 保持为祖先；其 18 项未提交改动未被覆盖/清理。

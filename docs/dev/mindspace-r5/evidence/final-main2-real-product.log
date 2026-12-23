@@ -1,0 +1,11 @@
+   Compiling leveler-cli v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-r5-final-verify/products/codeleveler/leveler-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.25s
+     Running tests/mindspace_real_product.rs (target/debug/deps/mindspace_real_product-aff17d402bb15524)
+
+running 1 test
+test real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall ... R5_REAL_USAGE_LANES=[{"kind":"memory_capture","requests":1,"unmeasured_requests":0,"failed_requests":0,"priced_requests":0,"input_tokens":1492,"output_tokens":244,"cached_input_tokens":512,"reasoning_tokens":0,"cost_usd_micros":null,"retries":0,"total_latency_ms":2786},{"kind":"memory_dream","requests":1,"unmeasured_requests":0,"failed_requests":0,"priced_requests":0,"input_tokens":3071,"output_tokens":155,"cached_input_tokens":2304,"reasoning_tokens":0,"cost_usd_micros":null,"retries":0,"total_latency_ms":2324},{"kind":"round","requests":4,"unmeasured_requests":0,"failed_requests":0,"priced_requests":0,"input_tokens":31189,"output_tokens":1127,"cached_input_tokens":17408,"reasoning_tokens":900,"cost_usd_micros":null,"retries":0,"total_latency_ms":15539}]
+R5_REAL_BACKUP_ID=bk_1797997981_364070492087
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.82s
+

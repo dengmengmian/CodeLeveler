@@ -1,6 +1,6 @@
 # R5 需求 → 实现 → 验证矩阵
 
-R5 功能提交：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`）；候选文档提交：`05101ac1`；集成源码提交（合并最新 main `22b5c558`）：`537f19672dd7cccecc81920cece8ca803ced7376`（Tree `276da4cc9f6b46e92fea013f30691d53422e3e30`）。最终 main 验证见 `report.md` 第 6 节与 `evidence/final-main-*`。
+R5 功能提交：`cfee61b4f2cbeb04e231b6d9d888be8971363c1f`（Tree `e8a4cd515004340960ad249b7bd3aeba495474f7`）；候选文档提交：`05101ac1`；集成源码提交：`537f1967`（合并 main `22b5c558`）→ 最终集成 `403ba26f9030351df8e7dd444a6c75cd958242d9`（Tree `15a5ee7f7aa97bde18fa4846e3ef1564bea970ea`，合并 `origin/main` 合并提交 `3cbe7c3f`，无冲突）。最终 main 验证见 `report.md` 第 6 节与 `evidence/final-main-*` / `evidence/final-main2-*`。
 
 | 需求 | 实现 | 验证证据 | 状态 |
 | --- | --- | --- | --- |
