@@ -242,7 +242,9 @@ try {
   process.exitCode = 1;
 } finally {
   try { await Promise.race([app?.evaluate(({ app: a }) => a.exit(0)), sleep(4000)]); } catch {}
-  await new Promise(resolve => server.close(resolve));
+  try { server.closeAllConnections?.(); } catch {}
+  await Promise.race([new Promise(resolve => server.close(resolve)), sleep(2000)]);
+  try { execFileSync('/usr/bin/pkill', ['-f', temporary]); } catch {}
   await rm(temporary, { recursive: true, force: true }).catch(() => {});
 }
 async function openSessionWait(id) {
