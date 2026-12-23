@@ -1,0 +1,14 @@
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+    Finished `release` profile [optimized] target(s) in 7.15s
+     Running tests/r3b_multi_instance.rs (target/release/deps/r3b_multi_instance-f9dfe44576d10d96)
+
+running 6 tests
+test r3b_concurrent_first_calls_create_one_instance_per_scope ... ok
+test r3b_crash_is_isolated_and_restart_invalidates_old_refs ... ok
+test r3b_default_ephemeral_is_per_session_and_reuses_within_session ... ok
+test r3b_parent_child_and_sibling_scopes_do_not_share_pages ... ok
+test r3b_persistent_environment_is_exclusive_and_child_cannot_select_it ... ok
+test r3b_unused_session_creates_no_profile_or_process ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.14s
+

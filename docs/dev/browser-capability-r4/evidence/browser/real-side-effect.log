@@ -1,0 +1,89 @@
+   Compiling mio v1.2.1
+   Compiling log v0.4.33
+   Compiling serde_core v1.0.228
+   Compiling tracing-core v0.1.36
+   Compiling objc2-core-foundation v0.3.2
+   Compiling serde v1.0.228
+   Compiling memchr v2.8.2
+   Compiling futures-executor v0.3.32
+   Compiling libsqlite3-sys v0.30.1
+   Compiling toml_edit v0.22.27
+   Compiling leveler-definition-trust v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-definition-trust)
+   Compiling spin v0.9.9
+   Compiling globset v0.4.19
+   Compiling tungstenite v0.24.0
+   Compiling tiny-skia v0.11.4
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling tungstenite v0.26.2
+   Compiling futures v0.3.32
+   Compiling tungstenite v0.29.0
+   Compiling tokio v1.54.1
+   Compiling tracing v0.1.44
+   Compiling regorus v0.10.2
+   Compiling axum-core v0.5.6
+   Compiling ignore v0.4.31
+   Compiling multer v3.1.0
+   Compiling objc2-foundation v0.3.2
+   Compiling objc2-core-text v0.3.2
+   Compiling objc2-core-video v0.3.2
+   Compiling objc2-core-graphics v0.3.2
+   Compiling toml v0.8.23
+   Compiling leveler-skills v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-skills)
+   Compiling serde_json v1.0.157
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling tree-sitter v0.25.10
+   Compiling tokio-util v0.7.18
+   Compiling async-compat v0.2.5
+   Compiling hyper v1.10.1
+   Compiling tower v0.5.3
+   Compiling async-compression v0.4.42
+   Compiling tokio-rustls v0.26.4
+   Compiling uniffi_core v0.31.0
+   Compiling tokio-native-tls v0.3.1
+   Compiling tower-http v0.6.11
+   Compiling leveler-model v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/runtime/leveler-model)
+   Compiling tokio-tungstenite v0.24.0
+   Compiling tokio-tungstenite v0.26.2
+   Compiling tokio-stream v0.1.18
+   Compiling leveler-os-helper v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-os-helper)
+   Compiling hyper-util v0.1.20
+   Compiling tokio-tungstenite v0.29.0
+   Compiling leveler-lsp v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-lsp)
+   Compiling leveler-test-support v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/tools/leveler-test-support)
+   Compiling uniffi_macros v0.31.0
+   Compiling hyper-rustls v0.27.9
+   Compiling axum v0.8.9
+   Compiling reqwest v0.12.28
+   Compiling reqwest v0.13.5
+   Compiling leveler-context v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/runtime/leveler-context)
+   Compiling uniffi v0.31.0
+   Compiling rmcp v3.9.0
+   Compiling leveler-coding-context v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-coding-context)
+   Compiling jsonschema v0.26.2
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+   Compiling cua-driver-contract v0.78.0 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling leveler-execution v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-execution)
+   Compiling objc2-core-data v0.3.2
+   Compiling objc2-cloud-kit v0.3.2
+   Compiling objc2-quartz-core v0.3.2
+   Compiling objc2-core-image v0.3.2
+   Compiling objc2-app-kit v0.3.2
+   Compiling cua-driver-core v0.78.0 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-native v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-native)
+   Compiling rusqlite v0.32.1
+   Compiling leveler-memory v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-memory)
+   Compiling clipboard-rs v0.3.5
+   Compiling cursor-overlay v0.78.0 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-tools)
+    Finished `release` profile [optimized] target(s) in 2m 15s
+     Running tests/r3d_side_effect_integrity.rs (target/release/deps/r3d_side_effect_integrity-428aa9f86f9052d8)
+
+running 1 test
+test r3d_cancelled_dispatch_is_unknown_precancel_is_not_sent_and_no_auto_replay ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.97s
+

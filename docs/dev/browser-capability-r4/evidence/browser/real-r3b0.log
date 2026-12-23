@@ -1,0 +1,16 @@
+   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)
+    Finished `release` profile [optimized] target(s) in 7.96s
+     Running tests/r3b0_real_browser.rs (target/release/deps/r3b0_real_browser-4107496f755e1175)
+
+running 8 tests
+test r3b0_graceful_shutdown_preserves_persistent_data_20_rounds ... ok
+test r3b0_open_candidate_cdp_path_works ... ok
+test r3b0_performance_probe ... ok
+test r3b0_popup_ownership_across_sessions ... ok
+test r3b0_same_profile_conflict_preserves_owner ... ok
+test r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean ... ok
+test r3b0_snapshot_failure_concurrency_and_navigation ... ok
+test r3b0_window_open_popups_and_observation ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.78s
+
