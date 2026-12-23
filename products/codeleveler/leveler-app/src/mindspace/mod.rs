@@ -324,6 +324,11 @@ impl MindSpaceRuntime {
             return Ok(None);
         }
         let config = self.resolved_config(&settings)?;
+        if let Err(error) = leveler_mindspace::backup::recover_interrupted_restore(&config) {
+            return Err(format!(
+                "MindSpace interrupted restore recovery failed: {error}"
+            ));
+        }
         let state_db = config.state_db_path();
         if !state_db.is_file() {
             return Err(format!(

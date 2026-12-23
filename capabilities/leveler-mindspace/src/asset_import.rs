@@ -1388,20 +1388,30 @@ impl MindSpaceService {
         let lease =
             self.state()
                 .acquire_scope_lease(&scope, &owner, now_unix, self.lease_duration())?;
-        let result =
-            self.forget_asset_with_lease(asset_id, expected_hash, reason, remove_original, now);
+        // Keep the scope lease through tombstone completion so backup/commit/
+        // reconcile cannot snapshot or cross the half-deleted asset window.
+        let result = (|| -> MindSpaceResult<AssetForgetOutcome> {
+            let outcome = self.forget_asset_with_lease(
+                asset_id,
+                expected_hash,
+                reason,
+                remove_original,
+                now,
+            )?;
+            // Complete deletion outside the intent transaction so crash
+            // recovery observes the same pending tombstone path as every other
+            // forget, but still under the Space lease.
+            let mut completion =
+                self.complete_asset_tombstone(&space_id, &outcome.tombstone_id, now)?;
+            completion.derived_chunks_removed = outcome.derived_chunks_removed;
+            completion.source_ids = outcome.source_ids;
+            completion.already_forgotten = outcome.already_forgotten;
+            Ok(completion)
+        })();
         let _ = self
             .state()
             .release_scope_lease(&scope, &owner, lease.generation);
-        let outcome = result?;
-        // Complete deletion outside the intent transaction so crash recovery
-        // observes the same pending tombstone path as every other forget.
-        let mut completion =
-            self.complete_asset_tombstone(&space_id, &outcome.tombstone_id, now)?;
-        completion.derived_chunks_removed = outcome.derived_chunks_removed;
-        completion.source_ids = outcome.source_ids;
-        completion.already_forgotten = outcome.already_forgotten;
-        Ok(completion)
+        result
     }
 
     fn forget_asset_with_lease(
