@@ -3583,6 +3583,43 @@ impl StateStore {
         )?;
         Ok(count as usize)
     }
+
+    /// Active (unexpired) scope leases for preflight/cutover diagnostics.
+    pub fn list_active_scope_leases(&self, now: i64) -> MindSpaceResult<Vec<ScopeLease>> {
+        let mut statement = self.conn.prepare(
+            "SELECT scope_key, owner, generation, expires_at FROM scope_locks \
+             WHERE expires_at IS NOT NULL AND expires_at > ?1 ORDER BY scope_key",
+        )?;
+        let rows = statement
+            .query_map(params![now], |row| {
+                Ok(ScopeLease {
+                    scope_key: row.get(0)?,
+                    owner: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    generation: row.get::<_, i64>(2)? as u64,
+                    expires_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_sources(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sources WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    pub fn count_suppressed_fingerprints(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM suppressed_fingerprints WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
 }
 
 // ---- Assets (R4) ----

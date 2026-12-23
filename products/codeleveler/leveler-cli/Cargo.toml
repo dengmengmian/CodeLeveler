@@ -35,6 +35,7 @@ leveler-lsp = { workspace = true }
 leveler-app = { workspace = true }
 leveler-browser = { workspace = true }
 leveler-mindspace = { workspace = true }
+leveler-memory = { workspace = true }
 leveler-client-protocol = { workspace = true }
 leveler-native = { workspace = true }
 leveler-local-transport = { workspace = true }

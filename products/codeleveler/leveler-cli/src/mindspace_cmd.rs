@@ -20,8 +20,9 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::cli::{
-    MindspaceAssetsCommand, MindspaceCommand, MindspaceIssuesCommand, MindspaceNodesCommand,
-    MindspaceNotesCommand, MindspacePaths, MindspaceProposalsCommand,
+    MindspaceAssetsCommand, MindspaceBackupCommand, MindspaceCommand, MindspaceCutoverCommand,
+    MindspaceIssuesCommand, MindspaceNodesCommand, MindspaceNotesCommand, MindspacePaths,
+    MindspaceProposalsCommand,
 };
 
 fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
@@ -603,6 +604,413 @@ pub async fn cmd_mindspace(
                     outcome.blobs_removed.len(),
                     outcome.quarantined
                 );
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        MindspaceCommand::Backup { command } => match command {
+            MindspaceBackupCommand::Create { paths, json } => {
+                let config = build_config(&paths);
+                let outcome =
+                    leveler_mindspace::backup::create_backup(&config, paths.space.as_deref())?;
+                if json {
+                    print_json(&outcome)?;
+                } else {
+                    println!("backup: {}", outcome.backup_id);
+                    println!("path: {}", outcome.backup_path);
+                    println!(
+                        "files: {}  bytes: {}  space: {}  schema: {}",
+                        outcome.manifest.file_count,
+                        outcome.manifest.total_bytes,
+                        outcome.manifest.space_id,
+                        outcome.manifest.state_schema_version
+                    );
+                    println!(
+                        "state: nodes={} revisions={} sources={} proposals={} tombstones={} external_refs={}",
+                        outcome.manifest.state_summary.nodes_active,
+                        outcome.manifest.state_summary.revisions,
+                        outcome.manifest.state_summary.sources,
+                        outcome.manifest.state_summary.proposals_total,
+                        outcome.manifest.state_summary.tombstones,
+                        outcome.manifest.external_references.len()
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceBackupCommand::List {
+                paths,
+                backup_root,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let root = backup_root.unwrap_or_else(|| config.backup_dir());
+                let backups = leveler_mindspace::backup::list_backups(&root)?;
+                if json {
+                    print_json(&backups)?;
+                } else {
+                    for backup in &backups {
+                        println!(
+                            "{}  {}  space={}  files={}  bytes={}  format={}  schema={}",
+                            backup.backup_id,
+                            backup.created_at,
+                            backup.space_id,
+                            backup.file_count,
+                            backup.total_bytes,
+                            backup.format_version,
+                            backup.state_schema_version
+                        );
+                    }
+                    if backups.is_empty() {
+                        println!("no backups under {}", root.display());
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            MindspaceBackupCommand::Verify {
+                paths,
+                backup_id,
+                backup_root,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let root = backup_root.unwrap_or_else(|| config.backup_dir());
+                let report = leveler_mindspace::backup::verify_backup(&root, &backup_id)?;
+                if json {
+                    print_json(&report)?;
+                } else {
+                    println!(
+                        "backup: {}  valid: {}  files: {}/{}  bytes: {}  state_db_ok: {}  space_present: {}",
+                        report.backup_id,
+                        report.valid,
+                        report.verified_files,
+                        report.declared_files,
+                        report.total_bytes,
+                        report.state_db_ok,
+                        report.state_space_present
+                    );
+                    for error in &report.errors {
+                        println!("error: {error}");
+                    }
+                    for warning in &report.warnings {
+                        println!("warning: {warning}");
+                    }
+                }
+                Ok(if report.valid {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    std::process::ExitCode::from(1)
+                })
+            }
+            MindspaceBackupCommand::Restore {
+                paths,
+                backup_id,
+                backup_root,
+                apply,
+                replace,
+                allow_forget_revival,
+                json,
+            } => {
+                let config = build_config(&paths);
+                let root = backup_root.unwrap_or_else(|| config.backup_dir());
+                let options = leveler_mindspace::backup::RestoreOptions {
+                    replace_existing: replace,
+                    allow_forget_revival,
+                };
+                let preflight = leveler_mindspace::backup::restore_preflight(
+                    &config, &root, &backup_id, &options,
+                )?;
+                if !apply {
+                    if json {
+                        print_json(&preflight)?;
+                    } else {
+                        println!(
+                            "restore preflight: backup={} ok={} space={} target_vault={} target_state={} required_bytes={} available_bytes={:?}",
+                            preflight.backup_id,
+                            preflight.ok,
+                            preflight.space_id,
+                            preflight.target_vault_path,
+                            preflight.target_state_path,
+                            preflight.required_bytes,
+                            preflight.available_bytes
+                        );
+                        println!(
+                            "target: vault_nonempty={} state_present={} replace_existing={} forget_revival_risks={} post_backup_forget_unknown={}",
+                            preflight.target_vault_nonempty,
+                            preflight.target_state_present,
+                            preflight.replace_existing,
+                            preflight.forget_revival_risks.len(),
+                            preflight.post_backup_forget_unknown
+                        );
+                        for blocker in &preflight.blockers {
+                            println!("blocker: {blocker}");
+                        }
+                        for warning in &preflight.warnings {
+                            println!("warning: {warning}");
+                        }
+                        if preflight.ok {
+                            println!("preflight ok; re-run with --apply to restore");
+                        }
+                    }
+                    return Ok(if preflight.ok {
+                        std::process::ExitCode::SUCCESS
+                    } else {
+                        std::process::ExitCode::from(1)
+                    });
+                }
+                let outcome = leveler_mindspace::backup::restore_backup(
+                    &config, &root, &backup_id, &options,
+                )?;
+                if json {
+                    print_json(&outcome)?;
+                } else {
+                    println!(
+                        "restored: backup={} space={} files={} bytes={} state_db_ok={} state_space_present={}",
+                        outcome.backup_id,
+                        outcome.space_id,
+                        outcome.restored_files,
+                        outcome.restored_bytes,
+                        outcome.state_db_ok,
+                        outcome.state_space_present
+                    );
+                    if let Some(path) = &outcome.displaced_vault {
+                        println!("displaced vault kept at: {path}");
+                    }
+                    if let Some(path) = &outcome.displaced_state {
+                        println!("displaced state kept at: {path}");
+                    }
+                    if outcome.forget_revival_overridden {
+                        println!("warning: forget revival was explicitly overridden");
+                    }
+                    for warning in &outcome.warnings {
+                        println!("warning: {warning}");
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+        },
+        MindspaceCommand::Cutover { command } => match command {
+            MindspaceCutoverCommand::Preflight { rollback, json } => {
+                let config_path = layout.home().config_file();
+                let direction = if rollback {
+                    crate::mindspace_cutover::CutoverDirection::ToLegacy
+                } else {
+                    crate::mindspace_cutover::CutoverDirection::ToMindSpace
+                };
+                let report = crate::mindspace_cutover::cutover_preflight(
+                    &config_path,
+                    layout.home().root(),
+                    layout.primary_workspace(),
+                    direction,
+                    None,
+                );
+                if json {
+                    print_json(&report)?;
+                } else {
+                    println!(
+                        "cutover preflight: ok={} direction={:?} current_backend={} requested_backend={} already_in_target={}",
+                        report.ok,
+                        report.direction,
+                        report.current_backend,
+                        report.requested_backend,
+                        report.already_in_target
+                    );
+                    println!(
+                        "config: {} valid={} vault={:?} state={:?} space={:?} initialized={} schema={:?} index={:?}",
+                        report.config_path,
+                        report.config_valid,
+                        report.vault_path,
+                        report.state_path,
+                        report.space_id,
+                        report.mindspace_initialized,
+                        report.state_schema_version,
+                        report.index_status
+                    );
+                    println!(
+                        "pending: proposals={} observations={} intents={} critical_intents={} tombstones={} adoptions={} visual={} imports={} leases={}",
+                        report.pending_proposals,
+                        report.pending_observations,
+                        report.pending_commit_intents,
+                        report.critical_commit_intents,
+                        report.pending_tombstones,
+                        report.pending_adoptions,
+                        report.visual_in_flight,
+                        report.asset_imports_in_flight,
+                        report.active_scope_leases
+                    );
+                    println!(
+                        "legacy_memory_dir={} present={} rollout={} preserved={} mindspace_preserved={}",
+                        report.legacy_memory_dir,
+                        report.legacy_memory_present,
+                        report.legacy_rollout,
+                        report.legacy_data_preserved,
+                        report.mindspace_data_preserved
+                    );
+                    for blocker in &report.blockers {
+                        println!("blocker: {blocker}");
+                    }
+                    for warning in &report.warnings {
+                        println!("warning: {warning}");
+                    }
+                }
+                Ok(if report.ok {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    std::process::ExitCode::from(1)
+                })
+            }
+            MindspaceCutoverCommand::Apply { json } => {
+                let config_path = layout.home().config_file();
+                match crate::mindspace_cutover::cutover_apply(
+                    &config_path,
+                    layout.home().root(),
+                    layout.primary_workspace(),
+                    None,
+                ) {
+                    Ok(outcome) => {
+                        if json {
+                            print_json(&outcome)?;
+                        } else {
+                            println!(
+                                "cutover: {} ({} -> {}) config={} journal={:?}",
+                                outcome.status,
+                                outcome.backend_from,
+                                outcome.backend_to,
+                                outcome.config_path,
+                                outcome.journal_path
+                            );
+                            println!(
+                                "legacy_data_preserved={} mindspace_data_preserved={}",
+                                outcome.legacy_data_preserved, outcome.mindspace_data_preserved
+                            );
+                            for warning in &outcome.warnings {
+                                println!("warning: {warning}");
+                            }
+                        }
+                        Ok(std::process::ExitCode::SUCCESS)
+                    }
+                    Err(error) => {
+                        if json {
+                            print_json(&serde_json::json!({"ok": false, "error": error}))?;
+                        } else {
+                            eprintln!("cutover blocked: {error}");
+                        }
+                        Ok(std::process::ExitCode::from(1))
+                    }
+                }
+            }
+            MindspaceCutoverCommand::Rollback { json } => {
+                let config_path = layout.home().config_file();
+                match crate::mindspace_cutover::rollback_apply(
+                    &config_path,
+                    layout.home().root(),
+                    layout.primary_workspace(),
+                    None,
+                ) {
+                    Ok(outcome) => {
+                        if json {
+                            print_json(&outcome)?;
+                        } else {
+                            println!(
+                                "rollback: {} ({} -> {}) config={} journal={:?}",
+                                outcome.status,
+                                outcome.backend_from,
+                                outcome.backend_to,
+                                outcome.config_path,
+                                outcome.journal_path
+                            );
+                            println!(
+                                "legacy_data_preserved={} mindspace_data_preserved={}",
+                                outcome.legacy_data_preserved, outcome.mindspace_data_preserved
+                            );
+                            for warning in &outcome.warnings {
+                                println!("warning: {warning}");
+                            }
+                        }
+                        Ok(std::process::ExitCode::SUCCESS)
+                    }
+                    Err(error) => {
+                        if json {
+                            print_json(&serde_json::json!({"ok": false, "error": error}))?;
+                        } else {
+                            eprintln!("rollback blocked: {error}");
+                        }
+                        Ok(std::process::ExitCode::from(1))
+                    }
+                }
+            }
+            MindspaceCutoverCommand::Status { json } => {
+                let config_path = layout.home().config_file();
+                let status = crate::mindspace_cutover::backend_status(
+                    &config_path,
+                    layout.home().root(),
+                    layout.primary_workspace(),
+                );
+                if json {
+                    print_json(&status)?;
+                } else {
+                    println!(
+                        "backend: {}  mindspace_enabled={}  legacy_rollout={}  config={}  space={:?}",
+                        status.backend,
+                        status.mindspace_enabled,
+                        status.legacy_rollout,
+                        status.config_path,
+                        status.space_id
+                    );
+                    if let Some(reason) = &status.reason {
+                        println!("reason: {reason}");
+                    }
+                    println!(
+                        "legacy_memory_dir={} present={}",
+                        status.legacy_memory_dir, status.legacy_memory_present
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+        },
+        MindspaceCommand::Usage { json } => {
+            let path = layout.database_path();
+            let lanes = if path.is_file() {
+                match leveler_storage::Database::connect_read_only(&path).await {
+                    Ok(db) => leveler_storage::ModelRequestRepository::new(&db)
+                        .summarize_by_kind()
+                        .await
+                        .map_err(|error| anyhow::Error::msg(error.to_string()))?,
+                    Err(error) => {
+                        return Err(anyhow::Error::msg(format!(
+                            "model ledger unreadable at {}: {error}",
+                            path.display()
+                        )));
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            if json {
+                print_json(&serde_json::json!({
+                    "database": path.to_string_lossy(),
+                    "ledger_present": path.is_file(),
+                    "lanes": lanes,
+                }))?;
+            } else {
+                println!("model ledger: {}", path.display());
+                if lanes.is_empty() {
+                    println!("  no recorded model requests");
+                }
+                for lane in &lanes {
+                    println!(
+                        "  {:<26} calls={} failed={} unmeasured={} in={} out={} cached={:?} reasoning={:?} cost_micros={:?} retries={} latency_ms={}",
+                        lane.kind,
+                        lane.requests,
+                        lane.failed_requests,
+                        lane.unmeasured_requests,
+                        lane.input_tokens,
+                        lane.output_tokens,
+                        lane.cached_input_tokens,
+                        lane.reasoning_tokens,
+                        lane.cost_usd_micros,
+                        lane.retries,
+                        lane.total_latency_ms
+                    );
+                }
             }
             Ok(std::process::ExitCode::SUCCESS)
         }

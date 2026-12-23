@@ -6,6 +6,7 @@
 
 pub mod asset;
 pub mod asset_import;
+pub mod backup;
 pub mod blob_store;
 pub mod config;
 pub mod error;

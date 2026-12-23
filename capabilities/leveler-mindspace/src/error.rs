@@ -58,6 +58,8 @@ pub enum MindSpaceError {
     StaleLease(String),
     #[error("hash mismatch: {0}")]
     HashMismatch(String),
+    #[error("backup invalid: {0}")]
+    BackupInvalid(String),
 }
 
 impl From<crate::ids::IdError> for MindSpaceError {

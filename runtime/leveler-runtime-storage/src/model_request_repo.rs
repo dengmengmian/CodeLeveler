@@ -1,6 +1,7 @@
 //! Persistence for normalized model-request diagnostics.
 
 use leveler_core::{SessionId, Timestamp};
+use serde::{Deserialize, Serialize};
 
 use crate::{Database, StorageError};
 
@@ -315,6 +316,57 @@ fn record_from_row(
         error_detail,
         turn_id,
     })
+}
+
+/// Per-lane provider usage totals across every recorded session. Each field
+/// is derived from the same durable `model_requests` rows the session usage
+/// screen reads; no arithmetic is duplicated in presentation code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsageKindSummary {
+    /// Stable accepted token (normalized through [`ModelCallKind`]).
+    pub kind: String,
+    /// Recorded calls in this lane, retries included.
+    pub requests: u64,
+    /// Calls whose provider reported no usage (`0/0` tokens).
+    pub unmeasured_requests: u64,
+    /// Calls that ended with an `error_kind`.
+    pub failed_requests: u64,
+    /// Calls carrying a configured price.
+    pub priced_requests: u64,
+    /// Provider-reported prompt tokens.
+    pub input_tokens: u64,
+    /// Provider-reported completion tokens.
+    pub output_tokens: u64,
+    /// Sum over rows that reported cached input (subset of input); `None` if
+    /// no row measured it.
+    pub cached_input_tokens: Option<u64>,
+    /// Sum over rows that reported a reasoning breakdown (subset of output);
+    /// `None` if no row measured it.
+    pub reasoning_tokens: Option<u64>,
+    /// Sum over priced rows' estimated cost; `None` if none were priced.
+    pub cost_usd_micros: Option<u64>,
+    /// Total retry contributions recorded on rows.
+    pub retries: u64,
+    /// Sum of measured wall-clock latency over rows that recorded it.
+    pub total_latency_ms: u64,
+}
+
+#[derive(sqlx::FromRow)]
+struct KindAggregateRow {
+    kind: String,
+    requests: i64,
+    unmeasured_requests: i64,
+    failed_requests: i64,
+    priced_requests: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_input_tokens: i64,
+    cached_measured: i64,
+    reasoning_tokens: i64,
+    reasoning_measured: i64,
+    cost_usd_micros: i64,
+    retries: i64,
+    total_latency_ms: i64,
 }
 
 /// Read/write access to the `model_requests` table, borrowed from a [`Database`].
@@ -696,6 +748,90 @@ impl<'a> ModelRequestRepository<'a> {
         }
         out.by_agent = agents.into_iter().collect();
         Ok(out)
+    }
+    /// Aggregate provider-reported usage by model call lane across all
+    /// sessions in this database. Rows with no provider usage are counted as
+    /// unmeasured requests and contribute no tokens. Unknown stored tokens
+    /// normalize through [`ModelCallKind::from_stored`] before merging.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the ledger query fails.
+    pub async fn summarize_by_kind(&self) -> Result<Vec<ModelUsageKindSummary>, StorageError> {
+        let rows: Vec<KindAggregateRow> = sqlx::query_as(
+            "SELECT kind, \
+             COUNT(*) AS requests, \
+             SUM(CASE WHEN input_tokens = 0 AND output_tokens = 0 THEN 1 ELSE 0 END) AS unmeasured_requests, \
+             SUM(CASE WHEN error_kind IS NOT NULL THEN 1 ELSE 0 END) AS failed_requests, \
+             SUM(CASE WHEN cost_usd_micros IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests, \
+             COALESCE(SUM(input_tokens), 0) AS input_tokens, \
+             COALESCE(SUM(output_tokens), 0) AS output_tokens, \
+             COALESCE(SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN cached_input_tokens ELSE 0 END), 0) AS cached_input_tokens, \
+             SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS cached_measured, \
+             COALESCE(SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN reasoning_tokens ELSE 0 END), 0) AS reasoning_tokens, \
+             SUM(CASE WHEN reasoning_tokens IS NOT NULL THEN 1 ELSE 0 END) AS reasoning_measured, \
+             COALESCE(SUM(cost_usd_micros), 0) AS cost_usd_micros, \
+             COALESCE(SUM(retry_count), 0) AS retries, \
+             COALESCE(SUM(latency_ms), 0) AS total_latency_ms \
+             FROM model_requests GROUP BY kind ORDER BY kind",
+        )
+        .fetch_all(self.db.pool())
+        .await?;
+        let mut merged: std::collections::BTreeMap<&'static str, ModelUsageKindSummary> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let kind = ModelCallKind::from_stored(&row.kind).as_str();
+            let entry = merged.entry(kind).or_insert_with(|| ModelUsageKindSummary {
+                kind: kind.to_owned(),
+                requests: 0,
+                unmeasured_requests: 0,
+                failed_requests: 0,
+                priced_requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cached_input_tokens: None,
+                reasoning_tokens: None,
+                cost_usd_micros: None,
+                retries: 0,
+                total_latency_ms: 0,
+            });
+            entry.requests = entry.requests.saturating_add(row.requests.max(0) as u64);
+            entry.unmeasured_requests = entry
+                .unmeasured_requests
+                .saturating_add(row.unmeasured_requests.max(0) as u64);
+            entry.failed_requests = entry
+                .failed_requests
+                .saturating_add(row.failed_requests.max(0) as u64);
+            entry.priced_requests = entry
+                .priced_requests
+                .saturating_add(row.priced_requests.max(0) as u64);
+            entry.input_tokens = entry
+                .input_tokens
+                .saturating_add(row.input_tokens.max(0) as u64);
+            entry.output_tokens = entry
+                .output_tokens
+                .saturating_add(row.output_tokens.max(0) as u64);
+            if row.cached_measured > 0 {
+                let total = entry.cached_input_tokens.unwrap_or(0);
+                entry.cached_input_tokens =
+                    Some(total.saturating_add(row.cached_input_tokens.max(0) as u64));
+            }
+            if row.reasoning_measured > 0 {
+                let total = entry.reasoning_tokens.unwrap_or(0);
+                entry.reasoning_tokens =
+                    Some(total.saturating_add(row.reasoning_tokens.max(0) as u64));
+            }
+            if row.priced_requests > 0 {
+                let total = entry.cost_usd_micros.unwrap_or(0);
+                entry.cost_usd_micros =
+                    Some(total.saturating_add(row.cost_usd_micros.max(0) as u64));
+            }
+            entry.retries = entry.retries.saturating_add(row.retries.max(0) as u64);
+            entry.total_latency_ms = entry
+                .total_latency_ms
+                .saturating_add(row.total_latency_ms.max(0) as u64);
+        }
+        Ok(merged.into_values().collect())
     }
 }
 
@@ -1418,5 +1554,65 @@ mod tests {
         assert_eq!(owned_row.turn_id.as_deref(), Some(turn.id.as_str()));
         let legacy = loaded.iter().find(|row| row.id == "legacy-turn").unwrap();
         assert_eq!(legacy.turn_id, None);
+    }
+    #[tokio::test]
+    async fn summarize_by_kind_separates_lanes_and_usage_measurement() {
+        let (db, session) = seeded().await;
+        let repo = ModelRequestRepository::new(&db);
+        let mut round = record("r-round", &session);
+        round.kind = ModelCallKind::Round;
+        round.input_tokens = 1_000;
+        round.output_tokens = 100;
+        round.cached_input_tokens = Some(900);
+        round.reasoning_tokens = Some(80);
+        round.cost_usd_micros = Some(500);
+        round.retry_count = 1;
+        repo.insert(&round).await.unwrap();
+
+        let mut capture = record("r-capture", &session);
+        capture.kind = ModelCallKind::MemoryCapture;
+        capture.input_tokens = 400;
+        capture.output_tokens = 40;
+        capture.cached_input_tokens = None;
+        capture.reasoning_tokens = None;
+        capture.cost_usd_micros = None;
+        repo.insert(&capture).await.unwrap();
+
+        let mut visual = record("r-visual", &session);
+        visual.kind = ModelCallKind::MindSpaceVisual;
+        visual.input_tokens = 0;
+        visual.output_tokens = 0;
+        visual.cached_input_tokens = None;
+        visual.reasoning_tokens = None;
+        visual.cost_usd_micros = None;
+        visual.error_kind = Some("timeout".into());
+        visual.finish_reason = None;
+        repo.insert(&visual).await.unwrap();
+
+        let lanes = repo.summarize_by_kind().await.unwrap();
+        let by_kind: std::collections::BTreeMap<&str, &ModelUsageKindSummary> = lanes
+            .iter()
+            .map(|lane| (lane.kind.as_str(), lane))
+            .collect();
+        assert_eq!(by_kind.len(), 3, "{lanes:?}");
+        let round = by_kind["round"];
+        assert_eq!(round.requests, 1);
+        assert_eq!(round.input_tokens, 1_000);
+        assert_eq!(round.output_tokens, 100);
+        assert_eq!(round.cached_input_tokens, Some(900));
+        assert_eq!(round.reasoning_tokens, Some(80));
+        assert_eq!(round.cost_usd_micros, Some(500));
+        assert_eq!(round.priced_requests, 1);
+        assert_eq!(round.retries, 1);
+        let capture = by_kind["memory_capture"];
+        assert_eq!(capture.cached_input_tokens, None);
+        assert_eq!(capture.reasoning_tokens, None);
+        assert_eq!(capture.cost_usd_micros, None);
+        assert_eq!(capture.priced_requests, 0);
+        let visual = by_kind["mindspace_visual"];
+        assert_eq!(visual.unmeasured_requests, 1);
+        assert_eq!(visual.failed_requests, 1);
+        assert_eq!(visual.input_tokens, 0);
+        assert_eq!(visual.priced_requests, 0);
     }
 }

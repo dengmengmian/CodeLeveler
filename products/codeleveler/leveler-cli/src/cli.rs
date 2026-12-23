@@ -1174,6 +1174,112 @@ pub enum MindspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Create, list, verify and restore consistent MindSpace backups.
+    Backup {
+        #[command(subcommand)]
+        command: MindspaceBackupCommand,
+    },
+    /// Inspect or change the active knowledge backend (Legacy Memory / MindSpace).
+    Cutover {
+        #[command(subcommand)]
+        command: MindspaceCutoverCommand,
+    },
+    /// Report provider token usage by call lane from this workspace's ledger.
+    Usage {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceBackupCommand {
+    /// Create a consistent manifest-verified backup of the Space.
+    Create {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List backup generations under the backup store.
+    List {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Backup store root (defaults to `<state>/backups`).
+        #[arg(long, value_name = "PATH")]
+        backup_root: Option<PathBuf>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a backup's manifest, hashes, SQLite integrity and Space identity.
+    Verify {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Backup id (bk_...).
+        backup_id: String,
+        /// Backup store root (defaults to `<state>/backups`).
+        #[arg(long, value_name = "PATH")]
+        backup_root: Option<PathBuf>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preflight (default) or apply a verified restore into the configured
+    /// target Vault/state. Existing target data is displaced aside, never deleted.
+    Restore {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Backup id (bk_...).
+        backup_id: String,
+        /// Backup store root (defaults to `<state>/backups`).
+        #[arg(long, value_name = "PATH")]
+        backup_root: Option<PathBuf>,
+        /// Apply the restore (without this flag only preflight is printed).
+        #[arg(long)]
+        apply: bool,
+        /// Displace existing target Vault/state aside before restoring.
+        #[arg(long)]
+        replace: bool,
+        /// Explicitly allow restoring content the current target has forgotten.
+        #[arg(long)]
+        allow_forget_revival: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MindspaceCutoverCommand {
+    /// Non-mutating cutover/rollback preflight for the configured backend.
+    Preflight {
+        /// Check rollback to Legacy Memory instead of cutover to MindSpace.
+        #[arg(long)]
+        rollback: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Atomically switch the persisted backend to MindSpace after preflight.
+    Apply {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Atomically switch back to Legacy Memory, preserving both backends' data.
+    Rollback {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report the effective backend from persisted configuration (read-only).
+    Status {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

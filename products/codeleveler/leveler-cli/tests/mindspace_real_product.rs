@@ -438,6 +438,92 @@ fn real_binary_daemon_mindspace_capture_dream_cli_commit_and_recall() {
                 "real product MindSpace run must not create legacy memory"
             );
             drop(daemon);
+
+            // R5 real-product closure: provider usage accounting by lane, a
+            // consistent backup/restore of the real committed knowledge, and
+            // controlled cutover rollback/re-apply on the persisted config.
+            let layout = leveler_project::Layout::ephemeral(
+                env.repo.clone(),
+                Some(env.config.clone()),
+                &env.home,
+            );
+            let db_path = layout.database_path();
+            assert!(db_path.is_file(), "runtime ledger missing at {db_path:?}");
+            let db = leveler_storage::Database::connect_read_only(&db_path)
+                .await
+                .unwrap();
+            let lanes = leveler_storage::ModelRequestRepository::new(&db)
+                .summarize_by_kind()
+                .await
+                .unwrap();
+            println!(
+                "R5_REAL_USAGE_LANES={}",
+                serde_json::to_string(&lanes).unwrap()
+            );
+            let lane_names: Vec<&str> = lanes.iter().map(|lane| lane.kind.as_str()).collect();
+            assert!(
+                lane_names.contains(&"round"),
+                "real usage ledger must account agent rounds: {lanes:?}"
+            );
+            assert!(
+                lanes.iter().any(|lane| lane.requests > 0),
+                "real usage ledger has no calls: {lanes:?}"
+            );
+            let service = MindSpaceService::open_existing(&ms_config, Some(&space_id)).unwrap();
+            let created =
+                leveler_mindspace::backup::create_backup(&ms_config, Some(&space_id)).unwrap();
+            println!("R5_REAL_BACKUP_ID={}", created.backup_id);
+            let verified = leveler_mindspace::backup::verify_backup(
+                &ms_config.backup_dir(),
+                &created.backup_id,
+            )
+            .unwrap();
+            assert!(verified.valid, "{verified:?}");
+            let restore_dir = env.home.join("r5-restored");
+            let restored_config =
+                MindSpaceConfig::for_paths(restore_dir.join("vault"), restore_dir.join("state"));
+            let options = leveler_mindspace::backup::RestoreOptions::default();
+            let preflight = leveler_mindspace::backup::restore_preflight(
+                &restored_config,
+                &ms_config.backup_dir(),
+                &created.backup_id,
+                &options,
+            )
+            .unwrap();
+            assert!(preflight.ok, "{preflight:?}");
+            let restored = leveler_mindspace::backup::restore_backup(
+                &restored_config,
+                &ms_config.backup_dir(),
+                &created.backup_id,
+                &options,
+            )
+            .unwrap();
+            assert!(restored.state_db_ok && restored.state_space_present);
+            let restored_service =
+                MindSpaceService::open_existing(&restored_config, Some(&space_id)).unwrap();
+            restored_service.reconcile().unwrap();
+            let restored_hits = restored_service.recall(&codename, 6, 2000, 6144).unwrap();
+            assert!(
+                restored_hits
+                    .items
+                    .iter()
+                    .any(|item| item.excerpt.contains(&codename)),
+                "restored backup must recall the real codename: {restored_hits:?}"
+            );
+            let original_nodes = service.list_nodes(false).unwrap().len();
+            let restored_nodes = restored_service.list_nodes(false).unwrap().len();
+            assert_eq!(restored_nodes, original_nodes);
+
+            let rolled = env.run_cli(&["mindspace", "cutover", "rollback", "--json"]);
+            assert_eq!(rolled["status"], "rolled_back", "{rolled}");
+            assert!(env.vault.join("03-Knowledge").is_dir());
+            assert!(env.state.join("state.sqlite").is_file());
+            assert!(!env.home.join("memory").exists());
+            let reapplied = env.run_cli(&["mindspace", "cutover", "apply", "--json"]);
+            assert_eq!(reapplied["status"], "applied", "{reapplied}");
+            let backend = env.run_cli(&["mindspace", "cutover", "status", "--json"]);
+            assert_eq!(backend["backend"], "mindspace", "{backend}");
+            assert!(!env.home.join("memory").exists());
         },
     );
 }

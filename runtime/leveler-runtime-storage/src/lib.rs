@@ -27,8 +27,8 @@ pub use message_store::{
     MemoryMessageStore, MemoryModelRequestStore, MessageStore, ModelRequestStore,
 };
 pub use model_request_repo::{
-    ModelCallKind, ModelRequestRecord, ModelRequestRepository, ScopedModelRequest,
-    SessionUsageReconciliation, SessionUsageTotals,
+    ModelCallKind, ModelRequestRecord, ModelRequestRepository, ModelUsageKindSummary,
+    ScopedModelRequest, SessionUsageReconciliation, SessionUsageTotals,
 };
 pub use ownership_store::{
     MemoryOwnershipState, MemoryOwnershipStore, OwnershipError, OwnershipStore, TaskOwner,

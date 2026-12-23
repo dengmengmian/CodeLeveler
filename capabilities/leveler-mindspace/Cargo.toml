@@ -21,7 +21,7 @@ serde_yaml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 unicode-normalization = "0.1"
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.32.1", features = ["bundled", "backup"] }
 tempfile = "3"
 # Document extraction adapters (R4): text-layer PDF and OOXML/XML parsing.
 lopdf = { version = "0.48", default-features = false }

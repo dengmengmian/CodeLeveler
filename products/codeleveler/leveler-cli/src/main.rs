@@ -34,6 +34,7 @@ mod login_cmd;
 mod mcp_lsp_cmds;
 mod memory_cmd;
 mod mindspace_cmd;
+mod mindspace_cutover;
 mod native_cmd;
 mod output;
 mod permissions_cmds;

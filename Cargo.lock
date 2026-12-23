@@ -3508,6 +3508,7 @@ dependencies = [
  "leveler-lifecycle",
  "leveler-local-transport",
  "leveler-lsp",
+ "leveler-memory",
  "leveler-mindspace",
  "leveler-model",
  "leveler-model-catalog",
