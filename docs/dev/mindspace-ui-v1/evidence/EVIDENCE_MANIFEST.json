@@ -1,0 +1,695 @@
+{
+  "generated_for": "MindSpace UI V1 · UX Refinement & Final Closure",
+  "branch": "mindspace-ui-v1",
+  "worktree": "/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1",
+  "head": "ead6fd5e237d15a66f7f3afa997c4a78b6598b53",
+  "tree": "cc428e44b9750fedfa478cc4ce4d9ab2c40bb1d3",
+  "code_commits": [
+    {
+      "commit": "49ebea43bb3aa76c23fc9515274439fd4c942aa6",
+      "tree": "a94f1ceaf7f6a70b4cc690d4bd79a53302b2f7b9",
+      "message": "fix(mindspace): simplify workspace controls and close UX edge states"
+    },
+    {
+      "commit": "ead6fd5e237d15a66f7f3afa997c4a78b6598b53",
+      "tree": "cc428e44b9750fedfa478cc4ce4d9ab2c40bb1d3",
+      "message": "test(mindspace): cover revoked asset access and bridge reconnect"
+    }
+  ],
+  "r5_final_sync": "cbb1bbd7b4504c7fd6501c80aab052e2c138e954",
+  "main_head": "ba50abb245a1938eb731134b28bcf3637d912d60",
+  "integration_status": {
+    "LOCAL_MAIN_INTEGRATION": "BLOCKED",
+    "FINAL_MAIN_VALIDATION": "NOT_TESTED",
+    "UI_V1_CLEANUP": "PARTIAL"
+  },
+  "before_summary": {
+    "passed": true,
+    "checks": 96,
+    "screenshots": 17
+  },
+  "acceptance_summary": {
+    "passed": true,
+    "checks": 104,
+    "failed": [],
+    "errors": [],
+    "screenshots": 19,
+    "runtime_head": "ead6fd5e237d15a66f7f3afa997c4a78b6598b53",
+    "binary_version": "1.0.30 (643b2c0aa554)"
+  },
+  "closure_summary": {
+    "passed": true,
+    "checks": 41,
+    "failed": [],
+    "errors": [],
+    "screenshots": 17,
+    "runtime_head": "ead6fd5e237d15a66f7f3afa997c4a78b6598b53",
+    "binary_version": "1.0.30 (643b2c0aa554)"
+  },
+  "runtime_binary": {
+    "path": "/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/target/debug/leveler",
+    "version": "1.0.30 (643b2c0aa554)",
+    "sha256": "3e129fd48e51e5f977eec0fbb18d09ef66c603e19f1114efa28588bb7f8c4d4b"
+  },
+  "design_reference": {
+    "source_dir": "/Users/mengmian/Desktop/mindspace-ui-v1-reference-v0.2",
+    "zip_sha256_claimed_in_task": "b0e76f8147370fbd68b1ef373bc0bab0acc03c2314d7f7e85243af0c194ff490",
+    "pdf_reader_png_present": false,
+    "files": [
+      {
+        "path": "docs/design/mindspace-ui-v1/README.md",
+        "size": 4804,
+        "sha256": "1e315e94d8231e4135e8484e4963fa5755ca3ba0017965b5006d9124d0dd989a"
+      },
+      {
+        "path": "docs/design/mindspace-ui-v1/prototype.html",
+        "size": 76838,
+        "sha256": "28f01af2d05e80415b74687c075285bded19fc4c785abcd703bfd4e227870335"
+      },
+      {
+        "path": "docs/design/mindspace-ui-v1/screenshots/graph-rail-active.png",
+        "size": 141419,
+        "sha256": "fb8f335eb85033d5a2ad98d7d60b1eaf6c43bcaba99b7b58ff02ef5fb19503a5"
+      },
+      {
+        "path": "docs/design/mindspace-ui-v1/screenshots/workspace-compact.png",
+        "size": 122269,
+        "sha256": "603df37ae8aeef04607e5124598cb24fc94c5b3fb6e1ecaeb7322774e13fcf92"
+      },
+      {
+        "path": "docs/design/mindspace-ui-v1/screenshots/workspace-dark.png",
+        "size": 192521,
+        "sha256": "fcfb45659ad27fb6723513eb4db26f523c93e76a5b600031bc5b1ae7a2839b9d"
+      },
+      {
+        "path": "docs/design/mindspace-ui-v1/screenshots/workspace-light.png",
+        "size": 188780,
+        "sha256": "534c317a3d0b35e8c72a80c53eb74b3a111d64aec2a1f1663e8f350fb8e0fce2"
+      }
+    ]
+  },
+  "documents": [
+    {
+      "path": "docs/dev/mindspace-ui-v1/README.md",
+      "size": 7414,
+      "sha256": "75536c315dcaf69cb72e9e8b357523d651cb8f12135e9b459484fde36e785fbc"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/acceptance-matrix.md",
+      "size": 4322,
+      "sha256": "c8a391eabdc7bbb401a095f8da2f434c3d61170cc32a295e5b37b88c87055b98"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/action-inventory.md",
+      "size": 7016,
+      "sha256": "1e22a36b9833d7a71b68cb4cfc55f44390de8a7540ad8b8823d7cc286eb29555"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/copy-simplification.md",
+      "size": 7533,
+      "sha256": "2a67570ad805d3ce9bad099a2802b2192526106a6a66151590f5f9863c849ce2"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/design-token-mapping.md",
+      "size": 2779,
+      "sha256": "ed0caa790c54294835324b51f9b8102911bd85fa81ff68d380cd97313a797d24"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/edge-state-validation.md",
+      "size": 6315,
+      "sha256": "f7470bb45f5c3f2cc80f405f7af0fdae3760fec2864e5ec892ec9278bfe3c0c8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/editor-adapter.md",
+      "size": 3334,
+      "sha256": "db82462fc8fb7d2878fdd5874d2f9c3e1c15d35265b00c032eee2337a585357e"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/final-closeout-matrix.md",
+      "size": 9222,
+      "sha256": "4664a40940984bdacea924dbd2e3d54b54200828fe7667148808a7ae1fc25ef6"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/final-closeout-report.md",
+      "size": 14632,
+      "sha256": "ee08985ef48b37b539153b7cbc12f46cf6a33985ade3203f68afc07e7cc30824"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/information-architecture.md",
+      "size": 3568,
+      "sha256": "1cb2ce48d0beb7b97a96dbc9e3918deee01343a451b207cf0b1084ea7584852d"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/interaction-hierarchy.md",
+      "size": 2751,
+      "sha256": "59347f2b7d9f6ec259d76a621bd1f514125a76d88243b52c31e32b4f5549ebeb"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/knowledge-graph.md",
+      "size": 3130,
+      "sha256": "72e6a6fee22fbea9e3c06207de81d859138f9d4cabbeea4008fff89b5aed74f3"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/legacy-e2e-migration.md",
+      "size": 5809,
+      "sha256": "033c94fb78f804137df62d36f12f585536af21ace0509044db36edde4c56f8ab"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/markdown-editor.md",
+      "size": 3742,
+      "sha256": "aacb2c4c80ce2e5c39ba745e3240d0a74e0d82c712dfff9f18ef4a1dc64cf928"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/prototype-mapping.md",
+      "size": 3743,
+      "sha256": "c5cf2eb53e65b75edd502c74fdea2e5922b0114df151606ddcb74d03c71800b9"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/r51-feature-preservation.md",
+      "size": 2754,
+      "sha256": "deadffcca0b58dddf4d84f2395d409ff87981064a909b11936204519aee36683"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/reader-and-source-navigation.md",
+      "size": 3960,
+      "sha256": "bd39e3cf38f5d1e6e70a7b01bffad51a4c44512824861c3f327fb96f640f14c0"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/real-electron-acceptance.md",
+      "size": 8507,
+      "sha256": "f3597caa1872db18d4d7d931d45bdb41cf56ab67c11b3854d46a0798013c067c"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/redundant-controls.md",
+      "size": 3172,
+      "sha256": "22fb2c99618284981b33c0b5bc7450a8b974058cdb0d2fd7babd090d64b866b8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/regression.md",
+      "size": 4350,
+      "sha256": "6d6ae402048cbf221c931d86572aff7e6c6b1915a3365749ac6b1e0ba38352ae"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/report.md",
+      "size": 9260,
+      "sha256": "dae7555ed3e6bcea55cc38cd8857d5ce6d56f1a5af0c268f653f639e81d8a0cd"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/responsive-refinement.md",
+      "size": 3634,
+      "sha256": "6261ba01201e916c2b69ccd512dff69fd6d01d6efbed0a1b90462ab51021116e"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/review-and-inspector.md",
+      "size": 2960,
+      "sha256": "6759ed9cf44420bf000ea355f39279029a50470affde933dd936a1cc09c3975a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/review-flow-validation.md",
+      "size": 5208,
+      "sha256": "4bd09b0375efbf6e3784409ebb1162fa3b19d66e37261dfc52566ba846b4a8a7"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/runtime-protocol-integration.md",
+      "size": 6817,
+      "sha256": "75624c75b128d33d7a29a7e00eff24897845186276277e1e05f52f5fe008a06a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/ux-audit.md",
+      "size": 10067,
+      "sha256": "549090c9b1b9636bd6176c8081bc3a3b6c0ab8c8bff074c2712bae709a101c66"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/visual-before-after.md",
+      "size": 8360,
+      "sha256": "df6048842c4f404ab473863b1845685653ec7480c19b4f9495c236a0c990f287"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/visual-comparison.md",
+      "size": 4429,
+      "sha256": "88c92555190d6afe2f7818c7b7014e4644cd7df6e1ed9c3516a60c8dd16030f7"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/workspace-shell.md",
+      "size": 3971,
+      "sha256": "c640240aa8f0f096b17b000fe3900090cb35ef0a1b9f515aa2ede914aeb86fbc"
+    }
+  ],
+  "evidence_files": [
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/EVIDENCE.md",
+      "size": 1365,
+      "sha256": "3f2c2708f658f92e08352463067ff752065aa06abc0c3620a4eafb78ef39d28c"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/closure-evidence.json",
+      "size": 9369,
+      "sha256": "396a7064ec2b5f233c57107f291dc447794f38af030e84627cef24c380209788"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-empty-vault-light-1280.png",
+      "size": 142367,
+      "sha256": "ec10e5c0f41499c6d64326cddbcbc126f6d35f0e07ba9f670e76881f15762271"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-external-missing-light-1280.png",
+      "size": 311924,
+      "sha256": "ffd4459e04a53d527cc70c1d3d6f69df1b739684f058aae49d883e7fe52d85d4"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-external-permission-revoked-light-1280.png",
+      "size": 312444,
+      "sha256": "6053efbd99eb7edab54ff9830f8f61a16f932431374c7e361149f426fbc668ae"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-external-unauthorized-light-1280.png",
+      "size": 236935,
+      "sha256": "fc3227c431c54987897c264105cee977bd0d0de0c5fd204ac5ebf97ec4d1ce65"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-large-graph-light-1280.png",
+      "size": 425968,
+      "sha256": "157a38d8a65d94b894dc56aaf43236a78bb843e00a02eb90b31862cd3c90500a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-large-tabs-light-1280.png",
+      "size": 199981,
+      "sha256": "0b1a2db51c5dbdfac165fe48162b13ff4b7981eab5a640832b1bb9cea8e5c4a9"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-legacy-light-1280.png",
+      "size": 130601,
+      "sha256": "cb615c881d977083bb8e4c0b678684680dc7495fe7921875397d2543f15d7495"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-legacy-maintenance-light-1280.png",
+      "size": 260089,
+      "sha256": "c788ada981e26e8768e83aae31aa716a885e8ac755e493504e011097a7442125"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-no-vision-light-1280.png",
+      "size": 265797,
+      "sha256": "1ca3f3664d33e3f32bef9fbc388e01b54fbc31ffd193eff45b4e4f49785882a9"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-ocr-failure-light-1280.png",
+      "size": 314515,
+      "sha256": "3ecdd5a076bf0058d2f6e7212b25c58b982bfdcda48e9aef5fb76986cb205fb2"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-unauthorized-space-light-1280.png",
+      "size": 229337,
+      "sha256": "0ebe4be43bd761c50667ddb9d1b109008c9aaaadf63c312f0520b1fb0a3667fe"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/edge-uninitialized-light-1280.png",
+      "size": 152952,
+      "sha256": "b7861f4a5b9cf5adeaa606e5ed41534ab90104d2f3c321938ae6728c24e01935"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-backup-light-1280.png",
+      "size": 350672,
+      "sha256": "8a0bb506d8d4cb620e9774ace8e939ba9bbffde3d7b0616c44db75f61ea1fdd8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-reapply-light-1280.png",
+      "size": 357485,
+      "sha256": "726a23f4021ffa8a70bba2718f0ce386bf31e674951a2ec2954bd37ce22b1aa2"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/maintenance-restored-light-1280.png",
+      "size": 293631,
+      "sha256": "fccd2f3b1d6adc04c2cb84c3241cab6927efd33f12af5a4df2042b040746a5e2"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/review-applied-light-1280.png",
+      "size": 354232,
+      "sha256": "2c04de147e6dc16c9dcf5aa4b618493bacd2218bed173be25abd6fc101df789f"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/final-electron/review-unknown-timeout-light-1280.png",
+      "size": 379233,
+      "sha256": "86f925f1da00cd43cf6f0330264532deb36307f54f8a331a70d3ab9ab53cd67e"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/acceptance.json",
+      "size": 19167,
+      "sha256": "bd5eab58d43aa2e46edaa2cc31e683399defab17f860e6998c27be9f6d142dc3"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-committed-note-source-1280.png",
+      "size": 309872,
+      "sha256": "edb2a97a048479bfe4b0e41bca3d202582ebcea3124e86620eb43d4e3c86e7b6"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-editor-light-1280.png",
+      "size": 371580,
+      "sha256": "1cc4fa7144571903df7ceeeddecb95c549dfe880098f99349797121b4056ad47"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-graph-dark-1280.png",
+      "size": 246073,
+      "sha256": "c6d86baa407cea63803c4dd6d13e4b9051dca26078de4723564285c23d9e553f"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-graph-light-1280.png",
+      "size": 251011,
+      "sha256": "2867092b42c1344e34e746d1f141f4ed950f6c9ea31605661ae5cc86351eb57b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-image-ocr-light-1280.png",
+      "size": 415295,
+      "sha256": "f147fa19f67a46c0ee445c10e7ea1fe0eb80484925e150697a0d536f6256051b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-local-graph-light-1280.png",
+      "size": 306482,
+      "sha256": "7991bd0e64294b5dfce03ffb8c443d996ec0c413e0beeb2fb06f735c72d766a8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-maintenance-light-1280.png",
+      "size": 283479,
+      "sha256": "2e86fe0665cc7be6d0f861ce29150944b8441a2af7ed739df745ed898b2c8559"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-note-light-1280.png",
+      "size": 304945,
+      "sha256": "dddc22bbb0a82ae8ae021522707655c360036d151169a750b8b99cc062c8edf4"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-ocr-consent-1280.png",
+      "size": 528022,
+      "sha256": "6d5effb6bf58eb7ddb5c75dfa08ae8417f4981b1ec608ee10229066a21630b79"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-pdf-comparison-light-1280.png",
+      "size": 424700,
+      "sha256": "4e2850be013aaf652019eb2e50042aa0ae96d24d9a91d23c6703a8232ca71f5f"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-pdf-reader-light-1280.png",
+      "size": 327755,
+      "sha256": "0845a0bb47284ef7b5618f03bf8db660e8f524dddacf8238c608f1d9a9881e1b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-review-applied-light-1280.png",
+      "size": 399627,
+      "sha256": "0cc05ffcceef367bd1d5e356d03e7a7eeab2e2dc507571b21c39819344709c57"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-dark-1280.png",
+      "size": 357102,
+      "sha256": "efb85d65ee4063ac9873f66f864af6a7db3e166fd373199429a26884d3ef68ab"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-dark-1600.png",
+      "size": 415684,
+      "sha256": "80fc8b495b1319b0d056be3670b366a41023e409aec832d7a26ee3153eafc391"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-dark-960.png",
+      "size": 192445,
+      "sha256": "782aef082a7d466eb87f6fc5761b344244b2d9e98026893fed1067b7c4dabf71"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-home-light-1280.png",
+      "size": 257456,
+      "sha256": "b6a76c400e12cf614b8fbc9190f5facff86312e2539a82f6eca69775451ee197"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-light-1280.png",
+      "size": 362910,
+      "sha256": "b5db2141a7c071a8073b28c483638955018c116f9fcd414f516465f1fd4dc447"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-light-1600.png",
+      "size": 430469,
+      "sha256": "e3bcdd590c5bf13aeccaaecaa77fe3bea52e4f3c1e8388732a393ce62e1d45d5"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/real-electron/v1-workspace-light-960.png",
+      "size": 193311,
+      "sha256": "742f0b1ebfdd4c5902b8d05c2fd70e77f9c23879aff9a36ecca0d694a5c06acc"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/acceptance.json",
+      "size": 19167,
+      "sha256": "bd5eab58d43aa2e46edaa2cc31e683399defab17f860e6998c27be9f6d142dc3"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-committed-note-source-1280.png",
+      "size": 309872,
+      "sha256": "edb2a97a048479bfe4b0e41bca3d202582ebcea3124e86620eb43d4e3c86e7b6"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-editor-light-1280.png",
+      "size": 371580,
+      "sha256": "1cc4fa7144571903df7ceeeddecb95c549dfe880098f99349797121b4056ad47"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-graph-dark-1280.png",
+      "size": 246073,
+      "sha256": "c6d86baa407cea63803c4dd6d13e4b9051dca26078de4723564285c23d9e553f"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-graph-light-1280.png",
+      "size": 251011,
+      "sha256": "2867092b42c1344e34e746d1f141f4ed950f6c9ea31605661ae5cc86351eb57b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-image-ocr-light-1280.png",
+      "size": 415295,
+      "sha256": "f147fa19f67a46c0ee445c10e7ea1fe0eb80484925e150697a0d536f6256051b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-local-graph-light-1280.png",
+      "size": 306482,
+      "sha256": "7991bd0e64294b5dfce03ffb8c443d996ec0c413e0beeb2fb06f735c72d766a8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-maintenance-light-1280.png",
+      "size": 283479,
+      "sha256": "2e86fe0665cc7be6d0f861ce29150944b8441a2af7ed739df745ed898b2c8559"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-note-light-1280.png",
+      "size": 304945,
+      "sha256": "dddc22bbb0a82ae8ae021522707655c360036d151169a750b8b99cc062c8edf4"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-ocr-consent-1280.png",
+      "size": 528022,
+      "sha256": "6d5effb6bf58eb7ddb5c75dfa08ae8417f4981b1ec608ee10229066a21630b79"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-pdf-comparison-light-1280.png",
+      "size": 424700,
+      "sha256": "4e2850be013aaf652019eb2e50042aa0ae96d24d9a91d23c6703a8232ca71f5f"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-pdf-reader-light-1280.png",
+      "size": 327755,
+      "sha256": "0845a0bb47284ef7b5618f03bf8db660e8f524dddacf8238c608f1d9a9881e1b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-review-applied-light-1280.png",
+      "size": 399627,
+      "sha256": "0cc05ffcceef367bd1d5e356d03e7a7eeab2e2dc507571b21c39819344709c57"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-dark-1280.png",
+      "size": 357102,
+      "sha256": "efb85d65ee4063ac9873f66f864af6a7db3e166fd373199429a26884d3ef68ab"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-dark-1600.png",
+      "size": 415684,
+      "sha256": "80fc8b495b1319b0d056be3670b366a41023e409aec832d7a26ee3153eafc391"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-dark-960.png",
+      "size": 192445,
+      "sha256": "782aef082a7d466eb87f6fc5761b344244b2d9e98026893fed1067b7c4dabf71"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-home-light-1280.png",
+      "size": 257456,
+      "sha256": "b6a76c400e12cf614b8fbc9190f5facff86312e2539a82f6eca69775451ee197"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-light-1280.png",
+      "size": 362910,
+      "sha256": "b5db2141a7c071a8073b28c483638955018c116f9fcd414f516465f1fd4dc447"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-light-1600.png",
+      "size": 430469,
+      "sha256": "e3bcdd590c5bf13aeccaaecaa77fe3bea52e4f3c1e8388732a393ce62e1d45d5"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-after/v1-workspace-light-960.png",
+      "size": 193311,
+      "sha256": "742f0b1ebfdd4c5902b8d05c2fd70e77f9c23879aff9a36ecca0d694a5c06acc"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/acceptance-before.json",
+      "size": 17856,
+      "sha256": "9769c9fc0aca29853e2f14490d20bdbd78986652f96eec8d40d402b00ec5d081"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-committed-note-source-1280.png",
+      "size": 353990,
+      "sha256": "1e672c5dd3f7b96ad1b858dc57d168b611fb5a7a9a57cc16952815cf912d4483"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-graph-dark-1280.png",
+      "size": 314234,
+      "sha256": "36e874769e9c2462720e6c5249aa53aa0380506e9cf0c241f187ff95745ca5f2"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-graph-light-1280.png",
+      "size": 322250,
+      "sha256": "d96064ef072056720f95d35958dece3898f67d21172cba37efaf4b1729187ac1"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-image-ocr-light-1280.png",
+      "size": 468398,
+      "sha256": "9d061ac94439b6744cd660e162c6128a7cee71b44afc8addf9fb54d9d396d98a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-local-graph-light-1280.png",
+      "size": 388639,
+      "sha256": "4c47b3b87c967f69707959a89ae836f943b9ec3640e5d6b5b635e455b8ca6c02"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-maintenance-light-1280.png",
+      "size": 367171,
+      "sha256": "c6da9875cd97f53d732f0e2ccf8fa64e3f130387451956532cb5875b558db425"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-note-light-1280.png",
+      "size": 385318,
+      "sha256": "06f153823214752c5b2404b3d236beaca6b1b4773f5b2116188b02f7cfc707aa"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-ocr-consent-1280.png",
+      "size": 583832,
+      "sha256": "3ad4ae05ae47a8098a25cdd11367239c3b65534b55f80e3677b0ea7963e15aa5"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-pdf-reader-light-1280.png",
+      "size": 482100,
+      "sha256": "854dd925d6ce755fded773104d7eb24076374eb011a3199c998ded8b411d0b30"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-review-applied-light-1280.png",
+      "size": 511571,
+      "sha256": "ac1088849906c7d411677611fa23d99892b941d978ba336497e06acfbd1d12b1"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-dark-1280.png",
+      "size": 395952,
+      "sha256": "5c6d8c0cebfcb188f2988bd1072a175fd4f5cbd6fbb4b482a886600368fa3cc8"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-dark-1600.png",
+      "size": 474026,
+      "sha256": "086f5baca2d806f6e6d1efee6c1d678a415e476837f2f3ac28799854d3f4469b"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-dark-960.png",
+      "size": 223690,
+      "sha256": "386107ec63c59480c215dad5d76f4f6c7a0c7420530474df786dffc68c6c5361"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-home-light-1280.png",
+      "size": 407480,
+      "sha256": "737f19667f6ce6e0b77742959d3f10560d7d65cbceb0b101094cd40dd587b093"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-light-1280.png",
+      "size": 398261,
+      "sha256": "1f955b681e421f5c7ca8644eaea8e0ce2eb543e49f841f6ec11e624ed4fb0a43"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-light-1600.png",
+      "size": 479302,
+      "sha256": "7625975f720b8a532d5b8cb168d808b305bf6c178253694d60894611d20d7906"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/ux-before/v1-workspace-light-960.png",
+      "size": 224589,
+      "sha256": "fcf6a595784ab7b6efbf312e685980b84b141703cb0f73c4a28f3aa1bbbbbae4"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/arch-gate.log",
+      "size": 86,
+      "sha256": "d5cfb7c2506ebf7b8bcd71aad48ae09182fe7d264f47699f2d1c39149b3ef65a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-build.log",
+      "size": 177,
+      "sha256": "59b46c5a4993f1357b027ebeeb9efc4aa1175d849f5063cf541e38d912800330"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-lint.log",
+      "size": 57,
+      "sha256": "8eef4c3c81b312f2fcfa86a6c3d906a402ff11ad729952b8fac3218cf8903606"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-typecheck.log",
+      "size": 59,
+      "sha256": "8de6c0f09bcc7b69f177ca6d561ca3a0b341d54123dddfd3a3052be72e9a8a92"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-unit.log",
+      "size": 38743,
+      "sha256": "64c5684301e2505923b96afe4d74089f4f83fa4612ad60bc80677d6bd6bcaa22"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/real-electron-final.log",
+      "size": 294,
+      "sha256": "9c4f02b63b451ead731823bc18650fc050d8946d5661765d92ef98bbd81bff41"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-agent.log",
+      "size": 77478,
+      "sha256": "c0736d875b05c5b35a8a9da6c66cb83556cc3ff6c69eb59dba8859ec13b90a25"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-app-mindspace.log",
+      "size": 2352,
+      "sha256": "5be797a539ef9ac0a6c02e9cf8ac3ecbaf041a13b63a89129c30ffcd8fe40974"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-memory.log",
+      "size": 20862,
+      "sha256": "d381e37a57cecbbc36f757b6a3d7dae654400aba476418ccfe3d3b111bb7e5bc"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-mindspace.log",
+      "size": 12999,
+      "sha256": "cf5e8adb72fca6588e031c1cb1d85d7aef158c6fb61bd75e515c9d730c66b2a7"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-protocol.log",
+      "size": 13157,
+      "sha256": "65dade5dae5c0d6da7b955d182e473304f5ef10204de88866760b53e66456211"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-r5-routing.log",
+      "size": 2816,
+      "sha256": "767b44534537de9825726c523116b55e9463a7037284651459048e88828815e5"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-r51-maintenance.log",
+      "size": 3219,
+      "sha256": "3b115ebeae1f4b793b8a5bea351ec5b2f6c5f2a95848a6e379c9bcaec982546a"
+    },
+    {
+      "path": "docs/dev/mindspace-ui-v1/evidence/validation/ux-closure-final.log",
+      "size": 25,
+      "sha256": "adc13d78eac4d3d4c6d592760a428a91f257d752832679134b3fc4cf87c95683"
+    }
+  ]
+}

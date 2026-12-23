@@ -1,0 +1,24 @@
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-coding-core)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-execution)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-project)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-storage)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-native)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-engine)
+   Compiling leveler-vcs v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-vcs)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-tools)
+   Compiling leveler-local-transport v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/products/codeleveler/leveler-local-transport)
+   Compiling leveler-agent v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/domains/coding/leveler-agent)
+   Compiling leveler-schedule v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/products/codeleveler/leveler-schedule)
+   Compiling leveler-app v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1/products/codeleveler/leveler-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.84s
+     Running tests/mindspace_r5_final_routing.rs (target/debug/deps/mindspace_r5_final_routing-2bb48d40f6de8827)
+
+running 1 test
+test mindspace_owns_memory_commands_and_fails_closed_without_legacy_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
