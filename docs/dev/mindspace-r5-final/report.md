@@ -128,7 +128,7 @@ RELEASE_READINESS           = NOT_GO
 
 | 项 | 结果 |
 | --- | --- |
-| LOCAL_MAIN_INTEGRATION | **PASS** — local main 从 `7cd626aa` Fast-Forward 到 `a27acb62`（tree `c3fec596`）；并行 UI V1 未提交改动无交集且内容保持 |
+| LOCAL_MAIN_INTEGRATION | **PASS** — local main 从 `7cd626aa` Fast-Forward 到 `a27acb62`（tree `c3fec596`）；并行 UI V1 未提交改动无交集且保留 |
 | FINAL_MAIN_VALIDATION | **PASS** — `a27acb62` 干净 Worktree 复验 arch / workspace check / clippy 0 / schema 3/3 / MindSpace 137 / App 68+26 / CLI 17 / 真实 Provider 4 样本 100% |
 | 最终 Release 二进制 | `1.0.30 (a27acb6220ea)`，`107523312` bytes，SHA-256 `083493b997ccab5a86f11a6206285265b8f251ba019a704012d936483126d43f`（clean `cargo build --release --locked -p leveler-cli`） |
 | R5_FINAL_CLEANUP | **PASS** — 已删失败/重复证据日志与 R5 Final Worktree；无验收临时目录/进程残留；保留 `docs/dev/mindspace-r5-final/`、失败证据副本与 stable binary |

@@ -18,7 +18,7 @@ R5_FINAL_CLEANUP       = PASS
 | 集成后 local main HEAD | `a27acb62`（随后仅追加 docs/dev 收尾提交，见 `git log main`） |
 | 集成树（产品源码 + R5 Final 报告/证据） | `c3fec596fa546aa9117b751ee9b22e192e9ed73b` |
 | 集成方式 | `git merge --ff-only mindspace-r5-final`（exit 0，无 merge commit、无 rebase） |
-| 并行状态冲突检查 | R5 Final 改动路径与并行 UI V1 在主工作区的 11 个未提交改动无交集；FF 前后条目一致，文件内容 SHA-256 一致 |
+| 并行状态冲突检查 | R5 Final 改动路径与并行 UI V1 在主工作区的 11 个未提交改动无交集；FF 前后脏条目路径/状态一致；Git FF 未改写这些无交集文件；未对并行工作线可能同时写入的内容作额外一致性断言 |
 | UI V1 独立 Worktree | `CodeLeveler-mindspace-ui-v1` HEAD `643b2c0a` 未触碰；其未提交改动保留 |
 | 未执行操作 | 未 push、未 tag、未 release、未替换 `/opt/homebrew/bin/leveler`；未改动用户真实 Vault/Leveler 数据 |
 
