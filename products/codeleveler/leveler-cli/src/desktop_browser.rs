@@ -57,11 +57,11 @@ pub(crate) fn probe_browser(home: &LevelerHome) -> Arc<Browser> {
 /// so callers that also want a fresh scan do not trigger a second one.
 fn refresh_probe_configuration(home: &LevelerHome, browser: &Browser) -> bool {
     let mut configuration_changed = false;
-    if let Ok(config) = browser_config::current_configuration(&home.config_file()) {
-        if browser.configuration() != config {
-            configuration_changed = true;
-            browser.set_configuration(config);
-        }
+    if let Ok(config) = browser_config::current_configuration(&home.config_file())
+        && browser.configuration() != config
+    {
+        configuration_changed = true;
+        browser.set_configuration(config);
     }
     match browser_profiles::load_document(home) {
         Ok(document) => {
