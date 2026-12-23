@@ -37,7 +37,7 @@ R5_FINAL_CLEANUP       = PASS
 | 版本输出 | `1.0.30 (a27acb6220ea)` |
 | 二进制字节数 | `107523312` |
 | SHA-256 | `083493b997ccab5a86f11a6206285265b8f251ba019a704012d936483126d43f` |
-| 稳定保留副本 | `/Users/mengmian/Develop/app/CodeLeveler-r5-final/leveler`（同一 SHA-256） |
+| 临时副本 | 清理阶段已删除（SHA-256 如上，可由 `a27acb62` clean build 复现） |
 | 构建日志 | `evidence/final-main-validation/release-build.log` |
 
 历史记录：初建 Release 为 `c25db4161a0c`（`286efa6c...`）；`3bb72b9b` 仅等价 clippy `?` 重构；上述 canonical 构建来自最终集成提交 `a27acb62`，取代旧二进制。
@@ -67,6 +67,8 @@ R5_FINAL_CLEANUP       = PASS
 | 删除失败 zsh 循环产生的 `evidence/run.log` 与 root 级重复 organizer 日志（`evidence/gates/` 保留有效副本） | 已删除 |
 | 删除 R5 Final 独立 Worktree `CodeLeveler-mindspace-r5-final`（文档已进入 local main 后） | 已删除 |
 | R5 Final 验收临时目录/子进程 | 无残留（本轮验收隔离目录已清理，`ps` 无 R5 验收进程） |
-| 保留的文档与证据 | `docs/dev/mindspace-r5-final/`（含失败/迭代截图与日志） |
-| 保留的 Release 证据二进制 | `/Users/mengmian/Develop/app/CodeLeveler-r5-final/leveler` |
+| 删除已合入的本地分支 `mindspace-r5-final`（`git branch -d`，tip 与 main 相同） | 已删除 |
+| 删除 `/tmp` 下 R5 Final 临时脚本、构建/测试日志与 FF 快照文件 | 已删除 |
+| 删除临时 Release 副本目录 `/Users/mengmian/Develop/app/CodeLeveler-r5-final`（SHA-256 已记录） | 已删除 |
+| 保留的文档与证据 | `docs/dev/mindspace-r5-final/`（含失败/迭代截图与日志，104 份 evidence） |
 | 用户真实环境 / 安装版 / 并行 UI V1 | 未触碰；`/opt/homebrew/bin/leveler` 未替换；UI V1 Worktree 与 main 未提交改动保留 |
