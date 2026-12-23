@@ -383,7 +383,7 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             // Ratatui clears the terminal on resize even if the bounded image
             // slot keeps its dimensions. Kitty must retransmit after that clear.
             if let Some(image) = &mut state.welcome_image {
-                image.reset();
+                image.terminal_resized();
             }
             state.size = (cols, rows);
             state.conv.reply_copy.reset_hits();
@@ -1395,6 +1395,9 @@ fn btw_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
 /// `Shift`+mouse is ignored so the terminal can offer native selection as a fallback
 /// when mouse capture is not fully exclusive.
 fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
+    if crate::image_preview::gallery::mouse(state, mouse) {
+        return Vec::new();
+    }
     // Pointer input owns the interaction modality: a click, drag, or wheel
     // releases the keyboard-focus affordance without moving workbench focus.
     if !matches!(mouse.kind, MouseEventKind::Moved) {
@@ -2563,6 +2566,9 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         return Vec::new();
     }
 
+    if crate::image_preview::gallery::key(state, key) {
+        return Vec::new();
+    }
     // Detach from a mismatched runtime without asking it to inspect or stop
     // work. The normal run-loop exit persists the main composer.
     if key.code == KeyCode::Char('q')

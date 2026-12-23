@@ -14,6 +14,9 @@ use crate::state::{AppState, Boot};
 use crate::transcript::{ToolStatus, TranscriptItem, TurnEndStatus};
 
 fn state() -> AppState {
+    state_with_draft(None)
+}
+fn state_with_draft(draft_path: Option<std::path::PathBuf>) -> AppState {
     let mut s = AppState::new(
         crate::theme::Theme::no_color(),
         Boot {
@@ -21,7 +24,7 @@ fn state() -> AppState {
             user: "u".into(),
             version: "0.1.0".into(),
             show_welcome: false,
-            draft_path: None,
+            draft_path,
             history_path: None,
             context_window: 200_000,
             locale: crate::i18n::Locale::Zh,
@@ -2515,4 +2518,264 @@ fn replaying_the_same_history_twice_keeps_one_review_card() {
             .count(),
         1
     );
+}
+
+#[test]
+fn tool_images_survive_fold_and_history_replay() {
+    let mut entries = stopped_turn();
+    entries.insert(
+        2,
+        entry(
+            2000,
+            false,
+            RuntimeEvent::ToolCallImages {
+                id: ToolCallId::new("c1"),
+                images: vec![
+                    leveler_model::StoredImageRef {
+                        sha256: "ab".repeat(32),
+                        mime_type: "image/png".into(),
+                        width: Some(640),
+                        height: Some(480),
+                        name: None,
+                    };
+                    5
+                ],
+                error: None,
+            },
+        ),
+    );
+    let mut live = state();
+    for e in &entries {
+        reduce(&mut live, Action::Runtime(e.event.clone()));
+    }
+    let mut replay = state();
+    let query_id = history_query(&open(&mut replay, vec![message(UiRole::User, "运行 soak")]));
+    reduce(
+        &mut replay,
+        Action::Runtime(RuntimeEvent::SessionHistoryLoaded {
+            query_id,
+            session_id: SessionId::new("s1"),
+            entries,
+            omitted_turns: 0,
+        }),
+    );
+    for s in [live, replay] {
+        let lines = s.conversation_build(120).0;
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("5 张图片").count(), 1, "{text}");
+        assert!(!text.contains(&"ab".repeat(32)));
+    }
+}
+
+#[test]
+fn tool_images_archive_failure_is_visible_without_leaking_host_details() {
+    let mut s = state();
+    for e in stopped_turn().into_iter().take(2) {
+        reduce(&mut s, Action::Runtime(e.event));
+    }
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallImages {
+            id: ToolCallId::new("c1"),
+            images: vec![],
+            error: Some("disk failure /private/secret".into()),
+        }),
+    );
+    let text = s
+        .conversation_lines(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("图片保存失败"), "{text}");
+    assert!(!text.contains("/private/secret"));
+}
+
+#[test]
+fn tool_images_are_bound_to_the_result_even_after_completion() {
+    for name in ["browser_tab", "read_file", "edit_file", "custom_image_tool"] {
+        let mut s = state();
+        let mut entries = stopped_turn();
+        if let RuntimeEvent::ToolCallStarted { name: tool, .. } = &mut entries[1].event {
+            *tool = name.into();
+        }
+        if let RuntimeEvent::ToolCallCompleted {
+            ok, stop, preview, ..
+        } = &mut entries[2].event
+        {
+            *ok = true;
+            *stop = None;
+            *preview = "done".into();
+        }
+        for e in entries.into_iter().take(3) {
+            reduce(&mut s, Action::Runtime(e.event));
+        }
+        let _ = s.conversation_lines(80);
+        for id in ["unknown", "c1", "c1"] {
+            reduce(
+                &mut s,
+                Action::Runtime(RuntimeEvent::ToolCallImages {
+                    id: ToolCallId::new(id),
+                    images: vec![leveler_model::StoredImageRef {
+                        sha256: "cd".repeat(32),
+                        mime_type: "image/png".into(),
+                        width: Some(800),
+                        height: Some(600),
+                        name: None,
+                    }],
+                    error: None,
+                }),
+            );
+        }
+        let lines = s.conversation_lines(80);
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("1 张图片").count(), 1, "{name}: {text}");
+        assert_eq!(lines.len(), s.conversation_build(80).6.len());
+    }
+}
+
+#[test]
+fn tool_images_paint_pixels_only_for_capable_terminals() {
+    use crate::image_preview::PreviewProtocol;
+    let dir = tempfile::tempdir().unwrap();
+    let store = leveler_media::MediaStore::new(dir.path().join("media"));
+    let images = (1..=5)
+        .map(|i| {
+            let image = store
+                .import_rgba(32, 16, &[i, 180, 51, 255].repeat(512))
+                .unwrap();
+            leveler_model::StoredImageRef {
+                sha256: image.sha256,
+                mime_type: image.mime_type,
+                width: Some(32),
+                height: Some(16),
+                name: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    for (protocol, prefix) in [
+        (PreviewProtocol::None, ""),
+        (PreviewProtocol::Kitty, "\x1b_G"),
+        (PreviewProtocol::ITerm2, "\x1b]1337;"),
+    ] {
+        let mut s = state_with_draft(Some(dir.path().join("draft.txt")));
+        s.tool_gallery.protocol = protocol;
+        for e in stopped_turn().into_iter().take(2) {
+            reduce(&mut s, Action::Runtime(e.event));
+        }
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::ToolCallImages {
+                id: ToolCallId::new("c1"),
+                images: images.clone(),
+                error: None,
+            }),
+        );
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        let mut draw = |s: &mut AppState| {
+            let mut pixels = Vec::new();
+            term.draw(|f| {
+                crate::conversation::viewport::render(f, f.area(), s);
+                crate::image_preview::paint(f, s);
+                for (i, cell) in f.buffer_mut().content.iter().enumerate() {
+                    if prefix.is_empty() {
+                        assert!(!cell.symbol().contains('\x1b'));
+                    } else if cell.symbol().contains(prefix) {
+                        pixels.push((i % 120, i / 120));
+                    }
+                }
+            })
+            .unwrap();
+            pixels
+        };
+        let mut pixels = draw(&mut s);
+        for _ in 0..3 {
+            s.tool_gallery.finish();
+            let next = draw(&mut s);
+            if protocol == PreviewProtocol::Kitty {
+                pixels.extend(next);
+            } else {
+                pixels = next;
+            }
+        }
+        if prefix.is_empty() {
+            assert!(pixels.is_empty());
+            assert!(
+                s.conversation_lines(80)
+                    .iter()
+                    .any(|l| l.to_string().contains("32×16"))
+            );
+            continue;
+        }
+        assert_eq!(pixels.len(), 3, "{protocol:?}");
+        assert!(pixels.windows(2).all(|pair| pair[0].1 == pair[1].1));
+        assert!(
+            s.conversation_lines(80)
+                .iter()
+                .any(|l| l.to_string().contains("+2"))
+        );
+        let (x, y) = pixels[2];
+        let mouse = |kind| {
+            Action::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column: x as u16,
+                row: y as u16,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })
+        };
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+        let mut title = |s: &mut AppState| {
+            let mut text = String::new();
+            term.draw(|f| {
+                crate::conversation::viewport::render(f, f.area(), s);
+                crate::image_preview::paint(f, s);
+                for c in &f.buffer_mut().content {
+                    text.push_str(c.symbol());
+                }
+            })
+            .unwrap();
+            text
+        };
+        reduce(&mut s, mouse(MouseEventKind::Moved));
+        assert!(title(&mut s).contains("3/5"));
+        reduce(&mut s, mouse(MouseEventKind::Down(MouseButton::Left)));
+        reduce(
+            &mut s,
+            Action::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
+        );
+        assert!(title(&mut s).contains("4/5"));
+        reduce(
+            &mut s,
+            Action::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        );
+        assert!(!title(&mut s).contains("4/5"));
+        assert!(
+            s.conversation_lines(16)
+                .iter()
+                .any(|l| l.to_string().contains("32×16"))
+        );
+        let _ = crate::image_preview::take_cleanup(&mut s);
+        s.transcript.push_note("later output\n".repeat(60));
+        s.conv.auto_scroll = true;
+        assert!(!title(&mut s).contains("5 张图片"));
+        let deletes = crate::image_preview::take_cleanup(&mut s);
+        assert_eq!(
+            deletes.len(),
+            if protocol == PreviewProtocol::Kitty {
+                3
+            } else {
+                0
+            }
+        );
+        crate::image_preview::retire(&mut s);
+        assert!(crate::image_preview::take_cleanup(&mut s).is_empty());
+    }
 }

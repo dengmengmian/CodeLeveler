@@ -15,6 +15,7 @@ const PNG: &[u8] = include_bytes!("../../../../../assets/brand/codeleveler-tui-m
 pub(crate) struct NativeMascot {
     picker: Picker,
     source: DynamicImage,
+    canvas: DynamicImage,
     pub(crate) protocol: StatefulProtocol,
     /// Kitty stores transmitted image data by id, outside the character grid.
     /// The id must be deleted explicitly when the slot is replaced or retired.
@@ -56,15 +57,33 @@ impl NativeMascot {
         let Some(protocol) = protocol else {
             return (Ok(None), startup);
         };
-        let font = crossterm::terminal::window_size()
-            .ok()
-            .and_then(|size| {
-                let w = size.width.checked_div(size.columns)?;
-                let h = size.height.checked_div(size.rows)?;
-                (w > 0 && h > 0).then_some((w, h))
-            })
-            .unwrap_or((10, 20));
+        let font = Self::terminal_font().unwrap_or((10, 20));
         (Self::new(protocol, font).map(Some), startup)
+    }
+
+    fn terminal_font() -> Option<(u16, u16)> {
+        let size = crossterm::terminal::window_size().ok()?;
+        let w = size.width.checked_div(size.columns)?;
+        let h = size.height.checked_div(size.rows)?;
+        // Bound the pixel allocation even if the host reports invalid metrics.
+        ((1..=256).contains(&w) && (1..=512).contains(&h)).then_some((w, h))
+    }
+
+    fn canvas(source: &DynamicImage, font: (u16, u16)) -> DynamicImage {
+        let height = super::MARK_ROWS as u32 * u32::from(font.1);
+        let cell = u32::from(font.0);
+        let target = (height * 85 + 50) / 100;
+        let mark = source.resize(u32::MAX, target, image::imageops::FilterType::Lanczos3);
+        // Fit pads at the bottom. Supply whole cells with the mark already centered.
+        let width = mark.width().div_ceil(cell).max(4) * cell;
+        let mut canvas = DynamicImage::new_rgba8(width, height);
+        image::imageops::overlay(
+            &mut canvas,
+            &mark,
+            0,
+            i64::from((height - mark.height()) / 2),
+        );
+        canvas
     }
 
     pub(crate) fn new(protocol: ProtocolType, font: (u16, u16)) -> Result<Self, image::ImageError> {
@@ -77,10 +96,7 @@ impl NativeMascot {
         font: (u16, u16),
     ) -> Result<Self, image::ImageError> {
         let source = image::load_from_memory_with_format(bytes, ImageFormat::Png)?;
-        // The painted slot is at most ~22x10 terminal cells. Encoding the
-        // 1312px master on startup adds seconds of CPU for pixels no terminal
-        // can show; keep a high-resolution working copy that still covers a
-        // large window and high-DPI cell metrics.
+        // Keep a bounded master so font changes never resample the previous thumbnail.
         let source = if source.width() > 512 || source.height() > 512 {
             source.resize(512, 512, image::imageops::FilterType::Lanczos3)
         } else {
@@ -89,10 +105,12 @@ impl NativeMascot {
         let mut picker = Picker::from_fontsize(font);
         picker.set_protocol_type(protocol);
         picker.set_background_color([0, 0, 0, 0]);
-        let protocol = picker.new_resize_protocol(source.clone());
+        let canvas = Self::canvas(&source, font);
+        let protocol = picker.new_resize_protocol(canvas.clone());
         Ok(Self {
             picker,
             source,
+            canvas,
             protocol,
             uploaded: false,
             failed: false,
@@ -100,9 +118,25 @@ impl NativeMascot {
         })
     }
 
-    /// Source pixel dimensions, so layout can match the illustration's aspect.
-    pub(crate) fn aspect(&self) -> (u32, u32) {
-        (self.source.width(), self.source.height())
+    pub(super) fn columns(&self) -> usize {
+        self.canvas.width() as usize / usize::from(self.picker.font_size().0)
+    }
+
+    pub(crate) fn terminal_resized(&mut self) {
+        self.resize(Self::terminal_font());
+    }
+
+    fn resize(&mut self, font: Option<(u16, u16)>) {
+        if let Some(font) = font
+            && font != self.picker.font_size()
+        {
+            let mut picker = Picker::from_fontsize(font);
+            picker.set_protocol_type(self.picker.protocol_type());
+            picker.set_background_color(self.protocol.background_color());
+            self.picker = picker;
+            self.canvas = Self::canvas(&self.source, font);
+        }
+        self.reset();
     }
 
     /// A protocol failure keeps the allocation alive so its cleanup still owns
@@ -125,7 +159,7 @@ impl NativeMascot {
     /// The old id is deleted before the replacement is transmitted.
     pub(crate) fn reset(&mut self) {
         self.queue_kitty_delete();
-        self.protocol = self.picker.new_resize_protocol(self.source.clone());
+        self.protocol = self.picker.new_resize_protocol(self.canvas.clone());
     }
 
     /// Bake the card colour under the PNG's transparent pixels. iTerm2
@@ -139,7 +173,7 @@ impl NativeMascot {
         }
         self.queue_kitty_delete();
         self.picker.set_background_color(background);
-        self.protocol = self.picker.new_resize_protocol(self.source.clone());
+        self.protocol = self.picker.new_resize_protocol(self.canvas.clone());
     }
 
     /// Drop a hidden welcome card's terminal-side resource. A later empty
@@ -573,6 +607,26 @@ mod tests {
     }
 
     #[test]
+    fn kitty_upload_fits_two_rows_after_font_shrinks() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut image = NativeMascot::new(ProtocolType::Kitty, (10, 20)).unwrap();
+        image.set_background([17, 19, 21, 255]);
+        image.resize(Some((9, 16)));
+        assert_eq!(image.protocol.background_color().0, [17, 19, 21, 255]);
+        let mut terminal = Terminal::new(TestBackend::new(image.columns() as u16, 2)).unwrap();
+        let frame = terminal
+            .draw(|f| {
+                f.render_stateful_widget(
+                    ratatui_image::StatefulImage::default(),
+                    f.area(),
+                    &mut image.protocol,
+                );
+            })
+            .unwrap();
+        assert!(frame.buffer[(0, 0)].symbol().contains(",s=36,v=32,"));
+    }
+
+    #[test]
     fn kitty_ids_are_deleted_before_replacement_and_on_retirement() {
         let mut image = NativeMascot::new(ProtocolType::Kitty, (10, 20)).unwrap();
         image.reset();
@@ -644,7 +698,7 @@ mod tests {
     #[test]
     fn source_png_is_bounded_and_keeps_transparency() {
         let image = NativeMascot::new(ProtocolType::Iterm2, (10, 20)).unwrap();
-        let (width, height) = image.aspect();
+        let (width, height) = (image.source.width(), image.source.height());
         assert!(width <= 512 && height <= 512);
         let original = 470.0 / 410.0;
         let working = f64::from(width) / f64::from(height);

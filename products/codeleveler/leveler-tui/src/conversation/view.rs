@@ -83,6 +83,7 @@ pub type ConvCacheEntry = (
 /// Painted source ranges share the line cache and preserve exact reading positions.
 #[derive(Debug, Clone)]
 pub struct SourceSpan {
+    pub(crate) gallery: Option<crate::image_preview::gallery::Strip>,
     pub receipt: bool,
     pub item: usize,
     pub call: Option<leveler_client_protocol::ToolCallId>,

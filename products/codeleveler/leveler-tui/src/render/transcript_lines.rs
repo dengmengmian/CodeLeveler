@@ -3553,6 +3553,7 @@ mod tests {
                 batch: None,
                 started_elapsed_secs: 0,
                 applied_diff: None,
+                images: None,
                 supersedes_refusal: false,
                 plan_created: None,
                 plan_steps: None,

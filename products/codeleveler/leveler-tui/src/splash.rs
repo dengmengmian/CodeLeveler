@@ -169,18 +169,9 @@ fn layout(
     } else {
         0
     };
-    // Terminal cells are about twice as tall as they are wide: a cell slot that
-    // preserves the illustration's aspect needs 2 * src_w / src_h columns per row.
     let live_image = state.welcome_image.as_ref().filter(|image| image.usable());
-    let (src_w, src_h) = live_image.map(NativeMascot::aspect).unwrap_or((2, 1));
-    let src_w = usize::try_from(src_w).unwrap_or(2).max(1);
-    let src_h = usize::try_from(src_h).unwrap_or(1).max(1);
-    // The mark is sized to the name and tagline beside it so it reads as a
-    // logo lockup, not an illustration.
     let mascot_h = MARK_ROWS.min(hero_h);
-    let mascot_w = (mascot_h * 2 * src_w)
-        .div_ceil(src_h)
-        .min(inner.saturating_sub(34));
+    let mascot_w = live_image.map_or(0, NativeMascot::columns);
     let mut use_mascot = live_image.is_some()
         && !theme.monochrome
         && state.surface == crate::btw::SurfaceFocus::Main
@@ -189,7 +180,7 @@ fn layout(
         && state.overlay.is_none()
         && height >= 16
         && mascot_h == MARK_ROWS
-        && mascot_w >= 4;
+        && mascot_w <= inner.saturating_sub(34);
     let hero_for = |use_mascot: bool| {
         if use_mascot {
             MARK_HERO_ROWS
@@ -646,6 +637,57 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn welcome_mark_is_scaled_and_centered_in_two_rows() {
+        use base64::Engine;
+        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui_image::picker::ProtocolType;
+        // The PNG includes a 10px transparent inset on each side.
+        for (font, expected) in [
+            ((10, 20), (37, 32)),
+            ((9, 16), (29, 25)),
+            ((10, 24), (45, 39)),
+        ] {
+            let mut s = state(Locale::Zh);
+            s.theme = Theme::dark();
+            s.size = (110, 40);
+            s.welcome_image = Some(NativeMascot::new(ProtocolType::Iterm2, font).unwrap());
+            let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+            let frame = terminal.draw(|f| crate::render::render(f, &mut s)).unwrap();
+            let seq = frame
+                .buffer
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .find(|v| v.contains("1337;File="))
+                .unwrap();
+            let payload = seq.split_once(':').unwrap().1.split('\x07').next().unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .unwrap();
+            let png = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            let mut bounds = (png.width(), png.height(), 0, 0);
+            for (x, y, p) in png.enumerate_pixels() {
+                if p[3] >= 128 {
+                    bounds = (
+                        bounds.0.min(x),
+                        bounds.1.min(y),
+                        bounds.2.max(x + 1),
+                        bounds.3.max(y + 1),
+                    );
+                }
+            }
+            let (left, top, right, bottom) = bounds;
+            assert_eq!(png.height(), u32::from(font.1) * 2);
+            assert_eq!(
+                (right - left, bottom - top),
+                expected,
+                "font {font:?}, bounds {bounds:?}"
+            );
+            assert!(top > 0 && top.abs_diff(png.height() - bottom) <= 1);
         }
     }
 

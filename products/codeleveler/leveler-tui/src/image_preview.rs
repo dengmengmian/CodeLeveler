@@ -6,6 +6,8 @@
 //! other terminal gets a text card. Windows and tmux never emit graphics
 //! escapes. A sent row keeps its records only until the transcript is rebuilt.
 
+pub(crate) mod gallery;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -262,6 +264,7 @@ pub(crate) fn remember_sent_images(
 
 /// Drop every sent preview. A rebuilt transcript does not carry the records.
 pub(crate) fn forget_sent_images(state: &mut AppState) {
+    state.tool_gallery.clear();
     state.sent_images.clear();
     state.sent_image_hover = None;
     state.sent_image_hits.clear();
@@ -518,6 +521,7 @@ pub(crate) fn preview_file(media_dir: &Path, sha256: &str, preview_path: &str) -
 }
 
 pub(crate) fn paint(frame: &mut Frame, state: &mut AppState) {
+    gallery::paint(frame, state);
     paint_with(frame, state, current_protocol(), None);
 }
 
@@ -667,14 +671,17 @@ pub(crate) fn paint_with(
 }
 
 pub(crate) fn take_cleanup(state: &mut AppState) -> Vec<String> {
-    state
+    let mut pending = state
         .image_preview_cache
         .as_mut()
         .map(|cache| std::mem::take(&mut cache.pending_cleanup))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    pending.append(&mut state.tool_gallery.cleanup);
+    pending
 }
 
 pub(crate) fn retire(state: &mut AppState) {
+    state.tool_gallery.clear();
     hide_pixels(state);
 }
 

@@ -4245,6 +4245,7 @@ dependencies = [
  "leveler-coding-grants",
  "leveler-definition-trust",
  "leveler-lifecycle",
+ "leveler-media",
  "leveler-model",
  "leveler-skills",
  "leveler-tools",

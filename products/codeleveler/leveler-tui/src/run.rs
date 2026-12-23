@@ -630,7 +630,7 @@ pub async fn run(
                     && (state.is_busy()
                         || state.running_user_shell().is_some()
                         || crate::runtime_status::animated_exclusive(&state)))
-                || (ticked && pending_runtime_paint)
+                || (ticked && (pending_runtime_paint || state.tool_gallery.ready()))
                 || (!state.is_busy() && pending_immediate_paint)
                 || (!state.is_busy()
                     && pending_background_paint

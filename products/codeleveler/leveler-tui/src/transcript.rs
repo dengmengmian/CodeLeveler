@@ -153,6 +153,8 @@ pub struct ToolTiming {
 /// A tool invocation .
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallBlock {
+    /// An archive failure has no displayable refs. Never project the host error.
+    pub images: Option<Result<Vec<leveler_model::StoredImageRef>, ()>>,
     pub timing: Option<ToolTiming>,
     pub id: ToolCallId,
     pub name: String,
@@ -2152,6 +2154,7 @@ impl TranscriptState {
             started_elapsed_secs,
             applied_diff: None,
             batch: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -2575,6 +2578,22 @@ impl TranscriptState {
                 .map(|call| (call.name.as_str(), call.arguments.as_str())),
             _ => None,
         })
+    }
+
+    pub(crate) fn set_tool_images(
+        &mut self,
+        id: &ToolCallId,
+        images: Vec<leveler_model::StoredImageRef>,
+        failed: bool,
+    ) {
+        if let Some(call) = self.tool_call_mut(id) {
+            call.images = if failed {
+                Some(Err(()))
+            } else {
+                (!images.is_empty()).then_some(Ok(images))
+            };
+            self.bump();
+        }
     }
 
     fn tool_call_mut(&mut self, id: &ToolCallId) -> Option<&mut ToolCallBlock> {
@@ -4660,6 +4679,7 @@ mod tests {
                 batch: None,
                 started_elapsed_secs: 0,
                 applied_diff: None,
+                images: None,
                 supersedes_refusal: false,
                 plan_created: None,
                 plan_steps: None,

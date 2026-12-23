@@ -1444,6 +1444,7 @@ use screens::{
 /// Conversation uses the workbench layout (Header / Conversation viewport /
 /// Plan / Input / Footer). Other screens keep the classic full-screen panes.
 pub fn render(frame: &mut Frame, state: &mut AppState) {
+    state.tool_gallery.begin_frame();
     crate::pending_steer::clear_hits(state);
     state.plan_hit = None;
     state.background_stop_hits.clear();
@@ -4688,6 +4689,7 @@ mod tests {
                 batch: None,
                 started_elapsed_secs: 0,
                 applied_diff: None,
+                images: None,
                 supersedes_refusal: false,
                 plan_created: None,
                 plan_steps: None,
@@ -5675,6 +5677,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -5862,6 +5865,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -5893,6 +5897,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -5933,6 +5938,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -5979,6 +5985,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,

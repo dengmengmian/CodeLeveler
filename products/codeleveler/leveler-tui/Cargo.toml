@@ -14,6 +14,7 @@ leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "..
 leveler-lifecycle = { workspace = true }
 leveler-client-protocol = { workspace = true }
 leveler-update = { workspace = true }
+leveler-media = { workspace = true }
 leveler-model = { workspace = true }
 leveler-skills = { workspace = true }
 ratatui = { workspace = true }

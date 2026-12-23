@@ -656,6 +656,21 @@ fn build_conversation(
                 _ => unreachable!("non-cacheable item handled above"),
             }
         }
+        let gallery = if let TranscriptItem::ToolGroup(group) = item {
+            let before = out.len();
+            let strip =
+                crate::image_preview::gallery::append(state, group.calls.iter(), width, &mut out);
+            copy.extend(std::iter::repeat_n(
+                crate::selection::PlainRow {
+                    skip: true,
+                    ..Default::default()
+                },
+                out.len() - before,
+            ));
+            strip
+        } else {
+            None
+        };
         let body_end = out.len();
         let copyable_reply =
             matches!(item, TranscriptItem::Assistant(block) if block.is_copyable_reply());
@@ -682,6 +697,7 @@ fn build_conversation(
                 _ => None,
             });
             sources.push(super::view::SourceSpan {
+                gallery,
                 receipt: false,
                 item: first_item,
                 call,
@@ -1140,7 +1156,9 @@ fn render_process_fold(
         t,
         state.elapsed_secs,
     ));
+    let receipt = sources.len();
     sources.push(super::view::SourceSpan {
+        gallery: None,
         receipt: true,
         item: fold.anchor,
         call: fold_anchor_key(items, fold),
@@ -1184,6 +1202,7 @@ fn render_process_fold(
                 state.focused_command(),
             ));
             sources.push(super::view::SourceSpan {
+                gallery: None,
                 receipt: false,
                 item: item_index,
                 call: Some(call.id.clone()),
@@ -1203,6 +1222,8 @@ fn render_process_fold(
             ),
         );
     }
+    sources[receipt].gallery =
+        crate::image_preview::gallery::append(state, members.into_iter(), width, out);
 }
 
 /// Render one memoized transcript item to lines, plus its disclosure hit rows

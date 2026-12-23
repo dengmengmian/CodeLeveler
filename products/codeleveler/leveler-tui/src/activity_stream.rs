@@ -1651,6 +1651,9 @@ pub(crate) fn is_conversation_visible(call: &ToolCallBlock) -> bool {
     if crate::tool_taxonomy::is_goal_lifecycle_control(&call.name) {
         return false;
     }
+    if call.images.is_some() {
+        return true;
+    }
     // Silent tools (exploration probes, goal bookkeeping) stay out unless they
     // failed — a failure is always user-facing.
     match activity_visibility(&call.name, &call.arguments) {
@@ -4462,6 +4465,7 @@ pub(crate) fn child_activity_lines(
             expanded: false,
             stop: StopRequest::None,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -4666,6 +4670,7 @@ mod tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
@@ -8751,6 +8756,7 @@ mod compact_command_tests {
             batch: None,
             started_elapsed_secs: 0,
             applied_diff: None,
+            images: None,
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,

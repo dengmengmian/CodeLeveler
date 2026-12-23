@@ -699,6 +699,7 @@ pub struct AppState {
     pub(crate) sent_image_hover: Option<(usize, usize)>,
     /// Last painted sent-chip cells.
     pub(crate) sent_image_hits: Vec<crate::image_preview::SentChipHit>,
+    pub(crate) tool_gallery: crate::image_preview::gallery::Gallery,
     /// Decoded preview and any Kitty delete the next flush must send.
     pub(crate) image_preview_cache: Option<crate::image_preview::PreviewCache>,
     /// Whether the current model accepts images (from the snapshot, spec §42).
@@ -1206,6 +1207,7 @@ impl AppState {
             sent_images: Vec::new(),
             sent_image_hover: None,
             sent_image_hits: Vec::new(),
+            tool_gallery: Default::default(),
             image_preview_cache: None,
             vision: false,
             sessions: Vec::new(),

@@ -379,6 +379,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let scroll =
         crate::conversation::geometry::effective_scroll(state.conv.scroll, follow, total, height);
 
+    state.tool_gallery.visible(&sources, scroll, content);
     // Publish review-card hit rows from the same projection that paints them.
     // Identity is the durable review id, never a line number a reflow changes.
     state.review_hits.clear();
