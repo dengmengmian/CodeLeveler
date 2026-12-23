@@ -30,6 +30,7 @@ mod manage;
 mod notify;
 mod notify_host;
 
+mod session_wakeup;
 mod store;
 
 use std::path::PathBuf;
@@ -55,6 +56,10 @@ pub use notify::{
     notification_identifier, plan_owns_occurrence, simple_display_notification, sync_notification,
 };
 pub use notify_host::platform_gateway;
+pub use session_wakeup::{
+    MAX_SESSION_WAKEUP_LIFETIME_SECS, MAX_SESSION_WAKEUP_NAME_BYTES,
+    MAX_SESSION_WAKEUP_PROMPT_BYTES, NewSessionWakeup, SessionWakeup, SessionWakeupStatus,
+};
 pub use store::{Claim, HandedOffRun, Recovered, RunFacts, RunOutcome, ScheduleStore};
 pub use wakeup::{WakeupError, WakeupRegistration, WakeupSpec, WakeupStatus};
 

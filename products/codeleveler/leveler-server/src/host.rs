@@ -149,6 +149,7 @@ impl ServerHost {
         app.start_config_watcher();
         app.spawn_capability_refresh();
         runtime.spawn_config_bridge();
+        runtime.spawn_session_wakeups();
 
         // Existing host contract: bind the per-repo Unix socket (workspace
         // ownership lock), open DB/engine, reap ended boots, sweep media, and

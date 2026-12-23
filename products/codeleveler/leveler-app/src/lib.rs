@@ -1132,6 +1132,9 @@ pub struct Application {
     /// first schedule request. It owns no scheduler: definitions, runs and
     /// grants live in the same store the CLI and the OS wakeup driver use.
     schedule: tokio::sync::Mutex<Option<Arc<leveler_schedule::ScheduleManager>>>,
+    /// Wakes the runtime's session-wakeup driver when a declaration changes or
+    /// a session stream gains a subscriber, so it need not poll an idle store.
+    session_wakeup_notify: Arc<tokio::sync::Notify>,
     /// Commands this boot is handling — see
     /// [`interactive::InProcessRuntimeClient`]. Kept beside the boot because
     /// "a receipt of this boot that is not in flight" is a fact about the
@@ -1691,6 +1694,7 @@ impl Application {
             computer,
             native,
             schedule: tokio::sync::Mutex::new(None),
+            session_wakeup_notify: Arc::new(tokio::sync::Notify::new()),
             in_flight_commands: Default::default(),
             review_live: Default::default(),
             memory,
@@ -1720,6 +1724,10 @@ impl Application {
         &self,
     ) -> &std::sync::Arc<plaintext_disclosure::PlaintextDisclosures> {
         &self.plaintext_disclosures
+    }
+
+    pub fn session_wakeup_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.session_wakeup_notify.clone()
     }
 
     /// The configuration generation in force right now.
@@ -2768,8 +2776,12 @@ impl Application {
                     manager.clone(),
                 )));
                 registry.register(Arc::new(schedule_tools::ScheduleManageTool::new(
-                    manager,
+                    manager.clone(),
                     schedule_tools::dispatch_trigger(&self.layout),
+                )));
+                registry.register(Arc::new(schedule_tools::SessionScheduleTool::new(
+                    manager.store().clone(),
+                    self.session_wakeup_notify(),
                 )));
             }
             Err(error) => tracing::warn!(

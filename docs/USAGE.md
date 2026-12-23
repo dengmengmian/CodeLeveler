@@ -151,6 +151,15 @@ A run that happens with nobody present needs `--grant-unattended`; add `--allow-
 
 In the TUI, `/schedules` opens the definition list, detail and edit form. The agent has the same operations through the `schedule_inspect` and `schedule_manage` tools.
 
+### Session-level wakeups
+
+To keep working inside the current conversation on an interval (for example, checking another project for changes every minute and reporting here), the agent uses the `session_schedule` tool instead of writing a `while true` loop. The tool belongs to the `schedule` capability pack, operates only on the current session, and is unavailable to subagents:
+
+- `create` takes `prompt` and `interval_secs` (1 second to one year), plus optional `name` and either `expires_in_secs` or `expires_at` (at most one year ahead). It needs no unattended grant and never creates a `schedule_definitions` row.
+- `list`, `pause`, `resume` and `cancel` inspect the current session's wakeups, stop firing while keeping the declaration, restart the interval from the resume time, or remove it permanently.
+
+When a slot is due, the runtime starts a new turn in the **same session**, using that session's model, live permission profile and normal approval flow; it does not invent unattended authority or run a separate shell. Between triggers no model or shell is used. If a turn is already running or user input is waiting, due triggers wait at low priority and merge into one later follow-up turn instead of interrupting the active turn. Declarations are persisted in the user schedule store but fire only while the session is open (a client is subscribed to its event stream) and not archived: closing the session stops triggers, reopening restores unexpired wakeups with at most one catch-up slot, expired wakeups never fire and cannot be resumed, and deleting the session removes its wakeups. Session wakeups stay separate from unattended automation: `schedule_inspect` / `schedule_manage`, grants and OS wakeup semantics are unchanged.
+
 ## Task workbench and diagnostics
 
 `/tasks` opens one read-only workbench over the current session's goal, child agents, background tasks and reviews, the schedule definitions and their last runs, and every durable session in the global store. `Tab` switches Active / Recent / All; Enter opens the existing detail page (Activity, Goal, or the Schedules page); `x` cancels a current-session task through the runtime; `r` re-reads the two snapshot sources. Session rows carry a snapshot time; child and background rows update live. Cross-workspace sessions are read-only here because this runtime cannot open another workspace's store.
