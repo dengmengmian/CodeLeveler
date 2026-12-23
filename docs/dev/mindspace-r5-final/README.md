@@ -6,8 +6,8 @@
 | --- | --- |
 | IMPLEMENTATION COMPLETE | 是（分支 `mindspace-r5-final`；产品修复 + 验证 + 报告） |
 | VALIDATION COMPLETE | 是（macOS arm64 本地 V1 范围内；完成项与未测项分别列于 `acceptance-matrix.md`、`release-gap-ledger.md`） |
-| COMMITTED | 见最终 `report.md` / `git log`（本地分支提交，未 push/tag/release） |
-| INTEGRATED | 见最终 `report.md`（本地 main Fast-Forward 状态） |
+| COMMITTED | 是（本地提交 `a27acb62`；收尾 docs-only 提交见 local main；未 push/tag/release） |
+| INTEGRATED | 是（local main Fast-Forward；`LOCAL_MAIN_INTEGRATION = PASS`，详见 `final-main-validation.md`） |
 | INSTALLED / RELEASED | **否**（未替换 `/opt/homebrew/bin/leveler`，未发布） |
 
 > 未完成/边界集中记录在 `release-gap-ledger.md`；本索引不把未验证项写成 PASS。`LOCAL_V1_ENGINEERING = CLOSED` 仅限 macOS 本地已验证范围；`RELEASE_READINESS = NOT_GO`。
@@ -56,6 +56,7 @@ RELEASE_READINESS           = NOT_GO
 | 质量与成本 | `knowledge-quality-final.md`、`token-cost-final.md` |
 | 性能 | `performance-final.md` |
 | 真实产品 | `real-product-acceptance.md`、`ui-parallel-interface-contract.md` |
+| 集成与最终验证 | `final-main-validation.md` |
 | 原始证据 | `evidence/`、`EVIDENCE_MANIFEST.md`、`EVIDENCE_MANIFEST.json` |
 
 ## 本轮关键修复摘要

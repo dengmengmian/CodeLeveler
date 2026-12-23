@@ -1,9 +1,9 @@
 {
   "program": "MindSpace R5 Final — Local V1 Engineering Closure",
-  "generated_at_utc": "2026-12-23T12:22:27Z",
+  "generated_at_utc": "2026-12-23T12:49:36Z",
   "evidence_root": "docs/dev/mindspace-r5-final/evidence",
-  "file_count": 97,
-  "total_bytes": 14879523,
+  "file_count": 104,
+  "total_bytes": 14996004,
   "files": [
     {
       "path": "evidence/desktop-r3/r3-real-evidence.json",
@@ -271,6 +271,61 @@
       "sha256": "3a8508740a6299d9e35a125c8cb005469cfc40cd4c3fba372117d89ef20d4030"
     },
     {
+      "path": "evidence/final-main-validation/arch.log",
+      "bytes": 86,
+      "sha256": "d5cfb7c2506ebf7b8bcd71aad48ae09182fe7d264f47699f2d1c39149b3ef65a"
+    },
+    {
+      "path": "evidence/final-main-validation/clippy.log",
+      "bytes": 8284,
+      "sha256": "c924c2d6c14249bc255b8816699e1501f89d485ec0927a6bc236643cd3fbf403"
+    },
+    {
+      "path": "evidence/final-main-validation/identity.txt",
+      "bytes": 324,
+      "sha256": "775a1ce0f2bc2a39ceeb722e1b707f56b71eefdc27e4741ca184d91a3404dfa5"
+    },
+    {
+      "path": "evidence/final-main-validation/release-build.log",
+      "bytes": 25136,
+      "sha256": "8d006f20601b93b7c226dd1e4daf28c1b380db71ceb72b4047dc2e87106558f8"
+    },
+    {
+      "path": "evidence/final-main-validation/schema-check.log",
+      "bytes": 1511,
+      "sha256": "0a340ebb0f4c1cb3eb8530c3a3c4206da78da22eafc18b34782a9ef9b4cf7dd6"
+    },
+    {
+      "path": "evidence/final-main-validation/test-app-mindspace.log",
+      "bytes": 8041,
+      "sha256": "3128caad899364ece53599067d4667cc26fedbb09407340df3988ac7a5777789"
+    },
+    {
+      "path": "evidence/final-main-validation/test-app-unit-mindspace.log",
+      "bytes": 21273,
+      "sha256": "de2f2dee24f1094b933a26c04cc438987d1edd83f5906069a35f788129c1bcf4"
+    },
+    {
+      "path": "evidence/final-main-validation/test-cli.log",
+      "bytes": 13030,
+      "sha256": "8e81648e7af2515a6e77fcbb68bc806a5264123cff1b16f6b58ca9f1acc138e4"
+    },
+    {
+      "path": "evidence/final-main-validation/test-leveler-mindspace.log",
+      "bytes": 16279,
+      "sha256": "1a50b764ff667a3925c5b638bf7b1049609b1cbd00428143c7383ea0f0df761c"
+    },
+    {
+      "path": "evidence/final-main-validation/test-organizer-real-provider-smoke.log",
+      "bytes": 3340,
+      "sha256": "2c9a5d15f6d0b23f5e6e1c16d479d03352d76beaea55de195cdafcf478d4e6f9"
+    },
+    {
+      "path": "evidence/final-main-validation/workspace-check.log",
+      "bytes": 25348,
+      "sha256": "e63b86d12635f9ed6e27079ad852b89c6b293f2b476a5d50a93925cad1631cab"
+    },
+    {
       "path": "evidence/gates/arch.log",
       "bytes": 86,
       "sha256": "d5cfb7c2506ebf7b8bcd71aad48ae09182fe7d264f47699f2d1c39149b3ef65a"
@@ -416,11 +471,6 @@
       "sha256": "c7071192efccb3fa479f0874140b73427d00ee1eb5762da2ee1c7ab5fc1d7c22"
     },
     {
-      "path": "evidence/run.log",
-      "bytes": 843,
-      "sha256": "959184816dfe127ed73e6a8b6f2e60255d23cf49a2a51b60271c5a9f2efc91f6"
-    },
-    {
       "path": "evidence/scale/build.log",
       "bytes": 2978,
       "sha256": "95bb2b0e21fc84b1dddc9dd7ca3c195ee753032203c984cb96c4008922c8ceb0"
@@ -469,21 +519,6 @@
       "path": "evidence/scale/scale-5000.time.log",
       "bytes": 777,
       "sha256": "1192c43c116a2795f8898d6441eab5726e472d14e1fe29718be2cfd0166ff464"
-    },
-    {
-      "path": "evidence/test-organizer-deterministic.log",
-      "bytes": 1719,
-      "sha256": "ac8d3585a0da45fb96c1f0aca6310933193d635ffbdcc3235ff599d613af84cb"
-    },
-    {
-      "path": "evidence/test-organizer-prompt-cost.log",
-      "bytes": 968,
-      "sha256": "277f24a78e9200b85a55b5038bd5898557205ad200fb4c207ae7a13a74f9a7fe"
-    },
-    {
-      "path": "evidence/test-organizer-real-provider-smoke.log",
-      "bytes": 2641,
-      "sha256": "948d25a3b2448bd63b4e1f6acd6e391f067e1969a230fdba60e37ccce16cf2a9"
     },
     {
       "path": "evidence/tui-pty.log",
