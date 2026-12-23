@@ -1,0 +1,119 @@
+{
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "version": "1.0.30 (f564963bb263)"
+  },
+  "provider_task": {
+    "rc": 0,
+    "duration_s": 11.553,
+    "tool_calls": 6,
+    "tool_errors": 0,
+    "final": "Done — the form at http://127.0.0.1:59623/form was filled and saved successfully.\n\n- Name field filled with `brave-r4` (confirmed in the snapshot: `value=\"brave-r4\"`)\n- Save button clicked\n- Final page status: **SAVED**, with the server response `{\"kind\": \"form\", \"name\": \"brave-r4\"}` displayed on the page",
+    "saves": [
+      {
+        "kind": "form",
+        "page": null,
+        "value": "brave-r4",
+        "body": {
+          "kind": "form",
+          "name": "brave-r4"
+        }
+      }
+    ],
+    "monitor": {
+      "main_pids": [
+        94609
+      ],
+      "launch_count": 1,
+      "peak_processes": 7,
+      "leftover_before_cleanup": [],
+      "killed_leftovers": []
+    },
+    "tool_calls_detail": [
+      [
+        "capability",
+        "enable",
+        false,
+        []
+      ],
+      [
+        "browser_tab",
+        "navigate",
+        false,
+        [
+          "browser: Brave Browser (brave:c66c1b39, cdp) Chrome/159.0.8154.113",
+          "environment: Temporary browser environment (tmp_2807ea3841466992 · ephemeral · headless)"
+        ]
+      ],
+      [
+        "browser_tab",
+        "snapshot",
+        false,
+        [
+          "environment: Temporary browser environment (tmp_2807ea3841466992 · ephemeral · headless)"
+        ]
+      ],
+      [
+        "browser_act",
+        "fill",
+        false,
+        [
+          "browser: Brave Browser (brave:c66c1b39, cdp) Chrome/159.0.8154.113",
+          "environment: Temporary browser environment (tmp_2807ea3841466992 · ephemeral · headless)"
+        ]
+      ],
+      [
+        "browser_act",
+        "click",
+        false,
+        [
+          "browser: Brave Browser (brave:c66c1b39, cdp) Chrome/159.0.8154.113",
+          "environment: Temporary browser environment (tmp_2807ea3841466992 · ephemeral · headless)"
+        ]
+      ],
+      [
+        "browser_tab",
+        "snapshot",
+        false,
+        [
+          "environment: Temporary browser environment (tmp_2807ea3841466992 · ephemeral · headless)"
+        ]
+      ]
+    ],
+    "used_brave_identity": true
+  },
+  "profile_create": {
+    "rc": 0,
+    "stdout": "{\n  \"id\": \"prof_c6dbbbf39fe5\",\n  \"display_name\": \"BraveEnv\",\n  \"kind\": \"persistent\",\n  \"browser\": {\n    \"family\": \"candidate\",\n    \"channel\": \"stable\",\n    \"candidate_id\": \"brave:c66c1b39\"\n  },\n  \"preferred_mode\": \"headless\",\n  \"agent_accessible\": true\n}\n",
+    "stderr": "",
+    "profile": {
+      "id": "prof_c6dbbbf39fe5",
+      "display_name": "BraveEnv",
+      "kind": "persistent",
+      "browser": {
+        "family": "candidate",
+        "channel": "stable",
+        "candidate_id": "brave:c66c1b39"
+      },
+      "preferred_mode": "headless",
+      "agent_accessible": true
+    }
+  },
+  "profile_open_headless": {
+    "rc": 0,
+    "stdout": "Opened environment BraveEnv [prof_c6dbbbf39fe5] in headless mode\nHeadless browser opened and closed cleanly; environment data kept.\n",
+    "stderr": ""
+  },
+  "profile_open_headed": {
+    "mains_before_close": [
+      "94804 <TMP>/home/Applications/Brave Browser.app/Contents/MacOS/Brave Browser --remote-debugging-port=0 --user-data-dir=<TMP>/home/browser/profiles/prof_c6dbbbf39fe5/data --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+    ],
+    "proc_rc": 0,
+    "stdout": "Opened environment BraveEnv [prof_c6dbbbf39fe5] in headed mode\nClose the browser window to finish; profile data is kept.\nBrowser closed gracefully; environment data kept.\n",
+    "stderr_tail": "",
+    "leftover_after": [],
+    "headed_flag_absent": true
+  },
+  "leftover_browser_procs_root": []
+}

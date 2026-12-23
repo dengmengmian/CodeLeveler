@@ -1,0 +1,7 @@
+{
+  "ack": 202,
+  "rc": 1,
+  "stop_duration_s": 5.12,
+  "log_tail": "CodeLeveler server ready: http://127.0.0.1:61094\n  runtime: b5b57fc4-9407-4d28-9c53-b4288aba5a63\n2026-12-23T03:00:43.847768Z  WARN leveler_server::host: server drain did not complete inside the grace window; forcing runtime shutdown\n2026-12-23T03:00:43.892016Z  WARN leveler_app::interactive: reaped zombie running turns reaped=1\n2026-12-23T03:00:43.892062Z  WARN leveler_agent::coding::run: could not persist finalization phase start error=stale ownership for task a91fe087-80bc-4e36-8dad-be5c73be1964: expected epoch 1, current owner None at epoch 2 phase=resolving_outcome\n2026-12-23T03:00:43.892303Z  WARN leveler_agent::coding::run: could not persist finalization phase start error=stale ownership for task a91fe087-80bc-4e36-8dad-be5c73be1964: expected epoch 1, current owner None at epoch 2 phase=publishing_terminal\n",
+  "mutations": {}
+}

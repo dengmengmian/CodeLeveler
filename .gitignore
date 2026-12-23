@@ -170,3 +170,4 @@ leveler-chat-*.md
 !/docs/dev/browser-capability-r4/evidence/*/*.log
 !/docs/dev/browser-capability-r4/evidence/*/*.txt
 !/docs/dev/browser-capability-r4/evidence/*/*.png
+!/docs/dev/browser-capability-r4/evidence/*/*.jsonl

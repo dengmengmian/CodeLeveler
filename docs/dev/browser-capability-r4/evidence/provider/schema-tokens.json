@@ -1,0 +1,22 @@
+{
+  "note": "Runtime tool_surface_changed log; initial surface unchanged at 2996 tokens; browser delta 1005 (R3) -> 1119 (R4 environment clarification, +114 tokens).",
+  "binary": {
+    "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "version": "1.0.30 (f564963bb263)"
+  },
+  "raw": {
+    "binary": {
+      "path": "<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/leveler",
+      "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+      "version": "1.0.30 (f564963bb263)"
+    },
+    "enum_line_present": true,
+    "other": {
+      "tool_count": null,
+      "schema_tokens": null,
+      "loaded_schema_tokens": null,
+      "line": "2026-12-23T03:10:23.382971Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=4115 loaded_schema_tokens=1119 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+    }
+  }
+}

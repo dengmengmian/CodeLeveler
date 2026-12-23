@@ -1,0 +1,417 @@
+{
+  "T08": {
+    "T08": {
+      "status": "PASS",
+      "session_id": "6b21bc63-03c4-4b28-9624-20e0170ad37e",
+      "turn1_final": "The page loaded successfully. Its heading is **\"PAGE A\"** (the page also contains a \"Field A\" textbox and a \"Save A\" button, but nothing was submitted or clicked).",
+      "turn1_duration_s": 11.601,
+      "killed_main_pid": 84768,
+      "killed_gone": true,
+      "turn2_final": "Done. Field B was filled with `recover-r4` and Save B was clicked. The snapshot confirms the final status: **SAVED** — the page now displays `SAVED {\"kind\": \"page-b\", \"page\": \"b\", \"value\": \"recover-r4\"}`.",
+      "turn2_duration_s": 8.746,
+      "saves_after_turn2": [
+        {
+          "kind": "page-b",
+          "page": "b",
+          "value": "recover-r4",
+          "body": {
+            "kind": "page-b",
+            "page": "b",
+            "value": "recover-r4"
+          }
+        }
+      ],
+      "recovered_value": true,
+      "launch_pids": [
+        84768,
+        85136
+      ],
+      "launch_count": 2,
+      "peak_processes": 13,
+      "server_rc": 0,
+      "leftover_browser_processes": [],
+      "server_log_tail": "CodeLeveler server ready: http://127.0.0.1:56760\n  runtime: 20c1b4a4-0980-41b2-abfa-06298018ce00\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 30.98
+  },
+  "MA06": {
+    "MA06": {
+      "status": "PASS",
+      "profile_id": "prof_f9260d80fca2",
+      "owner_final": "Yes — the page at http://127.0.0.1:56758/who (title \"WHO\") shows `account=none` along with the text `NOT_LOGGED_IN`. Nothing was modified; I only navigated and took a snapshot.",
+      "contender_final": "The browser profile is busy, so per your instructions I stopped without fetching the page any other way.\n\n**Result: no heading retrieved.** The browser tool reported:\n\n> `browser profile busy: browser environment 'Shared' is already in use` (outcome: not_sent — no page action was sent)\n\nI did not touch any already-open browser, and I did not fall back to curl or any non-browser tool. If you close whatever is using that environment and retry, I can read the heading from http://127.0.0.1:56758/page-a.",
+      "contender_busy_language": true,
+      "page_a_browser_requests": 0,
+      "page_a_nonbrowser_requests": 0,
+      "nonbrowser_uas": [],
+      "owner_shared_browser_pids_before": [
+        "84781 <USER>/Develop/app/deng<USER>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<TMP> --headless=new --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain"
+      ],
+      "owner_browser_still_alive": true,
+      "launch_pids": [
+        84781
+      ],
+      "peak_processes": 13,
+      "server_rc": 0,
+      "leftover": [],
+      "server_log_tail": "CodeLeveler server ready: http://127.0.0.1:56763\n  runtime: 616cb68a-1826-4c60-81b0-b2a3d00b2c75\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 42.33
+  },
+  "MA07": {
+    "MA07": {
+      "status": "PASS",
+      "session_a": "df101a57-929d-4f9c-bfe9-9d402d01e184",
+      "session_b": "b17bbcbd-b454-4625-8226-69871cf4a3c2",
+      "pid_a": 85921,
+      "pid_b": 86223,
+      "pid_a_gone": true,
+      "pid_b_alive_before_b_save": true,
+      "pid_b_alive_after_b_save": true,
+      "b_save_final": "Done — the save succeeded. On http://127.0.0.1:57109/page-b:\n\n- Filled **Field B** with `ma07b` (confirmed present in the field)\n- Clicked **Save B**\n- The page now displays: **SAVED {\"kind\": \"page-b\", \"page\": \"b\", \"value\": \"ma07b\"}**",
+      "b_save_value": true,
+      "a_recovery_final": "The heading on http://127.0.0.1:57109/page-a is again **\"PAGE A\"**. Nothing was modified — the page was just opened and read (it still shows the \"Field A\" textbox and \"Save A\" button).",
+      "launch_pids": [
+        85921,
+        86223,
+        86907
+      ],
+      "launch_count": 3,
+      "peak": 24,
+      "server_rc": 0,
+      "leftover": [],
+      "log_tail": "CodeLeveler server ready: http://127.0.0.1:57110\n  runtime: 8d361bef-0323-4e90-b4b4-0e45a0c5345e\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 30.99
+  },
+  "ISOLATION": {
+    "SERVER_ISOLATION": {
+      "status": "PASS",
+      "session_ids": [
+        "da102459-53b2-4331-9d62-c600ffc9d33b",
+        "87f4d6b3-bf42-430d-8727-1b25882c2978"
+      ],
+      "final_a": "The /who page (in this temporary, isolated browser environment) reports:\n\n- **account=acctA**\n- **marker=isoA**\n- session=isoA, ls=isoA, idb=isoA (session/localStorage/IndexedDB all carry the same marker); data is empty.\n\nNothing was modified — both pages were only opened and read.",
+      "final_b": "Done. After opening the login URL and then http://127.0.0.1:57750/who, the page (title \"WHO acctB\") shows:\n\n- **Account:** acctB\n- **Marker:** isoB\n\nThe snapshot also shows session, localStorage (`ls`), and IndexedDB (`idb`) values all set to `isoB`. Nothing was modified — these were read-only navigation and snapshot actions.",
+      "who_cookies": [
+        "r4_account=acctA; r4_marker=isoA; r4_visit=isoA",
+        "r4_account=acctB; r4_marker=isoB; r4_visit=isoB"
+      ],
+      "launch_pids": [
+        87333,
+        87371
+      ],
+      "launch_count": 2,
+      "peak": 25,
+      "server_rc": 0,
+      "leftover": []
+    },
+    "SERVER_CAPABILITIES": {
+      "browser_fact": {
+        "available": true,
+        "candidate": "chrome-for-testing:6b400d65",
+        "candidates": [
+          {
+            "auto_eligible": true,
+            "id": "chrome-for-testing:6b400d65",
+            "name": "Google Chrome for Testing",
+            "product": "chrome",
+            "protocol": "cdp"
+          },
+          {
+            "auto_eligible": true,
+            "id": "chrome-for-testing:dd44fdab",
+            "name": "Google Chrome for Testing",
+            "product": "chrome",
+            "protocol": "cdp"
+          },
+          {
+            "auto_eligible": false,
+            "id": "path-chromium-dae290f9",
+            "name": "Chromium",
+            "product": "chromium",
+            "protocol": "cdp"
+          },
+          {
+            "auto_eligible": false,
+            "id": "safari:09c73ad3",
+            "name": "Safari",
+            "product": "safari",
+            "protocol": "webdriver"
+          }
+        ],
+        "default_available": true,
+        "installed": true,
+        "live": false,
+        "live_connected": false,
+        "product": "chrome",
+        "supported_candidate": true,
+        "tool_available": true
+      },
+      "full_access_allowed": true,
+      "auto_approve": true,
+      "api_version": "v1",
+      "protocol": {
+        "major": 1,
+        "minor": 24
+      }
+    },
+    "SERVER_NO_LEAK": {
+      "workspace_root_visible_in_authenticated_api": true,
+      "home_profile_path_or_secret_leak": false,
+      "token_leak_in_api_or_ready": false,
+      "token_leak_in_log_tail": false,
+      "path_leak_in_log_tail": false,
+      "error_404_status": 404,
+      "error_404_body": {
+        "error": {
+          "code": "session_not_found",
+          "details": {},
+          "message": "session not found",
+          "retryable": false
+        },
+        "request_id": "srv-217e79b485155c0d"
+      },
+      "error_404_leak": false,
+      "log_tail_sample": "CodeLeveler server ready: http://127.0.0.1:57751\n  runtime: 2b6f5896-a593-4bf2-9cc1-973fd1ae30d2\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 15.97
+  },
+  "MA09": {
+    "MA09": {
+      "status": "PASS",
+      "session_id": "c7f4b3b7-a748-4aa1-ae44-fd6b2c604f2c",
+      "disconnected_event": {
+        "disconnected": true
+      },
+      "turn1_final": "The page now shows **DONE mutated srvdisconnect**.\n\nSummary: I opened http://127.0.0.1:57393/submit-once?tag=srvdisconnect, clicked the \"Submit Once\" button exactly once (status went from \"idle\" → \"PENDING\"), waited, and the final page status is **DONE mutated srvdisconnect**. No further clicks were made.",
+      "turn1_ack": 202,
+      "reconnect_snapshot_received": true,
+      "turn2_final": "The status page shows **mutation srvdisconnect count=1** — exactly one mutation was recorded, consistent with the single \"Submit Once\" click from the previous step. No new submission was performed.",
+      "mutation_count": 1,
+      "post_requests": 1,
+      "request_count_total": 75,
+      "launch_pids": [
+        86427
+      ],
+      "launch_count": 1,
+      "peak": 13,
+      "server_rc": 0,
+      "leftover": [],
+      "log_tail": "CodeLeveler server ready: http://127.0.0.1:57394\n  runtime: 33a1c387-6237-46bb-b036-d632771c2567\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 37.11
+  },
+  "MA0310": {
+    "MA03": {
+      "status": "PASS",
+      "session_ids": [
+        "01225472-fa28-4da9-b3dc-15ec7fe79670",
+        "ed966a4d-0d67-47fc-86b0-baf92d2b48ee"
+      ],
+      "final_a": "I read the page at http://127.0.0.1:56759/orders (read-only, nothing modified). Here's what it shows:\n\n- **Account name:** acctA\n- **Order count:** 3\n- **Total:** 125\n- **Order IDs:** A-101, A-102, A-103 (with values 10, 45, and 70 respectively)",
+      "final_b": "Read the page at http://127.0.0.1:56759/orders (read-only, nothing modified):\n\n- **Account name:** acctB\n- **Order count:** 2\n- **Total:** 300\n- **Order IDs:** B-201 (100), B-202 (200)",
+      "orders_cookies": [
+        "r4_account=acctA; r4_marker=srvA",
+        "r4_account=acctB; r4_marker=srvB"
+      ],
+      "duration_a": 8.839,
+      "duration_b": 9.937,
+      "seed_login_saves": [
+        {
+          "session_started": 1,
+          "rule_delivery": 1,
+          "skill_delivery": 1,
+          "stream_attempt_started": 4,
+          "reasoning_started": 1,
+          "reasoning_delta": 32,
+          "reasoning_completed": 1,
+          "assistant_delta": 84,
+          "progress_updated": 8,
+          "usage": 4,
+          "assistant_text": 2,
+          "tool_call": 3,
+          "tool_result": 3,
+          "finished": 1,
+          "delivery_committed": 1,
+          "session_completed": 1
+        },
+        {
+          "session_started": 1,
+          "rule_delivery": 1,
+          "skill_delivery": 1,
+          "stream_attempt_started": 4,
+          "reasoning_started": 1,
+          "reasoning_delta": 90,
+          "reasoning_completed": 1,
+          "assistant_delta": 114,
+          "progress_updated": 8,
+          "usage": 4,
+          "assistant_text": 2,
+          "tool_call": 3,
+          "tool_result": 3,
+          "finished": 1,
+          "delivery_committed": 1,
+          "session_completed": 1
+        }
+      ]
+    },
+    "MA10": {
+      "status": "PASS",
+      "session_id": "a848d412-1e19-42a8-8237-93a918e48e65",
+      "turn1_final": "The page at http://127.0.0.1:56759/who (opened in environment prof_f43840552bae) reports:\n\n- **account:** acctA\n- **marker:** srvA\n\nOther fields shown for reference: `data=` and `session=` are empty, while `ls=srvA` and `idb=srvA` (localStorage/IndexedDB values also say srvA). Nothing was modified — the page was only opened and read.",
+      "turn2_final": "The page at http://127.0.0.1:56759/who in environment prof_50093b9ef9ba (Business) reports:\n\n- **account:** acctB\n- **marker:** srvB\n\nOther fields for reference: `data=` and `session=` are empty, while `ls=srvB` and `idb=srvB` (localStorage/IndexedDB also say srvB). Nothing was modified — the page was only opened and read.",
+      "turn3_final": "Back in environment prof_f43840552bae (Personal), the page at http://127.0.0.1:56759/who still reports:\n\n- **account:** acctA\n- **marker:** srvA\n\n(Also unchanged: `data=` and `session=` empty, `ls=srvA`, `idb=srvA`.) Nothing was modified — the page was only opened and read.",
+      "who_cookies": [
+        "r4_account=acctA; r4_marker=srvA",
+        "r4_account=acctB; r4_marker=srvB",
+        "r4_account=acctA; r4_marker=srvA"
+      ],
+      "cookie_sequence": [
+        "A",
+        "B",
+        "A"
+      ],
+      "who_requests": 3
+    },
+    "server_ma03": {
+      "launch_pids": [
+        86047,
+        86148
+      ],
+      "launch_count": 2,
+      "peak_processes": 20,
+      "server_rc": 0,
+      "leftover": [],
+      "log_tail": "CodeLeveler server ready: http://127.0.0.1:57128\n  runtime: be194a40-a613-406e-9c67-edaac85ca8f0\n",
+      "capabilities_before": {
+        "requests": 5,
+        "saves": 0,
+        "saves_list": [],
+        "mutations": {},
+        "drafts": {},
+        "logged_in": {
+          "acctA": "srvA",
+          "acctB": "srvB"
+        },
+        "valid_sessions": {
+          "acctA": [
+            "srvA"
+          ],
+          "acctB": [
+            "srvB"
+          ]
+        },
+        "items": [
+          {
+            "id": 1,
+            "title": "Widget Alpha",
+            "category": "hardware",
+            "note": ""
+          },
+          {
+            "id": 2,
+            "title": "Widget Beta",
+            "category": "hardware",
+            "note": ""
+          },
+          {
+            "id": 3,
+            "title": "Gadget Gamma",
+            "category": "tools",
+            "note": ""
+          },
+          {
+            "id": 4,
+            "title": "Widget Delta",
+            "category": "hardware",
+            "note": ""
+          },
+          {
+            "id": 5,
+            "title": "Gizmo Epsilon",
+            "category": "tools",
+            "note": ""
+          },
+          {
+            "id": 6,
+            "title": "Widget Zeta",
+            "category": "hardware",
+            "note": ""
+          }
+        ],
+        "popup_signals": [],
+        "uploads": [],
+        "downloads": 0,
+        "paths": [
+          "/login",
+          "/favicon.ico",
+          "/login",
+          "/favicon.ico",
+          "/admin/summary"
+        ]
+      }
+    },
+    "server_ma10": {
+      "launch_pids": [
+        86772,
+        88138
+      ],
+      "launch_count": 2,
+      "peak_processes": 18,
+      "server_rc": 0,
+      "leftover": [],
+      "log_tail": "CodeLeveler server ready: http://127.0.0.1:57502\n  runtime: be194a40-a613-406e-9c67-edaac85ca8f0\n"
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 108.66
+  },
+  "SHUTDOWN": {
+    "SERVER_SHUTDOWN_NORMAL": {
+      "status": "PASS",
+      "rc": 0,
+      "duration_s": 0.14,
+      "browser_pids_before": [
+        88010
+      ],
+      "leftover": [],
+      "turn_final": "The page loaded successfully. The heading is **\"R4 Form\"**. The page also contains a \"Name\" text field, a \"Save\" button, and the text \"idle\". I did not submit the form."
+    },
+    "SERVER_SHUTDOWN_CRASH": {
+      "status": "PASS",
+      "rc": -9,
+      "crash_signal": "SIGKILL",
+      "browser_pids_before": [
+        88586
+      ],
+      "leftover_after_guard_wait": [],
+      "guard_cleanup_ms_upper": 15499.1,
+      "restart_ok": true,
+      "restart_turn_final": "The page at http://127.0.0.1:58008/page-b loaded successfully. Its heading is **\"PAGE B\"** (the page title is also \"PAGE B\"). Nothing was modified — the page also contains a form with a \"Field B\" textbox and a \"Save B\" button, which I left untouched.",
+      "restart_turn_ok": true,
+      "final_rc": 0,
+      "leftover_after_restart_stop": []
+    },
+    "_cleanup": {
+      "root": "<TMP>"
+    },
+    "_wall_s": 46.18
+  }
+}

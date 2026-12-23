@@ -1,0 +1,22 @@
+{
+  "binary": {
+    "path": "target/release/leveler",
+    "version": "1.0.30 (f564963bb263)",
+    "sha256": "82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f",
+    "size": 108839464,
+    "commit": "f564963bb2634df8ec76adcce792af4b0e933ced",
+    "tree": "94463aa1b5d57cd3b45985b2b1c2b3f68ed0fa25"
+  },
+  "result": {
+    "boundary": "leveler-browser + leveler-core only",
+    "browser": "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112",
+    "environment_kind": "ephemeral",
+    "independent_crate": true,
+    "navigate_ok": true,
+    "snapshot_excerpt": "[2e1] heading \"MINIMAL HOST PAGE\"\ntext \"public Browser boundary only\"",
+    "snapshot_ok": true,
+    "snapshot_title": "R4 MuxLayer Probe"
+  },
+  "crate": "r4-muxlayer-probe independent crate with only leveler-browser + leveler-core path deps, no CodeLeveler app/CLI/server",
+  "raw_log_excerpt": "ime-zone v0.1.65\n   Compiling digest v0.10.7\n   Compiling tracing v0.1.44\n   Compiling cpufeatures v0.2.17\n   Compiling futures-channel v0.3.34\n   Compiling compression-codecs v0.4.49\n   Compiling base64 v0.23.1\n   Compiling ipnet v2.12.3\n   Compiling log v0.4.35\n   Compiling tower-layer v0.3.3\n   Compiling uuid v1.29.3\n   Compiling sha1 v0.10.6\n   Compiling webpki-roots v1.0.12\n   Compiling http-body-util v0.1.5\n   Compiling data-encoding v2.11.1\n   Compiling bitflags v2.13.2\n   Compiling utf-8 v0.7.6\n   Compiling ryu v1.0.23\n   Compiling leveler-coding-core v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/domains/coding/leveler-coding-core)\n   Compiling base64 v0.22.1\n   Compiling fs2 v0.4.3\n   Compiling synstructure v0.14.0\n   Compiling ppv-lite86 v0.2.21\n   Compiling zerofrom-derive v0.1.8\n   Compiling yoke-derive v0.8.4\n   Compiling zerovec-derive v0.11.7\n   Compiling displaydoc v0.2.7\n   Compiling tokio-macros v2.7.2\n   Compiling futures-macro v0.3.34\n   Compiling serde_derive v1.0.230\n   Compiling thiserror-impl v2.0.21\n   Compiling async-trait v0.1.92\n   Compiling rand_chacha v0.9.0\n   Compiling rand v0.9.5\n   Compiling tokio v1.54.2\n   Compiling futures-util v0.3.34\n   Compiling zerofrom v0.1.8\n   Compiling yoke v0.8.4\n   Compiling tungstenite v0.26.2\n   Compiling zerovec v0.11.9\n   Compiling zerotrie v0.2.5\n   Compiling chrono v0.4.46\n   Compiling serde_urlencoded v0.7.1\n   Compiling rustls-webpki v0.103.17\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling leveler-core v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/runtime/leveler-core)\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_collections v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling hyper v1.13.1\n   Compiling tower v0.5.3\n   Compiling async-compression v0.4.54\n   Compiling tokio-util v0.7.20\n   Compiling tokio-tungstenite v0.26.2\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling hyper-util v0.1.22\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n   Compiling leveler-browser v1.0.30 (<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/capabilities/leveler-browser)\n   Compiling r4-muxlayer-probe v0.1.0 (<TMP>)\n    Finished `release` profile [optimized] target(s) in 12.94s\n     Running `<USER>/Develop/app/deng<USER>/CodeLeveler-browser-r4/target/release/r4-muxlayer-probe`\nR4_MUXLAYER_REUSE {\"boundary\":\"leveler-browser + leveler-core only\",\"browser\":\"Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112\",\"environment_kind\":\"ephemeral\",\"independent_crate\":true,\"navigate_ok\":true,\"snapshot_excerpt\":\"[2e1] heading \\\"MINIMAL HOST PAGE\\\"\\ntext \\\"public Browser boundary only\\\"\",\"snapshot_ok\":true,\"snapshot_title\":\"R4 MuxLayer Probe\"}\n"
+}
