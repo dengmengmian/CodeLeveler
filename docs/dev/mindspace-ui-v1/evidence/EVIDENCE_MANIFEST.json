@@ -633,13 +633,13 @@
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-lint.log",
-      "size": 57,
-      "sha256": "8eef4c3c81b312f2fcfa86a6c3d906a402ff11ad729952b8fac3218cf8903606"
+      "size": 56,
+      "sha256": "d7fb31680950ec2c5ff1f5774abbd7c84705666cd782d7ec4cb59f6b72a26b1b"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-typecheck.log",
-      "size": 59,
-      "sha256": "8de6c0f09bcc7b69f177ca6d561ca3a0b341d54123dddfd3a3052be72e9a8a92"
+      "size": 58,
+      "sha256": "9e74deb785fb2394357e24664a25c34080dbfaf59644893a5e2a59b6bcb625c7"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/desktop-unit.log",
@@ -653,38 +653,38 @@
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-agent.log",
-      "size": 77478,
-      "sha256": "c0736d875b05c5b35a8a9da6c66cb83556cc3ff6c69eb59dba8859ec13b90a25"
+      "size": 77477,
+      "sha256": "5aecef6223714452f309f544f0069555c03fec34807a468e34b00567c51c2164"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-app-mindspace.log",
-      "size": 2352,
-      "sha256": "5be797a539ef9ac0a6c02e9cf8ac3ecbaf041a13b63a89129c30ffcd8fe40974"
+      "size": 2351,
+      "sha256": "c60ba5a572d51299f93273e90dee64363ecafbdabf95715f7b81a66c72db0c40"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-memory.log",
-      "size": 20862,
-      "sha256": "d381e37a57cecbbc36f757b6a3d7dae654400aba476418ccfe3d3b111bb7e5bc"
+      "size": 20861,
+      "sha256": "0d871e9cd899afcfd0cb89667839cc38fc1e65347adea806e9dc5c1a10a0122c"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-mindspace.log",
-      "size": 12999,
-      "sha256": "cf5e8adb72fca6588e031c1cb1d85d7aef158c6fb61bd75e515c9d730c66b2a7"
+      "size": 12998,
+      "sha256": "3df096bd90176e1f769151ecdc3773b6d871a5345727b9f54a85f075d2b8f73b"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-protocol.log",
-      "size": 13157,
-      "sha256": "65dade5dae5c0d6da7b955d182e473304f5ef10204de88866760b53e66456211"
+      "size": 13156,
+      "sha256": "54e15e70be6219d39a044fe9e1018905767856417b7c3d08f9a189393f66a878"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-r5-routing.log",
-      "size": 2816,
-      "sha256": "767b44534537de9825726c523116b55e9463a7037284651459048e88828815e5"
+      "size": 2815,
+      "sha256": "7f6abb2d7de6c9ab3b9c6cd5da18d05738c117be131751fd4e3905396630c828"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/rust-r51-maintenance.log",
-      "size": 3219,
-      "sha256": "3b115ebeae1f4b793b8a5bea351ec5b2f6c5f2a95848a6e379c9bcaec982546a"
+      "size": 3218,
+      "sha256": "a5560c9969448aa3120ec954cd9547dc687c82fcf37e1a7e2f024d8bbfa9f8fe"
     },
     {
       "path": "docs/dev/mindspace-ui-v1/evidence/validation/ux-closure-final.log",
