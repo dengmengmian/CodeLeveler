@@ -16,7 +16,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
+tokio-util = { workspace = true }
 leveler-core = { workspace = true }
+fs2 = { workspace = true }
 
 # Signal the browser's whole process group, so no renderer outlives the daemon.
 [target.'cfg(unix)'.dependencies]
@@ -31,6 +33,3 @@ process-wrap = { version = "8.2", default-features = false, features = [
     "kill-on-drop",
 ] }
 winreg = "0.55"
-
-[dev-dependencies]
-tokio-util = { workspace = true }

@@ -254,7 +254,7 @@ impl ProtocolAdapter for OpenAiChatAdapter {
                 input_tokens: u.prompt_tokens,
                 output_tokens: u.completion_tokens,
                 cached_input_tokens: u.cached_input_tokens(),
-                cache_creation_input_tokens: 0,
+                cache_creation_input_tokens: u.cache_write_tokens(),
                 reasoning_tokens: u.reasoning_tokens(),
             })
             .unwrap_or_default();
@@ -586,6 +586,8 @@ mod tests {
             thinking_supports_forced_tool_choice: true,
             supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
+            prompt_cache_control: false,
+            mid_conversation_system: false,
         }
     }
 
@@ -2858,5 +2860,26 @@ mod tests {
             serde_json::to_string(&a).unwrap(),
             serde_json::to_string(&b).unwrap()
         );
+    }
+
+    #[test]
+    fn non_streaming_usage_preserves_cache_write_tokens() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "id": "chatcmpl_1",
+            "choices": [{"message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 64, "cache_write_tokens": 30}
+            }
+        }))
+        .unwrap();
+        let resp = OpenAiChatAdapter::new()
+            .decode_response(&body, &ctx())
+            .unwrap();
+        assert_eq!(resp.usage.input_tokens, 100);
+        assert_eq!(resp.usage.cached_input_tokens, 64);
+        assert_eq!(resp.usage.cache_creation_input_tokens, 30);
+        assert_eq!(resp.usage.output_tokens, 5);
     }
 }

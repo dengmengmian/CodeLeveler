@@ -1742,6 +1742,8 @@ body.rightbar-open #floating-right-toggle, body.rightbar-open .header-actions #h
 .browser-status-badge.invalid { color: var(--error); }
 .browser-status-badge.unsupported { color: var(--text-tertiary); }
 .browser-status-badge.default { color: var(--accent-text); background: var(--accent-bg); }
+.browser-status-badge.verified { color: var(--success, var(--accent-text)); background: var(--bg-module); }
+.browser-discovery-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .browser-discovery-meta { margin-top: 2px; color: var(--text-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .browser-discovery-reason { margin-top: 2px; color: var(--text-tertiary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .browser-discovery-path { margin-top: 2px; color: var(--text-tertiary); font-family: var(--font-code); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; word-break: break-word; }
@@ -4741,3 +4743,23 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .knowledge-visual-list{margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.5}
 .knowledge-field-label{font-size:12px;font-weight:600;color:var(--text-muted,#5b6573);margin-top:6px}
 .confirm-body{white-space:pre-line}
+
+/* Agent browser environments (profiles) */
+.browser-profiles-section { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.browser-profiles-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 18px; }
+.browser-profiles-title .settings-block-title { margin: 0; }
+.browser-profile-list { display: flex; flex-direction: column; min-width: 0; }
+.browser-profile-item { min-width: 0; padding: 10px 0; border-bottom: .5px solid var(--border-l2); }
+.browser-profile-item:last-child { border-bottom: 0; }
+.browser-profile-names { min-width: 0; display: flex; flex-direction: column; }
+.browser-profile-id { color: var(--text-tertiary); font-family: var(--font-code); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.browser-profile-editor, .browser-profile-confirm { margin: 10px 0 4px; }
+.browser-profile-editor-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.browser-profile-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.browser-profile-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.browser-profile-field .settings-input { width: 100%; min-width: 0; box-sizing: border-box; }
+.browser-profile-field .select-button { width: 100%; justify-content: space-between; }
+.browser-profile-switch { flex-direction: row; align-items: center; justify-content: space-between; }
+.browser-profile-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.browser-profile-warning { color: var(--error) !important; }
+@media (max-width: 620px) { .browser-profile-fields { grid-template-columns: 1fr; } }

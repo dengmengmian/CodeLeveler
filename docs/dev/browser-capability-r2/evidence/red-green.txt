@@ -1,0 +1,43 @@
+R2 TDD red evidence (before implementing the corresponding behavior):
+
+1) Discovery/trust (capabilities/leveler-browser/tests/r2_discovery.rs)
+Command: cargo test -p leveler-browser --test r2_discovery
+Before implementation: 4 failed / 3 passed:
+- generic_chromium_family_browser_is_a_candidate_and_auto_selectable:
+  left: Unsupported, right: Candidate (Brave preset unsupported; generic Chromium not a candidate)
+- same_name_program_does_not_become_chrome_or_gain_auto_trust:
+  left: Some(Chrome), right: None (com.name/path fallback made an unknown bundle Chrome)
+- known_chrome_with_foreign_signer_is_not_auto_eligible:
+  auto_eligible: true with publisher EVILTEAM123
+- invalid_signature_is_visible_but_not_auto_eligible:
+  invalid signature was still auto_eligible
+After implementation: 8 passed, 0 failed (including engine-layout Vivaldi candidate).
+
+2) Configuration parser (products/codeleveler/leveler-app/tests/browser_r2_config.rs)
+Command: cargo test -p leveler-app --test browser_r2_config
+Before implementation: 2 failed:
+- browser_section_accepts_manual_custom_browser_and_id_default:
+  Err(Parse("unknown field `custom`, expected `default`"))
+- unknown_default_without_matching_custom_definition_is_rejected:
+  host candidate id `brave:1ed4601d` was rejected
+After implementation: 4 passed, 0 failed.
+
+3) Later behavior tests written to lock real defects / new contracts before fixes:
+- verify.rs: late_result_from_older_attempt_cannot_overwrite_newer_state (red on prior store lacking attempt guard)
+- session.rs: unsupported_negotiated_capability_is_refused_before_protocol_call (red before capability gating)
+- r2_selection.rs: cancelled_verification_cleans_process_and_isolated_profile + state assertion
+  initially failed with ProcessExited(sleep not found) fixture, then exposed missing cancellation
+  record on lock-wait path; fixed and green (6 passed).
+- Desktop R2 script initial failures: cancellation row stayed unverified (record missing + UI race);
+  fixed; now passes with backend failed[cancelled] and 0 child processes.
+
+4) Real acceptance (not replaced by mocks):
+- Chrome for Testing 12/12 opt-in acceptance PASS
+- Real Brave 159.1.101.67 generic CDP verification + real page operations PASS
+- Real Electron R2/R1-B desktop scripts + window-close lifecycle PASS
+- Real Provider taotoken/glm-5.3-taotoken samples PASS (see real-provider.md)
+
+5) Partial capability classification (verify.rs)
+- New test: verify::tests::unverified_capability_marks_capabilities_partial
+- Before fix: FAILED at `a capability that could not be confirmed still means partial availability`
+- After fix: `unverified_capability_marks_capabilities_partial ... ok`; leveler-browser lib 84 passed, r2_selection 6 passed; final Release cold ego run returns Partial with click/scroll unverified (warm rerun had verified 15/15).

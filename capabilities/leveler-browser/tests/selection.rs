@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use leveler_browser::{
     Browser, BrowserError, BrowserProduct, CandidateOrigin, CandidateStatus, CandidateTrust,
-    DiscoveryInput, OsApplication, ProtocolHint, automation_default_from_input,
+    DiscoveryInput, OsApplication, ProtocolHint, SignatureInfo, automation_default_from_input,
     discover_from_input, which,
 };
 
@@ -80,6 +80,7 @@ fn os_app(
         origin,
         trust,
         launch_block: None,
+        signature: SignatureInfo::default(),
     }
 }
 
@@ -367,9 +368,14 @@ fn unsupported_and_unknown_candidates_are_visible_but_never_auto_selected() {
         .iter()
         .find(|b| b.display_name == "Helium")
         .unwrap();
-    assert_eq!(helium.status, CandidateStatus::Unsupported);
+    assert_eq!(helium.status, CandidateStatus::Candidate);
     assert_eq!(helium.protocol_hint, ProtocolHint::Cdp);
-    assert!(!report.has_supported_candidate());
+    assert_eq!(helium.product, None);
+    assert!(
+        !helium.auto_eligible,
+        "an unverified-signature open candidate is never auto-selected"
+    );
+    assert!(report.has_supported_candidate());
     assert!(report.automation_default().is_none());
     assert!(report.select_candidate(BrowserProduct::Chrome).is_err());
 }

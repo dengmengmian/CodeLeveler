@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running tests/discovery_macos.rs (target/debug/deps/discovery_macos-941232be448876ec)
+
+running 1 test
+REAL_MACOS_DISCOVERY default=Some("com.apple.Safari")
+candidate id=chrome-for-testing:6b400d65 label=Google Chrome for Testing product=Some(Chrome) origin=LaunchServices trust=Registered status=Candidate auto=true os_default=false version=Some("159.0.8154.112") signature=ad_hoc publisher=None path=Some("/Users/mengmian/Develop/app/dengmengmian/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app") reason=None
+candidate id=chrome-for-testing:dd44fdab label=Google Chrome for Testing product=Some(Chrome) origin=LaunchServices trust=Registered status=Candidate auto=true os_default=false version=Some("159.0.8154.112") signature=ad_hoc publisher=None path=Some("/Applications/Google Chrome for Testing.app") reason=None
+candidate id=path-chromium-dae290f9 label=Chromium product=Some(Chromium) origin=Path trust=Unverified status=Candidate auto=false os_default=false version=None signature=unknown publisher=None path=Some("/opt/homebrew/bin/chromium") reason=None
+candidate id=safari:09c73ad3 label=Safari product=Some(Safari) origin=LaunchServices trust=Registered status=Candidate auto=false os_default=true version=Some("27.2") signature=valid publisher=None path=Some("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app") reason=None
+candidate id=ego-lite:308861ac label=ego lite product=None origin=LaunchServices trust=Registered status=Unsupported auto=false os_default=false version=Some("0.6.5.39") signature=valid publisher=Some("JGQLC6YQYJ") path=Some("/Applications/ego lite.app") reason=Some("ego-browser is used through its Skill; native external CDP is not supported")
+candidate id=firefox:3965885a label=Firefox product=None origin=LaunchServices trust=Registered status=Unsupported auto=false os_default=false version=Some("139.0") signature=valid publisher=Some("43AQ936H96") path=Some("/Applications/Firefox Developer Edition.app") reason=Some("native protocol is not supported for Firefox in this version")
+summary: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65), chromium (Chromium, id path-chromium-dae290f9); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]
+test macos_launch_services_real_discovery_is_read_only_and_layered ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+

@@ -1,0 +1,36 @@
+   Compiling leveler-core v1.0.30 (<repo>/runtime/leveler-core)
+   Compiling leveler-coding-core v1.0.30 (<repo>/domains/coding/leveler-coding-core)
+   Compiling cua-driver-contract v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling cua-cursor-motion v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-cursor-motion)
+   Compiling platform-macos v0.78.0 (<repo>/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling leveler-extensions v1.0.30 (<repo>/capabilities/leveler-extensions)
+   Compiling cua-driver-sdk v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-os-helper v1.0.30 (<repo>/domains/coding/leveler-os-helper)
+   Compiling leveler-coding-grants v1.0.30 (<repo>/domains/coding/leveler-coding-grants)
+   Compiling leveler-cua v1.0.30 (<repo>/capabilities/leveler-cua)
+   Compiling leveler-win-confine v1.0.30 (<repo>/capabilities/leveler-win-confine)
+   Compiling leveler-media v1.0.30 (<repo>/capabilities/leveler-media)
+   Compiling leveler-memory v1.0.30 (<repo>/capabilities/leveler-memory)
+   Compiling leveler-model v1.0.30 (<repo>/runtime/leveler-model)
+   Compiling leveler-browser v1.0.30 (<repo>/capabilities/leveler-browser)
+   Compiling leveler-foreign-session v1.0.30 (<repo>/domains/coding/leveler-foreign-session)
+   Compiling leveler-test-support v1.0.30 (<repo>/tools/leveler-test-support)
+   Compiling leveler-context v1.0.30 (<repo>/runtime/leveler-context)
+   Compiling cua-driver-core v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling leveler-definition-trust v1.0.30 (<repo>/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (<repo>/domains/coding/leveler-project)
+   Compiling leveler-execution v1.0.30 (<repo>/domains/coding/leveler-execution)
+   Compiling leveler-lsp v1.0.30 (<repo>/domains/coding/leveler-lsp)
+   Compiling leveler-coding-context v1.0.30 (<repo>/domains/coding/leveler-coding-context)
+   Compiling leveler-skills v1.0.30 (<repo>/domains/coding/leveler-skills)
+   Compiling leveler-native v1.0.30 (<repo>/domains/coding/leveler-native)
+   Compiling cursor-overlay v0.78.0 (<repo>/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling leveler-tools v1.0.30 (<repo>/domains/coding/leveler-tools)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.39s
+     Running tests/r3d_side_effect_integrity.rs (target/debug/deps/r3d_side_effect_integrity-f4648b6bc55a90a5)
+
+running 1 test
+test r3d_cancelled_dispatch_is_unknown_precancel_is_not_sent_and_no_auto_replay ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+

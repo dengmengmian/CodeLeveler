@@ -55,6 +55,8 @@ fn canonical_capability_wire_matrix() {
             thinking_supports_forced_tool_choice: true,
             supports_forced_tool_choice: true,
             reasoning_replay: ReasoningReplayContract::NONE,
+            prompt_cache_control: false,
+            mid_conversation_system: false,
         };
         let messages_style = matches!(style, S::AdaptiveThinking | S::BudgetedThinking { .. });
         let adapter: Box<dyn ProtocolAdapter> = if messages_style {

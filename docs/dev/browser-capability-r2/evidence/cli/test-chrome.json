@@ -1,0 +1,81 @@
+{
+  "state": "verified",
+  "candidate_id": "chrome-for-testing:6b400d65",
+  "fingerprint": "6be6ef6cd5194434",
+  "identity": {
+    "signature": "ad_hoc",
+    "identifier": "Google Chrome for Testing",
+    "bundle_id": "com.google.chrome.for.testing",
+    "source": "launch_services",
+    "auto_trusted": true
+  },
+  "protocol": "cdp",
+  "version": "Chrome/159.0.8154.112",
+  "capabilities": {
+    "protocol": "cdp",
+    "facts": [
+      {
+        "name": "navigate",
+        "state": "supported"
+      },
+      {
+        "name": "tabs",
+        "state": "supported"
+      },
+      {
+        "name": "snapshot",
+        "state": "supported"
+      },
+      {
+        "name": "click",
+        "state": "supported"
+      },
+      {
+        "name": "fill",
+        "state": "supported"
+      },
+      {
+        "name": "type",
+        "state": "supported"
+      },
+      {
+        "name": "press",
+        "state": "supported"
+      },
+      {
+        "name": "select",
+        "state": "supported"
+      },
+      {
+        "name": "scroll",
+        "state": "supported"
+      },
+      {
+        "name": "screenshot",
+        "state": "supported"
+      },
+      {
+        "name": "console",
+        "state": "supported"
+      },
+      {
+        "name": "page_errors",
+        "state": "supported"
+      },
+      {
+        "name": "network",
+        "state": "supported"
+      },
+      {
+        "name": "headless",
+        "state": "supported"
+      },
+      {
+        "name": "shutdown",
+        "state": "supported"
+      }
+    ]
+  },
+  "verified_at_ms": 1797938373929,
+  "via_live_session": false
+}

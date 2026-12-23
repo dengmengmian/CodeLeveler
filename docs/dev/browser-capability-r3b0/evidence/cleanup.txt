@@ -1,0 +1,17 @@
+verified_at_utc=2026-12-22T15:02:40.528326+00:00
+main_head_before_cleanup_record=e1b05830bc53ab222da14be3754786b699231d45
+main_tree_before_cleanup_record=4ffeafef36020613ece74a594a254519fb37c04f
+origin_main_unchanged=96e340fe6813ccb5efe295f081d69ec90cbd2ea2
+pushed=NO
+worktree_removed=<worktree> => absent
+branch_deleted=browser/r3b0-reliability-continuity => absent
+branch_list_clean=True
+temp_removed=/tmp/r3b0-exp,/tmp/r3b0-evidence,/tmp/r3b0-red => absent
+remaining_r3b0_processes=0
+git_status_clean=True
+mindspace_head_unchanged=c78171b74cdbe4b3860285ee9cf25080f61e2991
+candidate_sha256=cb706bbf07816fbefe9ed21f6b096a3ecb4fee17582ef3d673c5bb7ebe2d3626
+candidate_version=1.0.30 (d4dae8e68e5e)
+installed_sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+installed_version=1.0.30 (712a3e40b852)
+worktrees_remaining=worktree <parent>/CodeLeveler; worktree <parent>/CodeLeveler-mindspace-r0

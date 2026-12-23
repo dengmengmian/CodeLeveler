@@ -95,6 +95,8 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 Computer Use 保持单一权威引擎：固定版本、受控 vendor 的 Cua Driver SDK。`capabilities/leveler-cua` 只拥有 Leveler 的类型化契约（元素引用、`capture_id`、准入、结果如实性），`products/leveler-computer-use` 只拥有独立 CLI/stdio 宿主；二者都不得重复实现引擎已有的平台观察、输入、截图和窗口操作。独立 CLI / MCP 与 CodeLeveler 模型工具共用同一引擎实现，通用 Runtime 不依赖 Computer Use crate。
 
+Browser 自动化的候选、Profile、实例、会话与 Tab/Ref 归属由 `leveler-browser` 能力拥有，不进入通用 Runtime。能力层负责执行所有权（默认每个 Agent/Browser 会话作用域拥有独立临时实例与 Profile；持久环境通过真实 OS Profile 锁保证独占）以及结构化的副作用结果语义。产品 Host 拥有 Profile 配置（`<home>/browser/profiles.toml`）、Desktop/CLI 管理与 HTTP 投影；Host 需要释放子 Agent 浏览器作用域时提供类型化清理回调，而不把 Browser 类型引入 Runtime 或 Agent crate。不新增常驻 Browser 服务，未知外部页面副作用不会自动重放。
+
 macOS 安装了独立的 Leveler Companion.app 时，CodeLeveler 宿主通过继承的私有 stdio 连接启动其 Driver worker。AppKit 在 worker 的主线程渲染光标并呈现会话控制；类型化观察、动作引用与任务准入仍由调用方持有。断开或终止 worker 后，下一次观察才会建立新的 Driver，未知外部效果不会重放。
 
 `configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `capabilities/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。

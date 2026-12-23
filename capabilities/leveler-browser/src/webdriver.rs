@@ -26,8 +26,12 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-use crate::backend::{Act, BrowserBackend, RawSnapshot, RawTab, snapshot_script};
-use crate::process::{bounded_excerpt, browser_child_env, exit_status_text};
+use crate::backend::{
+    Act, BrowserBackend, RawSnapshot, RawTab, commit_snapshot_script, snapshot_script,
+};
+use crate::process::{
+    bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
+};
 use crate::{BrowserError, BrowserResult, InspectKind, InspectReport, TabId};
 
 const DRIVER_READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -128,9 +132,9 @@ impl DriverProcess {
                 .process_group(0);
             cmd.env_clear();
             cmd.envs(browser_child_env(env));
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| BrowserError::LaunchFailed(format!("spawn safaridriver: {e}")))?;
+            let mut child = cmd.spawn().map_err(|e| {
+                BrowserError::LaunchFailed(format!("spawn {}: {e}", executable_label(driver)))
+            })?;
             let pgid = child
                 .id()
                 .map(|p| p as i32)
@@ -174,16 +178,17 @@ impl DriverProcess {
     #[cfg(unix)]
     async fn exited(&self, driver: &Path, status: ExitStatus) -> BrowserError {
         let stderr = self.collect_stderr().await;
+        let stderr = redact_program_path(&stderr, driver);
         let mut message = format!(
             "{} exited before publishing a WebDriver endpoint ({})",
-            driver.display(),
+            executable_label(driver),
             exit_status_text(status)
         );
         if !stderr.is_empty() {
             message.push_str("; stderr: ");
             message.push_str(&stderr);
         }
-        BrowserError::LaunchFailed(message)
+        BrowserError::LaunchExited { message }
     }
 
     async fn is_running(&self) -> bool {
@@ -266,10 +271,10 @@ impl WebDriverBackend {
                     BrowserError::ActionFailed(m)
                         if m.to_ascii_lowercase().contains("remote automation") =>
                     {
-                        BrowserError::Unavailable(SAFARI_PREREQUISITE.into())
+                        BrowserError::Prerequisite(SAFARI_PREREQUISITE.into())
                     }
                     BrowserError::ActionFailed(m) if m.contains("already paired") => {
-                        BrowserError::Unavailable(SAFARI_ALREADY_PAIRED.into())
+                        BrowserError::Prerequisite(SAFARI_ALREADY_PAIRED.into())
                     }
                     other => other,
                 });
@@ -279,7 +284,7 @@ impl WebDriverBackend {
             Some(session) => session.to_string(),
             None => {
                 process.reap().await;
-                return Err(BrowserError::LaunchFailed(
+                return Err(BrowserError::ProtocolFailed(
                     "safaridriver returned no sessionId".into(),
                 ));
             }
@@ -407,6 +412,10 @@ impl WebDriverBackend {
 
 #[async_trait]
 impl BrowserBackend for WebDriverBackend {
+    fn protocol(&self) -> &'static str {
+        "webdriver"
+    }
+
     async fn new_tab(&self) -> BrowserResult<TabId> {
         let res = self.post("/window/new", json!({"type": "tab"})).await?;
         let handle = res
@@ -457,6 +466,9 @@ impl BrowserBackend for WebDriverBackend {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                // WebDriver has no opener relationship; ownership cannot be
+                // inferred from window order without evidence.
+                opener: None,
             });
         }
         if let Some(back) = restore {
@@ -514,6 +526,22 @@ impl BrowserBackend for WebDriverBackend {
             nodes: num("nodes"),
             total: num("total"),
         })
+    }
+
+    async fn commit_snapshot(&self, tab: &TabId, generation: u64) -> BrowserResult<()> {
+        self.focus(tab).await?;
+        let value = self
+            .execute(
+                &format!("return (\n{}\n);", commit_snapshot_script(generation)),
+                vec![],
+            )
+            .await?;
+        if value.as_bool() != Some(true) {
+            return Err(BrowserError::ActionFailed(
+                "snapshot page state changed before commit".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn act(&self, tab: &TabId, act: &Act<'_>) -> BrowserResult<()> {
@@ -714,7 +742,7 @@ async fn wait_for_driver(
             Err(error) => {
                 return Err(BrowserError::LaunchFailed(format!(
                     "cannot observe {}: {error}",
-                    driver.display()
+                    executable_label(driver)
                 )));
             }
         }
@@ -726,7 +754,7 @@ async fn wait_for_driver(
                 stage: "launch".into(),
                 message: format!(
                     "{} did not start listening within {}s",
-                    driver.display(),
+                    executable_label(driver),
                     timeout.as_secs()
                 ),
             });

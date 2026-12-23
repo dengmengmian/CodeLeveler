@@ -1,0 +1,22 @@
+test red_cookie_survives_graceful_shutdown_rounds ... 
+thread 'red_cookie_survives_graceful_shutdown_rounds' panicked at capabilities/leveler-browser/tests/r3b0_red_baseline.rs:654:5:
+assertion `left == right` failed: RED: persistent cookie lost in 8/8 rounds after production shutdown
+  left: 8
+ right: 0
+test red_delayed_popup_is_not_adopted_by_other_session ... 
+thread 'red_delayed_popup_is_not_adopted_by_other_session' panicked at capabilities/leveler-browser/tests/r3b0_red_baseline.rs:543:5:
+assertion `left == right` failed: RED: A must not adopt B's delayed popup
+  left: Some(TabId("tab-4"))
+ right: None
+test red_failed_snapshot_keeps_old_ref_valid ... 
+thread 'red_failed_snapshot_keeps_old_ref_valid' panicked at capabilities/leveler-browser/tests/r3b0_red_baseline.rs:580:10:
+RED: old ref remains usable after failed snapshot: RefStale("2e2 is from snapshot generation 2; this tab is on 3")
+test red_second_instance_preserves_owner_port_file ... 
+thread 'red_second_instance_preserves_owner_port_file' panicked at capabilities/leveler-browser/tests/r3b0_red_baseline.rs:606:5:
+assertion `left == right` failed: RED: second launch must not modify owner's DevToolsActivePort (browser failed to launch: Google Chrome for Testing exited before publishing an automation endpoint (exit code 21); stderr: [68082:52612556:1222/215401.683952:ERROR:chrome/browser/process_singleton_posix.cc:349] Failed to create <temp-profile>/SingletonLock: File exists (17) [68082:52612556:1222/215401.685407:ERROR:chrome/app/chrome_main_delegate.cc:634] Failed to create a ProcessSingleton for your profile directory. T)
+  left: ""
+ right: "62390\n/devtools/browser/1b13d94f-5f22-46a8-8e36-9ceae6c2962c"
+test red_window_open_click_and_original_page_operable ... 
+thread 'red_window_open_click_and_original_page_operable' panicked at capabilities/leveler-browser/tests/r3b0_red_baseline.rs:501:6:
+RED: window.open click must not freeze: Elapsed(())
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.62s

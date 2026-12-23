@@ -152,3 +152,17 @@ leveler-chat-*.md
 # MindSpace R4 internal delivery docs and evidence
 !/docs/dev/mindspace-r4/
 !/docs/dev/mindspace-r4/**
+
+# Browser Capability R3 (session/profile ownership, environment management,
+# continuity, recovery and final candidate evidence): keep durable reports,
+# sanitized structured evidence, small logs and acceptance screenshots; no real
+# profiles, cookies, keys or raw user data.
+!/docs/dev/browser-capability-r3/
+!/docs/dev/browser-capability-r3/*.md
+!/docs/dev/browser-capability-r3/evidence/
+!/docs/dev/browser-capability-r3/evidence/*.json
+!/docs/dev/browser-capability-r3/evidence/*/
+!/docs/dev/browser-capability-r3/evidence/*/*.json
+!/docs/dev/browser-capability-r3/evidence/*/*.log
+!/docs/dev/browser-capability-r3/evidence/*/*.txt
+!/docs/dev/browser-capability-r3/evidence/*/*.png

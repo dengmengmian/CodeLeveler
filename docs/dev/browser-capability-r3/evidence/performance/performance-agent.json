@@ -1,0 +1,76 @@
+{
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc",
+    "version": "1.0.30 (4f190e137aca)"
+  },
+  "no_browser_agent_task": {
+    "samples": [
+      {
+        "rc": 0,
+        "wall_s": 1.933,
+        "usage": {
+          "requests": 1,
+          "input": 5837,
+          "cached": 4096,
+          "output": 2,
+          "reasoning": 1
+        },
+        "tool_calls": 0,
+        "stop": "Answered"
+      },
+      {
+        "rc": 0,
+        "wall_s": 1.816,
+        "usage": {
+          "requests": 1,
+          "input": 5837,
+          "cached": 5696,
+          "output": 2,
+          "reasoning": 1
+        },
+        "tool_calls": 0,
+        "stop": "Answered"
+      },
+      {
+        "rc": 0,
+        "wall_s": 2.57,
+        "usage": {
+          "requests": 1,
+          "input": 5837,
+          "cached": 5837,
+          "output": 2,
+          "reasoning": 1
+        },
+        "tool_calls": 0,
+        "stop": "Answered"
+      }
+    ],
+    "median_wall_s": 1.933,
+    "browser_launches": 0
+  },
+  "schema_tokens": {
+    "samples": [
+      "2026-12-22T18:59:16.007182Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+      "2026-12-22T18:59:17.422269Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=4001 loaded_schema_tokens=1005 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+    ],
+    "tool_calls": [
+      [
+        "capability",
+        {
+          "action": "enable",
+          "id": "browser"
+        }
+      ]
+    ],
+    "wall_s": 2.753,
+    "usage": {
+      "requests": 2,
+      "input": 12738,
+      "cached": 8704,
+      "output": 18,
+      "reasoning": 2
+    },
+    "rc": 0
+  }
+}

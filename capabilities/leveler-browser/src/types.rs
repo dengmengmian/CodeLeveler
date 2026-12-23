@@ -79,6 +79,15 @@ pub struct SelectedProduct {
     pub source: ProductSource,
 }
 
+/// A resolved browser candidate plus how it was chosen. `product` is `None`
+/// for open candidates that are not one of the enumerated products.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTarget {
+    pub product: Option<BrowserProduct>,
+    pub source: ProductSource,
+    pub candidate: crate::BrowserCandidate,
+}
+
 /// Identifies the isolation scope a tab/ref belongs to. Refs and tabs are only
 /// valid within their owning session (§19).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -130,6 +139,10 @@ pub struct BrowserSnapshot {
     pub nodes_returned: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approximate_total: Option<usize>,
+    /// Host environment served this snapshot, when the capability is running
+    /// with Host-supplied environments (none in the legacy single-profile API).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::BrowserEnvironmentRef>,
 }
 
 /// The structured outcome of an act/navigate.
@@ -144,6 +157,12 @@ pub struct ActionOutcome {
     /// session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_tab: Option<TabId>,
+    /// Which real browser/candidate served this operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<crate::BrowserIdentity>,
+    /// Host environment that served this operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::BrowserEnvironmentRef>,
 }
 
 /// One entry of the tab list.
@@ -206,6 +225,62 @@ pub enum InspectReport {
     Network(Vec<NetworkEntry>),
 }
 
+/// One statically supported browser choice, without private paths. Used by
+/// capability projections (CLI/TUI/Desktop/Server) so every surface reports
+/// the same discovered facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserCapabilityCandidate {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<BrowserProduct>,
+    pub name: String,
+    pub protocol: String,
+    pub auto_eligible: bool,
+}
+
+/// The shared browser capability fact.
+///
+/// It separates facts that are often conflated: a browser application exists,
+/// a drivable candidate exists, the default selection resolves, the native
+/// Browser tools can be activated, and a live browser session is connected.
+/// Availability of the tools is `supported_candidate || live`, which is the
+/// same fact every turn's capability composition uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserCapabilityFact {
+    /// Any browser-like application/registration was discovered (including
+    /// unsupported ones).
+    pub installed: bool,
+    /// At least one statically valid drivable candidate exists (built-in or
+    /// open/custom; a live session is not required).
+    pub supported_candidate: bool,
+    /// The default selection chain (configured default, then automation
+    /// default) resolves to a usable candidate.
+    pub default_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_product: Option<BrowserProduct>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_candidate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_reason: Option<String>,
+    /// Whether the native Browser tool pack can be enabled right now.
+    pub tool_available: bool,
+    pub candidates: Vec<BrowserCapabilityCandidate>,
+    /// A live browser session object exists in this process.
+    pub live: bool,
+    /// That live session's protocol connection is currently answering.
+    pub live_connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_product: Option<BrowserProduct>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_candidate: Option<String>,
+    /// Operations the live protocol actually supports, once connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_capabilities: Option<crate::BrowserCapabilities>,
+    /// Mechanical reason the tool pack cannot be activated right now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Lifecycle state of the browser capability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -213,11 +288,14 @@ pub enum BrowserStatus {
     /// Nothing started; no process (the lazy default).
     NotStarted,
     /// A browser is live and usable.
-    Live { product: BrowserProduct },
+    Live {
+        browser: crate::BrowserIdentity,
+        capabilities: crate::BrowserCapabilities,
+    },
     /// The protocol connection dropped. The next navigate starts a fresh
     /// session; every other operation reports this state (§24).
     Disconnected {
-        product: BrowserProduct,
+        browser: crate::BrowserIdentity,
         reason: String,
     },
 }
@@ -274,6 +352,7 @@ mod tests {
             truncated: false,
             nodes_returned: 1,
             approximate_total: None,
+            environment: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         assert!(!json.contains("approximate_total"));

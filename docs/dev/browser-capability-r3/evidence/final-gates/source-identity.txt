@@ -1,0 +1,11 @@
+captured_at_utc=2026-12-22T19:02:52Z
+worktree=CodeLeveler-browser-r3
+branch=browser/r3-session-profile-runtime
+product_commit=4f190e137acaae76550cbbad50d134e9fb16ee04
+product_tree=95dda44e4e20e394cc5eb52f60a930dd2ff9aa61
+candidate_version=1.0.30 (4f190e137aca)
+candidate_sha256=a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc
+candidate_size=94249168
+installed_version=1.0.30 (712a3e40b852)
+installed_sha256=7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+installed_size=89982224

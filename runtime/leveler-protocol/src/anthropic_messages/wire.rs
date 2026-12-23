@@ -7,6 +7,37 @@ use serde::{Deserialize, Serialize};
 // Request
 // ---------------------------------------------------------------------------
 
+/// Explicit prompt-cache breakpoint marker accepted on content blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CacheControl {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+}
+
+impl CacheControl {
+    pub const EPHEMERAL: Self = Self { kind: "ephemeral" };
+}
+
+/// One text block of the top-level `system` field.
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemBlock {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
+}
+
+/// `system` accepts either the legacy bare string or structured text blocks.
+/// Blocks are required only when a cache breakpoint has to name a stable
+/// boundary; a route without the declared capability keeps the bare string.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum SystemContent {
+    Text(String),
+    Blocks(Vec<SystemBlock>),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MessagesRequest {
     pub model: String,
@@ -14,7 +45,7 @@ pub struct MessagesRequest {
     pub max_tokens: u32,
     /// System prompt is a top-level field, not a message.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub system: Option<SystemContent>,
     pub messages: Vec<ReqMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ReqTool>,
@@ -50,11 +81,15 @@ pub enum ReqBlock {
     },
     Text {
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     ToolUse {
         id: String,
         name: String,
         input: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     ToolResult {
         tool_use_id: String,
@@ -63,9 +98,13 @@ pub enum ReqBlock {
         /// a `tool_result`, which keeps the pictures bound to that result.
         content: ToolResultWireContent,
         is_error: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     Image {
         source: ImageBlockSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
 }
 
@@ -96,6 +135,8 @@ pub struct ReqTool {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
 }
 
 // ---------------------------------------------------------------------------
@@ -144,6 +185,14 @@ pub enum RespBlock {
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct OutputTokensDetails {
+    /// Provider-reported internal reasoning tokens, a subset of
+    /// `output_tokens`. Absent means the provider omitted the breakdown.
+    #[serde(default)]
+    pub thinking_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Usage {
     #[serde(default)]
     pub input_tokens: u64,
@@ -154,6 +203,24 @@ pub struct Usage {
     pub cache_read_input_tokens: u64,
     #[serde(default)]
     pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens_details: Option<OutputTokensDetails>,
+}
+
+/// `message_delta` carries cumulative usage: every field may be absent, and
+/// an absent field must preserve the value `message_start` reported.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct DeltaUsage {
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens_details: Option<OutputTokensDetails>,
 }
 
 // ---------------------------------------------------------------------------
@@ -210,7 +277,7 @@ pub struct StreamMessageDelta {
     #[serde(default)]
     pub delta: MessageDeltaBody,
     #[serde(default)]
-    pub usage: Option<Usage>,
+    pub usage: Option<DeltaUsage>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -229,7 +296,9 @@ impl Usage {
             output_tokens: self.output_tokens,
             cached_input_tokens: self.cache_read_input_tokens,
             cache_creation_input_tokens: self.cache_creation_input_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: self
+                .output_tokens_details
+                .and_then(|details| details.thinking_tokens),
         }
     }
 }

@@ -55,6 +55,7 @@ Try asking “Find the test entry points for this project and run the smallest r
 | Run a task directly from a shell or script | `leveler run "find and fix the failing tests"` |
 | Reopen a session | `leveler resume` |
 | Run a goal with acceptance criteria in the terminal UI | `/goal <task>` |
+| Automate pages with isolated environments | built-in browser tools (temporary per Agent session by default) or `leveler browser profiles` |
 
 ## Permissions and privacy
 

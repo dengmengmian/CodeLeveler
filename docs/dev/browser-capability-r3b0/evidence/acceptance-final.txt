@@ -1,0 +1,33 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running tests/acceptance.rs (<repo>/target/debug/deps/acceptance-b68f8b7e5ff0b2aa)
+
+running 12 tests
+test b1_click_changes_the_page ... PASS b1 chrome
+ok
+test b2_fill_and_submit_a_form ... PASS b2 chrome
+ok
+test b3_state_survives_navigation ... PASS b3 chrome
+ok
+test cancelling_an_operation_ends_it_without_ending_the_session ... PASS cancellation chrome (call ended in 302.678458ms, session reusable after 7.38875ms)
+ok
+test inspect_reports_what_the_backend_can_actually_see ... PASS inspect/console chrome
+PASS inspect/page_errors chrome
+PASS inspect/network chrome
+ok
+test killing_the_browser_is_reported_as_a_disconnect ... after kill: browser session disconnected: Google Chrome for Testing: the browser closed its DevTools connection
+PASS crash-lifecycle chrome
+ok
+test localhost_is_reachable ... PASS localhost chrome
+ok
+test metadata_navigation_guard_blocks_literal_click_and_redirect ... PASS metadata-guard chrome
+ok
+test screenshot_returns_a_png ... PASS screenshot chrome
+ok
+test shutdown_leaves_no_process_behind ... PASS process-cleanup chrome (11 → 0, unrelated process untouched)
+ok
+test tabs_open_list_and_close ... PASS tabs chrome
+ok
+test the_public_internet_is_reachable ... PASS public-internet chrome
+ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 11.30s

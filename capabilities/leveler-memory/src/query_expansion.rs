@@ -428,7 +428,10 @@ mod cjk_tests {
     #[test]
     fn query_escapes_punctuation_and_quotes() {
         let query = build_fts_match_query("订单 \"结算\" OR NEAR/2").unwrap();
-        assert_eq!(query, "\"订单\" AND \"结算\" AND \"or\" AND \"near\" AND \"2\"");
+        assert_eq!(
+            query,
+            "\"订单\" AND \"结算\" AND \"or\" AND \"near\" AND \"2\""
+        );
         assert!(build_fts_match_query("  ,.;!?  ").is_none());
     }
 

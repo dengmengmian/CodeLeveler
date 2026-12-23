@@ -1,0 +1,26 @@
+{
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc"
+  },
+  "status": "PASS",
+  "saves": [
+    {
+      "kind": "form",
+      "page": null,
+      "value": "tuiada",
+      "body": {
+        "kind": "form",
+        "name": "tuiada"
+      }
+    }
+  ],
+  "screen_has_browser": true,
+  "screen_has_environment": false,
+  "screen_has_saved": true,
+  "screen_has_tool_calls": true,
+  "screen_len": 1657,
+  "browser_enable_count": 0,
+  "tui_alive_after_quit": false,
+  "leftover_browser_processes": 0
+}

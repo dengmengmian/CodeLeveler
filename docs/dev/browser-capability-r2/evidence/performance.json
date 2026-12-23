@@ -1,0 +1,59 @@
+{
+  "candidate_version": "1.0.30 (e2b6cba175f2)",
+  "cli_startup": {
+    "n": 20,
+    "median_ms": 8.95,
+    "min_ms": 7.62,
+    "max_ms": 9.74
+  },
+  "settings_discovery_scan": {
+    "cold_ms": 86.75,
+    "hot": {
+      "n": 20,
+      "median_ms": 76.46,
+      "min_ms": 73.26,
+      "max_ms": 90.08
+    },
+    "discovered_count": 5,
+    "extra_processes": {
+      "before": 10,
+      "cold_during": 10,
+      "after_scan": 10,
+      "final": 10
+    }
+  },
+  "browser_test_verification": {
+    "chrome_for_testing": [
+      {
+        "ms": 810.8,
+        "rc": 0
+      },
+      {
+        "ms": 760.78,
+        "rc": 0
+      },
+      {
+        "ms": 754.95,
+        "rc": 0
+      }
+    ],
+    "brave_generic": {
+      "candidate_id": "brave:631b35fd",
+      "runs": [
+        {
+          "ms": 825.49,
+          "rc": 0
+        },
+        {
+          "ms": 852.19,
+          "rc": 0
+        },
+        {
+          "ms": 865.94,
+          "rc": 0
+        }
+      ]
+    },
+    "browser_processes_after": 10
+  }
+}

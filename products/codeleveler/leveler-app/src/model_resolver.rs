@@ -189,6 +189,8 @@ pub(crate) struct ModelOverlay {
     pub supports_forced_tool_choice: Option<bool>,
     pub reasoning_replay_scope: Option<leveler_model::ReasoningReplayScope>,
     pub reasoning_content_key_required: Option<bool>,
+    pub prompt_cache_control: Option<bool>,
+    pub mid_conversation_system: Option<bool>,
 }
 
 /// Result of one resolution pass.
@@ -274,6 +276,8 @@ fn all_safe_defaults(provenance: &mut ModelProvenance) {
         "supports_forced_tool_choice",
         "reasoning_replay_scope",
         "reasoning_content_key_required",
+        "prompt_cache_control",
+        "mid_conversation_system",
         "protocol",
         "model_id",
     ] {
@@ -306,6 +310,8 @@ fn all_builtin_preset(provenance: &mut ModelProvenance, preset_id: &str) {
         "supports_forced_tool_choice",
         "reasoning_replay_scope",
         "reasoning_content_key_required",
+        "prompt_cache_control",
+        "mid_conversation_system",
         "protocol",
         "model_id",
     ] {
@@ -1023,6 +1029,14 @@ fn resolve_one_with_builtin(
     if let Some(value) = overlay.reasoning_content_key_required {
         profile.compatibility.reasoning_content_key_required = Some(value);
         provenance.set("reasoning_content_key_required", user);
+    }
+    if let Some(value) = overlay.prompt_cache_control {
+        profile.compatibility.prompt_cache_control = Some(value);
+        provenance.set("prompt_cache_control", user);
+    }
+    if let Some(value) = overlay.mid_conversation_system {
+        profile.compatibility.mid_conversation_system = Some(value);
+        provenance.set("mid_conversation_system", user);
     }
 
     // ── Derived / safe-default fields ──────────────────────────────────────
@@ -2533,6 +2547,61 @@ mod tests {
                 .any(
                     |note| note.contains("requires") || note.contains("only when reasoning is off")
                 )
+        );
+    }
+
+    #[test]
+    fn official_anthropic_presets_inherit_the_declared_prompt_cache_capabilities() {
+        let bundle = resolve(
+            r#"
+            default_model = "anthropic/claude-sonnet-5-5"
+
+            [providers.anthropic]
+            api_key = "sk-test"
+            "#,
+            &CapabilityCache::default(),
+        )
+        .unwrap();
+        let sonnet = model(&bundle, "anthropic", "claude-sonnet-5-5");
+        assert_eq!(sonnet.compatibility.prompt_cache_control, Some(true));
+        assert_eq!(sonnet.compatibility.mid_conversation_system, Some(true));
+        let provenance = prov(&bundle, "anthropic", "claude-sonnet-5-5");
+        assert_eq!(
+            provenance.source("prompt_cache_control"),
+            FieldSource::BuiltinPreset
+        );
+        assert_eq!(
+            provenance.source("mid_conversation_system"),
+            FieldSource::BuiltinPreset
+        );
+
+        // A custom endpoint inheriting an unpublished model family can opt out
+        // explicitly; the override is recorded with user provenance.
+        let overridden = resolve(
+            r#"
+            default_model = "anthropic/claude-sonnet-5-5"
+
+            [providers.anthropic]
+            api_key = "sk-test"
+
+            [models."claude-sonnet-5-5"]
+            mid_conversation_system = false
+            prompt_cache_control = false
+            "#,
+            &CapabilityCache::default(),
+        )
+        .unwrap();
+        let sonnet = model(&overridden, "anthropic", "claude-sonnet-5-5");
+        assert_eq!(sonnet.compatibility.prompt_cache_control, Some(false));
+        assert_eq!(sonnet.compatibility.mid_conversation_system, Some(false));
+        let provenance = prov(&overridden, "anthropic", "claude-sonnet-5-5");
+        assert_eq!(
+            provenance.source("prompt_cache_control"),
+            FieldSource::UserOverride
+        );
+        assert_eq!(
+            provenance.source("mid_conversation_system"),
+            FieldSource::UserOverride
         );
     }
 }

@@ -1,0 +1,32 @@
+R2 deterministic gates (final product commit e2b6cba175f2f0e02976cf8e2d47870b1962e43e, binary 1.0.30 (e2b6cba175f2), 2026-12-22T11:30:01Z)
+
+1) cargo fmt --all -- --check: PASS (exit 0; includes formatting normalization of two merged Mindspace files)
+2) cargo check --workspace --all-features --locked: PASS (exit 0)
+   tail:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.24s
+3) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: PASS (exit 0)
+   tail:     Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.18s
+4) workspace deterministic tests (config verify.test): PASS (exit 0)
+   aggregate test results: passed=6441 failed=0 ignored=76
+5) affected targets:
+   == leveler-browser all deterministic ==
+   test result: ok. 84 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+   test result: ok. 1 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+   test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+   test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   == leveler-app browser config/manual ==
+   test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 804 filtered out; finished in 0.12s
+   test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+   == leveler-tools browser ==
+   test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 468 filtered out; finished in 0.31s
+   == leveler-cli desktop_bridge ==
+   test result: ok. 27 passed; 0 failed; 1 ignored; 0 measured; 275 filtered out; finished in 2.81s
+   CLI desktop_bridge: test result: ok. 27 passed; 0 failed; 1 ignored
+6) ./dev arch: PASS (packages 50, rules 64, ratchet entries 0)
+7) Desktop npm run build: PASS (exit 0; Desktop JavaScript syntax check passed)
+8) Desktop npm run lint: PASS (exit 0)
+9) Cross-target checks: Linux aarch64-unknown-linux-gnu FAILED (exit 101: missing aarch64-linux-gnu-gcc); Windows x86_64-pc-windows-msvc FAILED (exit 101: missing Windows C headers/toolchain). See evidence/cross-platform.txt; no real Windows/Linux runs (DEFERRED).

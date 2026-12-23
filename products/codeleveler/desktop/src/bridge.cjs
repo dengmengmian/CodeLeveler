@@ -216,7 +216,9 @@ class Bridge {
     try { child.stdin.end(); } catch { /* already gone */ }
     this.closing = new Promise(resolve => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve(); }, 1500);
+      // Allow a graceful browser shutdown (profile flush) to finish before the
+      // bridge process is force-killed.
+      const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve(); }, 12000);
       child.once('exit', () => { clearTimeout(timer); resolve(); });
     });
     return this.closing;

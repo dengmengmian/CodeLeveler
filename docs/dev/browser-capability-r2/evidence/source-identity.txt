@@ -1,0 +1,58 @@
+canonical_repository_path: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler
+git_common_dir: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler/.git
+worktree: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2
+branch: browser/r2-universal-compatibility
+base_main_commit: 9e44d3288656fc6f2dfc8f4922ca23e913451c9c
+base_tree: 386cc8915458af7108935fc6671cbcec217a42b2
+r1_commits: 27fca3fb (R1-A), d1db043a (R1-B), 0af443ad (R1-B final), 9e44d328 (R1 integration)
+product_commits:
+  f99c5fed4f5307ef98ccebc55d7581cf902ec6e4 docs(mindspace): finalize R0 memory audit and architecture
+  28d881e508aac9ff013f431a2a4cbdba38060b7d refactor(memory): extract shared lease, path-safety and CJK lexical primitives
+  1808174b3da841bcc1884c7fbb236e32af3450c4 fix(memory): complete shared directory-sync and lexical primitive follow-ups
+  08b6cf893d51cc35aac2ee07b5e552c1bcc67b5e feat(mindspace): implement R1 knowledge foundation and vault consistency
+  ad9606e5c33061ee250f1f07d439ab959c10d108 feat(mindspace): implement R2 automatic memory and knowledge governance
+  056b0fb7c70e14be65a46f5680d6dc5a031659af test(mindspace): harden real product acceptance proposal wait
+  7771536ff80e90715d6a9cd64492f3e06f420648 Add prompt-cache breakpoints for Anthropic Messages and cache-write usage parsing
+  2821c6cce5d5d8f2a2f42876fd4f4f3837e769a2 feat(mindspace): implement R2+ knowledge organization and evolution
+  ea3245fdbfb0252bf19d84845715402504a54f96 Merge remote-tracking branch 'origin/main'
+  94b5846c70c0a4679aaa3cdd126063afbd054753 Add universal browser candidates, on-demand protocol verification and manual browser R2
+  72e4dc211995ec9e3da892a8c91074e9f9c0bf0b Merge branch 'main' into browser/r2-universal-compatibility
+  50c70ab9c760d2683f94e942412b01d97a988e63 fix(vcs): use stable CodeLeveler co-author trailer
+  4a49305a7b493a0656eae1587aa0f4ca7811cba5 Add duplicate manual browser rejection to R2 Desktop acceptance
+  f1753ad0826e49b8977de5f0e07a8617963c842d Add prompt-cache breakpoints for Anthropic Messages and cache-write usage parsing
+  d5d28b46231bc4b7d34588dd520d2b57cd8fc20b Treat unverified negotiated browser capabilities as partial verification
+  1e746d234be89c9c84f87ac54f06822ad7977094 Skip signature inspection for known non-browser URL handlers
+  b2b5e3678500f612dff34a1e8f349a058cefef2e Merge branch 'main' into browser/r2-universal-compatibility
+  e2b6cba175f2f0e02976cf8e2d47870b1962e43e Reconcile Mindspace formatting and lease test for integrated gate
+latest_local_main_merged: f1753ad0826e49b8977de5f0e07a8617963c842d (prompt-cache + mindspace parallel work)
+latest_local_main_merged_tree: 2dd85b705aa2aafcc00a34f355aa56a053fe9219
+r2_main_merge_commit: b2b5e3678500f612dff34a1e8f349a058cefef2e
+early_parallel_prompt_cache_commit: 7771536f (same patch as f1753ad0; preserved non-destructively)
+merge_base_before_r2: 9e44d3288656fc6f2dfc8f4922ca23e913451c9c
+final_product_commit: e2b6cba175f2f0e02976cf8e2d47870b1962e43e
+final_product_tree: 2b1720dfb40dfc26d2ef4ce68aaa126cb494ca93
+ancestor_27fca3fb: YES
+ancestor_d1db043a: YES
+ancestor_0af443ad: YES
+ancestor_9e44d328: YES
+ancestor_f1753ad0: YES
+remotes:
+  gitcode	https://gitcode.com/dengmengmian/CodeLeveler.git (fetch)
+  gitcode	https://gitcode.com/dengmengmian/CodeLeveler.git (push)
+  origin	https://github.com/dengmengmian/CodeLeveler.git (fetch)
+  origin	https://github.com/dengmengmian/CodeLeveler.git (push)
+product_working_tree_status_at_build_identity: 
+docs_evidence_edits_after_product_build: docs/dev/browser-capability-r2 only (product source unchanged)
+build_command: cargo build --release -p leveler-cli --bin leveler --locked
+build_profile_note: workspace [profile.release] strip=true; [profile.release.build-override] strip=none (host proc-macros); binary stripped by profile
+rustc: rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo: cargo 1.90.0 (840b83a10 2025-07-30)
+candidate_release_binary: /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2/target/release/leveler
+candidate_release_version: 1.0.30 (e2b6cba175f2)
+candidate_release_sha256: 3acfae485ebca6f9665073966201277f8c89a5dbdb866db4786838d521ff428e
+candidate_release_size_bytes: 93515440
+installed_leveler_path: /opt/homebrew/bin/leveler
+installed_leveler_resolved: /opt/homebrew/bin/leveler
+installed_leveler: 1.0.30 (712a3e40b852)
+installed_leveler_sha256: 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+timestamp_utc: 2026-12-22T11:28:54Z

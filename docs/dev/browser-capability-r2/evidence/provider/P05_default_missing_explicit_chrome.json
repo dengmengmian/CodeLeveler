@@ -1,0 +1,139 @@
+{
+  "label": "P05_default_missing_explicit_chrome",
+  "session_id": "acb55736-489a-4e06-b9bb-cd46e710e378",
+  "stop_reason": "Answered",
+  "model_steps": 12,
+  "wall_s": 24.526,
+  "requests": 12,
+  "usage": {
+    "input": 112113,
+    "cached": 101509,
+    "output": 836,
+    "reasoning": 340
+  },
+  "tool_calls": 11,
+  "tool_errors": 1,
+  "external_markers": 6,
+  "tools": [
+    "capability",
+    "capability",
+    "capability",
+    "native_capabilities",
+    "browser_tab",
+    "browser_tab",
+    "browser_tab",
+    "browser_act",
+    "browser_act",
+    "browser_act",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"list\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"native_actions\"}"
+    },
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "native_capabilities",
+      "arguments": "{}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"browser\":\"chrome\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"zoe\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    }
+  ],
+  "tool_result_errors": [
+    {
+      "tool": "browser_tab",
+      "preview": "browser backend unavailable: edge is configured as [browser].default, and not installed on this machine; candidates: supported: safari (Safari, requires Remote Automation, id safari:09c73ad3), chrome (Google Chrome for Testing, id chrome-for-testing:6b400d65); discovered: ego lite [unsupported: ego-browser is used through its Skill; native external CDP is not supported], Firefox [unsupported: native protocol is not supported for Firefox in this version]"
+    }
+  ],
+  "browser_identities": [
+    "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+  ],
+  "timings": {
+    "BCT_s": 21.469,
+    "closeout_s": 2.63,
+    "SCT_s": 24.099
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_jr9of5blw5y7td2fnhlvt738",
+      "elapsed_ms": 105
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_0ohvbgtjqkewtr6m8gn7aobj",
+      "elapsed_ms": 525
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_x5vj0250kihje7govbklyvc8",
+      "elapsed_ms": 7
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_5phgmy29nzz9a0cjcwk6gex6",
+      "elapsed_ms": 7
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_gek02ppa32uwrxqycjl6x850",
+      "elapsed_ms": 5
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_4x034cgd8sl2g85nsi92rofj",
+      "elapsed_ms": 23
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_aucs06onhqpxhbrt8080kjcx",
+      "elapsed_ms": 5
+    }
+  ],
+  "final_text": "Done. Here's what happened:\n\n1. **Default browser attempt** — the default (`edge`) is not installed on this machine, so the first navigate was refused.\n2. **Explicit Chrome selection** — opened `http://127.0.0.1:18991/form` in Google Chrome for Testing (`chrome-for-testing:6b400d65`).\n3. **Form interaction** — filled Name with `zoe`, selected `admin` in the Role dropdown, and clicked Submit. The page navigated to `/submit` (title \"Submitted\").\n4. **Final page text**: heading \"Submission result\" with text **\"submitted: zoe as admin\"**.",
+  "rc": 0,
+  "server_records": [
+    {
+      "path": "/submit",
+      "raw": "name=zoe&role=admin",
+      "name": "zoe",
+      "role": "admin",
+      "at": 1797938473.930366
+    }
+  ],
+  "evidence_notes": {}
+}

@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running tests/acceptance.rs (target/debug/deps/acceptance-24af4ff8f1c02ceb)
+
+running 12 tests
+test b1_click_changes_the_page ... ok
+test b2_fill_and_submit_a_form ... ok
+test b3_state_survives_navigation ... ok
+test cancelling_an_operation_ends_it_without_ending_the_session ... ok
+test inspect_reports_what_the_backend_can_actually_see ... ok
+test killing_the_browser_is_reported_as_a_disconnect ... ok
+test localhost_is_reachable ... ok
+test metadata_navigation_guard_blocks_literal_click_and_redirect ... ok
+test screenshot_returns_a_png ... ok
+test shutdown_leaves_no_process_behind ... ok
+test tabs_open_list_and_close ... ok
+test the_public_internet_is_reachable ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 13.49s
+

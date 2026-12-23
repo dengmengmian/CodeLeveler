@@ -891,6 +891,9 @@ impl Application {
             self.forget_definition_trust_session(session_id.as_str());
             self.forget_file_state_session(session_id.as_str());
             crate::user_shell::remove_session_output(&self.layout.state_dir, session_id);
+            self.browser
+                .close_session(&leveler_browser::BrowserSessionId::new(session_id.as_str()))
+                .await;
         }
         Ok(deleted)
     }

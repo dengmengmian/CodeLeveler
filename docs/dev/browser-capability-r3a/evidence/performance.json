@@ -1,0 +1,728 @@
+{
+  "fixture_base": "http://127.0.0.1:52674",
+  "samples": {
+    "headless_single_page": [
+      {
+        "launch_ms": 414.090375,
+        "first_page_ms": 28.64154200000002,
+        "first_nav_ms": 25.469207999999966,
+        "eval_median_ms": 0.4856659999999957,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1207264,
+          "footprint_sum_bytes": 816593656,
+          "footprint_procs": 11
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2032,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 314.4607920000002,
+        "first_page_ms": 30.42691700000022,
+        "first_nav_ms": 56.71995799999996,
+        "eval_median_ms": 0.3598750000000095,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1195776,
+          "footprint_sum_bytes": 810187080,
+          "footprint_procs": 11
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2028,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 325.9067499999997,
+        "first_page_ms": 28.851957999999733,
+        "first_nav_ms": 20.73262499999995,
+        "eval_median_ms": 1.0767079999993712,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1194768,
+          "footprint_sum_bytes": 813562184,
+          "footprint_procs": 11
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2032,
+        "remaining_procs": 0
+      }
+    ],
+    "headless_five_tabs": [
+      {
+        "launch_ms": 330.34408400000007,
+        "first_page_ms": 48.49441699999968,
+        "first_nav_ms": 23.220499999999866,
+        "eval_median_ms": 0.1890829999995347,
+        "new_tab_ms_median": 38.70447900000018,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1616576,
+          "footprint_sum_bytes": 912297856,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 2016,
+        "profile_disk_after_clean_close_kb": 2052,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 331.4487919999998,
+        "first_page_ms": 41.344750000000374,
+        "first_nav_ms": 23.372124999999855,
+        "eval_median_ms": 0.43366700000113667,
+        "new_tab_ms_median": 39.361416500000246,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1618640,
+          "footprint_sum_bytes": 912265160,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 1996,
+        "profile_disk_after_clean_close_kb": 2032,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 331.1318339999989,
+        "first_page_ms": 31.577791000000133,
+        "first_nav_ms": 20.629040999999404,
+        "eval_median_ms": 0.7031249999993605,
+        "new_tab_ms_median": 41.133582999999696,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1616816,
+          "footprint_sum_bytes": 912510776,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 2016,
+        "profile_disk_after_clean_close_kb": 2052,
+        "remaining_procs": 0
+      }
+    ],
+    "headless_two_contexts": [
+      {
+        "launch_ms": 323.84874999999977,
+        "first_page_ms": 28.530707999999905,
+        "first_nav_ms": 25.158124999999032,
+        "eval_median_ms": 0.2536249999991469,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.2675005000003523,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1622480,
+          "footprint_sum_bytes": 967053112,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2032,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 326.5715829999998,
+        "first_page_ms": 27.791791999998594,
+        "first_nav_ms": 26.923583000002083,
+        "eval_median_ms": 1.2050829999985524,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.193187499999638,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1623040,
+          "footprint_sum_bytes": 963169912,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2032,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 334.4138329999993,
+        "first_page_ms": 24.737416999997208,
+        "first_nav_ms": 29.78833399999914,
+        "eval_median_ms": 0.8877910000002487,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.542396000000835,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1623152,
+          "footprint_sum_bytes": 972066688,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 2000,
+        "profile_disk_after_clean_close_kb": 2028,
+        "remaining_procs": 0
+      }
+    ],
+    "headless_two_instances": [
+      {
+        "launch_ms": 326.98424999999884,
+        "first_page_ms": 42.40779199999878,
+        "first_nav_ms": 21.443415999996773,
+        "eval_median_ms": 0.2041249999997774,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": 346.91183300000006,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1199360,
+          "footprint_sum_bytes": 814168368,
+          "footprint_procs": 11,
+          "two_instances": {
+            "first": {
+              "proc_count": 11,
+              "rss_sum_kb": 1199360,
+              "footprint_sum_bytes": 814168368
+            },
+            "second": {
+              "proc_count": 11,
+              "rss_sum_kb": 1204848,
+              "footprint_sum_bytes": 606337256
+            },
+            "total_proc_count": 22,
+            "total_rss_sum_kb": 2404208,
+            "total_footprint_sum_bytes": 1420505624
+          }
+        },
+        "profile_disk_kb": 2976,
+        "profile_disk_after_clean_close_kb": 2992,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 317.0404590000011,
+        "first_page_ms": 31.14133300000077,
+        "first_nav_ms": 24.30570799999998,
+        "eval_median_ms": 1.0644999999982474,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": 346.23408300000233,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1196928,
+          "footprint_sum_bytes": 815855944,
+          "footprint_procs": 11,
+          "two_instances": {
+            "first": {
+              "proc_count": 11,
+              "rss_sum_kb": 1196928,
+              "footprint_sum_bytes": 815855944
+            },
+            "second": {
+              "proc_count": 11,
+              "rss_sum_kb": 1203312,
+              "footprint_sum_bytes": 354810040
+            },
+            "total_proc_count": 22,
+            "total_rss_sum_kb": 2400240,
+            "total_footprint_sum_bytes": 1170665984
+          }
+        },
+        "profile_disk_kb": 2912,
+        "profile_disk_after_clean_close_kb": 2928,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 347.10583300000053,
+        "first_page_ms": 29.921957999999194,
+        "first_nav_ms": 25.031041999998394,
+        "eval_median_ms": 0.26000000000081513,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": 324.5712499999982,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1207184,
+          "footprint_sum_bytes": 814070376,
+          "footprint_procs": 11,
+          "two_instances": {
+            "first": {
+              "proc_count": 11,
+              "rss_sum_kb": 1207184,
+              "footprint_sum_bytes": 814070376
+            },
+            "second": {
+              "proc_count": 11,
+              "rss_sum_kb": 1192672,
+              "footprint_sum_bytes": 351254688
+            },
+            "total_proc_count": 22,
+            "total_rss_sum_kb": 2399856,
+            "total_footprint_sum_bytes": 1165325064
+          }
+        },
+        "profile_disk_kb": 2976,
+        "profile_disk_after_clean_close_kb": 2992,
+        "remaining_procs": 0
+      }
+    ],
+    "headed_single_page": [
+      {
+        "launch_ms": 436.4794580000009,
+        "first_page_ms": 59.944292000004396,
+        "first_nav_ms": 42.60820900000084,
+        "eval_median_ms": 3.5682919999970864,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 10,
+          "rss_sum_kb": 1137632,
+          "footprint_sum_bytes": 866301560,
+          "footprint_procs": 10
+        },
+        "profile_disk_kb": 5980,
+        "profile_disk_after_clean_close_kb": 10956,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 385.19845799999786,
+        "first_page_ms": 30.368875000000628,
+        "first_nav_ms": 49.2357919999975,
+        "eval_median_ms": 1.0130000000003747,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1258048,
+          "footprint_sum_bytes": 887470768,
+          "footprint_procs": 11
+        },
+        "profile_disk_kb": 6088,
+        "profile_disk_after_clean_close_kb": 10220,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 449.4660419999974,
+        "first_page_ms": 53.00166700000375,
+        "first_nav_ms": 23.553124999999397,
+        "eval_median_ms": 0.3702499999960196,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 11,
+          "rss_sum_kb": 1265760,
+          "footprint_sum_bytes": 900414368,
+          "footprint_procs": 11
+        },
+        "profile_disk_kb": 6096,
+        "profile_disk_after_clean_close_kb": 10228,
+        "remaining_procs": 0
+      }
+    ],
+    "headed_five_tabs": [
+      {
+        "launch_ms": 428.12320799999526,
+        "first_page_ms": 49.96995799999837,
+        "first_nav_ms": 23.029832999995392,
+        "eval_median_ms": 0.37125000000060027,
+        "new_tab_ms_median": 51.52264649999694,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1695648,
+          "footprint_sum_bytes": 1041338696,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 6116,
+        "profile_disk_after_clean_close_kb": 10256,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 443.61741600000215,
+        "first_page_ms": 55.886375000000044,
+        "first_nav_ms": 22.475000000000023,
+        "eval_median_ms": 0.36712499999680404,
+        "new_tab_ms_median": 50.23518749999667,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1701840,
+          "footprint_sum_bytes": 1041731936,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 6096,
+        "profile_disk_after_clean_close_kb": 10236,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 432.8367499999999,
+        "first_page_ms": 55.00841599999973,
+        "first_nav_ms": 24.984166999999502,
+        "eval_median_ms": 0.22829199999563343,
+        "new_tab_ms_median": 52.472625499998315,
+        "new_context_ms_median": null,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1689552,
+          "footprint_sum_bytes": 1053905224,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 6116,
+        "profile_disk_after_clean_close_kb": 10256,
+        "remaining_procs": 0
+      }
+    ],
+    "headed_two_contexts": [
+      {
+        "launch_ms": 421.31200000000035,
+        "first_page_ms": 44.76337500000227,
+        "first_nav_ms": 22.586208999996416,
+        "eval_median_ms": 0.4383750000016562,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.155396000002696,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1715408,
+          "footprint_sum_bytes": 1135349992,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 10176,
+        "profile_disk_after_clean_close_kb": 10212,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 429.78725000000395,
+        "first_page_ms": 40.06587500000336,
+        "first_nav_ms": 29.65170800000294,
+        "eval_median_ms": 0.36258300000469035,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.682812499998022,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1718784,
+          "footprint_sum_bytes": 1134923936,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 6096,
+        "profile_disk_after_clean_close_kb": 10228,
+        "remaining_procs": 0
+      },
+      {
+        "launch_ms": 438.77558299999464,
+        "first_page_ms": 48.70304199999964,
+        "first_nav_ms": 22.728999999998223,
+        "eval_median_ms": 0.3111249999960819,
+        "new_tab_ms_median": null,
+        "new_context_ms_median": 2.2780415000021037,
+        "second_instance_ms": null,
+        "mem": {
+          "proc_count": 15,
+          "rss_sum_kb": 1727168,
+          "footprint_sum_bytes": 1168626376,
+          "footprint_procs": 15
+        },
+        "profile_disk_kb": 6080,
+        "profile_disk_after_clean_close_kb": 10212,
+        "remaining_procs": 0
+      }
+    ]
+  },
+  "scenarios": {
+    "headless_single_page": {
+      "n": 3,
+      "launch_ms_median": 325.9067499999997,
+      "first_nav_ms_median": 25.469207999999966,
+      "new_tab_ms_median": null,
+      "new_context_ms_median": null,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        11,
+        11,
+        11
+      ],
+      "rss_sum_kb": [
+        1207264,
+        1195776,
+        1194768
+      ],
+      "footprint_sum_mb": [
+        778.8,
+        772.7,
+        775.9
+      ],
+      "profile_disk_kb_after_close": [
+        2032,
+        2028,
+        2032
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    },
+    "headless_five_tabs": {
+      "n": 3,
+      "launch_ms_median": 331.1318339999989,
+      "first_nav_ms_median": 23.220499999999866,
+      "new_tab_ms_median": 39.361416500000246,
+      "new_context_ms_median": null,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        15,
+        15,
+        15
+      ],
+      "rss_sum_kb": [
+        1616576,
+        1618640,
+        1616816
+      ],
+      "footprint_sum_mb": [
+        870.0,
+        870.0,
+        870.2
+      ],
+      "profile_disk_kb_after_close": [
+        2052,
+        2032,
+        2052
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    },
+    "headless_two_contexts": {
+      "n": 3,
+      "launch_ms_median": 326.5715829999998,
+      "first_nav_ms_median": 26.923583000002083,
+      "new_tab_ms_median": null,
+      "new_context_ms_median": 2.2675005000003523,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        15,
+        15,
+        15
+      ],
+      "rss_sum_kb": [
+        1622480,
+        1623040,
+        1623152
+      ],
+      "footprint_sum_mb": [
+        922.3,
+        918.6,
+        927.0
+      ],
+      "profile_disk_kb_after_close": [
+        2032,
+        2032,
+        2028
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    },
+    "headless_two_instances": {
+      "n": 3,
+      "launch_ms_median": 326.98424999999884,
+      "first_nav_ms_median": 24.30570799999998,
+      "new_tab_ms_median": null,
+      "new_context_ms_median": null,
+      "second_instance_ms_median": 346.23408300000233,
+      "proc_count": [
+        11,
+        11,
+        11
+      ],
+      "rss_sum_kb": [
+        1199360,
+        1196928,
+        1207184
+      ],
+      "footprint_sum_mb": [
+        776.5,
+        778.1,
+        776.4
+      ],
+      "profile_disk_kb_after_close": [
+        2992,
+        2928,
+        2992
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": [
+        {
+          "first": {
+            "proc_count": 11,
+            "rss_sum_kb": 1199360,
+            "footprint_sum_bytes": 814168368
+          },
+          "second": {
+            "proc_count": 11,
+            "rss_sum_kb": 1204848,
+            "footprint_sum_bytes": 606337256
+          },
+          "total_proc_count": 22,
+          "total_rss_sum_kb": 2404208,
+          "total_footprint_sum_bytes": 1420505624
+        },
+        {
+          "first": {
+            "proc_count": 11,
+            "rss_sum_kb": 1196928,
+            "footprint_sum_bytes": 815855944
+          },
+          "second": {
+            "proc_count": 11,
+            "rss_sum_kb": 1203312,
+            "footprint_sum_bytes": 354810040
+          },
+          "total_proc_count": 22,
+          "total_rss_sum_kb": 2400240,
+          "total_footprint_sum_bytes": 1170665984
+        },
+        {
+          "first": {
+            "proc_count": 11,
+            "rss_sum_kb": 1207184,
+            "footprint_sum_bytes": 814070376
+          },
+          "second": {
+            "proc_count": 11,
+            "rss_sum_kb": 1192672,
+            "footprint_sum_bytes": 351254688
+          },
+          "total_proc_count": 22,
+          "total_rss_sum_kb": 2399856,
+          "total_footprint_sum_bytes": 1165325064
+        }
+      ]
+    },
+    "headed_single_page": {
+      "n": 3,
+      "launch_ms_median": 436.4794580000009,
+      "first_nav_ms_median": 42.60820900000084,
+      "new_tab_ms_median": null,
+      "new_context_ms_median": null,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        10,
+        11,
+        11
+      ],
+      "rss_sum_kb": [
+        1137632,
+        1258048,
+        1265760
+      ],
+      "footprint_sum_mb": [
+        826.2,
+        846.4,
+        858.7
+      ],
+      "profile_disk_kb_after_close": [
+        10956,
+        10220,
+        10228
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    },
+    "headed_five_tabs": {
+      "n": 3,
+      "launch_ms_median": 432.8367499999999,
+      "first_nav_ms_median": 23.029832999995392,
+      "new_tab_ms_median": 51.52264649999694,
+      "new_context_ms_median": null,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        15,
+        15,
+        15
+      ],
+      "rss_sum_kb": [
+        1695648,
+        1701840,
+        1689552
+      ],
+      "footprint_sum_mb": [
+        993.1,
+        993.5,
+        1005.1
+      ],
+      "profile_disk_kb_after_close": [
+        10256,
+        10236,
+        10256
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    },
+    "headed_two_contexts": {
+      "n": 3,
+      "launch_ms_median": 429.78725000000395,
+      "first_nav_ms_median": 22.728999999998223,
+      "new_tab_ms_median": null,
+      "new_context_ms_median": 2.2780415000021037,
+      "second_instance_ms_median": null,
+      "proc_count": [
+        15,
+        15,
+        15
+      ],
+      "rss_sum_kb": [
+        1715408,
+        1718784,
+        1727168
+      ],
+      "footprint_sum_mb": [
+        1082.8,
+        1082.3,
+        1114.5
+      ],
+      "profile_disk_kb_after_close": [
+        10212,
+        10228,
+        10212
+      ],
+      "remaining_procs": [
+        0,
+        0,
+        0
+      ],
+      "two_instance_totals": []
+    }
+  }
+}

@@ -707,7 +707,8 @@ pub fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigChange {
         memory: previous.memory != next.memory || previous.memory_model != next.memory_model,
         mindspace: previous.mindspace != next.mindspace,
         ui: previous.lang != next.lang,
-        browser: previous.browser_default != next.browser_default,
+        browser: previous.browser != next.browser
+            || previous.browser_default != next.browser_default,
         assists: previous.assist_prompt_suggestions != next.assist_prompt_suggestions
             || previous.assist_away_summary != next.assist_away_summary,
         agents: previous.agents_delegation != next.agents_delegation

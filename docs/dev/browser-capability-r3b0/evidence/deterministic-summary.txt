@@ -1,0 +1,9 @@
+candidate_commit=d4dae8e68e5e96fd2d0000a5773a17e68d41d8d9
+candidate_tree=d51c66682e97a0592976fb629a61716c528ef139
+cargo_fmt_all_check=PASS (exit 0)
+cargo_check_workspace_all_features_locked=PASS (exit 0, real 27.32s)
+cargo_clippy_workspace_all_targets_all_features_locked_D_warnings=PASS (exit 0, real 38.24s)
+dev_arch=PASS packages=50 rules=64 ratchet=0
+workspace_test_gate=240 test-result blocks, 6462 passed, 0 failed, 84 ignored, real 358.78s (command excludes execution/tools/agent/app/cli)
+targeted_tests=PASS: browser lib 103; browser tests nonignored targets 1+8+6+10 with ignored real suites; storage lib 167 + integrations 1/5/4/9/3; agent capability 23; app capability_turn_scope 6; server lib 24 + host_basic 4
+known_baseline_failure=leveler-tools browser_surface the_browser_can_be_named_on_the_call_that_starts_one fails identically at base 96e340fe (lowercase description vs test expectation); untouched

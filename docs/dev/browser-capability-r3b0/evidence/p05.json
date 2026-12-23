@@ -1,0 +1,172 @@
+{
+  "token": "ada07712",
+  "run1": {
+    "session_id": "c954cee5-0b11-46a5-9dcf-1439761d1fd4",
+    "rc": 0,
+    "calls": [
+      "capability",
+      "browser_tab",
+      "browser_tab",
+      "browser_inspect",
+      "browser_tab"
+    ],
+    "seeded_seen": true,
+    "wall_s": 11.067158699035645,
+    "tool_surface": [
+      {
+        "line": "2026-12-22T14:47:41.071683Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "fields": {
+          "event": "tool_surface_changed",
+          "reason": "initial",
+          "active_capabilities": "[]",
+          "tool_count": "10",
+          "schema_tokens": "2996",
+          "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+        }
+      },
+      {
+        "line": "2026-12-22T14:47:42.639643Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "fields": {
+          "event": "tool_surface_changed",
+          "reason": "model_requested",
+          "active_capabilities": "[Browser]",
+          "tool_count": "13",
+          "schema_tokens": "3900",
+          "loaded_schema_tokens": "904",
+          "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+        }
+      }
+    ],
+    "finished": [
+      "The page at http://127.0.0.1:58147/login?u=ada07712 loaded and immediately showed the expected text. The status text shown on the page is:\n\n**seeded:ada07712**\n\nThe page consists of a \"Login\" heading and that status text; there were no console entries or additional content."
+    ],
+    "usage": [
+      {
+        "cached_input_tokens": 4096,
+        "input_tokens": 5817,
+        "output_tokens": 73,
+        "reasoning_tokens": 45,
+        "type": "usage",
+        "_ts": 1.8475348949432373
+      },
+      {
+        "cached_input_tokens": 4096,
+        "input_tokens": 6836,
+        "output_tokens": 37,
+        "reasoning_tokens": 1,
+        "type": "usage",
+        "_ts": 3.128312826156616
+      },
+      {
+        "cached_input_tokens": 6144,
+        "input_tokens": 6992,
+        "output_tokens": 11,
+        "reasoning_tokens": 1,
+        "type": "usage",
+        "_ts": 4.684459686279297
+      },
+      {
+        "cached_input_tokens": 6720,
+        "input_tokens": 7110,
+        "output_tokens": 147,
+        "reasoning_tokens": 102,
+        "type": "usage",
+        "_ts": 7.3059210777282715
+      },
+      {
+        "cached_input_tokens": 6592,
+        "input_tokens": 7306,
+        "output_tokens": 101,
+        "reasoning_tokens": 91,
+        "type": "usage",
+        "_ts": 9.251683950424194
+      },
+      {
+        "cached_input_tokens": 6848,
+        "input_tokens": 7514,
+        "output_tokens": 74,
+        "reasoning_tokens": 1,
+        "type": "usage",
+        "_ts": 10.933974742889404
+      }
+    ],
+    "chrome_after_exit": 0
+  },
+  "run2": {
+    "session_id": "3ba67216-862f-413a-bf2d-31752464dbe2",
+    "rc": 0,
+    "calls": [
+      "capability",
+      "browser_tab",
+      "browser_tab"
+    ],
+    "server_cookie_header_contains_persistent": true,
+    "cookie_observed_on_page": true,
+    "local_storage_observed": true,
+    "indexed_db_observed": true,
+    "wall_s": 9.165986061096191,
+    "tool_surface": [
+      {
+        "line": "2026-12-22T14:47:52.048091Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "fields": {
+          "event": "tool_surface_changed",
+          "reason": "initial",
+          "active_capabilities": "[]",
+          "tool_count": "10",
+          "schema_tokens": "2996",
+          "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+        }
+      },
+      {
+        "line": "2026-12-22T14:47:54.588826Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+        "fields": {
+          "event": "tool_surface_changed",
+          "reason": "model_requested",
+          "active_capabilities": "[Browser]",
+          "tool_count": "13",
+          "schema_tokens": "3900",
+          "loaded_schema_tokens": "904",
+          "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+        }
+      }
+    ],
+    "finished": [
+      "Yes — the site still recognizes the synthetic login state. The page at http://127.0.0.1:58147/who?tag=p05 reports all three storage mechanisms present with the same identifier:\n\n- **cookie:** `ada07712`\n- **localStorage:** `ada07712`\n- **IndexedDB:** `ada07712`\n\nSo the synthetic login state is intact and consistent across cookie, localStorage, and IndexedDB."
+    ],
+    "usage": [
+      {
+        "cached_input_tokens": 4096,
+        "input_tokens": 5816,
+        "output_tokens": 54,
+        "reasoning_tokens": 21,
+        "type": "usage",
+        "_ts": 2.6859710216522217
+      },
+      {
+        "cached_input_tokens": 6464,
+        "input_tokens": 6817,
+        "output_tokens": 35,
+        "reasoning_tokens": 1,
+        "type": "usage",
+        "_ts": 4.3439717292785645
+      },
+      {
+        "cached_input_tokens": 6464,
+        "input_tokens": 6968,
+        "output_tokens": 11,
+        "reasoning_tokens": 1,
+        "type": "usage",
+        "_ts": 5.833142995834351
+      },
+      {
+        "cached_input_tokens": 6720,
+        "input_tokens": 7096,
+        "output_tokens": 163,
+        "reasoning_tokens": 70,
+        "type": "usage",
+        "_ts": 9.032150983810425
+      }
+    ],
+    "chrome_after_exit": 0
+  }
+}

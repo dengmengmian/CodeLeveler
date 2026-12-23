@@ -1,0 +1,9 @@
+{
+  "path": "<repo>/target/release/leveler",
+  "version": "1.0.30 (4f190e137aca)",
+  "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc",
+  "size": 94249168,
+  "build_commit": "4f190e137acaae76550cbbad50d134e9fb16ee04",
+  "product_commit": "4f190e137acaae76550cbbad50d134e9fb16ee04",
+  "product_tree": "95dda44e4e20e394cc5eb52f60a930dd2ff9aa61"
+}

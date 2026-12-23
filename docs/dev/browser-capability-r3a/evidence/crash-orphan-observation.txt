@@ -1,0 +1,8 @@
+R3-A host SIGKILL orphan observation (2026-12-22, isolated LEVELER_HOME /tmp/r3a-exp/provider/levelerhome)
+- Command: target/release/leveler run ... browser task navigating to local /hang
+- After local fixture server recorded GET /hang, the host `leveler run` process was killed with SIGKILL.
+- Observed via ps: Google Chrome for Testing main process (pid 19076) with --user-data-dir=<isolated profile> remained alive with ppid 1 (reparented), together with renderer helpers (e.g. pid 20311), for >5 minutes after host exit.
+- Result: BrowserProcess Drop/reap does not run on host SIGKILL; Chrome process group survives as an orphan and keeps its profile/SingletonLock. This confirms the R1 I-05 SIGKILL limitation at the browser lifecycle boundary.
+- Same-profile second launch failure is independently verified in production probe E05 (exit code 21 ProcessSingleton, 420ms) and raw E05.
+- Second CLI process behavior after orphan was attempted but the run did not settle within the experiment budget and was terminated; it is NOT counted as verified (NOT_TESTED).
+- Cleanup: orphaned Chrome pid 19076 and all experiment processes were terminated by the experiment owner; zero matching processes remained afterwards.

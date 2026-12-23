@@ -17,8 +17,21 @@ pub enum BrowserError {
     /// The browser process was found but failed to start or to speak its
     /// protocol.
     LaunchFailed(String),
+    /// The browser process exited before publishing its automation endpoint.
+    LaunchExited { message: String },
+    /// The automation endpoint was reachable or published, but the protocol
+    /// handshake did not establish a usable connection.
+    ProtocolFailed(String),
+    /// The candidate's executable identity differs from the one discovery
+    /// recorded (replaced, upgraded, moved or re-signed).
+    IdentityChanged(String),
+    /// A prerequisite only the user or platform can satisfy (for example
+    /// Safari Remote Automation) is missing.
+    Prerequisite(String),
     /// The isolated project profile directory is unusable.
     ProfileUnavailable(String),
+    /// Another browser instance already owns this profile directory.
+    ProfileBusy(String),
     /// The protocol connection to the browser dropped: the process exited, was
     /// killed, or stopped answering. All prior refs are invalid.
     Disconnected(String),
@@ -50,7 +63,12 @@ impl BrowserError {
         match self {
             Self::Unavailable(_) => "unavailable",
             Self::LaunchFailed(_) => "launch_failed",
+            Self::LaunchExited { .. } => "launch_exited",
+            Self::ProtocolFailed(_) => "protocol_failed",
+            Self::IdentityChanged(_) => "identity_changed",
+            Self::Prerequisite(_) => "prerequisite",
             Self::ProfileUnavailable(_) => "profile_unavailable",
+            Self::ProfileBusy(_) => "profile_busy",
             Self::Disconnected(_) => "disconnected",
             Self::Timeout { .. } => "timeout",
             Self::RefStale(_) => "ref_stale",
@@ -76,7 +94,12 @@ impl fmt::Display for BrowserError {
         match self {
             Self::Unavailable(m) => write!(f, "browser backend unavailable: {m}"),
             Self::LaunchFailed(m) => write!(f, "browser failed to launch: {m}"),
+            Self::LaunchExited { message } => write!(f, "browser failed to launch: {message}"),
+            Self::ProtocolFailed(m) => write!(f, "browser protocol handshake failed: {m}"),
+            Self::IdentityChanged(m) => write!(f, "browser identity changed: {m}"),
+            Self::Prerequisite(m) => write!(f, "browser prerequisite missing: {m}"),
             Self::ProfileUnavailable(m) => write!(f, "browser profile unavailable: {m}"),
+            Self::ProfileBusy(m) => write!(f, "browser profile busy: {m}"),
             Self::Disconnected(m) => write!(f, "browser session disconnected: {m}"),
             Self::Timeout { stage, message } => write!(f, "browser {stage} timed out: {message}"),
             Self::RefStale(m) => write!(f, "stale browser ref: {m}"),

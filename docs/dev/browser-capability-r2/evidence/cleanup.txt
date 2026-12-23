@@ -1,0 +1,33 @@
+R2 最终清理与集成核验（执行日期 2026-12-22，本机 macOS arm64）
+
+1. 本地 main 集成（fast-forward，无重写/无 push/tag/release）
+- 起始基线 main：9e44d3288656fc6f2dfc8f4922ca23e913451c9c（tree 386cc8915458af7108935fc6671cbcec217a42b2）
+- 集成时最新本地 main：f1753ad0826e49b8977de5f0e07a8617963c842d（tree 2dd85b705aa2aafcc00a34f355aa56a053fe9219；含并行 prompt-cache 与 Mindspace R0–R2+ 成果）
+- R2 分支包含 merge b2b5e367（合并 f1753ad0，冲突 leveler-cli/Cargo.toml 同时保留 leveler-browser 与 leveler-mindspace）与最终产品提交 e2b6cba175f2f0e02976cf8e2d47870b1962e43e（tree 2b1720dfb40dfc26d2ef4ce68aaa126cb494ca93）
+- git merge --ff-only browser/r2-universal-compatibility：将 main f1753ad0 快进到 02e31b596df55694add1a179a0040d52900b77e4（tree a1223f70964041c33ebec4b54582b4eef0ada315）
+- 祖先核验：R1-A 产品 27fca3fb YES；R1-B 产品 d1db043a YES；R1-B 最终 0af443ad YES；R1 集成 9e44d328 YES；并行 main f1753ad0 YES；并行 prompt-cache 7771536f YES；R2 产品 94b5846c/d5d28b46/1e746d23 YES；R2 merge b2b5e367 YES；最终产品 e2b6cba1 YES；文档/证据 25bd7896/02e31b59 YES
+- 产品源码一致性：git diff --stat e2b6cba1 HEAD -- . ':!docs/dev' 为空（main 产品源码与候选构建提交 e2b6cba1 完全一致）
+- 候选 release 二进制身份（构建于干净产品提交 e2b6cba1）：target/release/leveler 1.0.30 (e2b6cba175f2)，SHA-256 3acfae485ebca6f9665073966201277f8c89a5dbdb866db4786838d521ff428e，size 93515440 bytes；随专项 worktree 删除，未安装到系统
+- 最终 main 本清理记录随后以 docs-only commit 追加于 main 顶部，不改变产品源码
+
+2. 进程与临时资源清理
+- 本轮自有服务已确认命令后停止：fixture server PID 53086、hang server PID 19466、provider forwarder PID 9608；ps 确认消失
+- 已删除 /private/tmp 下本轮创建的全部 /tmp/r2-* 文件/目录（69 项：临时隔离 HOME/Provider 测试目录、Brave DMG/解压副本、Desktop 输出、CLI 临时目录、临时脚本/日志/pid；含临时 provider 配置与凭据提取脚本）；find /private/tmp -maxdepth 1 -name 'r2-*' 结果 0
+- ps 检索 Google Chrome for Testing / Brave Browser / safaridriver / Slow Browser：0 进程
+- 用户既有 ego lite 进程保持 10 个未触碰；未关闭任何无关浏览器进程
+
+3. Worktree / 分支
+- 移除前确认专项 worktree git status --short 为空且成果已提交/已合入
+- git worktree remove --force /Users/mengmian/Develop/app/dengmengmian/CodeLeveler-browser-r2 成功，目录已不存在
+- git branch -d browser/r2-universal-compatibility 成功（已合并，删除前 was 02e31b59）
+- git worktree list 仅剩 main 仓库与并行专项 CodeLeveler-mindspace-r0（c78171b7 detached，未触碰）
+- git branch --list 'browser/*' 为空
+- main git status --short 为空（清理记录提交前；提交后仅 docs/dev/browser-capability-r2 变更）
+
+4. 安装版与外部状态
+- /opt/homebrew/bin/leveler 未替换、symlink 未改：1.0.30 (712a3e40b852)，SHA-256 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12
+- 未 push、未 tag、未 release、未发布包；未修改用户浏览器配置/默认浏览器/真实 Profile/Cookies/密码；未安装或卸载用户正式浏览器
+- 未触碰 vendored CUA Driver/ego-browser Skill/MuxLayer 仓库与系统默认浏览器
+- 未删除其他专项分支或 Worktree
+
+注：清理后仅在 main 上追加 docs/dev/browser-capability-r2 脱敏文本记录，不改产品源码。

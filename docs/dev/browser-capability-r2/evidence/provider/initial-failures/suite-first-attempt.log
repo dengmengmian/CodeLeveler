@@ -1,0 +1,9 @@
+P01_zero_config_form rc= 0 wall= 12.08 calls= 7 errors= 0 browsers= ['Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112'] records= 1
+P03_brave_configured_default rc= 0 wall= 12.8 calls= 7 errors= 0 browsers= ['Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113'] records= 1
+P04_explicit_brave_default_missing rc= 0 wall= 17.78 calls= 8 errors= 1 browsers= ['Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113'] records= 1
+P05_default_missing_explicit_chrome rc= 0 wall= 26.84 calls= 11 errors= 1 browsers= ['Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112'] records= 1
+P07_page_error_diagnostics rc= 0 wall= 12.61 calls= 7 errors= 0 browsers= ['Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112'] records= 0
+P08_multi_tab rc= 0 wall= 42.8 calls= 12 errors= 0 browsers= ['Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112'] records= 1
+P09_launch_failure rc= 0 wall= 74.17 calls= 3 errors= 2 browsers= [] records= 0
+P11_skill_coexist rc= 0 wall= 29.04 calls= 11 errors= 0 browsers= ['Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112'] records= 1
+P10_cancel_recover cancel_rc= 130 chrome 0 0 0 recover_rc= 0 records= 1

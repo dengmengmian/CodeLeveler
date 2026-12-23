@@ -12,6 +12,7 @@ mod active_turns;
 pub mod agent_options;
 pub mod agents;
 pub mod browser_config;
+pub mod browser_profiles;
 mod budget;
 pub mod budget_config;
 mod checkpoints;
@@ -228,9 +229,11 @@ pub struct LoadedConfig {
     pub agents_delegation: bool,
     /// Whether the harness launches an independent reviewer (default Off).
     pub agents_independent_review: leveler_project::IndependentReview,
-    /// `[browser].default`: the browser the browser capability drives. `None`
-    /// uses the host's CDP automation default.
+    /// `[browser].default`, parsed when it names a built-in product.
     pub browser_default: Option<leveler_browser::BrowserProduct>,
+    /// Complete browser configuration: product/candidate/default plus manual
+    /// `[[browser.custom]]` entries. Consumed by the browser capability.
+    pub browser: leveler_browser::BrowserConfiguration,
     /// `[assist].prompt_suggestions`: the idle prompt-suggestion affordance.
     pub assist_prompt_suggestions: bool,
     /// `[assist].away_summary`: the one-line recap after each successful turn.
@@ -487,6 +490,7 @@ pub(crate) fn load_config_with_global(
         agents_delegation: global.agents_delegation,
         agents_independent_review: global.agents_independent_review,
         browser_default: global.browser_default,
+        browser: global.browser,
         assist_prompt_suggestions: global.assist_prompt_suggestions,
         assist_away_summary: global.assist_away_summary,
         context_soft_percent: global.context_soft_percent,
@@ -515,6 +519,7 @@ impl Default for LoadedConfig {
             agents_delegation: true,
             agents_independent_review: leveler_project::IndependentReview::default(),
             browser_default: None,
+            browser: leveler_browser::BrowserConfiguration::default(),
             assist_prompt_suggestions: true,
             assist_away_summary: true,
             context_soft_percent: None,
@@ -1543,6 +1548,16 @@ impl Application {
         &self.browser
     }
 
+    /// The shared browser capability projection for diagnostics/API surfaces.
+    /// Uses the current configuration generation and the same Browser facts
+    /// that turn composition reads; never a second availability rule.
+    pub async fn browser_capability_fact(&self) -> leveler_browser::BrowserCapabilityFact {
+        let config = self.config.snapshot().loaded.browser.clone();
+        self.browser.set_configuration(config);
+        self.sync_browser_host_config();
+        self.browser.capability_fact().await
+    }
+
     /// Load all config bundles from the layout's config directory.
     ///
     /// Prefer [`Self::config_snapshot`] in a long-lived process: this reads the
@@ -1615,12 +1630,32 @@ impl Application {
             None => background_tasks,
         });
         // Lazy: this holds only paths and the configured product until the
-        // first navigate actually starts a browser.
-        let browser = Arc::new(leveler_browser::Browser::new(
-            (*environment).clone(),
+        // first navigate actually starts a browser. Hosted mode gives every
+        // Agent browser scope its own temporary profile and supports
+        // user-configured persistent environments behind a profile lock.
+        let home = layout.home().clone();
+        let browser_profiles_doc = browser_profiles::load_document(&home).unwrap_or_else(|error| {
+            tracing::warn!(%error, "browser profiles configuration could not be loaded; using temporary environments only");
+            browser_profiles::ProfilesDocument::default()
+        });
+        let browser_host = browser_profiles::build_host_config(
+            &home,
+            &browser_profiles_doc,
+            browser_profiles::ephemeral_root_for_layout(&layout),
             layout.browser_profile_dir(),
-            snapshot.loaded.browser_default,
+        )
+        .config;
+        let browser = Arc::new(leveler_browser::Browser::new_with_host_config(
+            (*environment).clone(),
+            snapshot.loaded.browser.clone(),
+            browser_host,
         ));
+        {
+            let observer_home = home.clone();
+            browser.set_version_observer(Arc::new(move |env_id, version| {
+                browser_profiles::record_browser_version(&observer_home, env_id, version);
+            }));
+        }
         let computer = leveler_cua::ComputerUse::for_current_user();
         #[cfg(target_os = "macos")]
         let computer = match companion_executable() {
@@ -1729,7 +1764,32 @@ impl Application {
     /// Re-read the configured sources and publish the result. The caller owns
     /// the user-facing report; this returns the mechanical outcome.
     pub async fn reload_config(&self, origin: ReloadOrigin, force: bool) -> ReloadOutcome {
-        self.config.reload(origin, force).await
+        let outcome = self.config.reload(origin, force).await;
+        let snapshot = self.config.snapshot();
+        self.browser
+            .set_configuration(snapshot.loaded.browser.clone());
+        self.sync_browser_host_config();
+        outcome
+    }
+
+    /// Re-read the profiles configuration and hot-sync environment metadata
+    /// into the browser capability. Live instances are preserved.
+    fn sync_browser_host_config(&self) {
+        let home = self.layout.home();
+        match browser_profiles::load_document(home) {
+            Ok(document) => {
+                let built = browser_profiles::build_host_config(
+                    home,
+                    &document,
+                    browser_profiles::ephemeral_root_for_layout(&self.layout),
+                    self.layout.browser_profile_dir(),
+                );
+                self.browser.set_host_config(built.config);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "browser profiles configuration could not be reloaded; keeping the previous environment set");
+            }
+        }
     }
 
     /// Start watching the configuration sources for this process.
@@ -2846,13 +2906,15 @@ impl Application {
         snapshot: &ConfigSnapshot,
         model: &leveler_model::ModelRef,
     ) -> CapabilityPacks {
-        // Turn-boundary refresh: one read-only discovery pass per composed
-        // surface, never per protocol call and never a background scan. Live
-        // sessions are preserved; a newly installed OS app participates from
-        // this turn's tool surface.
-        self.browser.refresh_discovery();
-        let browser_available =
-            self.browser.has_supported_candidate() || self.browser.live_product().await.is_some();
+        // Turn-boundary configuration apply + refresh: one read-only
+        // discovery pass per composed surface, never per protocol call and
+        // never a background scan. A config edit saved in the meantime takes
+        // effect without rebuilding the runtime; live sessions are preserved.
+        self.browser
+            .set_configuration(snapshot.loaded.browser.clone());
+        self.sync_browser_host_config();
+        let browser_fact = self.browser.capability_fact().await;
+        let browser_available = browser_fact.tool_available;
         CapabilityPacks {
             // The symbol tools ask a language server when one is installed and
             // otherwise answer from a scan that needs nothing, so the
@@ -3083,33 +3145,47 @@ impl Application {
         {
             unavailable.insert(CapabilityId::ExternalTools, reason);
         }
+        // A session's activated packs are a durable Session fact: hydrate the
+        // in-process cell once and bind it to this session's storage so an
+        // enable in a new process persists for the next resume. The turn still
+        // recomputes availability and permission below; restored activation is
+        // never treated as authority.
+        let activation = self.capability_activation_for(session_scope);
+        if let Some(scope) = session_scope {
+            let db = self.open_database().await?;
+            activation.attach_store(
+                std::sync::Arc::new(db)
+                    as std::sync::Arc<dyn leveler_storage::SessionCapabilityStore>,
+                scope.to_string(),
+            );
+            activation
+                .restore_session_activations()
+                .await
+                .map_err(AppError::Engine)?;
+        }
         let capabilities = Arc::new(
-            CapabilityDisclosure::for_session(
-                available,
-                permitted,
-                self.capability_activation_for(session_scope),
-            )
-            .with_default_active({
-                // Secret custody is part of the first surface. A credential
-                // can be pasted into the first message of a session; hiding
-                // the only safe placement path behind an enable round trip
-                // would leave the model holding a reference it cannot act on,
-                // and invite it to write the reference as text instead.
-                let mut active = vec![CapabilityId::Secrets];
-                if host_input {
-                    // A human-attached turn gets the structured question tool
-                    // on its FIRST request. `host_interaction` exposes exactly
-                    // that tool (`request_user_input`; `ask_user` is only a
-                    // parser alias), so this is the narrow tool exposure the
-                    // product needs, not a broader pack. Headless runs keep it
-                    // hidden: advertising a channel that can only answer
-                    // "unattended" would be a fake capability.
-                    active.push(CapabilityId::HostInteraction);
-                }
-                active
-            })
-            .map_err(AppError::Engine)?
-            .with_unavailable(unavailable),
+            CapabilityDisclosure::for_session(available, permitted, activation)
+                .with_default_active({
+                    // Secret custody is part of the first surface. A credential
+                    // can be pasted into the first message of a session; hiding
+                    // the only safe placement path behind an enable round trip
+                    // would leave the model holding a reference it cannot act on,
+                    // and invite it to write the reference as text instead.
+                    let mut active = vec![CapabilityId::Secrets];
+                    if host_input {
+                        // A human-attached turn gets the structured question tool
+                        // on its FIRST request. `host_interaction` exposes exactly
+                        // that tool (`request_user_input`; `ask_user` is only a
+                        // parser alias), so this is the narrow tool exposure the
+                        // product needs, not a broader pack. Headless runs keep it
+                        // hidden: advertising a channel that can only answer
+                        // "unattended" would be a fake capability.
+                        active.push(CapabilityId::HostInteraction);
+                    }
+                    active
+                })
+                .map_err(AppError::Engine)?
+                .with_unavailable(unavailable),
         );
         // The global home root (never a cwd-relative `.leveler`, which would
         // read/write user config inside whatever directory we launched from).
@@ -3180,6 +3256,17 @@ impl Application {
                     self.project_config().agents.independent_review,
                 ),
                 context_usage_anchor: Some(self.context_usage_anchor_for(session_scope, model)),
+                browser_scope_cleanup: {
+                    let browser = self.browser.clone();
+                    Some(Arc::new(move |scope: String| {
+                        let browser = browser.clone();
+                        Box::pin(async move {
+                            browser
+                                .close_session(&leveler_browser::BrowserSessionId::new(scope))
+                                .await;
+                        })
+                    }))
+                },
             },
             approver,
             clarifier,

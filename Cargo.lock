@@ -3465,6 +3465,7 @@ name = "leveler-browser"
 version = "1.0.30"
 dependencies = [
  "async-trait",
+ "fs2",
  "futures-util",
  "leveler-core",
  "libc",
@@ -3495,6 +3496,7 @@ dependencies = [
  "iana-time-zone",
  "leveler-agent",
  "leveler-app",
+ "leveler-browser",
  "leveler-client-protocol",
  "leveler-coding-core",
  "leveler-coding-engine",

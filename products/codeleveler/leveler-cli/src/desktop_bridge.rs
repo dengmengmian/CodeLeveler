@@ -1488,10 +1488,23 @@ struct Bridge {
     runtime_info: Option<leveler_client_protocol::RuntimeInfo>,
     output: mpsc::Sender<Value>,
     storage: Arc<tokio::sync::Mutex<crate::desktop_storage::StorageMaintenance>>,
+    /// Shared browser verification handle for settings view/test connections.
+    browser: Arc<leveler_browser::Browser>,
+    browser_tests: crate::desktop_browser::BrowserTests,
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.clear_subscription();
+        // Cancel in-flight test connections; dropping their futures reaps the
+        // probe process group and removes the temporary isolated profile.
+        for (_, token) in self
+            .browser_tests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            token.cancel();
+        }
     }
 }
 impl Bridge {
@@ -1876,9 +1889,101 @@ impl Bridge {
                 crate::desktop_budget::save(self.layout.as_ref(), self.client.as_ref(), &params)
                     .await
             }
-            "browser_settings" => crate::desktop_browser::view(&self.home),
+            "browser_settings" => crate::desktop_browser::view(&self.home, &self.browser),
             "browser_settings_save" => {
-                crate::desktop_browser::save(&self.home, self.client.as_ref(), &params).await
+                crate::desktop_browser::save(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_custom_add" => {
+                crate::desktop_browser::add_custom(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_custom_remove" => {
+                crate::desktop_browser::remove_custom(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_test_start" => crate::desktop_browser::start_test(
+                &self.home,
+                &self.browser,
+                &self.browser_tests,
+                self.output.clone(),
+                &params,
+            ),
+            "browser_test_cancel" => {
+                crate::desktop_browser::cancel_test(&self.browser_tests, &params)
+            }
+            "browser_profiles" => {
+                crate::desktop_browser::profiles_view(&self.home, &self.browser).await
+            }
+            "browser_profile_create" => {
+                crate::desktop_browser::profiles_create(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_update" => {
+                crate::desktop_browser::profiles_update(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_remove" => {
+                crate::desktop_browser::profiles_remove(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_delete_data" => {
+                crate::desktop_browser::profiles_delete_data(&self.home, &self.browser, &params)
+                    .await
+            }
+            "browser_profile_open" => {
+                crate::desktop_browser::profiles_open(&self.home, &self.browser, &params).await
+            }
+            "browser_profile_close" => {
+                crate::desktop_browser::profiles_close(&self.home, &self.browser, &params).await
+            }
+            "browser_profiles_settings" => {
+                crate::desktop_browser::profiles_settings(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
+            }
+            "browser_profile_enable_legacy" => {
+                crate::desktop_browser::profiles_enable_legacy(
+                    &self.home,
+                    self.client.as_ref(),
+                    &self.browser,
+                    &params,
+                )
+                .await
             }
             "delete_session" => {
                 let source = required_string(&params, "source_id")?;
@@ -2292,8 +2397,10 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         }
         Ok::<_, anyhow::Error>(())
     });
+    let home = leveler_core::LevelerHome::resolve(leveler_core::environment());
+    let browser = crate::desktop_browser::probe_browser(&home);
     let bridge = Bridge {
-        home: leveler_core::LevelerHome::resolve(leveler_core::environment()),
+        home,
         config_dir,
         client: None,
         layout: None,
@@ -2303,10 +2410,16 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         runtime_info: None,
         output: output.clone(),
         storage: Default::default(),
+        browser: browser.clone(),
+        browser_tests: Default::default(),
     };
-    serve_requests(bridge, BufReader::new(tokio::io::stdin())).await?;
+    let served = serve_requests(bridge, BufReader::new(tokio::io::stdin())).await;
+    // Always close any manually opened browser gracefully before the bridge
+    // process exits, including protocol/IO error paths.
+    browser.shutdown().await;
     drop(output);
     writer.await??;
+    served?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 // EOF releases this attachment; dropping Bridge never sends Quit to the daemon.
@@ -2638,6 +2751,7 @@ mod tests {
             .unwrap();
         writer.execute("BEGIN EXCLUSIVE").await.unwrap();
         let (output, mut responses) = mpsc::channel(16);
+        let browser = crate::desktop_browser::probe_browser(&home);
         let bridge = Bridge {
             home,
             config_dir: None,
@@ -2649,6 +2763,8 @@ mod tests {
             runtime_info: None,
             output,
             storage: Default::default(),
+            browser,
+            browser_tests: Default::default(),
         };
         let (mut input, reader) = tokio::io::duplex(4096);
         let task = tokio::spawn(serve_requests(bridge, BufReader::new(reader)));

@@ -1,0 +1,97 @@
+{
+  "P01_zero_config_form": {
+    "rc": 0,
+    "wall_s": 15.167,
+    "tool_calls": 7,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 1
+  },
+  "P03_brave_configured_default": {
+    "rc": 0,
+    "wall_s": 15.368,
+    "tool_calls": 8,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113"
+    ],
+    "server_records": 1
+  },
+  "P04_explicit_brave_default_missing": {
+    "rc": 0,
+    "wall_s": 27.473,
+    "tool_calls": 11,
+    "tool_errors": 1,
+    "browser_identities": [
+      "Brave Browser (brave:631b35fd, cdp) Chrome/159.0.8154.113"
+    ],
+    "server_records": 1
+  },
+  "P05_default_missing_explicit_chrome": {
+    "rc": 0,
+    "wall_s": 24.526,
+    "tool_calls": 11,
+    "tool_errors": 1,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 1
+  },
+  "P07_page_error_diagnostics": {
+    "rc": 0,
+    "wall_s": 15.159,
+    "tool_calls": 7,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 0
+  },
+  "P08_multi_tab": {
+    "rc": 0,
+    "wall_s": 24.23,
+    "tool_calls": 13,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 1
+  },
+  "P09_launch_failure": {
+    "rc": 0,
+    "wall_s": 8.763,
+    "tool_calls": 3,
+    "tool_errors": 1,
+    "browser_identities": [],
+    "server_records": 0
+  },
+  "P11_skill_coexist": {
+    "rc": 0,
+    "wall_s": 36.537,
+    "tool_calls": 12,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 1
+  },
+  "P10_cancel_recover": {
+    "rc": 0,
+    "wall_s": 13.574,
+    "tool_calls": 8,
+    "tool_errors": 0,
+    "browser_identities": [
+      "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+    ],
+    "server_records": 1,
+    "cancel": {
+      "tool_call_seen": true,
+      "chrome_before": 0,
+      "chrome_during": 13,
+      "run_rc": 130,
+      "chrome_after_cancel": 0
+    }
+  }
+}

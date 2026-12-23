@@ -116,6 +116,46 @@ pub trait SessionStore: Send + Sync {
     ) -> Result<(), crate::OwnershipError>;
 }
 
+/// Session-level capability activations, independent of any goal record.
+///
+/// One durable row per (session, capability). Restoring reads only what was
+/// activated; current availability and permission are always recomputed by
+/// the caller and never stored here.
+#[async_trait]
+pub trait SessionCapabilityStore: Send + Sync {
+    /// Activated capability ids for a session, in deterministic order.
+    async fn session_capabilities(&self, session: &SessionId) -> Result<Vec<String>, StorageError>;
+
+    /// Append one activation. Idempotent and durable before the caller exposes
+    /// the pack on the following request.
+    async fn enable_session_capability(
+        &self,
+        session: &SessionId,
+        capability_id: &str,
+        now: Timestamp,
+    ) -> Result<(), StorageError>;
+}
+
+#[async_trait]
+impl SessionCapabilityStore for Database {
+    async fn session_capabilities(&self, session: &SessionId) -> Result<Vec<String>, StorageError> {
+        SessionRepository::new(self)
+            .session_capabilities(session)
+            .await
+    }
+
+    async fn enable_session_capability(
+        &self,
+        session: &SessionId,
+        capability_id: &str,
+        now: Timestamp,
+    ) -> Result<(), StorageError> {
+        SessionRepository::new(self)
+            .enable_session_capability(session, capability_id, now)
+            .await
+    }
+}
+
 /// The production SQLite adapter: delegates to [`SessionRepository`].
 #[async_trait]
 impl SessionStore for Database {
@@ -524,5 +564,32 @@ mod tests {
             store.lifecycle(&id),
             Some((SessionStatus::Running, AgentState::Execute))
         );
+    }
+
+    #[tokio::test]
+    async fn session_capability_store_persists_idempotently_and_cascades() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        let id = SessionId::new(record.id.clone());
+        SessionRepository::new(&db).create(&record).await.unwrap();
+        assert!(db.session_capabilities(&id).await.unwrap().is_empty());
+
+        let now = leveler_core::now();
+        db.enable_session_capability(&id, "browser", now)
+            .await
+            .unwrap();
+        db.enable_session_capability(&id, "browser", now)
+            .await
+            .unwrap();
+        db.enable_session_capability(&id, "multi_agent", now)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.session_capabilities(&id).await.unwrap(),
+            vec!["browser".to_string(), "multi_agent".to_string()]
+        );
+
+        SessionRepository::new(&db).delete(&id).await.unwrap();
+        assert!(db.session_capabilities(&id).await.unwrap().is_empty());
     }
 }

@@ -1,0 +1,2 @@
+VERIFIED brave:631b35fd (brave:631b35fd) protocol=cdp version=Chrome/159.0.8154.113
+  supported: navigate, tabs, snapshot, click, fill, type, press, select, scroll, screenshot, console, page_errors, network, headless, shutdown

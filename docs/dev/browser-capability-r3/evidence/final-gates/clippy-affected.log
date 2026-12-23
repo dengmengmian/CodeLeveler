@@ -1,0 +1,5 @@
+    Checking leveler-app v1.0.30 (<repo>/products/codeleveler/leveler-app)
+    Checking leveler-runtime-host v1.0.30 (<repo>/products/codeleveler/leveler-runtime-host)
+    Checking leveler-server v1.0.30 (<repo>/products/codeleveler/leveler-server)
+    Checking leveler-cli v1.0.30 (<repo>/products/codeleveler/leveler-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20.80s

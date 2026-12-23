@@ -1,0 +1,180 @@
+{
+  "binary": {
+    "path": "<repo>/target/release/leveler",
+    "sha256": "a629b4da4b06765a731be59038174d8900827c151a441aafce3a43ef1b1396dc"
+  },
+  "steps": {
+    "create": {
+      "status": "PASS",
+      "detail": {
+        "id": "prof_939496241b7c",
+        "display_name": "CliPersonal",
+        "kind": "persistent",
+        "browser": {
+          "product": "chrome",
+          "family": "chrome",
+          "channel": "for-testing"
+        },
+        "preferred_mode": "headless",
+        "agent_accessible": true
+      }
+    },
+    "list_and_show": {
+      "status": "PASS",
+      "detail": {
+        "list_profiles": [
+          {
+            "id": "prof_939496241b7c",
+            "display_name": "CliPersonal",
+            "kind": "persistent",
+            "preferred_mode": "headless",
+            "browser": {
+              "product": "chrome",
+              "family": "chrome",
+              "channel": "for-testing"
+            },
+            "agent_accessible": true,
+            "state": "closed",
+            "data_present": false
+          }
+        ],
+        "show": {
+          "id": "prof_939496241b7c",
+          "display_name": "CliPersonal",
+          "kind": "persistent",
+          "preferred_mode": "headless",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "closed",
+          "data_present": false
+        }
+      }
+    },
+    "update": {
+      "status": "PASS",
+      "detail": {
+        "renamed": {
+          "id": "prof_939496241b7c",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headed",
+          "agent_accessible": true
+        },
+        "updated": {
+          "id": "prof_939496241b7c",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "preferred_mode": "headless",
+          "agent_accessible": false
+        }
+      }
+    },
+    "set_default_and_ephemeral_mode": {
+      "status": "PASS",
+      "detail": {
+        "toml_after": "version = 1\n\n[settings]\ndefault_environment = \"prof_939496241b7c\"\nephemeral_mode = \"headed\"\n\n[[profiles]]\nid = \"prof_939496241b7c\"\ndisplay_name = \"CliPersonalQA\"\nkind = \"persistent\"\npreferred_mode = \"headless\"\nagent_accessible = true\n\n[profiles.browser]\nproduct = \"chrome\"\nfamily = \"chrome\"\nchannel = \"for-testing\"\n"
+      }
+    },
+    "open_headless": {
+      "status": "PASS",
+      "detail": {
+        "stdout": "Opened environment CliPersonalQA [prof_939496241b7c] in headless mode\nHeadless browser opened and closed cleanly; environment data kept.\n",
+        "data_dir": "<tmp>/r3-cli-w2oxiqcb/home/.leveler/browser/profiles/prof_939496241b7c/data"
+      }
+    },
+    "open_headed_and_close": {
+      "status": "PASS",
+      "detail": {
+        "pids": [
+          92573
+        ],
+        "launch_cmd": "<workspace>/dogfood/.local/harnesses/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0 --user-data-dir=<tmp>/r3-cli-w2oxiqcb/home/.leveler/browser/profiles/prof_939496241b7c/data --no-first-run --no-default-browser-check --disable-search-engine-choice-screen --use-mock-keychain",
+        "list_during_open": {
+          "id": "prof_939496241b7c",
+          "display_name": "CliPersonalQA",
+          "kind": "persistent",
+          "preferred_mode": "headless",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "busy",
+          "owner": "cli",
+          "data_present": true
+        },
+        "stdout": "Opened environment CliPersonalQA [prof_939496241b7c] in headed mode\nClose the browser window to finish; profile data is kept.\nBrowser closed gracefully; environment data kept.\n",
+        "returncode": 0
+      }
+    },
+    "remove_config_keeps_data": {
+      "status": "PASS",
+      "detail": {
+        "remove_stdout": "Removed configuration prof_939496241b7c; browser data preserved on disk\n",
+        "data_preserved": true,
+        "data_dir": "<tmp>/r3-cli-w2oxiqcb/home/.leveler/browser/profiles/prof_939496241b7c/data"
+      }
+    },
+    "delete_removed_data_optional": {
+      "status": "PASS",
+      "detail": {
+        "stdout": "Deleted browser data for prof_939496241b7c (5835561 bytes freed); configuration retained\n",
+        "data_removed": true
+      }
+    },
+    "delete_data_requires_confirm": {
+      "status": "PASS",
+      "detail": {
+        "unconfirmed_rc": 2,
+        "unconfirmed_stderr": "confirmation is required: deleting browser environment data requires explicit confirmation\n",
+        "confirmed_stdout": "Deleted browser data for prof_0a2d73bc02e6 (1381745 bytes freed); configuration retained\n",
+        "config_retained": true
+      }
+    },
+    "legacy_enable_in_place": {
+      "status": "PASS",
+      "detail": {
+        "enable_stdout": "Enabled legacy data as environment Cli Legacy [prof_1f908e83051b]; original files were not moved or copied\n",
+        "profile": {
+          "id": "prof_1f908e83051b",
+          "display_name": "Cli Legacy",
+          "kind": "legacy",
+          "preferred_mode": "headed",
+          "browser": {
+            "product": "chrome",
+            "family": "chrome",
+            "channel": "for-testing"
+          },
+          "agent_accessible": true,
+          "state": "closed",
+          "data_present": true
+        },
+        "legacy_dir": "<tmp>/r3-cli-w2oxiqcb/home/.leveler/state/projects/-r3-cli-legacy/browser/profile",
+        "legacy_data_untouched": true
+      }
+    },
+    "cleanup_cli_profiles": {
+      "status": "PASS",
+      "detail": {
+        "remaining_profiles": []
+      }
+    }
+  },
+  "status": "PASS",
+  "leftover_browser_processes": 0
+}

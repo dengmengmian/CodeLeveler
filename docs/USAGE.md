@@ -185,7 +185,44 @@ In the TUI, `/resume-claude` and `/resume-codex` list local sessions for the cur
 
 ## Browser and search
 
-Browser automation supports Chrome, Edge, and Chromium. For Safari, enable Remote Automation and set `default = "safari"` under `[browser]` in your config. Safari does not provide console or network inspection.
+Browser automation discovers installed browser candidates read-only and automatically selects a qualified one: Chrome, Edge, Chromium, and other Chromium-compatible browsers (for example Brave) that pass a real CDP verification. Ordinary users do not need a `[browser]` config. First use or **Test connection** verifies the protocol and capabilities in an isolated temporary profile; results are cached by executable identity and invalidated when the program is upgraded or replaced.
+
+`[browser].default` still accepts `chrome` / `edge` / `chromium` / `safari`, and also a custom id or a discovered candidate's stable id. Safari stays opt-in, needs Remote Automation, and has no console, page-error or network inspection.
+
+Advanced users can add a portable or unregistered browser manually; Desktop's **Add browser** resolves an application or executable and writes `[[browser.custom]]`:
+
+```toml
+[browser]
+default = "my-browser"
+
+[[browser.custom]]
+id = "my-browser"
+name = "My Browser"
+executable = "/Applications/My Browser.app/Contents/MacOS/My Browser"
+```
+
+`executable` must be an absolute path with no shell command or arguments. Saving defaults and adding/removing entries applies from the next turn without restarting the Runtime; removing an entry never deletes the browser application or its Profile. Settings can **Test connection** for a candidate in an isolated profile with cancellation and without reading real user data. CLI diagnostics share the same discovery/verification path: `leveler browser list`, `leveler browser rescan`, and `leveler browser test <candidate-id|product>` (read-only list/rescan never start a browser).
+
+### Browser environments
+
+Each Agent session (including each delegated child) lazily gets its own temporary browser instance and ephemeral data directory. A session that never uses the browser starts no browser process. Named persistent environments are separate and are managed in **Settings → Agent & skills → Browser environments** or with the CLI:
+
+```sh
+leveler browser profiles create --name Personal --browser chrome --mode headless --kind persistent
+leveler browser profiles list       # configuration, live occupancy and legacy hints
+leveler browser profiles show Personal
+leveler browser profiles update Personal --name "Personal QA" --mode headed
+leveler browser profiles set-default ephemeral
+leveler browser profiles open Personal --headed    # sign in manually; close the window to finish
+leveler browser profiles open Personal --headless
+leveler browser profiles remove Personal           # removes configuration; data stays
+leveler browser profiles delete-data Personal --confirm  # deletes managed data only
+leveler browser profiles enable-legacy --project <project-key> --browser chrome  # opt-in in place
+```
+
+A profile keeps its stable `prof_…` id when the display name changes. Managed data live under `<home>/browser/` with a real OS profile lock. A persistent environment is exclusive across CLI processes, Desktop and Agent sessions: a second owner gets `ProfileBusy` and the existing browser is not closed. Removing configuration never deletes data, including legacy project profiles. Explicit data deletion requires `--confirm` and does not touch legacy directories. Existing project profiles stay in place and are never imported, copied or renamed automatically; `enable-legacy` references them explicitly.
+
+The three native tools remain `browser_tab`, `browser_act` and `browser_inspect`. `browser_tab` accepts an optional `environment` parameter holding a Host-issued environment id from the list above (never a path) to select a configured environment for that session; when omitted, the session's active or default environment is used. The default is the temporary environment, so ordinary use needs no configuration. Effectful actions state their result honestly: refusal before dispatch reports `outcome: not_sent`, while cancellation, timeout or disconnect after dispatch reports `outcome: unknown`, and a successful act reports that input was dispatched, not that the page or server completed the business action. Runtime never replays an unknown non-idempotent action; verify the page or server state before retrying.
 
 Web search is configured separately from the conversation model. Add this to `~/.leveler/config.toml`:
 

@@ -1,0 +1,115 @@
+{
+  "label": "P10_recovery",
+  "session_id": "f439de06-a457-492a-b9d6-694953be7109",
+  "stop_reason": "Answered",
+  "model_steps": 8,
+  "wall_s": 14.469,
+  "requests": 8,
+  "usage": {
+    "input": 61994,
+    "cached": 54976,
+    "output": 238,
+    "reasoning": 30
+  },
+  "tool_calls": 7,
+  "tool_errors": 0,
+  "external_markers": 6,
+  "tools": [
+    "capability",
+    "browser_tab",
+    "browser_tab",
+    "browser_act",
+    "browser_act",
+    "browser_act",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"mia\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    }
+  ],
+  "tool_result_errors": [],
+  "browser_identities": [
+    "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+  ],
+  "timings": {
+    "BCT_s": 61.963,
+    "closeout_s": 16.328,
+    "SCT_s": 78.291
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_lddk86g5l76yf3lzhev91qdg",
+      "elapsed_ms": 942
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_ryg7051909jot1jwwzfn4uw6",
+      "elapsed_ms": 3
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_1i2ycausvftr37y3slsti8x0",
+      "elapsed_ms": 9
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_8v5drd50s3dj65w6gjbf0v5m",
+      "elapsed_ms": 6
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_h6na0xj2q3cyfbw3frv0ll5q",
+      "elapsed_ms": 8
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_dlftoniyn4oy68doi5qc7car",
+      "elapsed_ms": 3
+    }
+  ],
+  "final_text": "Form submitted successfully. After filling Name with \"mia\", selecting Role \"admin\", and clicking Submit, the browser navigated to http://127.0.0.1:18991/submit (\"Submitted\" page), which shows:\n\n- Heading: **Submission result**\n- Text: **submitted: mia as admin**",
+  "rc": 0,
+  "server_records": [
+    {
+      "path": "/submit",
+      "raw": "name=mia&role=admin",
+      "name": "mia",
+      "role": "admin",
+      "at": 1797937007.964038
+    }
+  ],
+  "cancel": {
+    "tool_call_seen": false,
+    "chrome_before": 0,
+    "chrome_during": 0,
+    "run_rc": 130,
+    "chrome_after_cancel": 0
+  }
+}

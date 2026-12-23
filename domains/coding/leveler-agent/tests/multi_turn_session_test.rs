@@ -196,6 +196,7 @@ async fn harness_with_runtime(
         },
         factory: ExecutorFactory {
             context_usage_anchor: anchor,
+            browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
                 leveler_storage::MemoryResourceGrantStore::default(),

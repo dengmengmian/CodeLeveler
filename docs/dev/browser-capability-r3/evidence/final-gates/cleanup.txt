@@ -1,0 +1,25 @@
+captured_at_utc=2026-12-22T19:15:30Z
+main_head_before_cleanup_docs=2e7ad4dd7e5f2d1a66a9bb22a04da9135e3d8cff
+main_tree=048d4cdb31d72bf0651c4238fbdb8f4613d693ea
+product_commit=4f190e137acaae76550cbbad50d134e9fb16ee04
+product_tree=95dda44e4e20e394cc5eb52f60a930dd2ff9aa61
+branch_deleted=browser/r3-session-profile-runtime
+worktrees_after:
+<workspace>/CodeLeveler              2e7ad4dd [main]
+<workspace>/CodeLeveler-mindspace-r0 c78171b7 (detached HEAD)
+branches_after:
+* main
+mindspace_head=c78171b74cdbe4b3860285ee9cf25080f61e2991
+main_status_short_begin
+?? docs/dev/browser-capability-r3/evidence/final-gates/cleanup.txt
+main_status_short_end
+installed_binary:
+1.0.30 (712a3e40b852)
+7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12  /opt/homebrew/bin/leveler
+browser_server_process_check_begin
+browser_server_process_check_end
+temp_sandbox_check_begin
+temp_sandbox_check_end
+own_temp_scripts_check_begin
+none
+own_temp_scripts_check_end

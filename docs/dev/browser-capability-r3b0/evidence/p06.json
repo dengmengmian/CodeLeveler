@@ -1,0 +1,86 @@
+{
+  "rc": 0,
+  "calls": [
+    {
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}",
+      "id": "call_5ig6rcgut5si7z4kfwsvk2uk",
+      "tool": "capability",
+      "type": "tool_call",
+      "_ts": 2.0903420448303223
+    },
+    {
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:58240/form\"}",
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
+      "tool": "browser_tab",
+      "type": "tool_call",
+      "_ts": 3.1553142070770264
+    }
+  ],
+  "results": [
+    {
+      "execution_status": null,
+      "exit_code": null,
+      "id": "call_5ig6rcgut5si7z4kfwsvk2uk",
+      "is_error": false,
+      "preview": "browser enabled; tools available on the following request.",
+      "stop": null,
+      "tool": "capability",
+      "type": "tool_result",
+      "_ts": 2.091855049133301
+    },
+    {
+      "execution_status": null,
+      "exit_code": null,
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
+      "is_error": true,
+      "preview": "browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)",
+      "stop": null,
+      "tool": "browser_tab",
+      "type": "tool_result",
+      "_ts": 3.394308090209961
+    }
+  ],
+  "finished": [
+    "The page could not be loaded because the browser failed to start. The launch attempt returned:\n\n> `browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)`\n\nSo the default browser's automation launcher (`not-a-browser.sh`) exited with code 7 before it could expose an automation endpoint, and no connection to `http://127.0.0.1:58240/form` was ever made. I did not switch to another browser, per your instruction."
+  ],
+  "tool_surface": [
+    {
+      "line": "2026-12-22T14:48:01.623614Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"initial\" active_capabilities=[] tool_count=10 schema_tokens=2996 tool_names=[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+      "fields": {
+        "event": "tool_surface_changed",
+        "reason": "initial",
+        "active_capabilities": "[]",
+        "tool_count": "10",
+        "schema_tokens": "2996",
+        "tool_names": "[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+      }
+    },
+    {
+      "line": "2026-12-22T14:48:03.406741Z  INFO leveler_agent::executor::drive: event=\"tool_surface_changed\" reason=\"model_requested\" active_capabilities=[Browser] tool_count=13 schema_tokens=3900 loaded_schema_tokens=904 tool_names=[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+      "fields": {
+        "event": "tool_surface_changed",
+        "reason": "model_requested",
+        "active_capabilities": "[Browser]",
+        "tool_count": "13",
+        "schema_tokens": "3900",
+        "loaded_schema_tokens": "904",
+        "tool_names": "[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+      }
+    }
+  ],
+  "form_requests": 0,
+  "error_results": [
+    {
+      "execution_status": null,
+      "exit_code": null,
+      "id": "call_bwlyaf1pxf0hq4w9a0aw2inr",
+      "is_error": true,
+      "preview": "browser failed to launch: not-a-browser.sh exited before publishing an automation endpoint (exit code 7)",
+      "stop": null,
+      "tool": "browser_tab",
+      "type": "tool_result",
+      "_ts": 3.394308090209961
+    }
+  ],
+  "mentions_failure": true
+}

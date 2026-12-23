@@ -1,0 +1,113 @@
+{
+  "label": "P01_zero_config_form",
+  "session_id": "53d40bfd-b3bd-4288-98d2-fc0b3293c696",
+  "stop_reason": "Answered",
+  "model_steps": 8,
+  "wall_s": 15.167,
+  "requests": 8,
+  "usage": {
+    "input": 62289,
+    "cached": 56690,
+    "output": 252,
+    "reasoning": 53
+  },
+  "tool_calls": 7,
+  "tool_errors": 0,
+  "external_markers": 6,
+  "tools": [
+    "capability",
+    "browser_tab",
+    "browser_tab",
+    "browser_act",
+    "browser_act",
+    "browser_act",
+    "browser_tab"
+  ],
+  "tool_args": [
+    {
+      "tool": "capability",
+      "arguments": "{\"action\":\"enable\",\"id\":\"browser\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"navigate\",\"url\":\"http://127.0.0.1:18991/form\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"fill\",\"ref\":\"2e4\",\"text\":\"ada\"}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"select\",\"ref\":\"2e6\",\"values\":[\"admin\"]}"
+    },
+    {
+      "tool": "browser_act",
+      "arguments": "{\"action\":\"click\",\"ref\":\"2e7\"}"
+    },
+    {
+      "tool": "browser_tab",
+      "arguments": "{\"action\":\"snapshot\"}"
+    }
+  ],
+  "tool_result_errors": [],
+  "browser_identities": [
+    "Google Chrome for Testing (chrome-for-testing:6b400d65, cdp) Chrome/159.0.8154.112"
+  ],
+  "timings": {
+    "BCT_s": 12.862,
+    "closeout_s": 1.873,
+    "SCT_s": 14.735
+  },
+  "browser_tool_latency_ms": [
+    {
+      "tool": "browser_tab",
+      "call_id": "call_b4kmvgi5snwarerd24811q3x",
+      "elapsed_ms": 596
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_gkbppawviujajzr4rbbd9h3e",
+      "elapsed_ms": 2
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_eglrk2yps1b514jd5cfq8yrx",
+      "elapsed_ms": 14
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_tomso15h9uq9t03h1ht2upv2",
+      "elapsed_ms": 7
+    },
+    {
+      "tool": "browser_act",
+      "call_id": "call_u4nyykl7ptk89xx0zzfj9b9e",
+      "elapsed_ms": 10
+    },
+    {
+      "tool": "browser_tab",
+      "call_id": "call_9qlw5jwmc794v9voze4vwk7w",
+      "elapsed_ms": 1
+    }
+  ],
+  "final_text": "The form was submitted successfully. After filling Name with \"ada\", selecting \"admin\" as the Role, and clicking Submit, the page navigated to `/submit` and shows:\n\n**\"Submission result\"** — **\"submitted: ada as admin\"**",
+  "rc": 0,
+  "server_records": [
+    {
+      "path": "/submit",
+      "raw": "name=ada&role=admin",
+      "name": "ada",
+      "role": "admin",
+      "at": 1797938406.2013388
+    }
+  ],
+  "evidence_notes": {},
+  "tool_surface_events": [
+    "\u001b[2m2026-12-22T11:19:55.383623Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"initial\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m11 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m3590 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]",
+    "\u001b[2m2026-12-22T11:19:58.636842Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mleveler_agent::executor::drive\u001b[0m\u001b[2m:\u001b[0m \u001b[3mevent\u001b[0m\u001b[2m=\u001b[0m\"tool_surface_changed\" \u001b[3mreason\u001b[0m\u001b[2m=\u001b[0m\"model_requested\" \u001b[3mactive_capabilities\u001b[0m\u001b[2m=\u001b[0m[Browser] \u001b[3mtool_count\u001b[0m\u001b[2m=\u001b[0m14 \u001b[3mschema_tokens\u001b[0m\u001b[2m=\u001b[0m4494 \u001b[3mloaded_schema_tokens\u001b[0m\u001b[2m=\u001b[0m904 \u001b[3mtool_names\u001b[0m\u001b[2m=\u001b[0m[\"browser_act\", \"browser_inspect\", \"browser_tab\", \"capability\", \"command\", \"edit\", \"read\", \"read_project_rules\", \"request_permissions\", \"secret_apply\", \"secret_generate\", \"secret_inspect\", \"update_plan\", \"write\"]"
+  ]
+}

@@ -1,0 +1,19 @@
+# Captured before fix ec61cb2c (2026-12-23, worktree session)
+
+## 1. Real-browser regression failure (R3-B0 suite, first final-candidate rerun)
+thread 'r3b0_window_open_popups_and_observation' panicked at capabilities/leveler-browser/tests/r3b0_real_browser.rs:721:44:
+second popup tab
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+
+## 2. Deterministic red unit test (added before fix)
+$ cargo test -p leveler-browser --lib concurrent_clicks_return_each_openers_popup
+running 1 test
+session::tests::concurrent_clicks_return_each_openers_popup --- FAILED
+thread 'session::tests::concurrent_clicks_return_each_openers_popup' panicked at capabilities/leveler-browser/src/session.rs:5215:9:
+assertion `left == right` failed
+  left: None
+ right: Some(TabId("p1"))
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 111 filtered out
+
+## Green after fix (ec61cb2c)
+112 lib tests passed; r3b0 real browser 8/8 passed.
