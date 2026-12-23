@@ -52,7 +52,7 @@
 | --- | --- |
 | 仓库 canonical path / worktree | `<WORKTREE>`（R4）；主仓 `<MAIN>`；common dir `<MAIN>/.git` |
 | Git remotes | `origin https://github.com/dengmengmian/CodeLeveler.git`；`gitcode https://gitcode.com/dengmengmian/CodeLeveler.git`（本轮未 push/tag/release） |
-| 当前 HEAD / tree / branch | `f564963b…` / `94463aa1…` / `browser/r4-final-qualification`（集成前）；基线 main `4ebac42f…` |
+| 当前 HEAD / tree / branch | 最终候选提交 `f564963b…` / tree `94463aa1…`；分支 `browser/r4-final-qualification`（集成前）→ 本地 main 集成提交 `0bda8241…` / tree `ad130809…`，随后本地分支删除；最终 docs-only 清理记录为当前 HEAD（production tree 不变） |
 | 现有 worktrees | 主仓 `main` 4ebac42f；R4 worktree；MindSpace worktree `c78171b7`（未触碰） |
 | Rust 工具链 | `rustc 1.90.0 (1159e78c4 2025-09-14)` / `cargo 1.90.0 (840b83a10 2025-07-30)`，`rustup` active `1.90.0-aarch64-apple-darwin`（由仓库 `rust-toolchain.toml` 固定） |
 | Desktop runtime | Node `v25.2.1` / npm `11.6.2` / Electron `44.5.1`（`products/codeleveler/desktop` 本地安装；无全局安装改动） |

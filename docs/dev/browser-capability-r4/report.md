@@ -9,6 +9,7 @@
   1. 发现性能冗余（配置未变仍重扫、CLI/Desktop 重复扫描）：`a2b00cc9` 修复；CLI `browser list` 20 样本中位 **174.87→97.26 ms（−44.4%）**；剩余 ~76ms 为不可跳过的 OS 查询+身份/签名校验（Safari 29.26ms、Firefox 31.57ms、ego 11.75ms 等）。
   2. `environment` 工具描述歧义稳定复现（改前 2/3 trial schema error）：`9f16aacc` 仅澄清描述（schema 不放宽、3 工具不变、无自然语言控制）；改后 3/3 无错误、env 传错=0、wall 18.6–28.9s；schema token 1005→1119（+114）。
   3. 纯 clippy 语法整理：`f22eacfc`；最终门禁重建并重跑真实证据。
+- **本地集成与清理**：已 fast-forward 合入本地 main `0bda824152ad31743ba0b53496c8fc4f5e3393ad`（tree `ad1308093a8cf152167eeab0505d2a364a2f5757`）；production 路径自 `f564963b` 无变化（仅验收脚本/docs/evidence）；R4 worktree、本地分支与临时资源（含隔离 Brave 副本）已清理；`origin/main` 未推送（仍 `4ebac42f`），无 tag/release，正式安装未替换。
 - **真实浏览器**：CFT 159.0.8154.112 全链路；Brave 159.1.101.68（官方 DMG 校验+Developer ID `KL8N8XSYF4` 签名，隔离临时副本）发现 `brave:c66c1b39`、15/15 CDP caps、Provider 任务、Headed/Headless profile 全部通过，未系统安装。Safari/ego/Firefox 限制明确；未修改用户设置/未杀用户进程。
 - **Soak**：干净 61 分钟受控 Soak（修复 harness 自身旧 tab 累积问题后重跑，见 [soak-test.md](soak-test.md)）：906 cycles，0 errors/failed；main_saves 906 + headed 75 = 服务端 saves 981（popup 151/requests 5246；精确一致）；活跃进程 14–27、RSS 求和峰值 2,989 MB、host FD≤22；live root 磁盘 0→374.8 MiB 为 Chrome 自身缓存（关闭释放），结束 0 残留/0 ephemeral；另见剩余风险。
 - **架构**：`leveler-browser` 仅依赖 `leveler-core`（无产品/Coding 依赖）；3 个原生工具、无新枚举/Backend/Pool/服务/DB；独立最小宿主 crate 实验通过（only leveler-browser+leveler-core 导航/快照/关闭）；`./dev arch` PASS。

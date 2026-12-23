@@ -7,7 +7,7 @@
 | 项 | 值 |
 | --- | --- |
 | R4 工作区 | `<WORKTREE>`（本地路径在文档中以 `<WORKTREE>` 脱敏） |
-| 分支 / HEAD | `browser/r4-final-qualification` → `f564963b`（tree `94463aa1`）；产品/测试/脚本提交 `a2b00cc9`、`9f16aacc`、`f22eacfc`、`f564963b`；文档与证据提交见 [integration-and-cleanup.md](integration-and-cleanup.md) |
+| 分支 / 提交 | 开发分支 `browser/r4-final-qualification`（已删除）→ `f564963b`（tree `94463aa1`）；产品/测试/脚本提交 `a2b00cc9`、`9f16aacc`、`f22eacfc`、`f564963b`；随后本地 main fast-forward 集成 `d3b1b37d`（验收脚本）、`e3eede37`（文档/证据）、`0bda8241`（证据日志），最终 docs-only 清理记录；见 [integration-and-cleanup.md](integration-and-cleanup.md) |
 | 最终候选二进制 | `target/release/leveler` · `1.0.30 (f564963bb263)` · SHA-256 `82c71f578d53bb558411a69d1a540b0673f48f57fe14379f5eb412008c60255f` · 108,839,464 bytes |
 | 构建 | 干净提交源码 `cargo build -p leveler-cli --bin leveler --release --locked`（`CARGO_PROFILE_RELEASE_STRIP=false`），构建日志 `evidence/final-gates/release-build.log`；无 dirty/UNTRUSTED |
 | 安装版 | `/opt/homebrew/bin/leveler` 仍为 `1.0.30 (712a3e40b852)` SHA-256 `746674…`；未替换 Homebrew symlink / 未安装新版本 |

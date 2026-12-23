@@ -132,14 +132,14 @@
 
 | 门禁 | 状态 | 证据/原因 |
 | --- | --- | --- |
-| LOCAL_COMMIT | **PASS** | 本地提交 a2b00cc9..f564963b + docs/evidence 提交；无 push/tag/release；见 source-identity/integration |
-| LOCAL_MAIN_INTEGRATION | **PASS** | 本地 main fast-forward 集成全部 R4 提交；docs-only 后续不触 production（integration-and-cleanup.md 记录 main commit/tree） |
+| LOCAL_COMMIT | **PASS** | 本地提交 a2b00cc9..f564963b + d3b1b37d/e3eede37/0bda8241 + 最终 docs-only 清理记录；无 push/tag/release；见 source-identity/integration |
+| LOCAL_MAIN_INTEGRATION | **PASS** | 本地 main fast-forward 到 0bda8241（tree ad1308093a8cf152167eeab0505d2a364a2f5757）；f564963b..0bda8241 生产 src/runtime diff 为空（唯一产品目录改动为验收脚本）；最终 docs-only 清理提交不触 production；origin/main 未推送仍 4ebac42f |
 | PARALLEL_WORK_PRESERVATION | **PASS** | 主仓开发期保持未改；MindSpace worktree c78171b7… 未触碰；MuxLayer/CUA 未改；分支/Worktree 仅清理本轮 |
-| DOCUMENTATION | **PASS** | docs/dev/browser-capability-r4/ 33 个文档 + evidence/ 脱敏数据；公共 USAGE.md/.zh-CN.md 同步 environment 描述澄清；README/report/ledger/final-gates/integration |
-| HTML_REPORT | **PASS** | final-report.html 自包含离线中文 15 节，真实数据/图表/表格，无外部依赖，宽窄屏与浅深色，状态如实 |
-| WORKTREE_CLEANUP | **PASS** | R4 worktree 与已合并临时分支清理；node_modules/临时脚本/测试 root 清理；主仓与并行 worktree 保持；见 evidence/final-gates/cleanup.txt |
-| TEMPORARY_RESOURCE_CLEANUP | **PASS** | 测试浏览器/Server/Profiles/临时数据/隔离 Brave 副本清理；0 owned 测试进程；不删未知/用户数据；不 git clean -fdx |
-| INSTALLATION_UNCHANGED | **PASS** | /opt/homebrew/bin/leveler 仍 1.0.30 (712a3e40b852) SHA-256 746674…；未替换 Homebrew symlink/正式安装 |
+| DOCUMENTATION | **PASS** | docs/dev/browser-capability-r4/ 32 个 Markdown 文档 + final-report.html + evidence/ 脱敏数据；公共 USAGE.md/.zh-CN.md 同步 environment 描述澄清；README/report/ledger/final-gates/integration |
+| HTML_REPORT | **PASS** | final-report.html 自包含离线中文 15 节，真实数据/图表/表格，无外部依赖；真实 CFT/Playwright 渲染 390/1000/1400 宽度与浅/深色无水平溢出；状态如实 |
+| WORKTREE_CLEANUP | **PASS** | R4 worktree `CodeLeveler-browser-r4` 已移除；本地分支 `browser/r4-final-qualification`（tip 0bda8241，确认 HEAD 祖先）已删除；仅保留 main 与 MindSpace c78171b7；见 evidence/final-gates/cleanup.txt |
+| TEMPORARY_RESOURCE_CLEANUP | **PASS** | 43 项自有测试资源释放 1,663.3 MB + 166 项小文件 5.09 MB（隔离 Brave 副本/DMG、r4-muxlayer-probe、r4-* 临时根、<TMP>/r4_* 脚本日志/render）；0 owned 进程；保留用户/其他会话进程与 pre-existing <TMP>/r4test,r4par,r4gv2；不 git clean -fdx |
+| INSTALLATION_UNCHANGED | **PASS** | /opt/homebrew/bin/leveler 仍 1.0.30 (712a3e40b852) SHA-256 7466748733de109f3323ff3d1518ec824d88e017e34b410bf0a586ec6d170c12 / 89,982,224 bytes；未替换 Homebrew symlink/正式安装 |
 
 ### 最终结论
 
