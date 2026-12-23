@@ -1,0 +1,112 @@
+    Blocking waiting for file lock on package cache
+   Compiling mio v1.2.1
+   Compiling inout v0.2.6
+   Compiling serde_core v1.0.228
+   Compiling tracing v0.1.44
+   Compiling objc2-core-foundation v0.3.2
+   Compiling serde v1.0.228
+   Compiling futures-executor v0.3.32
+   Compiling memchr v2.8.2
+   Compiling libsqlite3-sys v0.30.1
+   Compiling either v1.16.0
+   Compiling instability v0.3.10
+   Compiling cipher v0.5.2
+   Compiling aead v0.6.1
+   Compiling futures v0.3.32
+   Compiling itertools v0.13.0
+   Compiling chacha20 v0.10.2
+   Compiling tokio v1.54.1
+   Compiling signal-hook-mio v0.2.5
+   Compiling crossterm v0.28.1 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/crossterm)
+   Compiling rand v0.10.2
+   Compiling chacha20poly1305 v0.11.0
+   Compiling uuid v1.23.4
+   Compiling objc2-foundation v0.3.2
+   Compiling objc2-core-video v0.3.2
+   Compiling objc2-core-graphics v0.3.2
+   Compiling objc2-core-text v0.3.2
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/runtime/leveler-core)
+   Compiling uuid-simd v0.8.0
+   Compiling cfb v0.7.3
+   Compiling unicode-truncate v1.1.0
+   Compiling ratatui v0.29.0
+   Compiling jsonschema v0.46.10
+   Compiling infer v0.16.0
+   Compiling leveler-media v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/capabilities/leveler-media)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-coding-core)
+   Compiling leveler-foreign-session v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-foreign-session)
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-definition-trust)
+   Compiling leveler-project v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-project)
+   Compiling serde_json v1.0.157
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-skills)
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling toml_edit v0.22.27
+   Compiling tree-sitter v0.25.10
+   Compiling tokio-util v0.7.18
+   Compiling hyper v1.10.1
+   Compiling async-compat v0.2.5
+   Compiling async-compression v0.4.42
+   Compiling tower v0.5.3
+   Compiling tokio-rustls v0.26.4
+   Compiling tokio-native-tls v0.3.1
+   Compiling regorus v0.10.2
+   Compiling uniffi_core v0.31.0
+   Compiling tokio-tungstenite v0.24.0
+   Compiling leveler-os-helper v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-os-helper)
+   Compiling tokio-tungstenite v0.26.2
+   Compiling tower-http v0.6.11
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/runtime/leveler-model)
+   Compiling tokio-stream v0.1.18
+   Compiling leveler-lsp v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-lsp)
+   Compiling hyper-util v0.1.20
+   Compiling rusqlite v0.32.1
+   Compiling ratatui-image v8.0.2
+   Compiling toml v0.8.23
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/capabilities/leveler-memory)
+   Compiling hyper-rustls v0.27.9
+   Compiling uniffi_macros v0.31.0
+   Compiling reqwest v0.12.28
+   Compiling reqwest v0.13.5
+   Compiling rmcp v3.9.0
+   Compiling jsonschema v0.26.2
+   Compiling leveler-browser v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/capabilities/leveler-browser)
+   Compiling leveler-update v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/products/codeleveler/leveler-update)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-execution)
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/runtime/leveler-context)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/products/codeleveler/leveler-client-protocol)
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-coding-context)
+   Compiling uniffi v0.31.0
+   Compiling cua-driver-contract v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/cua-driver/rust/crates/cua-driver-contract)
+   Compiling objc2-quartz-core v0.3.2
+   Compiling objc2-cloud-kit v0.3.2
+   Compiling objc2-core-data v0.3.2
+   Compiling objc2-core-image v0.3.2
+   Compiling objc2-app-kit v0.3.2
+   Compiling leveler-native v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-native)
+   Compiling cua-driver-core v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/cua-driver/rust/crates/cua-driver-core)
+   Compiling clipboard-rs v0.3.5
+   Compiling arboard v3.6.1
+   Compiling cursor-overlay v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/cua-driver/rust/crates/cursor-overlay)
+   Compiling platform-macos v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/cua-driver/rust/crates/platform-macos)
+   Compiling cua-driver-sdk v0.78.0 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/vendor/cua-driver/rust/crates/cua-driver-sdk)
+   Compiling leveler-cua v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/capabilities/leveler-cua)
+   Compiling leveler-tools v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/domains/coding/leveler-tools)
+   Compiling leveler-tui v1.0.30 (/Users/mengmian/Develop/app/dengmengmian/CodeLeveler-mindspace-ui-v1-integration/products/codeleveler/leveler-tui)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.14s
+     Running unittests src/lib.rs (target/debug/deps/leveler_tui-2dbed49a86621139)
+
+running 10 tests
+test mindspace::tests::proposal_detail_keys_send_typed_commands_and_guard_double_actions ... ok
+test mindspace::tests::timed_out_action_reports_unknown_and_never_fakes_success ... ok
+test mindspace::tests::tail_queries_walks_status_lists_and_preview_with_correlation ... ok
+test reducer::history_replay_tests::maintenance_events_leave_the_tui_mindspace_state_untouched ... ok
+test mindspace::tests::narrow_layout_renders_list_without_panicking ... ok
+test mindspace::tests::issue_detail_keys_resolve_reassess_and_show_correlated_errors ... ok
+test mindspace::tests::asset_detail_renders_visual_status_result_usage_and_lineage ... ok
+test mindspace::tests::overlay_shows_mode_space_counts_and_markdown_preview ... ok
+test mindspace::tests::tabs_and_indicator_errors_are_visible ... ok
+test mindspace::tests::resources_tab_renders_assets_search_and_grounded_detail ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 2002 filtered out; finished in 0.01s
+

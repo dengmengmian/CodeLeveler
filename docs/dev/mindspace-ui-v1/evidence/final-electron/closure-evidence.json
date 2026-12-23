@@ -57,8 +57,8 @@
         "width": 1280,
         "height": 800,
         "rail": 62,
-        "explorer": 228.4296875,
-        "workspace": 989.5703125,
+        "explorer": 228.09375,
+        "workspace": 989.90625,
         "inspector": 0
       }
     },
@@ -100,7 +100,7 @@
     {
       "name": "edge_external_unauthorized",
       "passed": true,
-      "detail": "ext-unauth.txt\nTXT · 42 B\npending\n外部引用\n外部引用尚未授权提取内容：点击“授权提取内容”后才会读取并索引外部文件。\n0 行\n没有可显示的提取文本。"
+      "detail": "ext-unauth.txt\nTXT · 42 B\n待解析\n外部引用\n外部引用尚未授权提取内容：点击“授权提取内容”后才会读取并索引外部文件。\n0 行\n没有可显示的提取文本。"
     },
     {
       "name": "edge_external_authorized_extract",
@@ -110,22 +110,38 @@
     {
       "name": "edge_external_permission_revoked",
       "passed": true,
-      "detail": "ext-unauth.txt\nTXT · 42 B · 1 段\nfailed\n外部引用\n原件不可用 · external_missing\n解析提示：failed · cannot parse asset: external file is unavailable: source file cannot be opened: Permission denied (os error 13)\n原件当前不可验证（external_missing）。下方仅展示已保存的提取内容与来源信息"
+      "detail": {
+        "visible": "ext-unauth.txt\nTXT · 42 B · 1 段\n解析失败\n外部引用\n原件不可用 · 无法访问（权限不足）\n解析提示：无法访问该资料（权限不足）\n技术信息\n原件当前不可验证：无法访问该资料（权限不足）。下方仅展示已保存的提取内容与来源信息，不会冒充有效原件。\n技术信息\n3 行\n1\n# External reference\n2\n3\nCLOSURE_EXTERNAL_OK",
+        "technical": [
+          "cannot parse asset: external file is unavailable: source file cannot be opened: Permission denied (os error 13)",
+          "availability=external_permission_denied"
+        ]
+      }
+    },
+    {
+      "name": "edge_permission_not_misreported_as_missing",
+      "passed": true,
+      "detail": "ext-unauth.txt\nTXT · 42 B · 1 段\n解析失败\n外部引用\n原件不可用 · 无法访问（权限不足）\n解析提示：无法访问该资料（权限不足）\n技术信息\n原件当前不可验证：无法访问该资料（权限不足）。下方仅展示已保存的提取内容与来源信息，不会冒充有效原件。\n技术信息\n3 行\n1\n# External r"
     },
     {
       "name": "edge_missing_external_original",
       "passed": true,
-      "detail": null
+      "detail": "ext-unauth.txt\nTXT · 42 B · 1 段\n解析失败\n外部引用\n原件不可用 · 已移动或不可用\n解析提示：原始文件已移动或不可用\n技术信息\n原件当前不可验证：原始文件已移动或不可用。下方仅展示已保存的提取内容与来源信息，不会冒充有效原件。\n技术信息\n3 行\n1\n# External reference\n2\n3\nCLOSURE_EXTERNAL_OK"
     },
     {
       "name": "edge_ocr_failure_state",
       "passed": true,
-      "detail": "OCR 文字提取\n失败\nmodel_derived\n图片\n12/23 22:14\nVISUAL_PROVIDER_REJECTED · provider rejected the request: ProviderUnavailable: fixture vision failure\n用量：1 次 · 输入 0 · 输出 0 · 0 ms · 费用未知\n重试"
+      "detail": {
+        "visible": "OCR 文字提取\n失败\nmodel_derived\n图片\n12/24 00:02\n视觉服务拒绝了请求\n技术信息\n用量：1 次 · 输入 0 · 输出 0 · 0 ms · 费用未知\n重试",
+        "technical": [
+          "VISUAL_PROVIDER_REJECTED · provider rejected the request: ProviderUnavailable: fixture vision failure"
+        ]
+      }
     },
     {
       "name": "closure_backup_created",
       "passed": true,
-      "detail": "bk_1798035280_3fff0a7306cf"
+      "detail": "bk_1798041752_5c447e82d573"
     },
     {
       "name": "closure_backup_verified",
@@ -141,8 +157,8 @@
       "name": "closure_restore_displaced_preserved",
       "passed": true,
       "detail": [
-        ".r5-pre-restore-state-op_01mahm264cpnt4f2m5770pnhzp-state",
-        ".r5-pre-restore-vault-op_01mahm264cpnt4f2m5770pnhzp-vault"
+        ".r5-pre-restore-state-op_01maht7njpjr0s8ws72wm9web1-state",
+        ".r5-pre-restore-vault-op_01maht7njpjr0s8ws72wm9web1-vault"
       ]
     },
     {
@@ -164,16 +180,16 @@
       "name": "edge_forget_asset",
       "passed": true,
       "detail": {
-        "before": "ast_01mahm1td3bx090n1be1zdb7r2",
+        "before": "ast_01maht79jahdx5att4hjheyf4s",
         "after": [
-          "ast_01mahm1tc0nddyxsksed33xhfp",
-          "ast_01mahm1tdvaje9znek77d3cnge",
-          "ast_01mahm1tehz4x0szmc217ffh8b",
-          "ast_01mahm1texw2g5d04e2xp0558s",
-          "ast_01mahm1tfpzdv4dwxgb3s5rqpp",
-          "ast_01mahm1tgg2wz2xnmhmva00ddf",
-          "ast_01mahm1thbh5dyqe3k36tdskd3",
-          "ast_01mahm1tj5zkx3zraqmyfnakwb"
+          "ast_01maht79h50j7vqxn9av8yg7ae",
+          "ast_01maht79k2kdep8jydbtst4y63",
+          "ast_01maht79kvkgytyzkbmy3xdjj7",
+          "ast_01maht79m9dajsjsw2vt9b451v",
+          "ast_01maht79n3jk67kqpdbe0r7142",
+          "ast_01maht79nyftv09drnrd9kdpzq",
+          "ast_01maht79pq6zxns3jvcpaedx53",
+          "ast_01maht79qgw831gqfc5t3f1zrj"
         ]
       }
     },
@@ -195,8 +211,8 @@
       "name": "bridge_reconnect_restored",
       "passed": true,
       "detail": {
-        "old": 31352,
-        "current": 40876
+        "old": 91405,
+        "current": 4250
       }
     },
     {
@@ -207,7 +223,12 @@
     {
       "name": "edge_no_vision_model",
       "passed": true,
-      "detail": "原文与模型派生结果\n暂不可用：No configured provider/model route supports image input (vision). Configure a vision-capable model or check the route protocol.\n尚未执行 OCR 或视觉理解。\n提取文本（0）\n该资料没有文本提取片段。\n来源定位（1）\nobserved\nsrc"
+      "detail": {
+        "visible": "原文与模型派生结果\n暂不可用：当前没有可用的视觉模型；请先在设置中配置支持图片输入的模型。\n技术信息\n尚未执行 OCR 或视觉理解。\n提取文本（0）\n该资料没有文本提取片段。\n来源定位（1）\nobserved\nsrc_6hw1sq2w…\nimage · 原件",
+        "technical": [
+          "No configured provider/model route supports image input (vision). Configure a vision-capable model or check the route protocol."
+        ]
+      }
     },
     {
       "name": "large_fixture_nodes",
@@ -286,6 +307,6 @@
     ],
     "active": "completed"
   },
-  "runtime_head": "ead6fd5e237d15a66f7f3afa997c4a78b6598b53",
-  "binary_version": "1.0.30 (643b2c0aa554)"
+  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
+  "binary_version": "1.0.30 (94923d68946c)"
 }

@@ -1,0 +1,2997 @@
+{
+  "scope": "real Electron + shared bridge + real Runtime + isolated HOME/Vault/workspace + test-only SSE provider; one controlled dataset for all groups",
+  "passed": true,
+  "checks": [
+    {
+      "name": "visual_dataset_real_relation_and_issue",
+      "passed": true,
+      "detail": {
+        "issues": 1,
+        "applied": [
+          "create_node",
+          "create_relation"
+        ]
+      }
+    },
+    {
+      "name": "visual_markdown_overflow_free_all_sizes",
+      "passed": true,
+      "detail": [
+        {
+          "name": "markdown-read-light-1280",
+          "viewport": {
+            "width": 1280,
+            "height": 800,
+            "scrollWidth": 1280
+          },
+          "content": {
+            "scrollWidth": 734,
+            "clientWidth": 734,
+            "scrollHeight": 642,
+            "clientHeight": 642
+          }
+        },
+        {
+          "name": "markdown-read-dark-1280",
+          "viewport": {
+            "width": 1280,
+            "height": 800,
+            "scrollWidth": 1280
+          },
+          "content": {
+            "scrollWidth": 734,
+            "clientWidth": 734,
+            "scrollHeight": 642,
+            "clientHeight": 642
+          }
+        },
+        {
+          "name": "markdown-read-light-960",
+          "viewport": {
+            "width": 960,
+            "height": 600,
+            "scrollWidth": 960
+          },
+          "content": {
+            "scrollWidth": 665,
+            "clientWidth": 665,
+            "scrollHeight": 589,
+            "clientHeight": 442
+          }
+        },
+        {
+          "name": "markdown-read-dark-960",
+          "viewport": {
+            "width": 960,
+            "height": 600,
+            "scrollWidth": 960
+          },
+          "content": {
+            "scrollWidth": 665,
+            "clientWidth": 665,
+            "scrollHeight": 589,
+            "clientHeight": 442
+          }
+        },
+        {
+          "name": "markdown-read-light-1600",
+          "viewport": {
+            "width": 1600,
+            "height": 1000,
+            "scrollWidth": 1600
+          },
+          "content": {
+            "scrollWidth": 994,
+            "clientWidth": 994,
+            "scrollHeight": 842,
+            "clientHeight": 842
+          }
+        },
+        {
+          "name": "markdown-read-dark-1600",
+          "viewport": {
+            "width": 1600,
+            "height": 1000,
+            "scrollWidth": 1600
+          },
+          "content": {
+            "scrollWidth": 994,
+            "clientWidth": 994,
+            "scrollHeight": 842,
+            "clientHeight": 842
+          }
+        }
+      ]
+    },
+    {
+      "name": "visual_inspector_balanced_1280",
+      "passed": true,
+      "detail": {
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        }
+      }
+    },
+    {
+      "name": "visual_960_layout_usable",
+      "passed": true,
+      "detail": {
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        }
+      }
+    },
+    {
+      "name": "visual_no_duplicate_actions",
+      "passed": true,
+      "detail": {
+        "editButtons": 1,
+        "refreshButtons": 0
+      }
+    },
+    {
+      "name": "visual_editor_primary_content",
+      "passed": true,
+      "detail": {
+        "editor": {
+          "x": 326,
+          "y": 205,
+          "width": 657,
+          "height": 480
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        }
+      }
+    },
+    {
+      "name": "visual_pdf_default_focus_area",
+      "passed": true,
+      "detail": {
+        "ocrPanelBefore": false,
+        "pdfStage": {
+          "x": 321,
+          "y": 376,
+          "width": 667,
+          "height": 456
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 667,
+          "height": 498
+        }
+      }
+    },
+    {
+      "name": "visual_pdf_ocr_comparison_visible",
+      "passed": true,
+      "detail": {
+        "ocrPanel": {
+          "x": 696,
+          "y": 334,
+          "width": 292,
+          "height": 498
+        },
+        "ocrRow": "OCR 文字提取\n已完成\nmodel_derived\n第 1 页\n12/24 00:05\n可见文字（模型派生）\nALPHA_R4_PDF 部署窗口 2026 年生效\n视觉描述（模型派生）\n文档扫描页，包含部署窗口与生效时间。\n文字区域\nALPHA_R4_PDF 部署窗口 2026 年生效\n结构化元素（模型派生）\ntext · ALPHA_R4_PDF · 部署窗口代号\n用量：1 次 · 输入 0 "
+      }
+    },
+    {
+      "name": "visual_graph_controls_do_not_cover_nodes",
+      "passed": true,
+      "detail": {
+        "toolbar": {
+          "x": 290,
+          "y": 129,
+          "width": 734,
+          "height": 81
+        },
+        "stage": {
+          "x": 290,
+          "y": 210,
+          "width": 734,
+          "height": 511
+        },
+        "graphNodes": 8,
+        "graphEdges": 9
+      }
+    },
+    {
+      "name": "visual_graph_rail_below_workspace",
+      "passed": true,
+      "detail": {
+        "labels": [
+          "打开 CodeLeveler 主窗口",
+          "MindSpace 工作区",
+          "知识图谱 · 全局与局部关系",
+          "待确认建议 · 2 项待处理"
+        ],
+        "graphIndex": 2,
+        "workspaceIndex": 1
+      }
+    },
+    {
+      "name": "visual_review_concise_with_related_context",
+      "passed": true,
+      "detail": {
+        "detail": "新增关系 · Memory Engine\n待确认\n需审批\n技术信息\n变更差异\n新增关系\n01-Projects/CodeLeveler/Memory Engine.md\n2\n2\nmkp_version: 1\n3\n3\nmkp_space: sp_01mahtcvv0994b0a251xs6hwwj\n4\n4\nmkp_node: nd_01mahtcvw99dxacez64sgevpxq\n5\n5\nmkp_type: note\n6\n6\nmkp_title: Memory Engine\n7\n7\nmkp_status: act",
+        "techCollapsed": true,
+        "refreshButtons": 0,
+        "approveButtons": 1,
+        "inspectorText": "关联上下文\n关联\n来源\n历史\n审核中心的 Diff、证据与来源定位都在中间审核视图中完成；点击“打开原件”会在新资料标签中对照第 N 页，并可用返回按钮回到当前审核上下文。"
+      }
+    },
+    {
+      "name": "visual_review_actions_reachable_in_viewport",
+      "passed": true,
+      "detail": {
+        "scrollInfo": {
+          "main": {
+            "scrollTop": 568,
+            "scrollHeight": 1210,
+            "clientHeight": 642
+          },
+          "content": {
+            "scrollTop": 0,
+            "scrollHeight": 642,
+            "clientHeight": 642
+          }
+        },
+        "actionsGeometry": {
+          "mainScrollTop": 568,
+          "buttonTop": 595,
+          "buttonBottom": 623,
+          "innerHeight": 800
+        }
+      }
+    },
+    {
+      "name": "visual_tabs_not_crowded",
+      "passed": true,
+      "detail": [
+        {
+          "name": "review-context-light-1280",
+          "tabs": 3,
+          "tabBarOverflow": false
+        },
+        {
+          "name": "review-context-dark-1280",
+          "tabs": 3,
+          "tabBarOverflow": false
+        },
+        {
+          "name": "review-context-light-960",
+          "tabs": 3,
+          "tabBarOverflow": false
+        },
+        {
+          "name": "review-context-dark-960",
+          "tabs": 3,
+          "tabBarOverflow": false
+        },
+        {
+          "name": "review-context-light-1600",
+          "tabs": 3,
+          "tabBarOverflow": false
+        },
+        {
+          "name": "review-context-dark-1600",
+          "tabs": 3,
+          "tabBarOverflow": false
+        }
+      ]
+    },
+    {
+      "name": "visual_responsive_inspector_breakpoint",
+      "passed": true,
+      "detail": {
+        "samples": [
+          {
+            "name": "markdown-read-light-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "markdown-read-dark-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "markdown-read-light-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "markdown-read-dark-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "markdown-read-light-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "markdown-read-dark-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "markdown-edit-light-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "markdown-edit-dark-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "markdown-edit-light-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "markdown-edit-dark-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "markdown-edit-light-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "markdown-edit-dark-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "pdf-reader-light-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "pdf-reader-dark-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "pdf-reader-light-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "pdf-reader-dark-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "pdf-reader-light-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "pdf-reader-dark-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "pdf-ocr-light-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "pdf-ocr-dark-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "pdf-ocr-light-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "pdf-ocr-dark-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "pdf-ocr-light-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "pdf-ocr-dark-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "graph-light-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "graph-dark-1280",
+            "inspector": 256,
+            "workspace": 734
+          },
+          {
+            "name": "graph-light-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "graph-dark-960",
+            "inspector": 0,
+            "workspace": 670
+          },
+          {
+            "name": "graph-light-1600",
+            "inspector": 290,
+            "workspace": 994
+          },
+          {
+            "name": "graph-dark-1600",
+            "inspector": 290,
+            "workspace": 994
+          }
+        ],
+        "offenders": []
+      }
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "markdown-read-light-1280.png",
+    "markdown-read-dark-1280.png",
+    "markdown-read-light-960.png",
+    "markdown-read-dark-960.png",
+    "markdown-read-light-1600.png",
+    "markdown-read-dark-1600.png",
+    "markdown-edit-light-1280.png",
+    "markdown-edit-dark-1280.png",
+    "markdown-edit-light-960.png",
+    "markdown-edit-dark-960.png",
+    "markdown-edit-light-1600.png",
+    "markdown-edit-dark-1600.png",
+    "pdf-reader-light-1280.png",
+    "pdf-reader-dark-1280.png",
+    "pdf-reader-light-960.png",
+    "pdf-reader-dark-960.png",
+    "pdf-reader-light-1600.png",
+    "pdf-reader-dark-1600.png",
+    "pdf-ocr-light-1280.png",
+    "pdf-ocr-dark-1280.png",
+    "pdf-ocr-light-960.png",
+    "pdf-ocr-dark-960.png",
+    "pdf-ocr-light-1600.png",
+    "pdf-ocr-dark-1600.png",
+    "graph-light-1280.png",
+    "graph-dark-1280.png",
+    "graph-light-960.png",
+    "graph-dark-960.png",
+    "graph-light-1600.png",
+    "graph-dark-1600.png",
+    "review-context-light-1280.png",
+    "review-context-dark-1280.png",
+    "review-context-light-960.png",
+    "review-context-dark-960.png",
+    "review-context-light-1600.png",
+    "review-context-dark-1600.png",
+    "review-actions-light-1280.png",
+    "review-actions-dark-1280.png",
+    "review-issue-light-1280.png",
+    "review-issue-dark-1280.png"
+  ],
+  "errors": [],
+  "layout": {},
+  "groups": {
+    "markdown_read": [
+      {
+        "name": "markdown-read-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 734,
+          "clientWidth": 734,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 326,
+          "y": 270,
+          "width": 662,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-read-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 734,
+          "clientWidth": 734,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 326,
+          "y": 270,
+          "width": 662,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      },
+      {
+        "name": "markdown-read-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 589,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 330,
+          "y": 270,
+          "width": 585,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-read-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 589,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 330,
+          "y": 270,
+          "width": 585,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      },
+      {
+        "name": "markdown-read-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 994,
+          "clientWidth": 994,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 460,
+          "y": 270,
+          "width": 706,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-read-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 994,
+          "clientWidth": 994,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": {
+          "x": 460,
+          "y": 270,
+          "width": 706,
+          "height": 362
+        },
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      }
+    ],
+    "markdown_edit": [
+      {
+        "name": "markdown-edit-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 761,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": {
+          "x": 326,
+          "y": 205,
+          "width": 657,
+          "height": 480
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-edit-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 761,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": {
+          "x": 326,
+          "y": 205,
+          "width": 657,
+          "height": 480
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      },
+      {
+        "name": "markdown-edit-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 701,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": {
+          "x": 330,
+          "y": 205,
+          "width": 585,
+          "height": 420
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-edit-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 701,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": {
+          "x": 330,
+          "y": 205,
+          "width": 585,
+          "height": 420
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      },
+      {
+        "name": "markdown-edit-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 881,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": {
+          "x": 458,
+          "y": 285,
+          "width": 706,
+          "height": 600
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "light"
+      },
+      {
+        "name": "markdown-edit-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 881,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": {
+          "x": 458,
+          "y": 285,
+          "width": 706,
+          "height": 600
+        },
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "产品架构",
+        "theme": "dark"
+      }
+    ],
+    "pdf_reader": [
+      {
+        "name": "pdf-reader-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 748,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 376,
+          "width": 667,
+          "height": 456
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 667,
+          "height": 498
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-reader-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 748,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 376,
+          "width": 667,
+          "height": 456
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 667,
+          "height": 498
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      },
+      {
+        "name": "pdf-reader-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 668,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 376,
+          "width": 603,
+          "height": 376
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 603,
+          "height": 418
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-reader-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 668,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 376,
+          "width": 603,
+          "height": 376
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 603,
+          "height": 418
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      },
+      {
+        "name": "pdf-reader-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 932,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 347,
+          "y": 360,
+          "width": 927,
+          "height": 656
+        },
+        "pdfMain": {
+          "x": 347,
+          "y": 318,
+          "width": 927,
+          "height": 698
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-reader-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 932,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 347,
+          "y": 360,
+          "width": 927,
+          "height": 656
+        },
+        "pdfMain": {
+          "x": 347,
+          "y": 318,
+          "width": 927,
+          "height": 698
+        },
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      }
+    ],
+    "pdf_ocr": [
+      {
+        "name": "pdf-ocr-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 748,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 410,
+          "width": 374,
+          "height": 422
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 375,
+          "height": 498
+        },
+        "ocrPanel": {
+          "x": 696,
+          "y": 334,
+          "width": 292,
+          "height": 498
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-ocr-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 729,
+          "clientWidth": 729,
+          "scrollHeight": 748,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 410,
+          "width": 374,
+          "height": 422
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 375,
+          "height": 498
+        },
+        "ocrPanel": {
+          "x": 696,
+          "y": 334,
+          "width": 292,
+          "height": 498
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      },
+      {
+        "name": "pdf-ocr-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 668,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 410,
+          "width": 338,
+          "height": 342
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 339,
+          "height": 418
+        },
+        "ocrPanel": {
+          "x": 660,
+          "y": 334,
+          "width": 264,
+          "height": 418
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-ocr-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 665,
+          "clientWidth": 665,
+          "scrollHeight": 668,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 321,
+          "y": 410,
+          "width": 338,
+          "height": 342
+        },
+        "pdfMain": {
+          "x": 321,
+          "y": 334,
+          "width": 339,
+          "height": 418
+        },
+        "ocrPanel": {
+          "x": 660,
+          "y": 334,
+          "width": 264,
+          "height": 418
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      },
+      {
+        "name": "pdf-ocr-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 932,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 347,
+          "y": 360,
+          "width": 509,
+          "height": 656
+        },
+        "pdfMain": {
+          "x": 347,
+          "y": 318,
+          "width": 510,
+          "height": 698
+        },
+        "ocrPanel": {
+          "x": 857,
+          "y": 318,
+          "width": 417,
+          "height": 698
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "light"
+      },
+      {
+        "name": "pdf-ocr-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 989,
+          "clientWidth": 989,
+          "scrollHeight": 932,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": {
+          "x": 347,
+          "y": 360,
+          "width": 509,
+          "height": 656
+        },
+        "pdfMain": {
+          "x": 347,
+          "y": 318,
+          "width": 510,
+          "height": 698
+        },
+        "ocrPanel": {
+          "x": 857,
+          "y": 318,
+          "width": 417,
+          "height": 698
+        },
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "scanned.pdf",
+        "theme": "dark"
+      }
+    ],
+    "graph": [
+      {
+        "name": "graph-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 734,
+          "clientWidth": 734,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 290,
+          "y": 129,
+          "width": 734,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 290,
+          "y": 210,
+          "width": 734,
+          "height": 511
+        },
+        "graphFooter": {
+          "x": 290,
+          "y": 721,
+          "width": 734,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "light"
+      },
+      {
+        "name": "graph-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 734,
+          "clientWidth": 734,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 734,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1024,
+          "y": 39,
+          "width": 256,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 290,
+          "y": 129,
+          "width": 734,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 290,
+          "y": 210,
+          "width": 734,
+          "height": 511
+        },
+        "graphFooter": {
+          "x": 290,
+          "y": 721,
+          "width": 734,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "dark"
+      },
+      {
+        "name": "graph-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 670,
+          "clientWidth": 670,
+          "scrollHeight": 442,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 290,
+          "y": 129,
+          "width": 670,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 290,
+          "y": 210,
+          "width": 670,
+          "height": 311
+        },
+        "graphFooter": {
+          "x": 290,
+          "y": 521,
+          "width": 670,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "light"
+      },
+      {
+        "name": "graph-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 670,
+          "clientWidth": 670,
+          "scrollHeight": 442,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 290,
+          "y": 129,
+          "width": 670,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 290,
+          "y": 210,
+          "width": 670,
+          "height": 311
+        },
+        "graphFooter": {
+          "x": 290,
+          "y": 521,
+          "width": 670,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "dark"
+      },
+      {
+        "name": "graph-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 994,
+          "clientWidth": 994,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 316,
+          "y": 129,
+          "width": 994,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 316,
+          "y": 210,
+          "width": 994,
+          "height": 711
+        },
+        "graphFooter": {
+          "x": 316,
+          "y": 921,
+          "width": 994,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "light"
+      },
+      {
+        "name": "graph-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 994,
+          "clientWidth": 994,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 994,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1310,
+          "y": 39,
+          "width": 290,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": {
+          "x": 316,
+          "y": 129,
+          "width": 994,
+          "height": 81
+        },
+        "graphStage": {
+          "x": 316,
+          "y": 210,
+          "width": 994,
+          "height": 711
+        },
+        "graphFooter": {
+          "x": 316,
+          "y": 921,
+          "width": 994,
+          "height": 50
+        },
+        "graphNodes": 8,
+        "graphEdges": 9,
+        "tabs": 2,
+        "tabBarOverflow": false,
+        "activeTab": "知识图谱",
+        "theme": "dark"
+      }
+    ],
+    "review_context": [
+      {
+        "name": "review-context-light-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 990,
+          "clientWidth": 990,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 990,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1280,
+          "y": 39,
+          "width": 0,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "light"
+      },
+      {
+        "name": "review-context-dark-1280",
+        "width": 1280,
+        "height": 800,
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280
+        },
+        "content": {
+          "scrollWidth": 990,
+          "clientWidth": 990,
+          "scrollHeight": 642,
+          "clientHeight": 642
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 761
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 761
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 990,
+          "height": 761
+        },
+        "inspector": {
+          "x": 1280,
+          "y": 39,
+          "width": 0,
+          "height": 761
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "dark"
+      },
+      {
+        "name": "review-context-light-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 670,
+          "clientWidth": 670,
+          "scrollHeight": 442,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "light"
+      },
+      {
+        "name": "review-context-dark-960",
+        "width": 960,
+        "height": 600,
+        "viewport": {
+          "width": 960,
+          "height": 600,
+          "scrollWidth": 960
+        },
+        "content": {
+          "scrollWidth": 670,
+          "clientWidth": 670,
+          "scrollHeight": 442,
+          "clientHeight": 442
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 600
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 561
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 228,
+          "height": 561
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561
+        },
+        "inspector": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "dark"
+      },
+      {
+        "name": "review-context-light-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 1284,
+          "clientWidth": 1284,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 1284,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1600,
+          "y": 39,
+          "width": 0,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "light"
+      },
+      {
+        "name": "review-context-dark-1600",
+        "width": 1600,
+        "height": 1000,
+        "viewport": {
+          "width": 1600,
+          "height": 1000,
+          "scrollWidth": 1600
+        },
+        "content": {
+          "scrollWidth": 1284,
+          "clientWidth": 1284,
+          "scrollHeight": 842,
+          "clientHeight": 842
+        },
+        "shell": {
+          "x": 0,
+          "y": 0,
+          "width": 1600,
+          "height": 1000
+        },
+        "rail": {
+          "x": 0,
+          "y": 39,
+          "width": 62,
+          "height": 961
+        },
+        "explorer": {
+          "x": 62,
+          "y": 39,
+          "width": 254,
+          "height": 961
+        },
+        "workspace": {
+          "x": 316,
+          "y": 39,
+          "width": 1284,
+          "height": 961
+        },
+        "inspector": {
+          "x": 1600,
+          "y": 39,
+          "width": 0,
+          "height": 961
+        },
+        "editor": null,
+        "noteBody": null,
+        "pdfStage": null,
+        "pdfMain": null,
+        "ocrPanel": null,
+        "graphToolbar": null,
+        "graphStage": null,
+        "graphFooter": null,
+        "graphNodes": 0,
+        "graphEdges": 0,
+        "tabs": 3,
+        "tabBarOverflow": false,
+        "activeTab": "待确认建议",
+        "theme": "dark"
+      }
+    ]
+  },
+  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
+  "binary_version": "1.0.30 (94923d68946c)",
+  "space_id": "sp_01mahtcvv0994b0a251xs6hwwj"
+}

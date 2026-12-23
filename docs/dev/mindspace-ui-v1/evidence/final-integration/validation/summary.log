@@ -1,0 +1,17 @@
+source_commit=089a99992601ff1a244f3f28b9b1d6d692190947
+source_tree=e636e3e0ae06b0353c69a81aa9b2469c648abdbe
+desktop-build EXIT=0
+desktop-typecheck EXIT=0
+desktop-lint EXIT=0
+desktop-unit EXIT=0
+arch-gate EXIT=0
+workspace-check EXIT=0
+rust-mindspace EXIT=101
+rust-protocol EXIT=0
+rust-app-mindspace EXIT=0
+rust-tui-mindspace EXIT=0
+rust-memory EXIT=0
+rust-agent EXIT=0
+clippy-workspace EXIT=0
+ALL_DONE
+note=desktop/arch/workspace/protocol/app/tui/memory/agent/clippy gates above ran on 089a99992601ff1a244f3f28b9b1d6d692190947; backup walk race fix advanced code to 94923d68946c2368cf008b81586c2c7b5d7e9312 (capabilities/leveler-mindspace/src/backup.rs only) and rust-mindspace + clippy-mindspace + clean debug binary were rerun green on 94923d68 (see rust-mindspace.log, clippy-mindspace.log, final-debug-build.log)

@@ -1,0 +1,266 @@
+{
+  "scope": "real Electron + shared bridge + real Runtime + isolated HOME/Vault/workspace + local test-only SSE provider",
+  "passed": true,
+  "checks": [
+    {
+      "name": "attention_conflict_created_from_real_source",
+      "passed": true,
+      "detail": {
+        "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+        "revision": 1,
+        "sources": 1,
+        "observations": 1
+      }
+    },
+    {
+      "name": "attention_conflict_detail_shows_evidence_and_sources",
+      "passed": true,
+      "detail": {
+        "detail": "冲突 · 产品架构\n待处理\n更新于 12/24 00:03\n技术信息\nATTENTION_CONFLICT_REASON_需要人工处理\n涉及知识：\n产品架构\n打开笔记\n证据\narchived\n证据等级 observed\n打开原件\nDocument evidence from attn-conflict.txt (lines 1-1)\n资料观察 attn-conflict.txt ATTENTION_FIXTURE_TOKEN 记录。\ndocument · 原件 · text extracted from verif",
+        "techCollapsed": true
+      }
+    },
+    {
+      "name": "attention_defer",
+      "passed": true,
+      "detail": {
+        "status": "deferred",
+        "revision": 2
+      }
+    },
+    {
+      "name": "attention_defer_persists_reload",
+      "passed": true,
+      "detail": {
+        "status": "deferred"
+      }
+    },
+    {
+      "name": "attention_reopen",
+      "passed": true,
+      "detail": {
+        "status": "open",
+        "revision": 3
+      }
+    },
+    {
+      "name": "attention_ignore",
+      "passed": true,
+      "detail": {
+        "status": "ignored",
+        "revision": 4
+      }
+    },
+    {
+      "name": "attention_ignore_list_detail_synced",
+      "passed": true,
+      "detail": {
+        "openRows": 0
+      }
+    },
+    {
+      "name": "attention_duplicate_idempotent",
+      "passed": true,
+      "detail": {
+        "result": {
+          "action": "issue_action",
+          "actual_revision_id": null,
+          "asset_available": null,
+          "asset_chunks": null,
+          "asset_id": null,
+          "asset_parse_status": null,
+          "asset_status": null,
+          "auto_commit_low_auto": null,
+          "auto_committed": null,
+          "conflict_kind": null,
+          "consent_required": false,
+          "content": null,
+          "content_hash": null,
+          "current_content": null,
+          "deduplicated": null,
+          "error_code": null,
+          "expected_hash": null,
+          "expected_revision_id": null,
+          "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "issue_status": "ignored",
+          "message": "Attention item iss_01mahta3qv4mwc3h6z7jewbx9r is now ignored.",
+          "migration": null,
+          "node_id": null,
+          "ok": true,
+          "path": null,
+          "proposal_id": null,
+          "proposal_ids": [],
+          "proposal_state": null,
+          "reason": null,
+          "revision_id": null,
+          "skipped_text_pages": [],
+          "status": "applied",
+          "vision_model": null,
+          "visual_analysis_ids": [],
+          "visual_consent": null,
+          "visual_task_id": null,
+          "warnings": []
+        },
+        "revision": 4
+      }
+    },
+    {
+      "name": "attention_duplicate_stale_conflict",
+      "passed": true,
+      "detail": {
+        "result": {
+          "action": "issue_action",
+          "actual_revision_id": null,
+          "asset_available": null,
+          "asset_chunks": null,
+          "asset_id": null,
+          "asset_parse_status": null,
+          "asset_status": null,
+          "auto_commit_low_auto": null,
+          "auto_committed": null,
+          "conflict_kind": null,
+          "consent_required": false,
+          "content": null,
+          "content_hash": null,
+          "current_content": null,
+          "deduplicated": null,
+          "error_code": null,
+          "expected_hash": null,
+          "expected_revision_id": null,
+          "issue_id": "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "issue_status": "ignored",
+          "message": "conflict: knowledge issue iss_01mahta3qv4mwc3h6z7jewbx9r revision 4 does not match expected 1",
+          "migration": null,
+          "node_id": null,
+          "ok": false,
+          "path": null,
+          "proposal_id": null,
+          "proposal_ids": [],
+          "proposal_state": null,
+          "reason": null,
+          "revision_id": null,
+          "skipped_text_pages": [],
+          "status": "failed",
+          "vision_model": null,
+          "visual_analysis_ids": [],
+          "visual_consent": null,
+          "visual_task_id": null,
+          "warnings": []
+        },
+        "authoritative": {
+          "status": "ignored",
+          "revision": 4
+        }
+      }
+    },
+    {
+      "name": "attention_reassess_creates_pending_proposal",
+      "passed": true,
+      "detail": {
+        "proposal_id": "prop_01mahtaazbdpbgawkew2019z7c",
+        "state": "pending"
+      }
+    },
+    {
+      "name": "attention_reassess_does_not_bypass_proposal",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          "打开原件",
+          "iss_01mahta3qv4mwc3h6z7jewbx9r",
+          "打开目标笔记",
+          "批准",
+          "拒绝",
+          "暂缓"
+        ],
+        "appliedBeforeGate": false
+      }
+    },
+    {
+      "name": "attention_proposal_approve_commit_applied",
+      "passed": true,
+      "detail": {
+        "proposal_id": "prop_01mahtaazbdpbgawkew2019z7c"
+      }
+    },
+    {
+      "name": "attention_cas_conflict_not_overwritten",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          "打开原件",
+          "打开目标笔记",
+          "拒绝",
+          "保留人工版本",
+          "重新评估"
+        ]
+      }
+    },
+    {
+      "name": "attention_conflict_keep_manual",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "attention_reject_state",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "attention_unknown_timeout_state",
+      "passed": true,
+      "detail": "操作“批准提案”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。\n×"
+    },
+    {
+      "name": "attention_unknown_not_auto_replayed",
+      "passed": true,
+      "detail": {
+        "proposal_id": "prop_01mahtarywm1g4zjvaf9qdprpe",
+        "bridge": {
+          "before": 8414,
+          "after": 18937
+        }
+      }
+    },
+    {
+      "name": "attention_authoritative_state_after_reconnect",
+      "passed": true,
+      "detail": {
+        "cliStatuses": [
+          "open"
+        ],
+        "uiRows": [
+          "待处理\n冲突\nATTENTION_CONFLICT_REASON_需要人工处理\n01-Projects/CodeLeveler/产品架构.md\n证据 1 · 来"
+        ]
+      }
+    },
+    {
+      "name": "attention_review_six_states_reverified",
+      "passed": true,
+      "detail": {
+        "approve_commit_applied": true,
+        "rejected": true,
+        "deferred": true,
+        "conflicted": true,
+        "unknown": true
+      }
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "attention-conflict-detail-light-1280.png",
+    "attention-deferred-light-1280.png",
+    "attention-ignored-light-1280.png",
+    "attention-reassessed-proposal-light-1280.png",
+    "attention-conflict-proposal-light-1280.png",
+    "attention-unknown-timeout-light-1280.png"
+  ],
+  "errors": [],
+  "runtime_head": "94923d68946c2368cf008b81586c2c7b5d7e9312",
+  "binary_version": "1.0.30 (94923d68946c)",
+  "space_id": "sp_01mahta126hf66qtp9h24rqyap"
+}

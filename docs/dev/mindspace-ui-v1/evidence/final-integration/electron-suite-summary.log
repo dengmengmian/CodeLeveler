@@ -1,0 +1,9 @@
+source_commit=94923d68946c2368cf008b81586c2c7b5d7e9312
+binary_version=1.0.30 (94923d68946c)
+binary_sha256=fd703390e803904f5baae6a7f5bd52c444448320ad2c90e955537464f4a22427
+acceptance EXIT=0
+closure EXIT=0
+attention EXIT=0
+graph10k EXIT=0
+visual EXIT=0
+ALL_DONE
