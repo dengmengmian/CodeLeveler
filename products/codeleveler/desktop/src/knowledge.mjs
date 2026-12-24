@@ -1652,30 +1652,18 @@ export function createKnowledgeSpace(ctx) {
     refreshAll();
   }
 
+  function hasPendingOperation() {
+    return Boolean(state.maintenancePending || state.actionPending);
+  }
+
   function setSpace(spaceId) {
     if (!spaceId || state.selectedSpaceId === spaceId) return;
+    const tab = state.tab;
+    resetForSession();
+    state.tab = tab;
     state.selectedSpaceId = spaceId;
-    state.selectedNodeId = null;
-    state.nodeDetail = null;
-    state.editing = false;
-    state.editDirty = false;
-    state.conflict = null;
-    state.selectedProposalId = null;
-    state.proposalDetail = null;
-    state.selectedIssueId = null;
-    state.issueDetail = null;
-    state.graph = null;
-    state.health = null;
-    state.layoutPlan = null;
-    state.status = null;
-    state.statusQuery = null;
-    state.nodesQuery = null;
-    state.proposalsQuery = null;
-    state.issuesQuery = null;
-    state.graphQuery = null;
-    state.healthQuery = null;
-    state.layoutQuery = null;
-    state.banner = null;
+    // The preflight direction depends on the new Space's backend status.
+    state.cutoverNeedsRefresh = tab === 'maintenance';
     if (state.open) { refreshAll(); if (host) repaint(true); }
   }
 
@@ -1858,24 +1846,12 @@ export function createKnowledgeSpace(ctx) {
       select.append(option);
     }
     select.addEventListener('change', () => {
-      state.selectedSpaceId = select.value;
-      state.selectedNodeId = null;
-      state.nodeDetail = null;
-      state.editing = false;
-      state.editDirty = false;
-      state.conflict = null;
-      state.selectedProposalId = null;
-      state.proposalDetail = null;
-      state.selectedIssueId = null;
-      state.issueDetail = null;
-      state.graph = null;
-      state.health = null;
-      state.layoutPlan = null;
-      state.status = null;
-      state.statusQuery = null;
-      state.nodesLoaded = false;
-      refreshAll();
-      repaint(true);
+      if (hasPendingOperation()) {
+        select.value = state.selectedSpaceId;
+        toast('请先完成当前操作，再切换知识空间。', { tone: 'warning' });
+        return;
+      }
+      setSpace(select.value);
     });
     wrap.append(select);
     return wrap;
@@ -5116,6 +5092,7 @@ export function createKnowledgeSpace(ctx) {
     embed,
     refreshEmbedded,
     setSpace,
+    hasPendingOperation,
     isOpen: () => state.open,
     focused: () => state.open,
   };

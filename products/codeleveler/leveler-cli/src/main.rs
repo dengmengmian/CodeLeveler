@@ -290,8 +290,12 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             ..
         })
     );
-    let layout = if no_workspace {
-        if args.repo.is_some() {
+    let knowledge_tui = matches!(
+        &args.command,
+        Some(Command::Mindspace(cli::MindspaceCommand::Tui))
+    );
+    let layout = if no_workspace || knowledge_tui {
+        if no_workspace && args.repo.is_some() {
             anyhow::bail!("--repo cannot be combined with serve --no-workspace");
         }
         Layout::no_workspace(

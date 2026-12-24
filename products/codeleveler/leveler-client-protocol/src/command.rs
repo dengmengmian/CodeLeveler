@@ -947,6 +947,16 @@ pub enum ClientCommand {
     /// The runtime owner is shutting down; all work should stop. Disconnecting
     /// an individual UI client must not issue this command.
     Quit,
+    /// Explicitly create or open an existing Space and select its global paths.
+    /// Local clients only. The channel identifies where to send the outcome.
+    ConfigureMindSpace {
+        session_id: SessionId,
+        query_id: Option<CommandId>,
+        create: bool,
+        name: String,
+        vault_path: String,
+        state_path: String,
+    },
     /// Read-only MindSpace overview for the bound (or authorized selected)
     /// Space: backend facts, counters, watcher/capture/dream activity,
     /// settings, health summary, directories and recent notes.
@@ -1714,6 +1724,7 @@ impl ClientCommand {
             | ClientCommand::FlushMemory { session_id, .. }
             | ClientCommand::ToggleMemory { session_id, .. }
             | ClientCommand::ForgetMemory { session_id, .. }
+            | ClientCommand::ConfigureMindSpace { session_id, .. }
             | ClientCommand::QueryMindSpace { session_id, .. }
             | ClientCommand::ListMindSpaceNodes { session_id, .. }
             | ClientCommand::ReadMindSpaceNode { session_id, .. }

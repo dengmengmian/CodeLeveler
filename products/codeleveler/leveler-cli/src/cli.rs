@@ -252,10 +252,10 @@ pub enum Command {
     #[command(subcommand)]
     Memory(MemoryCommand),
 
-    /// Manage the MindSpace knowledge foundation (explicit local diagnostics).
+    /// Open the MindSpace TUI or manage local knowledge storage.
     ///
-    /// None of these commands starts a model turn or a session. Nothing is
-    /// created until an explicit `init`.
+    /// These commands never start a model turn or create a chat. Use `tui`
+    /// to create or open a space and configure its storage paths.
     #[command(subcommand)]
     Mindspace(MindspaceCommand),
 
@@ -1016,6 +1016,8 @@ pub struct MindspacePaths {
 
 #[derive(Debug, Subcommand)]
 pub enum MindspaceCommand {
+    /// Open the knowledge TUI without starting a chat or requiring a project.
+    Tui,
     /// Explicitly initialize a Space, its Vault layout and state database.
     Init {
         #[command(flatten)]

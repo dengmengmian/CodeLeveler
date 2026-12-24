@@ -190,6 +190,19 @@ fn map_cutover_outcome(outcome: CutoverOutcome) -> UiMindSpaceCutoverOutcome {
     }
 }
 
+impl super::MindSpaceSettings {
+    pub(super) fn can_initialize(
+        &self,
+        memory: leveler_memory::config::MemoryConfig,
+        automatic: bool,
+    ) -> bool {
+        self.initialize_on_write
+            && memory.rollout == leveler_memory::config::MemoryRollout::Active
+            && memory.file_writes_enabled
+            && (!automatic || (self.auto_capture && memory.can_capture()))
+    }
+}
+
 impl MindSpaceRuntime {
     /// Configured MindSpace paths for maintenance actions. Works even when
     /// the active route is Legacy Memory so a user can still inspect or back
@@ -203,6 +216,88 @@ impl MindSpaceRuntime {
             );
         }
         self.resolved_config(&settings)
+    }
+
+    /// The first write must use exactly the same defaults as the setup UI.
+    pub(super) fn setup_defaults(&self, settings: &mut super::MindSpaceSettings) {
+        settings
+            .vault_path
+            .get_or_insert_with(leveler_mindspace::config::default_vault_path);
+        settings
+            .state_path
+            .get_or_insert_with(|| self.home_root.join("mindspace"));
+    }
+
+    pub(super) fn setup_paths(&self) -> (String, String) {
+        let mut settings = self.settings();
+        self.setup_defaults(&mut settings);
+        let display = |path: Option<std::path::PathBuf>| {
+            self.home_root
+                .join(path.expect("setup path set above"))
+                .to_string_lossy()
+                .into_owned()
+        };
+        (display(settings.vault_path), display(settings.state_path))
+    }
+
+    /// Called only for a non-empty note or an accepted capture, never a query.
+    /// An explicit route stays authoritative even when its files are missing.
+    pub(crate) async fn ensure_for_write(
+        &self,
+        session_id: &str,
+        automatic: bool,
+    ) -> Result<bool, String> {
+        let settings = self.settings();
+        if !settings.enabled {
+            let memory = self.memory.config_for(Some(session_id));
+            if !settings.can_initialize(memory, automatic) || !self.config.reads_layout_config() {
+                return Ok(false);
+            }
+            self.apply_setup(cutover::Setup::FirstWrite {
+                session_id: session_id.to_owned(),
+                automatic,
+            })
+            .await?;
+        }
+        // The write itself verifies the binding. A missing Vault must never
+        // turn into permission to write to Legacy Memory.
+        Ok(self.enabled())
+    }
+
+    pub(crate) async fn configure_space(
+        &self,
+        create: bool,
+        name: &str,
+        vault_path: &str,
+        state_path: &str,
+    ) -> Result<String, String> {
+        let target =
+            leveler_mindspace::MindSpaceConfig::for_paths(vault_path.into(), state_path.into());
+        let name = create.then(|| name.trim().to_owned());
+        self.apply_setup(cutover::Setup::Explicit { target, name })
+            .await?
+            .ok_or_else(|| "No Space was selected".to_owned())
+    }
+
+    async fn apply_setup(&self, setup: cutover::Setup) -> Result<Option<String>, String> {
+        let language =
+            crate::language::Language::resolve(self.config.snapshot().loaded.lang.as_deref());
+        let runtime = self.clone();
+        let id = tokio::task::spawn_blocking(move || {
+            cutover::configure_space(&runtime, setup, language)
+        })
+        .await
+        .map_err(|error| format!("MindSpace setup failed: {error}"))??;
+        if let crate::config_manager::ReloadOutcome::Failed { error, .. } =
+            self.config.reload(ReloadOrigin::Command, true).await
+        {
+            return Err(format!("MindSpace configuration reload failed: {error}"));
+        }
+        self.refresh_watcher().await?;
+        if id.is_some() && self.settings().space_id != id {
+            return Err("The selected Space changed while reloading configuration".to_owned());
+        }
+        Ok(id)
     }
 
     pub(crate) fn list_backups(&self) -> Result<UiMindSpaceBackupList, String> {
@@ -355,19 +450,12 @@ impl MindSpaceRuntime {
                 Some(self.workspace.as_path()),
             ),
         }?;
-        let _ = self.config.reload(ReloadOrigin::Command, true).await;
-        match direction {
-            CutoverDirection::ToMindSpace => {
-                if let Ok(Some(binding)) = self.resolve_binding() {
-                    self.spawn_scheduler();
-                    self.ensure_watcher_task(binding);
-                }
-            }
-            CutoverDirection::ToLegacy => {
-                self.shutdown_workers().await;
-                self.stop_watcher().await;
-            }
+        if let crate::config_manager::ReloadOutcome::Failed { error, .. } =
+            self.config.reload(ReloadOrigin::Command, true).await
+        {
+            return Err(format!("Backend saved but config reload failed: {error}"));
         }
+        self.refresh_watcher().await?;
         Ok(map_cutover_outcome(outcome))
     }
 }
@@ -500,4 +588,404 @@ pub(crate) async fn usage_summary(
             .map(usage_group_from_storage)
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    fn runtime(root: &std::path::Path) -> MindSpaceRuntime {
+        let layout = leveler_project::Layout::from_parts(
+            root.join("repo"),
+            root.join("configs"),
+            root.join("runtime"),
+        );
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        crate::Application::assemble_for_home(layout)
+            .unwrap()
+            .mindspace()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn first_write_creates_once_even_when_two_hosts_start_together() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let config = root.join("config.toml");
+        std::fs::write(&config, "# keep me\n[mindspace]\nvault_path='My Notes'\n").unwrap();
+        let first = runtime(root);
+        let second = runtime(root);
+        assert!(!first.query_status(None).initialized);
+        let vault = root.join("My Notes");
+        let state = root.join("mindspace");
+        assert!(!vault.exists() && !state.exists());
+        let (a, b) = tokio::join!(
+            first.ensure_for_write("chat-a", false),
+            second.ensure_for_write("chat-b", true)
+        );
+        assert!(a.unwrap() && b.unwrap());
+        let id = first.settings().space_id.unwrap();
+        assert_eq!(second.settings().space_id.as_deref(), Some(id.as_str()));
+        assert!(vault.join("Home.md").is_file());
+        assert!(state.join("state.sqlite").is_file());
+        let before = std::fs::read_to_string(&config).unwrap();
+        assert!(before.contains("# keep me") && before.contains(&id));
+        assert!(second.ensure_for_write("chat-c", true).await.unwrap());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+        first.shutdown_workers().await;
+        second.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn first_write_respects_opt_out_and_preserves_existing_directories() {
+        for (prefix, automatic) in [
+            ("[mindspace]\nenabled=false", false),
+            ("[memory]\nrollout='off'\n[mindspace]", false),
+            ("[memory]\nrollout='shadow'\n[mindspace]", true),
+            ("[mindspace]\nauto_capture=false", true),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path();
+            let text = format!("{prefix}\nvault_path='notes'\n");
+            let config = root.join("config.toml");
+            std::fs::write(&config, &text).unwrap();
+            let host = runtime(root);
+            assert!(!host.ensure_for_write("chat", automatic).await.unwrap());
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+            assert!(!root.join("notes").exists() && !root.join("mindspace").exists());
+        }
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let config = root.join("config.toml");
+        let text = "[mindspace]\nvault_path='notes'\nstate_path='db'\n";
+        std::fs::write(&config, text).unwrap();
+        let host = runtime(root);
+        host.memory
+            .set_session_enabled(&leveler_core::SessionId::new("paused"), false)
+            .unwrap();
+        assert!(!host.ensure_for_write("paused", false).await.unwrap());
+        assert!(!root.join("db").exists() && !root.join("notes").exists());
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/Keep.md"), "keep").unwrap();
+        assert!(host.ensure_for_write("active", false).await.is_err());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes/Keep.md")).unwrap(),
+            "keep"
+        );
+        assert!(!root.join("db").exists());
+    }
+
+    #[tokio::test]
+    async fn first_write_rechecks_concurrent_config_and_never_recreates_missing_bound_data() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let config = root.join("config.toml");
+        let initial = "[mindspace]\nvault_path='notes'\nstate_path='db'\n";
+        std::fs::write(&config, initial).unwrap();
+        let host = runtime(root);
+        let changed = format!("{initial}enabled=false\n");
+        std::fs::write(&config, &changed).unwrap();
+        assert!(!host.ensure_for_write("chat", false).await.unwrap());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+        let damaged = format!("{initial}enabled=true\nspace_id='missing'\n");
+        std::fs::write(&config, &damaged).unwrap();
+        let bound = runtime(root);
+        assert!(bound.ensure_for_write("chat", false).await.unwrap());
+        assert!(!bound.remember_active(Some("chat"), "do not recreate").ok);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), damaged);
+        assert!(!root.join("db").exists() && !root.join("notes").exists());
+    }
+
+    #[tokio::test]
+    async fn first_write_never_recreates_a_missing_bound_vault() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let config = root.join("config.toml");
+        let vault = root.join("notes");
+        let state = root.join("db");
+        let host = runtime(root);
+        host.configure_space(
+            true,
+            "Notes",
+            vault.to_str().unwrap(),
+            state.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        host.stop_watcher().await;
+        let original = std::fs::read(&config).unwrap();
+        std::fs::rename(&vault, root.join("moved")).unwrap();
+        assert!(
+            host.resolve_binding().is_err(),
+            "a missing Vault is not a writable Space"
+        );
+        assert!(!host.remember_active(Some("chat"), "do not recreate").ok);
+        assert!(!vault.exists());
+        assert_eq!(std::fs::read(&config).unwrap(), original);
+        host.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn setup_suggests_paths_without_writing_and_creates_first_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("config.toml");
+        std::fs::write(&config, "# keep\n[memory]\nrollout = \"off\"\n").unwrap();
+        let runtime = runtime(home);
+        let vault = home.join("My Notes");
+        let state = home.join("mindspace");
+        let status = runtime.query_status(None);
+        assert!(!status.initialized);
+        assert_eq!(status.state_path.as_deref(), state.to_str());
+        assert!(status.vault_path.is_some());
+        assert!(!state.exists());
+        let id = runtime
+            .configure_space(
+                true,
+                "个人知识库",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let active = runtime.query_status(None);
+        assert!(active.initialized, "{active:?}");
+        assert_eq!(active.active_space_id.as_deref(), Some(id.as_str()));
+        assert_eq!(active.active_space.as_ref().unwrap().name, "个人知识库");
+        assert!(vault.join("Home.md").is_file());
+        assert!(state.join("index.sqlite").is_file());
+        assert_eq!(active.vault_path.as_deref(), vault.to_str());
+        assert_eq!(active.state_path.as_deref(), state.to_str());
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("# keep") && text.contains("rollout = \"off\""));
+        runtime.stop_watcher().await;
+        assert!(
+            !runtime
+                .watcher_started
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the original Vault watcher must stop before a switch"
+        );
+        runtime.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn setup_rejects_new_directory_aliases_before_writing_space_files() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        std::fs::create_dir(root.join("Probe")).unwrap();
+        if !root.join("probe").is_dir() {
+            return; // Case-sensitive volume.
+        }
+        let runtime = runtime(root);
+        let vault = root.join("Notes");
+        let state = root.join("notes");
+        let result = runtime
+            .configure_space(
+                true,
+                "Notes",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(!vault.join("state.sqlite").exists());
+        assert!(!vault.join("Home.md").exists());
+        assert!(!root.join("config.toml").exists());
+        runtime.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn open_checks_identity_and_preserves_existing_config_on_failure() {
+        use leveler_mindspace::{MindSpaceConfig, SpaceKind, StateStore, init_space};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let runtime = runtime(home);
+        let config = home.join("config.toml");
+        let vault = home.join("notes");
+        let state = home.join("state");
+        let target = MindSpaceConfig::for_paths(vault.clone(), state.clone());
+        let id = init_space(&target, "From CLI", SpaceKind::Personal)
+            .unwrap()
+            .space_id;
+        let path = vault.to_str().unwrap();
+        let database = state.to_str().unwrap();
+        let opened = runtime
+            .configure_space(false, "", path, database)
+            .await
+            .unwrap();
+        assert_eq!(opened, id);
+        let before = std::fs::read(&config).unwrap();
+        let other = home.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let other_path = other.to_str().unwrap();
+        assert!(
+            runtime
+                .configure_space(false, "", other_path, database)
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .configure_space(false, "", path, other_path)
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .configure_space(true, "new", path, other_path)
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .configure_space(true, "new", other_path, other_path)
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .configure_space(true, "new", "relative", other_path)
+                .await
+                .is_err()
+        );
+        assert!(std::fs::read_dir(&other).unwrap().next().is_none());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+
+        runtime.stop_watcher().await;
+        let store = StateStore::open_existing(&target.state_db_path()).unwrap();
+        let lease = store
+            .acquire_scope_lease(
+                &leveler_mindspace::proposal::scope_key(&id),
+                "1234-test-holder",
+                chrono::Utc::now().timestamp(),
+                std::time::Duration::from_secs(60),
+            )
+            .unwrap();
+        let next_state = home.join("next");
+        let error = runtime
+            .configure_space(true, "B", other_path, next_state.to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("lease") || error.contains("正在处理"),
+            "{error}"
+        );
+        assert!(!next_state.exists());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        store
+            .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation)
+            .unwrap();
+        runtime.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn setup_explains_incorrect_directories_in_the_configured_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("config.toml"), "lang = 'zh'\n").unwrap();
+        let runtime = runtime(home);
+        let vault = home.join("notes");
+        let state = home.join("state");
+        std::fs::create_dir(&vault).unwrap();
+        std::fs::write(vault.join("Keep.md"), "Keep").unwrap();
+        let path = vault.to_str().unwrap();
+        let database = state.to_str().unwrap();
+        let error = runtime
+            .configure_space(true, "Notes", path, database)
+            .await
+            .unwrap_err();
+        let language = crate::language::Language::resolve(Some("zh"));
+        assert!(
+            error.contains(match language {
+                crate::language::Language::Zh => "空目录",
+                crate::language::Language::En => "empty directory",
+            }),
+            "{error}"
+        );
+        let error = runtime
+            .configure_space(false, "", path, database)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains(match language {
+                crate::language::Language::Zh => "状态目录",
+                crate::language::Language::En => "state directory",
+            }),
+            "{error}"
+        );
+        assert!(!state.exists());
+    }
+
+    #[tokio::test]
+    async fn second_runtime_switches_its_watcher_after_global_reload() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = runtime(home);
+        let create = |folder: &'static str| {
+            let vault = home.join(folder);
+            let state = home.join(format!("state-{folder}"));
+            let host = first.clone();
+            async move {
+                host.configure_space(
+                    true,
+                    folder,
+                    vault.to_str().unwrap(),
+                    state.to_str().unwrap(),
+                )
+                .await
+                .unwrap();
+                host.stop_watcher().await;
+            }
+        };
+        create("A").await;
+        let layout = leveler_project::Layout::from_parts(
+            home.join("repo"),
+            home.join("configs"),
+            home.join("runtime-b"),
+        );
+        let second = Arc::new(crate::Application::assemble_for_home(layout).unwrap());
+        let client = Arc::new(crate::InProcessRuntimeClient::new(
+            second.clone(),
+            leveler_model::ModelRef::new("unused", "m"),
+            leveler_execution::PermissionProfile::Assisted,
+            false,
+        ));
+        client.spawn_config_bridge();
+        second.start_mindspace_watcher().await.unwrap();
+        let watcher = second.mindspace();
+        let old = watcher.watcher_token.lock().unwrap().clone().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while watcher.watcher_status.lock().unwrap().reconciles == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        create("B").await;
+        let outcome = second
+            .config_manager()
+            .reload(ReloadOrigin::Watch, false)
+            .await;
+        assert!(matches!(
+            outcome,
+            crate::config_manager::ReloadOutcome::Applied(_)
+        ));
+        tokio::time::timeout(Duration::from_secs(3), old.cancelled())
+            .await
+            .expect("the second runtime kept watching A");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while watcher.watcher_status.lock().unwrap().reconciles < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the second runtime did not watch B");
+        assert_eq!(watcher.query_status(None).active_space.unwrap().name, "B");
+        watcher.stop_watcher().await;
+        watcher.shutdown_workers().await;
+        first.shutdown_workers().await;
+    }
 }

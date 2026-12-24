@@ -2307,14 +2307,16 @@ async fn execute_visual_analysis(
             .with_delivery_state(DeliveryState::Unknown)),
         };
         let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        if let Some(db) = &ctx.db
-            && let Some(session_id) = &ctx.session_id
-        {
+        if let Some(db) = &ctx.db {
+            // CLI runs and resumed tasks also have no chat owner.
+            let channel = ctx.session_id.clone().unwrap_or_else(|| {
+                SessionId::new(leveler_client_protocol::mindspace::WORKSPACE_CHANNEL)
+            });
             let scope = format!("mindspace_visual:{}", analysis.kind.as_str());
             if let Err(error) = crate::observability::record_auxiliary_call_in_registry(
                 ctx.registry.as_ref(),
                 db,
-                session_id,
+                &channel,
                 ModelCallKind::MindSpaceVisual,
                 &analysis.provider,
                 &analysis.model,
@@ -2926,11 +2928,19 @@ mod tests {
         };
         assert_eq!(vision_unavailable_code(&[], &None), None);
         assert_eq!(
-            vision_unavailable_code(&[], &Some("No configured provider/model route supports image input (vision).".to_owned())),
+            vision_unavailable_code(
+                &[],
+                &Some(
+                    "No configured provider/model route supports image input (vision).".to_owned()
+                )
+            ),
             Some("NO_VISION_MODEL_CONFIGURED")
         );
         assert_eq!(
-            vision_unavailable_code(&[model], &Some("The current default model mock/m does not support image input.".to_owned())),
+            vision_unavailable_code(
+                &[model],
+                &Some("The current default model mock/m does not support image input.".to_owned())
+            ),
             Some("DEFAULT_MODEL_NOT_VISION")
         );
     }

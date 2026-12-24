@@ -112,6 +112,9 @@ pub fn parse_model_outcome(
             .take(MAX_OBSERVATIONS)
             .map(|observation| {
                 let statement = scrub_control_characters(&observation.statement);
+                if statement.is_empty() {
+                    return Err("malformed extraction output: statement cannot be empty".to_owned());
+                }
                 if statement.len() > MAX_STATEMENT_BYTES {
                     return Err(
                         "malformed extraction output: statement exceeds byte limit".to_owned()
@@ -155,7 +158,7 @@ pub fn extraction_schema() -> serde_json::Value {
                     "properties": {
                         "type": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
                         "topic_hint": { "type": ["string", "null"] },
-                        "statement": { "type": "string", "maxLength": MAX_STATEMENT_BYTES },
+                        "statement": { "type": "string", "minLength": 1, "maxLength": MAX_STATEMENT_BYTES },
                         "keywords": { "type": "array", "items": { "type": "string" } },
                         "aliases": { "type": "array", "items": { "type": "string" } },
                         "body": { "type": ["string", "null"] }
@@ -247,6 +250,22 @@ mod tests {
             "malformed extraction output: observations cannot be empty",
             parse_model_outcome(r#"{"outcome":"observations","observations":[]}"#, "test", 1)
                 .unwrap_err()
+        );
+    }
+
+    #[test]
+    fn blank_statements_cannot_trigger_the_first_memory_write() {
+        let output = serde_json::json!({
+            "outcome": "observations",
+            "observations": [{
+                "type": "user", "topic_hint": null, "statement": " \n\t ",
+                "keywords": [], "aliases": [], "body": null
+            }]
+        });
+        assert!(
+            parse_model_outcome(&output.to_string(), "test", 1)
+                .unwrap_err()
+                .contains("statement")
         );
     }
 

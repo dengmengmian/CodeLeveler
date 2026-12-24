@@ -10,6 +10,8 @@ class Bridge {
   constructor(binary, options = {}) {
     this.binary = binary;
     this.onEvent = options.onEvent ?? (() => {});
+    this.onMindspaceState = options.onMindspaceState ?? (() => {});
+    this.knowledgeRuntime = { state: 'unverified' };
     this.onState = options.onState ?? (() => {});
     this.retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS;
     // The production argv is fixed. Tests inject a peer script here instead of
@@ -28,7 +30,12 @@ class Bridge {
   }
 
   state(state, extra = {}) {
+    const changed = this.bridgeState !== state;
     this.bridgeState = state;
+    if (changed) {
+      if (state !== 'connected') this.knowledgeRuntime = { state: 'unverified' };
+      this.onMindspaceState(this.mindspaceStatus());
+    }
     this.current = {
       event: 'connection',
       state,
@@ -36,6 +43,10 @@ class Bridge {
       runtime: this.runtimeState,
     };
     try { this.onState(this.current); } catch { /* a UI listener must not break transport */ }
+  }
+
+  mindspaceStatus() {
+    return { event: 'connection', state: this.bridgeState, runtime: this.knowledgeRuntime };
   }
 
   status() {
@@ -79,6 +90,11 @@ class Bridge {
         // Connection-plane facts are the child's proof about the runtime.
         // They are merged into the one status the renderer reads, not
         // forwarded as opaque runtime events.
+        if (frame.event === 'mindspace_connection' && frame.runtime) {
+          this.knowledgeRuntime = frame.runtime;
+          this.onMindspaceState(this.mindspaceStatus());
+          return;
+        }
         if (frame.event === 'connection' && frame.runtime) { this.applyRuntime(frame.runtime); return; }
         this.onEvent(frame); return;
       }
@@ -149,7 +165,7 @@ class Bridge {
    * real runtime re-handshake and re-watch, so this is never a timer reset or
    * a UI-only status change.
    */
-  async reconnect() {
+  async reconnect(method = 'reconnect_runtime') {
     if (this.closed) {
       const error = new Error('Desktop is closing'); error.kind = 'closed';
       throw error;
@@ -160,7 +176,7 @@ class Bridge {
       this.spawn();
       return { ok: true };
     }
-    return this.request('reconnect_runtime');
+    return this.request(method);
   }
 
   request(method, params = {}) {

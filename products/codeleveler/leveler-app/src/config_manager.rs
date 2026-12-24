@@ -286,6 +286,15 @@ impl ConfigManager {
             .unwrap_or_else(|| self.layout.home().config_file())
     }
 
+    /// Never initialize storage by editing a different config than the one
+    /// used for reloads (e.g. an embedded host with an injected layout).
+    pub(crate) fn reads_layout_config(&self) -> bool {
+        self.global_config_path
+            .clone()
+            .or_else(crate::GlobalConfig::path)
+            == Some(self.layout.home().config_file())
+    }
+
     /// Whether `[mindspace].enabled` is set in the effective global config.
     /// Legacy Memory clients use this to fail closed instead of writing to
     /// the inactive backend.

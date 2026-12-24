@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use leveler_core::CommandId;
 
+/// Local event stream for the independent window. It is never a chat or a database row.
+pub const WORKSPACE_CHANNEL: &str = "mindspace:workspace";
+
 pub const MINDSPACE_NODE_PAGE_DEFAULT: u16 = 50;
 pub const MINDSPACE_NODE_PAGE_MAX: u16 = 200;
 pub const MINDSPACE_PROPOSAL_PAGE_DEFAULT: u16 = 50;

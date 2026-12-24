@@ -56,16 +56,43 @@ re-enable.
 
 ## Optional MindSpace backend (R2+)
 
-The legacy Markdown memory above remains the default. A separate optional
-backend, MindSpace, uses an explicit Vault and SQLite state instead of
-`~/.leveler/memory`. It is **disabled by default** and never creates a Vault or
-state until you initialize a Space explicitly:
+With the default `active` rollout and no explicit backend choice, Desktop and
+the TUI create and enable MindSpace on the first nonempty `/remember` or when
+the extractor first finds a memory worth saving. An explicit note goes into
+the Inbox. Automatic capture stores pending observations for later review.
+Starting the app, browsing Knowledge Space or a chat with no observations
+leaves the Space uninitialized.
+
+Configured `vault_path` and `state_path` take precedence over the defaults.
+The paths and Space ID are saved in the global config. Setup refuses nonempty
+directories and never recreates a missing bound Space. Set `enabled = false`
+in `[mindspace]` to stay on legacy memory. Paused or disabled memory also
+prevents automatic setup. Existing memory files stay in place.
+
+**Desktop** opens Knowledge Space without a chat session. Create a Space or
+open an existing one. To check or change paths later, use 知识空间 → 设置与维护 →
+存储路径 or 设置 → 存储管理 → 知识空间 → 配置存储路径 in the main window.
+
+**Terminal** users can run `leveler mindspace tui` without starting a chat,
+or enter `/mindspace` in an existing TUI. Press `c` to create or `o` to open.
+Use Enter to advance, `y` to confirm and Esc to go back. `/memory` continues
+to show the active memory backend.
+
+For a new Space, supply a name and two separate empty or new directories.
+Notes and assets default to `~/Documents/MindSpace`. The database and index
+default to `<LevelerHome>/mindspace`. Neither directory may contain the other.
+To reopen a Space, select the original pair of directories. A folder of plain
+Markdown files alone is insufficient. Confirmation saves the global selection
+for both interfaces. Switching preserves the old files in place and does not
+import legacy memory.
+
+For manual setup, first initialize the Space.
 
 ```sh
 leveler mindspace init --vault /absolute/vault --state /absolute/state --json
 ```
 
-Then configure the single knowledge backend in `~/.leveler/config.toml`:
+Then save the returned Space ID and paths in `~/.leveler/config.toml`.
 
 ```toml
 [mindspace]
@@ -153,10 +180,6 @@ Maintenance uses the same runtime authority from the CLI or the Desktop:
   estimated only from priced rows; without configured pricing it is shown as
   unknown, never as zero. The ledger stores usage metadata, not prompt or
   response text.
-
-First-time Space initialization (`leveler mindspace init`) and editing the
-`[mindspace]` configuration remain explicit CLI/config steps; the Desktop drives
-daily knowledge work, backup/restore, usage inspection and backend switching.
 
 ## Where it lives
 

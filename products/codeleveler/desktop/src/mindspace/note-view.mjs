@@ -6,7 +6,7 @@ import { el, iconNode, confirmDialog } from '../ui.mjs';
 import { renderMarkdown, scrollToHeading } from '../markdown.mjs';
 import { createMarkdownEditorAdapter } from './editor-adapter.mjs';
 import {
-  displayValue, getTitle, parseFrontmatter, readingParts, updateFrontmatterField, updateTitle,
+  displayValue, getTitle, isHiddenManagedField, parseFrontmatter, readingParts, updateFrontmatterField, updateTitle,
 } from './frontmatter.mjs';
 import { formatTime, parseWikilinkInner } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
@@ -17,7 +17,7 @@ function noteState(ws, nodeId) {
   if (!note) {
     note = {
       detail: null, loading: false, error: null, query: null,
-      mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+      mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
       dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
       saveError: null, saveUnknown: false, saveTimer: null, pendingSave: false,
       frontmatterView: 'body', propertiesOpen: false, scrollPositions: {}, pendingReveal: null,
@@ -109,6 +109,12 @@ export function renderNoteView(ws, host, nodeId) {
     scrollTimer = setTimeout(() => { scrollTimer = null; saveScroll(); }, 80);
   };
   scroller?.addEventListener?.('scroll', onScroll, { passive: true });
+  article.addEventListener('click', event => {
+    if (!adapter || event.defaultPrevented || event.button !== 0) return;
+    if (event.target.closest?.('button, a, input, textarea, select, summary, details, [contenteditable="true"], .cm-editor, .ms-properties, .ms-conflict, .ms-banner')) return;
+    event.preventDefault();
+    adapter.focusEnd?.();
+  });
 
   function applyDocument(mutator, { titleInput = null } = {}) {
     const current = adapter ? adapter.getDocument() : documentFor(note);
@@ -361,19 +367,8 @@ export function renderNoteView(ws, host, nodeId) {
       }
       tools.append(tocButton, tocHost);
     }
-    const findButton = el('button', 'ms-reading-tool', '查找');
-    findButton.type = 'button';
-    findButton.title = '在文档中查找（⌘F）';
-    findButton.addEventListener('click', () => {
-      if (!findState) {
-        findState = createFindBar(body);
-        article.insertBefore(findState.bar, tools);
-      }
-      findState.bar.hidden = false;
-      findState.input.focus();
-    });
-    tools.append(findButton);
-    article.append(tools, body);
+    if (tools.childElementCount) article.append(tools);
+    article.append(body);
     if (note.pendingAnchor) {
       const anchor = note.pendingAnchor;
       note.pendingAnchor = null;
@@ -381,7 +376,7 @@ export function renderNoteView(ws, host, nodeId) {
     }
   }
 
-  function buildProperties(article, contentText) {
+  function buildProperties(article, contentText, { syncTitle = null } = {}) {
     const fm = parseFrontmatter(contentText);
     if (!fm.hasFrontmatter || fm.fields.length === 0) return;
     if (!fm.valid) {
@@ -395,11 +390,12 @@ export function renderNoteView(ws, host, nodeId) {
     details.open = Boolean(note.propertiesOpen);
     details.dataset.frontmatterState = 'valid';
     details.addEventListener('toggle', () => { note.propertiesOpen = details.open; });
+    const visibleFields = fm.fields.filter(field => !isHiddenManagedField(field));
     const summary = el('summary', 'ms-properties-summary');
-    const managedCount = fm.managed.length;
-    const customCount = fm.custom.length;
+    const managedCount = visibleFields.filter(field => field.managed).length;
+    const customCount = visibleFields.filter(field => !field.managed).length;
     summary.append(
-      el('span', 'ms-properties-title', `属性 ${fm.fields.length}`),
+      el('span', 'ms-properties-title', `属性 ${visibleFields.length}`),
       el('span', 'ms-properties-meta', `属性摘要 · MindSpace 元数据 ${managedCount} · 自定义属性 ${customCount}`),
       el('span', 'ms-properties-toggle', details.open ? '收起' : '展开'),
     );
@@ -409,7 +405,7 @@ export function renderNoteView(ws, host, nodeId) {
     });
     details.append(summary);
     const list = el('div', 'ms-properties-list');
-    for (const field of fm.fields) {
+    for (const field of visibleFields) {
       const row = el('div', 'ms-properties-row');
       row.dataset.fieldKey = field.key;
       row.dataset.fieldManaged = String(Boolean(field.managed));
@@ -418,41 +414,90 @@ export function renderNoteView(ws, host, nodeId) {
       if (field.key !== field.label) labelWrap.append(el('code', 'ms-property-raw-key', field.key));
       if (field.managed) labelWrap.append(el('span', 'ms-property-managed', '托管'));
       row.append(labelWrap);
-      if (!field.managed && field.editable) {
-        const input = el('input', 'ms-input ms-property-input');
-        input.type = 'text';
-        input.value = Array.isArray(field.value) ? field.value.join(', ') : (field.value == null ? '' : String(field.value));
-        input.setAttribute('aria-label', `编辑属性 ${field.key}`);
-        input.dataset.fieldKey = field.key;
-        let original = input.value;
+      const editableCustom = !field.managed && field.editable;
+      const editableTitle = field.key === 'mkp_title';
+      const editableStatus = field.key === 'mkp_status';
+      if (editableCustom || editableTitle || editableStatus) {
         const error = el('div', 'ms-property-error');
         error.hidden = true;
-        const commit = () => {
-          if (input.value === original) return;
-          const current = adapter ? adapter.getDocument() : documentFor(note);
-          let next;
-          try {
-            next = updateFrontmatterField(current, field.key, field.flowArray ? input.value : input.value);
-          } catch (err) {
-            error.textContent = err?.message || '属性值无效，已保留原文';
-            error.hidden = false;
-            return;
+        let control;
+        let original;
+        let commit;
+        if (editableStatus) {
+          control = el('select', 'ms-select ms-property-input');
+          const currentStatus = String(field.value ?? '').trim() || 'active';
+          const options = [['active', 'active'], ['draft', 'draft'], ['archived', 'archived']];
+          if (!options.some(([value]) => value === currentStatus)) options.unshift([currentStatus, currentStatus]);
+          for (const [value, label] of options) {
+            const option = el('option', undefined, label);
+            option.value = value;
+            control.append(option);
           }
-          error.hidden = true;
-          if (adapter) adapter.applyDocument(next);
-          else note.draft = next;
-          ws.noteDraftChanged(nodeId, next);
-          const refreshed = parseFrontmatter(next).fields.find(item => item.key === field.key);
-          original = refreshed ? (Array.isArray(refreshed.value) ? refreshed.value.join(', ') : String(refreshed.value ?? '')) : input.value;
-          input.value = original;
-        };
-        input.addEventListener('change', commit);
-        input.addEventListener('keydown', event => {
-          if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
-          else if (event.key === 'Escape') { event.preventDefault(); input.value = original; error.hidden = true; input.blur(); }
+          control.value = currentStatus;
+          original = control.value;
+          control.setAttribute('aria-label', '编辑属性 mkp_status');
+          control.dataset.fieldKey = field.key;
+          commit = () => {
+            if (control.value === original) return;
+            const current = adapter ? adapter.getDocument() : documentFor(note);
+            let next;
+            try {
+              next = updateFrontmatterField(current, field.key, control.value, { allowManaged: true });
+            } catch (err) {
+              error.textContent = err?.message || '属性值无效，已保留原文';
+              error.hidden = false;
+              control.value = original;
+              return;
+            }
+            error.hidden = true;
+            if (adapter) adapter.applyDocument(next);
+            else note.draft = next;
+            ws.noteDraftChanged(nodeId, next);
+            original = control.value;
+          };
+        } else {
+          control = el('input', 'ms-input ms-property-input');
+          control.type = 'text';
+          control.value = Array.isArray(field.value) ? field.value.join(', ') : (field.value == null ? '' : String(field.value));
+          control.setAttribute('aria-label', `编辑属性 ${field.key}`);
+          control.dataset.fieldKey = field.key;
+          original = control.value;
+          commit = () => {
+            if (control.value === original) return;
+            const current = adapter ? adapter.getDocument() : documentFor(note);
+            let next;
+            try {
+              next = editableTitle
+                ? updateTitle(current, control.value.trim())
+                : updateFrontmatterField(current, field.key, control.value);
+            } catch (err) {
+              error.textContent = err?.message || '属性值无效，已保留原文';
+              error.hidden = false;
+              return;
+            }
+            error.hidden = true;
+            if (adapter) adapter.applyDocument(next);
+            else note.draft = next;
+            ws.noteDraftChanged(nodeId, next);
+            if (editableTitle) {
+              const updatedTitle = getTitle(next, currentTitle);
+              original = updatedTitle;
+              control.value = updatedTitle;
+              syncTitle?.(updatedTitle);
+            } else {
+              const refreshed = parseFrontmatter(next).fields.find(item => item.key === field.key);
+              original = refreshed ? (Array.isArray(refreshed.value) ? refreshed.value.join(', ') : String(refreshed.value ?? '')) : control.value;
+              control.value = original;
+            }
+          };
+        }
+        control.addEventListener('change', commit);
+        control.addEventListener('keydown', event => {
+          if (event.key === 'Enter') { event.preventDefault(); control.blur(); }
+          else if (event.key === 'Escape') { event.preventDefault(); control.value = original; error.hidden = true; control.blur(); }
         });
         const valueWrap = el('div', 'ms-property-value');
-        valueWrap.append(input, error);
+        valueWrap.append(control, error);
         row.append(valueWrap);
       } else {
         const value = el('div', 'ms-property-readonly', displayValue(field));
@@ -680,8 +725,7 @@ export function renderNoteView(ws, host, nodeId) {
       return;
     }
 
-    if (!editingSource) {
-      const titleInput = el('h1', 'ms-doc-title ms-inline-title');
+    const titleInput = el('h1', 'ms-doc-title ms-inline-title');
       titleInput.contentEditable = 'true';
       titleInput.spellcheck = false;
       titleInput.setAttribute('role', 'textbox');
@@ -731,7 +775,13 @@ export function renderNoteView(ws, host, nodeId) {
       });
       titleInput.addEventListener('blur', commitTitle);
       article.append(titleInput);
-      buildProperties(article, content);
+    if (!editingSource) {
+      buildProperties(article, content, {
+        syncTitle: value => {
+          titleInput.textContent = value;
+          currentTitle = value;
+        },
+      });
     }
 
     const editorWrap = el('div', 'ms-editor-wrap');
@@ -740,6 +790,31 @@ export function renderNoteView(ws, host, nodeId) {
     const editorHost = el('div', 'ms-editor-host');
     editorHost.dataset.nodeId = nodeId;
     editorWrap.append(editorHost);
+    const emptyHint = editingSource ? null : el('button', 'ms-editor-empty-hint', '开始输入正文…');
+    if (emptyHint) {
+      emptyHint.type = 'button';
+      emptyHint.addEventListener('click', () => adapter?.focusEnd?.());
+      editorWrap.append(emptyHint);
+    }
+    editorWrap.addEventListener('mousedown', event => {
+      if (!adapter || event.button !== 0) return;
+      if (event.target.closest?.('button, a, input, textarea, select, .cm-line')) return;
+      if (!event.target.closest?.('.cm-editor')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      adapter.focusEnd?.();
+    }, true);
+    editorWrap.addEventListener('click', event => {
+      if (!adapter || event.defaultPrevented || event.button !== 0) return;
+      if (event.target.closest?.('button, a, input, textarea, select')) return;
+      if (event.target.closest?.('.cm-editor')) {
+        if (document.activeElement?.closest?.('.cm-editor')) adapter.ensureVisibleSelection?.();
+        else adapter.focusBody?.();
+        return;
+      }
+      event.preventDefault();
+      adapter.focusEnd?.();
+    });
     article.append(editorWrap);
 
     const syncFrontmatterUi = state => {
@@ -753,8 +828,14 @@ export function renderNoteView(ws, host, nodeId) {
     };
 
     const initialDoc = note.draft || note.detail.content || '';
+    const updateEmptyHint = text => {
+      if (!emptyHint) return;
+      emptyHint.hidden = readingParts(text).body.trim().length > 0;
+    };
+    updateEmptyHint(initialDoc);
     adapter = createMarkdownEditorAdapter({
       onDocChange: text => {
+        updateEmptyHint(text);
         ws.noteDraftChanged(nodeId, text);
         if (selectionBar && !selectionBar.hidden) setTimeout(updateSelectionBar, 0);
       },

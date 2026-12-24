@@ -3,7 +3,8 @@
 // inspector and secondary maintenance entry. All reads and writes go through
 // the typed MindSpace runtime protocol; the shell never touches SQLite or the
 // Vault directly.
-import { el, iconNode, toast, confirmDialog } from '../ui.mjs';
+import { brandLogo } from '../icons.mjs';
+import { el, iconButton, iconNode, toast, confirmDialog } from '../ui.mjs';
 import { renderNoteView } from './note-view.mjs';
 import { renderAssetView } from './reader-view.mjs';
 import { renderGraphView } from './graph-view.mjs';
@@ -82,7 +83,7 @@ function emptyReviewState() {
 function emptyNoteState() {
   return {
     detail: null, loading: false, error: null, query: null,
-    mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+    mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
     dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
     saveError: null, saveUnknown: false, saveTimer: null, pendingSave: false,
     frontmatterView: 'body', propertiesOpen: false, scrollPositions: {}, pendingReveal: null,
@@ -107,8 +108,8 @@ function badge(text, tone = 'muted') {
 export function createMindspaceWorkspace(ctx) {
   const state = {
     open: false, host: null, shell: null, refs: {},
-    sessionFor: null,
-    status: null, statusQuery: null, statusLoading: false, statusError: null, statusSig: '', statusFallbackTried: false,
+    openStorageWhenReady: false,
+    status: null, statusQuery: null, statusLoading: false, statusError: null, statusSig: '',
     spaceId: null,
     tabs: [createTab('home')], activeKey: 'home', history: ['home'], historyIndex: 0, viewTokens: {},
     explorerOpen: true, inspectorOpen: true, narrowInspectorShown: false, inspectorTab: 'related',
@@ -131,10 +132,10 @@ export function createMindspaceWorkspace(ctx) {
     dialogs: new Set(),
   };
 
-  function sessionId() { return ctx.sessionId?.() ?? null; }
   function currentTheme() { return ctx.currentTheme?.() ?? state.theme; }
   function spaceIdValue() { return state.spaceId || null; }
   function withSpace(command) {
+    if (command.type === 'configure_mind_space' || command.type === 'query_mind_space') return command;
     const sid = spaceIdValue();
     return sid ? { ...command, space_id: sid } : { ...command };
   }
@@ -197,12 +198,8 @@ export function createMindspaceWorkspace(ctx) {
       persist();
     }, 220);
   }
-  function persistFor(sid) {
-    if (!sid || !ctx.storage) return;
-    savePersisted(ctx.storage, sid, snapshotPersisted());
-  }
   function persist() {
-    persistFor(sessionId());
+    if (state.spaceId) savePersisted(ctx.storage, 'space:' + state.spaceId, snapshotPersisted());
   }
   function clearAllNoteSaveTimers() {
     for (const note of Object.values(state.notes)) {
@@ -233,7 +230,15 @@ export function createMindspaceWorkspace(ctx) {
       state.dialogs.delete(dialog);
     }
   }
-  function loadSessionState(sid) {
+  function loadSpaceState(spaceId) {
+    persist();
+    if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
+    const searchInput = state.explorer.searchInput;
+    if (searchInput) searchInput.value = '';
+    state.lastDeleted = null;
+    state.treeSelectedPath = null;
+    state.imageCache.clear();
+    state.imageRequests.clear();
     clearAllNoteSaveTimers();
     cleanupMounted();
     closeWorkspaceDialogs();
@@ -242,11 +247,8 @@ export function createMindspaceWorkspace(ctx) {
       clearTimeout(state.persistTimer);
       state.persistTimer = null;
     }
-    // A session switch must preserve the previous session's workspace and
-    // drafts under its own key before replacing the in-memory projection.
-    if (state.sessionFor && state.sessionFor !== sid) persistFor(state.sessionFor);
-    const saved = loadPersisted(ctx.storage, sid);
-    state.sessionFor = sid;
+    // Only restore tabs and drafts after the host has authorized this Space.
+    const saved = loadPersisted(ctx.storage, spaceId ? 'space:' + spaceId : null);
     state.tabs = saved.tabs;
     state.activeKey = saved.activeKey;
     state.history = saved.history;
@@ -255,7 +257,7 @@ export function createMindspaceWorkspace(ctx) {
     state.inspectorOpen = saved.inspectorOpen;
     state.inspectorTab = saved.inspectorTab;
     state.expanded = new Set(saved.expanded);
-    state.spaceId = saved.spaceId;
+    state.spaceId = spaceId;
     state.notes = {};
     for (const entry of saved.drafts ?? []) {
       state.notes[entry.nodeId] = {
@@ -269,7 +271,7 @@ export function createMindspaceWorkspace(ctx) {
       };
     }
     state.assets = {};
-    state.explorer = emptyExplorer();
+    state.explorer = { ...emptyExplorer(), searchInput };
     state.graph = emptyGraphState();
     state.graph.scope = saved.graphScope;
     state.graph.filters.relationType = saved.graphRelationType || 'all';
@@ -280,8 +282,6 @@ export function createMindspaceWorkspace(ctx) {
     state.statusError = null;
     state.statusLoading = false;
     state.statusQuery = null;
-    state.statusFallbackTried = false;
-    state.statusSpaceSynced = null;
     state.banner = null;
     state.lastNoteId = null;
     state.lastWorkspaceKey = null;
@@ -291,15 +291,13 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- protocol
   function sendQuery(command, onResult, onError, timeoutMs = QUERY_TIMEOUT_MS) {
-    const sid = sessionId();
-    if (!sid) return null;
     const queryId = crypto.randomUUID();
     const timer = setTimeout(() => {
       if (!state.queries.delete(queryId)) return;
       onError?.('未收到运行时响应（结果未知）');
     }, timeoutMs);
     state.queries.set(queryId, { onResult, onError, timer });
-    ctx.deliver({ ...withSpace(command), session_id: sid, query_id: queryId }).catch(error => {
+    ctx.deliver({ ...withSpace(command), session_id: ctx.channel, query_id: queryId }).catch(error => {
       const entry = state.queries.get(queryId);
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -312,11 +310,6 @@ export function createMindspaceWorkspace(ctx) {
   function sendAction(command, label, onResult, onAbort = null, { silent = false, meta = null } = {}) {
     if (state.action) {
       toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
-      return false;
-    }
-    const sid = sessionId();
-    if (!sid) {
-      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
       return false;
     }
     const queryId = crypto.randomUUID();
@@ -335,7 +328,7 @@ export function createMindspaceWorkspace(ctx) {
     state.action = { queryId, label, onResult, timer, silent, meta };
     state.banner = null;
     paintAll();
-    ctx.deliver({ ...withSpace(command), session_id: sid, query_id: queryId }).catch(error => {
+    ctx.deliver({ ...withSpace(command), session_id: ctx.channel, query_id: queryId }).catch(error => {
       if (state.action?.queryId !== queryId) return;
       clearTimeout(timer);
       state.action = null;
@@ -368,11 +361,16 @@ export function createMindspaceWorkspace(ctx) {
     state.action = null;
     const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
     const succeeded = result.ok !== false && ['applied', 'unchanged'].includes(result.status);
-    if (!pending.silent || !succeeded) {
+    if (pending.meta?.kind !== 'setup' && (!pending.silent || !succeeded)) {
       const summary = describeActionResult(pending.label, result);
       setBanner(summary.tone, summary.message, summary.detail);
     }
     try { pending.onResult?.(result, data); } catch (error) { console.error('mindspace action callback failed', error); }
+    if (pending.meta?.kind === 'setup') {
+      refreshStatus();
+      paintAll();
+      return;
+    }
     if (result.asset_id) refreshAssets();
     refreshStatus();
     refreshSuggestions();
@@ -392,7 +390,7 @@ export function createMindspaceWorkspace(ctx) {
     if (frame?.event !== 'runtime') return false;
     const type = String(frame.data?.type ?? '');
     if (!type.startsWith('mind_space_')) return false;
-    if (frame.session_id !== sessionId()) return true;
+    if (frame.session_id !== ctx.channel) return true;
     const data = frame.data;
     if (data.query_id) {
       const entry = state.queries.get(data.query_id);
@@ -514,7 +512,7 @@ export function createMindspaceWorkspace(ctx) {
     if (!status) return '';
     return JSON.stringify([
       status.backend, status.enabled, status.initialized, status.reason ?? '',
-      status.vault_layout, status.vault_path ?? '', status.selected_space_id ?? '', status.active_space_id ?? '',
+      status.vault_layout, status.vault_path ?? '', status.state_path ?? '', status.selected_space_id ?? '', status.active_space_id ?? '',
       status.counts ?? {}, status.health ?? {},
       (status.spaces ?? []).map(space => [space.space_id, space.name, space.kind, space.bound, space.node_count, space.counts]),
       (status.directories ?? []).map(dir => [dir.path, dir.name, dir.node_count, dir.system]),
@@ -524,51 +522,36 @@ export function createMindspaceWorkspace(ctx) {
     ]);
   }
 
-  function refreshStatus() {
-    if (!sessionId() || state.statusQuery) return;
+  function refreshStatus(requestedSpace = state.spaceId) {
+    if (state.statusQuery) return;
     state.statusLoading = !state.status;
-    const command = withSpace({ type: 'query_mind_space' });
-    if (!state.status) delete command.space_id;
-    state.statusQuery = sendQuery(command, data => {
+    state.statusQuery = sendQuery({ type: 'query_mind_space', space_id: requestedSpace || undefined }, data => {
       state.statusQuery = null;
       state.statusLoading = false;
       if (data.error || !data.status) {
         const message = data.error || '知识空间状态不可用';
-        if (state.spaceId && !state.statusFallbackTried) {
-          state.statusFallbackTried = true;
-          state.spaceId = null;
-          state.statusError = null;
-          refreshStatus();
-          return;
-        }
         state.statusError = message;
         paintAll();
         return;
       }
       const status = data.status;
-      if (status.error && state.spaceId && !state.statusFallbackTried) {
-        state.statusFallbackTried = true;
-        state.spaceId = null;
-        state.statusError = null;
-        setBanner('warning', '所选知识空间不存在或无权访问，已切换到当前可用知识空间。');
-        refreshStatus();
+      if (status.error && !status.initialized && requestedSpace) {
+        setBanner('warning', '所选知识空间不存在或无权访问，正在重新读取当前配置。');
+        refreshStatus(null);
         return;
       }
-      if (Array.isArray(status.spaces) && status.spaces.length && state.spaceId) {
-        const selected = status.selected_space_id || status.active_space_id || null;
-        if (selected && selected !== state.spaceId && status.spaces.some(space => space.space_id === state.spaceId)) {
-          if (state.statusSpaceSynced !== state.spaceId) {
-            state.statusSpaceSynced = state.spaceId;
-            state.status = null;
-            state.statusSig = '';
-            state.statusLoading = false;
-            state.statusQuery = null;
-            refreshStatus();
-            return;
-          }
+      const selected = status.initialized && status.backend === 'mindspace'
+        ? status.selected_space_id || status.active_space_id : null;
+      const keepMaintenance = selected !== state.spaceId && state.activeKey === 'maintenance'
+        && state.maintenanceTab === 'maintenance';
+      if (selected !== state.spaceId) {
+        if (spaceSwitchBlocked()) {
+          setBanner('warning', '知识空间已变更。请先处理未保存的笔记，再重新载入空间。');
+          paintBanner();
+          return;
         }
+        loadSpaceState(selected);
       }
-      state.statusSpaceSynced = state.spaceId;
       state.statusError = status.error || null;
       const previousSig = state.statusSig;
       const wasActive = statusActive();
@@ -576,23 +559,16 @@ export function createMindspaceWorkspace(ctx) {
       const firstLoad = !state.status;
       state.status = status;
       state.statusSig = signature;
-      state.statusFallbackTried = false;
-      if (Array.isArray(status.spaces) && status.spaces.length) {
-        if (!state.spaceId || !status.spaces.some(space => space.space_id === state.spaceId)) {
-          const chosen = status.selected_space_id || status.active_space_id || status.spaces[0].space_id;
-          if (chosen && chosen !== state.spaceId) {
-            state.spaceId = chosen;
-          }
-        }
-      } else if (!state.spaceId) {
-        state.spaceId = status.selected_space_id || status.active_space_id || null;
-      }
-      if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
-      if (firstLoad) {
-        for (const key of state.expanded) {
-          const top = key.split('/')[0];
-          if ((status.directories ?? []).some(dir => dir.path === top)) loadDirectory(top, { ensureOnly: true });
-        }
+      state.spaceId = selected;
+      if (selected) ctx.knowledge?.setSpace?.(selected);
+      if (state.openStorageWhenReady) {
+        state.openStorageWhenReady = false;
+        openMaintenance('storage');
+      } else if (keepMaintenance) {
+        // Keep the cutover result visible when rollback disables the current Space.
+        openMaintenance('maintenance');
+      } else if (firstLoad && selected) {
+        activateTabInternal(state.activeKey);
       }
       if (statusActive() && !wasActive) {
         refreshExplorerData();
@@ -606,19 +582,11 @@ export function createMindspaceWorkspace(ctx) {
       } else {
         paintExplorerFoot();
         paintRail();
-        paintChrome();
         paintStatusbar();
       }
     }, error => {
       state.statusQuery = null;
       state.statusLoading = false;
-      if (state.spaceId && !state.statusFallbackTried) {
-        state.statusFallbackTried = true;
-        state.spaceId = null;
-        state.statusError = null;
-        refreshStatus();
-        return;
-      }
       state.statusError = error || '未收到知识空间状态（结果未知）';
       paintAll();
     });
@@ -633,7 +601,7 @@ export function createMindspaceWorkspace(ctx) {
 
   // -------------------------------------------------------------- explorer
   function loadDirectory(directory, { append = false, ensureOnly = false } = {}) {
-    if (!directory || !sessionId()) return;
+    if (!directory) return;
     const record = state.explorer.dirs[directory] ?? (state.explorer.dirs[directory] = {
       items: [], total: 0, loading: false, error: null, query: null, loaded: false, truncated: false,
     });
@@ -670,7 +638,6 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshAssets() {
-    if (!sessionId()) return;
     if (state.explorer.assetsQuery) return;
     if (state.status && !statusActive()) {
       state.explorer.assetsLoaded = true;
@@ -701,7 +668,6 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshExplorerNodes() {
-    if (!sessionId()) return;
     refreshAssets();
     for (const directory of Object.keys(state.explorer.dirs)) {
       const record = state.explorer.dirs[directory];
@@ -725,7 +691,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function performSearch(rawQuery) {
     const query = rawQuery.trim();
-    if (!query || !sessionId()) return;
+    if (!query) return;
     const seq = ++state.explorer.searchSeq;
     state.explorer.noteSearch = { query, loading: true, error: null, hits: [] };
     state.explorer.assetSearch = { query, loading: true, error: null, hits: [] };
@@ -805,7 +771,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function loadNode(nodeId) {
-    if (!sessionId() || !nodeId) return;
+    if (!nodeId) return;
     const note = ensureNoteState(nodeId);
     if (note.query) return;
     note.loading = !note.detail;
@@ -1074,7 +1040,7 @@ export function createMindspaceWorkspace(ctx) {
         }
       } else if (result.status === 'conflicted') {
         note.conflict = {
-          message: '内容已发生变化，未覆盖任何一方；请基于最新内容处理。',
+          message: '这篇笔记在别处有更新，本次保存未覆盖任何一方。请选择保留本地草稿、重新加载服务器版本，或以服务器版本为基线保存。',
           detail: [result.reason, result.message].filter(Boolean).join(' · ') || null,
           expectedHash: result.expected_hash || note.baseHash,
           actualHash: result.content_hash || null,
@@ -1085,6 +1051,7 @@ export function createMindspaceWorkspace(ctx) {
         note.pendingSave = false;
         persist();
         updateDirtyChrome();
+        setBanner('warning', '保存未写入：这篇笔记已在别处更新，你的本地修改仍保留为草稿。请对比两份内容后选择如何处理。', null);
         bumpView(tabKeyFor('note', nodeId));
       } else {
         note.saveError = result.message || (result.ok === false ? '运行时拒绝了保存请求' : '保存失败');
@@ -1117,7 +1084,7 @@ export function createMindspaceWorkspace(ctx) {
         bumpView(tabKeyFor('note', nodeId));
         paintAll();
       }
-    }, { silent: automatic, meta: { kind: 'note-save', nodeId } });
+    }, { silent: true, meta: { kind: 'note-save', nodeId } });
     if (!ok) {
       note.saving = false;
       updateDirtyChrome();
@@ -1478,7 +1445,6 @@ export function createMindspaceWorkspace(ctx) {
       queueAnchorScroll(link.anchor);
       return;
     }
-    if (!sessionId()) return;
     sendQuery(withSpace({ type: 'search_mind_space', query: target, limit: 6, offset: 0 }), data => {
       const hits = data.page?.items ?? [];
       const needle = slugTitle(target);
@@ -1506,7 +1472,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function loadAsset(assetId) {
-    if (!sessionId() || !assetId) return;
+    if (!assetId) return;
     const assetState = ensureAssetState(assetId);
     if (assetState.query) return;
     assetState.loading = !assetState.detail;
@@ -1583,10 +1549,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   async function importAsset(referenceOnly = false) {
-    if (!sessionId()) {
-      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
-      return;
-    }
+    if (!statusActive()) return;
     if (state.action) {
       toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
       return;
@@ -1841,13 +1804,12 @@ export function createMindspaceWorkspace(ctx) {
 
   // ----------------------------------------------------------------- graph
   function ensureGraphLoaded() {
-    if (!sessionId()) return;
     if (state.status && !statusActive()) return;
     if (!state.graph.graph && !state.graph.loading && !state.graph.query) refreshGraph();
   }
 
   function refreshGraph() {
-    if (!sessionId() || state.graph.query) return;
+    if (state.graph.query) return;
     if (state.status && !statusActive()) {
       state.graph.graph = { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
       state.graph.loading = false;
@@ -1895,7 +1857,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function ensureGraphDetail(nodeId) {
-    if (!nodeId || !sessionId()) return;
+    if (!nodeId) return;
     if (state.graph.details.has(nodeId) || state.graph.detailQueries.has(nodeId)) return;
     if (nodeId.startsWith('source:')) return;
     state.graph.detailErrors.delete(nodeId);
@@ -2008,7 +1970,7 @@ export function createMindspaceWorkspace(ctx) {
       toast('该来源没有可跳转的原件资料。', { tone: 'info', holdMs: 2600 });
       return;
     }
-    openNote(nodeId, { title: titleFromCaches(nodeId), mode: 'edit' });
+    openNote(nodeId, { title: titleFromCaches(nodeId) });
   }
 
   function setGraphScope(scope) {
@@ -2082,7 +2044,6 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- reviews
   function refreshSuggestions() {
-    if (!sessionId()) return;
     if (state.status && !statusActive()) return;
     if (state.proposalsAll.query) return;
     state.proposalsAll.loading = !state.proposalsAll.loaded;
@@ -2111,7 +2072,6 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshProposals() {
-    if (!sessionId()) return;
     if (state.status && !statusActive()) {
       state.reviews.proposalsLoaded = true;
       state.reviews.proposalsLoading = false;
@@ -2163,7 +2123,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function readProposal(proposalId) {
     const review = state.reviews;
-    if (!sessionId() || !proposalId) return;
+    if (!proposalId) return;
     review.selectedProposalId = proposalId;
     review.proposalLoading = true;
     review.proposalError = null;
@@ -2199,7 +2159,6 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshIssues() {
-    if (!sessionId()) return;
     if (state.status && !statusActive()) {
       state.reviews.issuesLoaded = true;
       state.reviews.issuesLoading = false;
@@ -2251,7 +2210,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function readIssue(issueId) {
     const review = state.reviews;
-    if (!sessionId() || !issueId) return;
+    if (!issueId) return;
     review.selectedIssueId = issueId;
     review.issueLoading = true;
     review.issueError = null;
@@ -2511,7 +2470,7 @@ export function createMindspaceWorkspace(ctx) {
     navigateTo(tab.key);
   }
 
-  function openNote(nodeId, { title = null, mode = 'edit' } = {}) {
+  function openNote(nodeId, { title = null, mode = 'read' } = {}) {
     if (!nodeId) return;
     const key = tabKeyFor('note', nodeId);
     let tab = findTab(key);
@@ -2670,51 +2629,24 @@ export function createMindspaceWorkspace(ctx) {
     closeTabForce(key);
   }
 
+  function spaceSwitchBlocked() {
+    return state.action || ctx.knowledge?.hasPendingOperation?.()
+      || Object.values(state.notes).some(note => note.dirty || note.saving || note.saveUnknown);
+  }
+
   function switchSpace(spaceId) {
     if (!spaceId || spaceId === state.spaceId) return;
-    const dirty = Object.values(state.notes).some(note => note.dirty);
-    const apply = () => {
-      cleanupMounted();
-      clearQueries();
-      state.spaceId = spaceId;
-      ctx.knowledge?.setSpace?.(spaceId);
-      state.tabs = [createTab('home')];
-      state.activeKey = 'home';
-      state.history = ['home'];
-      state.historyIndex = 0;
-      state.lastWorkspaceKey = null;
-      state.lastNoteId = null;
-      state.notes = {};
-      state.assets = {};
-      state.explorer = emptyExplorer();
-      state.graph = emptyGraphState();
-      state.reviews = emptyReviewState();
-      state.proposalsAll = { items: [], total: 0, loading: false, error: null, query: null, loaded: false };
-      state.expanded = new Set();
-      state.status = null;
-      state.statusSig = '';
-      state.statusFallbackTried = false;
-      state.statusSpaceSynced = null;
-      state.statusError = null;
-      state.statusLoading = false;
-      state.statusQuery = null;
-      state.banner = null;
-      state.viewTokens = {};
-      persist();
-      refreshStatus();
-      refreshAssets();
-      refreshSuggestions();
-      paintAll();
-    };
-    if (dirty) {
-      confirmDialog({
-        title: '切换 Space 会关闭当前标签',
-        body: '当前有未保存的笔记草稿。切换 Space 会关闭当前标签并丢弃这些草稿；请先保存后再切换。',
-        confirm: '丢弃草稿并切换', cancel: '继续编辑', danger: true,
-      }).then(ok => { if (ok) apply(); });
+    if (spaceSwitchBlocked()) {
+      toast('请先完成当前操作并保存所有笔记，再切换知识空间。', { tone: 'warning' });
+      state.refs.spacePickerHost.querySelector('select').value = state.spaceId;
       return;
     }
-    apply();
+    if (state.statusQuery) {
+      clearTimeout(state.queries.get(state.statusQuery)?.timer);
+      state.queries.delete(state.statusQuery);
+      state.statusQuery = null;
+    }
+    refreshStatus(spaceId);
   }
 
   // ---------------------------------------------------- tree context / files
@@ -2792,6 +2724,70 @@ export function createMindspaceWorkspace(ctx) {
     const note = state.notes[active.id];
     const path = note?.detail?.node?.path || collectKnownNodes().get(active.id)?.path;
     return path && path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null;
+  }
+
+  function selectedFolderDirectory() {
+    const selected = state.treeSelectedPath;
+    if (!selected) return null;
+    const directories = new Set([
+      ...(state.status?.directories ?? []).map(dir => dir.path),
+      ...(state.extraDirectories ?? []).map(dir => dir.path),
+    ]);
+    return directories.has(selected) ? selected : null;
+  }
+
+  function noteCreationDirectory(preferredDirectory = null) {
+    return preferredDirectory
+      || selectedFolderDirectory()
+      || currentNoteDirectory()
+      || (state.status?.canonical_directories ?? []).find(name => /inbox/i.test(name))
+      || (state.status?.directories ?? []).map(dir => dir.path).find(name => /inbox/i.test(name))
+      || pickerDirectories()[0]?.path
+      || '';
+  }
+
+  function createNewNote(preferred = null) {
+    if (!statusActive()) return;
+    const NEW_NOTE_BASE_TITLE = '未命名笔记';
+    const directory = noteCreationDirectory(preferred?.directory);
+    const used = new Set();
+    for (const node of collectKnownNodes().values()) {
+      if (node.path) used.add(String(node.path).normalize('NFC').toLowerCase());
+    }
+    let suffix = 0;
+    const attemptCreate = () => {
+      let stem = NEW_NOTE_BASE_TITLE;
+      while (used.has(`${directory ? `${directory}/` : ''}${stem}.md`.normalize('NFC').toLowerCase())) {
+        suffix += 1;
+        stem = `${NEW_NOTE_BASE_TITLE} ${suffix}`;
+      }
+      used.add(`${directory ? `${directory}/` : ''}${stem}.md`.normalize('NFC').toLowerCase());
+      const title = stem;
+      sendAction(withSpace({
+        type: 'create_mind_space_note',
+        directory: directory || undefined,
+        filename: stem,
+        title,
+        content: `# ${title}\n\n`,
+      }), '新建笔记', result => {
+        if (result.ok && ['applied', 'unchanged'].includes(result.status) && result.node_id) {
+          if (result.path) {
+            state.treeSelectedPath = result.path;
+            const resultDirectory = result.path.includes('/') ? result.path.slice(0, result.path.lastIndexOf('/')) : '';
+            const parts = resultDirectory.split('/').filter(Boolean);
+            for (let index = 1; index <= parts.length; index += 1) {
+              state.expanded.add(parts.slice(0, index).join('/'));
+            }
+          }
+          refreshExplorerNodes();
+          refreshSuggestions();
+          openNote(result.node_id, { title, mode: 'edit' });
+          return;
+        }
+        if (result.status === 'conflicted') attemptCreate();
+      }, null, { silent: true });
+    };
+    attemptCreate();
   }
 
   function pickerDirectories() {
@@ -2911,13 +2907,13 @@ export function createMindspaceWorkspace(ctx) {
         }
       }, info => {
         reject(new Error(info?.message || '新建文件夹结果未知，系统不会自动重放'));
-      }, { meta: { kind: 'file-op' } });
+      }, { silent: true, meta: { kind: 'file-op' } });
       if (!ok) reject(new Error('另一个操作仍在进行，请稍候。'));
     });
   }
 
   function openTextEntryDialog({ title, label, initialValue = '', placeholder = '', confirmLabel = '确定', description = '', onSubmit }) {
-    if (!sessionId()) { toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 }); return; }
+    if (!statusActive()) return;
     const dialog = el('dialog', 'modal ms-note-dialog ms-text-dialog');
     const card = el('div', 'ms-modal-card');
     const head = el('div', 'ms-modal-head');
@@ -2996,7 +2992,7 @@ export function createMindspaceWorkspace(ctx) {
           }
         }, info => {
           api.error(info?.message || '新建文件夹结果未知；系统不会自动重放。');
-        }, { meta: { kind: 'file-op' } });
+        }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
     });
@@ -3038,14 +3034,14 @@ export function createMindspaceWorkspace(ctx) {
           }
         }, info => {
           api.error(info?.message || '重命名结果未知；请刷新确认，系统不会自动重放。');
-        }, { meta: { kind: 'file-op' } });
+        }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
     });
   }
 
   function openDirectoryPickerDialog({ title, description, directories, initial, confirmLabel, onSubmit, exclude = null }) {
-    if (!sessionId()) { toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 }); return; }
+    if (!statusActive()) return;
     const candidates = directories.filter(dir => !exclude || !exclude(dir.path));
     if (!candidates.length) { toast('没有可用的目标目录。', { tone: 'info', holdMs: 2400 }); return; }
     const dialog = el('dialog', 'modal ms-note-dialog ms-dir-dialog');
@@ -3127,7 +3123,7 @@ export function createMindspaceWorkspace(ctx) {
           }
         }, info => {
           api.error(info?.message || '移动结果未知；请刷新确认，系统不会自动重放。');
-        }, { meta: { kind: 'file-op' } });
+        }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
     });
@@ -3192,7 +3188,7 @@ export function createMindspaceWorkspace(ctx) {
           }
         }, info => {
           api.error(info?.message || '重命名文件夹结果未知；请刷新确认，系统不会自动重放。');
-        }, { meta: { kind: 'file-op' } });
+        }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
     });
@@ -3243,7 +3239,7 @@ export function createMindspaceWorkspace(ctx) {
           }
         }, info => {
           api.error(info?.message || '移动文件夹结果未知；请刷新确认，系统不会自动重放。');
-        }, { meta: { kind: 'file-op' } });
+        }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
     });
@@ -3299,7 +3295,7 @@ export function createMindspaceWorkspace(ctx) {
       }, info => {
         setBanner('warning', info?.message || '删除结果未知；请刷新确认，系统不会自动重放。');
         paintAll();
-      }, { meta: { kind: 'file-op' } });
+      }, { silent: true, meta: { kind: 'file-op' } });
     });
   }
 
@@ -3351,7 +3347,7 @@ export function createMindspaceWorkspace(ctx) {
       }, info => {
         setBanner('warning', info?.message || '删除文件夹结果未知；请刷新确认，系统不会自动重放。');
         paintAll();
-      }, { meta: { kind: 'file-op' } });
+      }, { silent: true, meta: { kind: 'file-op' } });
     });
   }
 
@@ -3378,7 +3374,7 @@ export function createMindspaceWorkspace(ctx) {
     }, info => {
       setBanner('warning', info?.message || '恢复结果未知；请刷新确认，系统不会自动重放。');
       paintAll();
-    }, { meta: { kind: 'file-op' } });
+    }, { silent: true, meta: { kind: 'file-op' } });
   }
 
   function copyTreePath(path) {
@@ -3389,7 +3385,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function directoryMenuItems(directory) {
     return [
-      { label: '在此新建笔记', onSelect: () => openNewNoteDialog({ directory }) },
+      { label: '在此新建笔记', onSelect: () => createNewNote({ directory }) },
       { label: '新建子文件夹', onSelect: () => newFolderDialog(directory) },
       { separator: true },
       { label: '重命名…', onSelect: () => renameDirectoryDialog(directory) },
@@ -3402,7 +3398,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function noteMenuItems(node) {
     return [
-      { label: '打开', onSelect: () => openNote(node.node_id, { title: node.title || node.path, mode: 'edit' }) },
+      { label: '打开', onSelect: () => openNote(node.node_id, { title: node.title || node.path }) },
       { label: '重命名…', onSelect: () => renameNodeDialog(node) },
       { label: '移动到…', onSelect: () => moveNodeDialog(node) },
       { label: '复制路径', onSelect: () => copyTreePath(node.path) },
@@ -3429,10 +3425,7 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- dialogs
   function openNewNoteDialog(prefill = null) {
-    if (!sessionId()) {
-      toast('请先打开一个会话。', { tone: 'warning', holdMs: 2600 });
-      return;
-    }
+    if (!statusActive()) return;
     const dialog = el('dialog', 'modal ms-note-dialog');
     const card = el('div', 'ms-modal-card');
     const head = el('div', 'ms-modal-head');
@@ -3458,12 +3451,7 @@ export function createMindspaceWorkspace(ctx) {
     titleInput.maxLength = 200;
     titleInput.value = prefill?.title ?? '';
     titleInput.placeholder = '例如：部署复盘';
-    const preferredDir = prefill?.directory
-      || currentNoteDirectory()
-      || (state.status?.canonical_directories ?? []).find(name => /inbox/i.test(name))
-      || (state.status?.directories ?? []).map(dir => dir.path).find(name => /inbox/i.test(name))
-      || pickerDirectories()[0]?.path
-      || '';
+    const preferredDir = noteCreationDirectory(prefill?.directory);
     const directoryPicker = directoryPickerElement({
       directories: pickerDirectories(),
       selected: preferredDir,
@@ -3554,7 +3542,7 @@ export function createMindspaceWorkspace(ctx) {
           errorLine.textContent = result.message || result.status || '创建失败';
           errorLine.hidden = false;
         }
-      });
+      }, null, { silent: true });
       if (!created) {
         submit.disabled = false;
         submit.textContent = '创建笔记';
@@ -3565,6 +3553,141 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   // ------------------------------------------------------- maintenance etc.
+  function spaceActions() {
+    const actions = el('div', 'ms-row ms-space-actions');
+    for (const [create, label, icon] of [[true, '创建知识空间', 'plus'], [false, '打开已有知识空间', 'folderOpen']]) {
+      const button = el('button', create ? 'button primary' : 'button secondary');
+      button.type = 'button';
+      button.append(iconNode(icon, { size: 16 }), el('span', undefined, label));
+      button.addEventListener('click', () => openSpaceDialog(create));
+      actions.append(button);
+    }
+    return actions;
+  }
+
+  function openSpaceDialog(create) {
+    const dialog = el('dialog', 'modal ms-note-dialog ms-setup-dialog');
+    const title = create ? '创建知识空间' : '打开已有知识空间';
+    dialog.setAttribute('aria-label', title);
+    const card = el('div', 'ms-modal-card');
+    const head = el('div', 'ms-modal-head');
+    head.append(el('h2', undefined, title));
+    const form = el('form', 'ms-modal-form');
+    const error = el('div', 'ms-error-line');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    const showError = (message, detail) => {
+      error.textContent = message;
+      appendTechnicalDetail(error, detail);
+      error.hidden = false;
+    };
+    function field(label, value, directory = false) {
+      const group = el('div', 'ms-field');
+      const caption = el('label', 'ms-field-label', label);
+      const row = el('div', 'ms-path-row');
+      const input = el('input', 'ms-input');
+      input.id = 'ms-setup-' + form.elements.length;
+      caption.htmlFor = input.id;
+      input.value = value || '';
+      input.required = true;
+      input.autocomplete = 'off';
+      input.maxLength = directory ? 4096 : 80;
+      row.append(input);
+      if (directory) {
+        input.placeholder = '输入绝对路径或选择文件夹';
+        const browse = el('button', 'button secondary', '选择…');
+        browse.type = 'button';
+        browse.setAttribute('aria-label', '选择' + label);
+        browse.addEventListener('click', async () => {
+          try {
+            const selected = await ctx.chooseDirectory();
+            if (selected) { input.value = selected; error.hidden = true; }
+          } catch (err) {
+            showError(err.message || '无法打开目录选择器');
+          }
+        });
+        row.append(browse);
+      }
+      group.append(caption, row);
+      form.append(group);
+      return input;
+    }
+    const name = create ? field('空间名称', '我的知识空间') : null;
+    const vault = field('笔记与资料目录', state.status?.vault_path, true);
+    const database = field('状态目录', state.status?.state_path, true);
+    const hint = create ? '两个目录都需要使用新路径或空文件夹。状态目录保存索引和数据库，请放在笔记目录之外。'
+      : '请选择创建空间时使用的两个目录。仅有 Markdown 文件的文件夹无法直接打开。';
+    const actions = el('div', 'ms-modal-actions');
+    const cancel = el('button', 'button secondary', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => dialog.close());
+    const submit = el('button', 'button primary', create ? '创建并启用' : '打开并启用');
+    submit.type = 'submit';
+    actions.append(cancel, submit);
+    form.append(el('p', 'ms-muted', hint),
+      el('p', 'ms-setup-notice', '启用后，桌面端和终端都会使用这个空间作为全局知识后端。原有记忆将保留，不会自动迁移。'),
+      error, actions);
+    card.append(head, form);
+    dialog.append(card);
+    dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      if (spaceSwitchBlocked()) {
+        showError('请先完成当前操作并保存所有笔记，再切换知识空间。');
+        return;
+      }
+      if (name && !name.value.trim()) { showError('请输入空间名称。'); name.focus(); return; }
+      for (const input of [vault, database]) {
+        if (!/^(\/|[A-Za-z]:[\\/])/.test(input.value)) {
+          showError('请填写目录的绝对路径，或使用「选择…」按钮。');
+          input.focus();
+          return;
+        }
+      }
+      if (vault.value === database.value) {
+        showError('笔记与资料目录和状态目录不能相同，请选择两个独立目录。');
+        database.focus();
+        return;
+      }
+      if (create && statusActive() && (vault.value === state.status.vault_path || database.value === state.status.state_path)) {
+        showError('请为新空间分别选择两个空目录，不能沿用当前空间的笔记或状态目录。');
+        return;
+      }
+      error.hidden = true;
+      const idleLabel = submit.textContent;
+      const fail = (message, detail) => {
+        for (const control of form.elements) control.disabled = false;
+        submit.textContent = idleLabel;
+        showError(message, detail);
+      };
+      for (const control of form.elements) control.disabled = true;
+      submit.textContent = create ? '正在创建…' : '正在打开…';
+      sendAction({
+        type: 'configure_mind_space', create, name: name?.value.trim() ?? '',
+        vault_path: vault.value, state_path: database.value,
+      }, title, result => {
+        if (!result.ok || !['applied', 'unchanged'].includes(result.status)) {
+          const hint = create ? '创建失败，请确认两个目录均为空且可以写入。' : '打开失败，请确认笔记与资料目录和状态目录属于同一空间。';
+          if (/^[\u4e00-\u9fff]/.test(result.message)) fail(result.message);
+          else fail(hint, result.message);
+          return;
+        }
+        loadSpaceState(null);
+      }, info => fail('未收到结果，请核对当前路径后重试。', info?.message), { silent: true, meta: { kind: 'setup' } });
+    });
+    document.body.append(dialog);
+    state.dialogs.add(dialog);
+    dialog.showModal();
+    (name || vault).select();
+  }
+
+  function openStorageSettings() {
+    if (!state.status) { state.openStorageWhenReady = true; return; }
+    openMaintenance('storage');
+  }
+
   function openMaintenance(tab = 'maintenance') {
     const active = statusActive();
     const next = (!active && tab === 'settings') ? 'maintenance' : tab;
@@ -3594,13 +3717,14 @@ export function createMindspaceWorkspace(ctx) {
   // --------------------------------------------------------- render helpers
   function buildShell(container) {
     const shell = el('div', 'ms-shell');
-    const chrome = el('div', 'ms-chrome');
-    const chromePath = el('div', 'ms-chrome-path');
-    chromePath.append(el('span', undefined, 'CodeLeveler'), el('span', 'ms-chrome-sep', '／'), el('span', undefined, 'MindSpace'), el('span', 'ms-chrome-sep', '／'));
-    const chromeSpace = el('b');
-    chromePath.append(chromeSpace);
-    const chromeRight = el('div', 'ms-chrome-right');
-    chrome.append(chromePath, chromeRight);
+    const sidebar = el('div', 'ms-sidebar');
+    const topstrip = el('header', 'sidebar-topstrip');
+    const brand = el('div', 'sidebar-brand');
+    const mark = el('span', 'brand-mark');
+    mark.append(brandLogo(18));
+    brand.append(mark, el('span', 'brand-name', 'CodeLeveler'));
+    const explorerToggle = iconButton('panel', '切换文件目录', { onClick: toggleExplorer });
+    topstrip.append(brand, explorerToggle);
     const body = el('div', 'ms-body');
     const rail = el('nav', 'ms-rail');
     rail.setAttribute('aria-label', 'MindSpace 工作区导航');
@@ -3652,7 +3776,7 @@ export function createMindspaceWorkspace(ctx) {
     newNote.type = 'button';
     newNote.title = '新建 Markdown 笔记';
     newNote.append(iconNode('plus', { size: 13 }), el('span', undefined, '新建笔记'));
-    newNote.addEventListener('click', () => openNewNoteDialog());
+    newNote.addEventListener('click', () => createNewNote());
     const importButton = el('button', 'ms-explorer-action');
     importButton.type = 'button';
     importButton.title = '导入 PDF、图片、TXT 或 DOCX 到 04-Resources/Assets';
@@ -3662,15 +3786,11 @@ export function createMindspaceWorkspace(ctx) {
     explorerHead.append(explorerActions);
     const explorerScroll = el('div', 'ms-explorer-scroll');
     explorerScroll.addEventListener('contextmenu', event => {
-      if (event.target.closest?.('.ms-tree-row')) return;
+      if (!statusActive() || event.target.closest?.('.ms-tree-row')) return;
       event.preventDefault();
-      const targetDirectory = currentNoteDirectory()
-        || (state.status?.canonical_directories ?? []).find(name => /inbox/i.test(name))
-        || (state.status?.directories ?? []).map(dir => dir.path).find(name => /inbox/i.test(name))
-        || pickerDirectories()[0]?.path
-        || null;
+      const targetDirectory = noteCreationDirectory() || null;
       const items = [
-        { label: '新建笔记…', onSelect: () => openNewNoteDialog(targetDirectory ? { directory: targetDirectory } : null) },
+        { label: '新建笔记', onSelect: () => createNewNote({ directory: targetDirectory }) },
         { label: '新建文件夹…', disabled: !targetDirectory, onSelect: () => newFolderDialog(targetDirectory) },
       ];
       if (targetDirectory) items.push({ label: '复制当前目录路径', onSelect: () => copyTreePath(targetDirectory) });
@@ -3712,12 +3832,13 @@ export function createMindspaceWorkspace(ctx) {
 
     const inspector = el('aside', 'ms-inspector');
     inspector.setAttribute('aria-label', '关联上下文');
-    body.append(rail, explorer, workspace, inspector);
-    shell.append(chrome, body);
+    sidebar.append(topstrip, rail, explorer);
+    body.append(workspace, inspector);
+    shell.append(sidebar, body);
     container.replaceChildren(shell);
     state.shell = shell;
     state.refs = {
-      shell, chrome, chromeSpace, chromeRight, rail, explorer, explorerScroll, explorerFoot,
+      shell, explorerToggle, rail, explorer, explorerScroll, explorerFoot, searchBox, explorerActions,
       spacePickerHost, toolbar, tabsHost, bannerHost, contentHost, statusbar, inspector,
       inspectorHost: null,
     };
@@ -3727,6 +3848,9 @@ export function createMindspaceWorkspace(ctx) {
   function applyShellClasses() {
     if (!state.shell) return;
     state.shell.classList.toggle('ms-explorer-closed', !state.explorerOpen);
+    state.refs.explorerToggle.title = state.explorerOpen ? '收起文件目录' : '展开文件目录';
+    state.refs.explorerToggle.setAttribute('aria-expanded', String(state.explorerOpen));
+    state.refs.explorer.inert = !state.explorerOpen;
     state.shell.classList.toggle('ms-inspector-open', inspectorVisible());
     state.shell.dataset.inspectorTab = state.inspectorTab;
   }
@@ -3734,17 +3858,7 @@ export function createMindspaceWorkspace(ctx) {
   function spaceLabel() {
     const status = state.status;
     const space = status?.active_space ?? status?.spaces?.find(item => item.space_id === state.spaceId);
-    return space?.name || status?.selected_space_id || status?.backend || '知识空间';
-  }
-
-  function paintChrome() {
-    if (!state.refs.chromeSpace) return;
-    state.refs.chromeSpace.textContent = spaceLabel();
-    const right = state.refs.chromeRight;
-    right.replaceChildren();
-    const dotState = state.connected ? 'ok' : 'error';
-    right.append(el('span', `ms-conn-dot ms-conn-${dotState}`));
-    right.append(el('span', undefined, state.connected ? 'Runtime 已连接' : 'Runtime 未连接'));
+    return space?.name || '知识空间';
   }
 
   function pendingReviewCount() {
@@ -3775,9 +3889,6 @@ export function createMindspaceWorkspace(ctx) {
     const rail = state.refs.rail;
     if (!rail) return;
     rail.replaceChildren();
-    const brand = el('div', 'ms-rail-brand');
-    brand.append(el('span', 'ms-rail-brand-mark', 'CL'));
-    rail.append(brand);
     const items = el('div', 'ms-rail-items');
     const active = activeTab();
     const activeType = active?.type ?? 'home';
@@ -3790,12 +3901,12 @@ export function createMindspaceWorkspace(ctx) {
       iconName: 'brain', label: 'MindSpace 工作区',
       active: workspaceActive, onClick: () => goWorkspace(),
     }));
-    items.append(railButton({
+    if (statusActive()) items.append(railButton({
       iconName: 'network', label: '知识图谱 · 全局与局部关系',
       active: activeType === 'graph', onClick: () => openGraph(state.graph.scope),
     }));
     const reviewCount = pendingReviewCount();
-    items.append(railButton({
+    if (statusActive()) items.append(railButton({
       iconName: 'inbox', label: reviewCount ? `待确认建议 · ${reviewCount} 项待处理` : '待确认建议',
       active: activeType === 'reviews',
       badgeText: reviewCount > 0 ? (reviewCount > 99 ? '99+' : String(reviewCount)) : '',
@@ -3811,7 +3922,6 @@ export function createMindspaceWorkspace(ctx) {
         state.theme = currentTheme();
         state.editorAdapter?.setTheme?.(state.theme);
         paintRail();
-        paintChrome();
       },
     }));
     bottom.append(railButton({
@@ -3859,7 +3969,7 @@ export function createMindspaceWorkspace(ctx) {
       host.append(picker, pickerMenu);
     } else {
       const space = spaces[0] ?? status?.active_space;
-      const name = el('div', 'ms-space-name ms-space-static', space?.name || space?.space_id || '未选择 Space');
+      const name = el('div', 'ms-space-name ms-space-static', space?.name || space?.space_id || '知识空间');
       if (space?.kind) name.title = `${space.space_id} · ${space.kind} · ${space.layout}`;
       host.append(name);
     }
@@ -3878,7 +3988,8 @@ export function createMindspaceWorkspace(ctx) {
     }
     const active = statusActive();
     const dot = el('span', `ms-little-dot${active && state.connected ? '' : ' ms-dot-idle'}`);
-    foot.append(dot, el('span', undefined, active ? '本地知识空间' : (state.status?.backend === 'legacy_memory' ? 'Legacy Memory' : (state.status?.backend === 'disabled' ? 'MindSpace 已禁用' : '未连接'))));
+    foot.hidden = !active;
+    if (active) foot.append(dot, el('span', undefined, '本地知识空间'));
   }
 
   function treeRow({ iconName, label, title, active = false, depth = 0, onClick, extra = null, className = '' }) {
@@ -3895,6 +4006,8 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function paintExplorerHead() {
+    state.refs.searchBox.hidden = !statusActive();
+    state.refs.explorerActions.hidden = !statusActive();
     paintSpacePicker();
   }
 
@@ -3904,12 +4017,6 @@ export function createMindspaceWorkspace(ctx) {
     const keepScroll = scroll.scrollTop;
     scroll.replaceChildren();
     const status = state.status;
-    const sid = sessionId();
-    if (!sid) {
-      scroll.append(el('div', 'ms-explorer-empty', '还没有可用的会话：请在 CodeLeveler 主窗口打开或新建会话，MindSpace 会自动跟随当前会话。'));
-      paintExplorerFoot();
-      return;
-    }
     const query = state.explorer.searchText.trim();
     if (query) {
       renderSearchResults(scroll, query);
@@ -3939,9 +4046,9 @@ export function createMindspaceWorkspace(ctx) {
         el('strong', undefined, copy.title),
         el('p', undefined, copy.desc),
       );
-      const go = el('button', 'button secondary small', '备份与切换');
+      const go = el('button', 'button secondary small', '存储路径');
       go.type = 'button';
-      go.addEventListener('click', () => openMaintenance('maintenance'));
+      go.addEventListener('click', openStorageSettings);
       box.append(go);
       scroll.append(box);
       paintExplorerFoot();
@@ -3972,7 +4079,7 @@ export function createMindspaceWorkspace(ctx) {
         iconName: expanded ? 'folderOpen' : 'folder',
         label: dir.path,
         title: `${canonicalDirectoryLabel(dir.path) ? `${canonicalDirectoryLabel(dir.path)} · ` : ''}${dir.path}（${dir.node_count ?? 0} 篇笔记）`,
-        onClick: () => toggleExpand(dir.path),
+        onClick: () => { state.treeSelectedPath = dir.path; toggleExpand(dir.path); },
         extra: el('span', 'ms-row-count', String(record?.loaded ? record.total : (dir.node_count ?? 0))),
         className: `ms-dir-row${state.treeSelectedPath === dir.path ? ' selected' : ''}`,
       });
@@ -4038,7 +4145,7 @@ export function createMindspaceWorkspace(ctx) {
             label: child.name,
             title: fullKey,
             depth,
-            onClick: () => toggleExpand(fullKey),
+            onClick: () => { state.treeSelectedPath = fullKey; toggleExpand(fullKey); },
             className: state.treeSelectedPath === fullKey ? 'selected' : '',
           });
           childRow.setAttribute('aria-expanded', String(nestedExpanded));
@@ -4104,7 +4211,7 @@ export function createMindspaceWorkspace(ctx) {
         const recentRow = treeRow({
           iconName: 'fileText', label: node.title || node.path, title: node.path,
           active: active?.key === tabKeyFor('note', node.node_id),
-          onClick: () => openNote(node.node_id, { title: node.title || node.path, mode: 'edit' }),
+          onClick: () => openNote(node.node_id, { title: node.title || node.path }),
         });
         attachTreeContextMenu(recentRow, () => noteMenuItems(node));
         scroll.append(recentRow);
@@ -4178,6 +4285,7 @@ export function createMindspaceWorkspace(ctx) {
       button.setAttribute('aria-selected', String(active));
       button.tabIndex = active ? 0 : -1;
       button.dataset.key = tab.key;
+      button.title = tab.title;
       const note = tab.type === 'note' ? state.notes[tab.id] : null;
       const dirty = Boolean(note?.dirty);
       const iconName = tab.type === 'note' ? 'fileText' : tab.type === 'asset' ? 'fileText' : tab.type === 'graph' ? 'network' : tab.type === 'reviews' ? 'inbox' : tab.type === 'maintenance' ? 'settings' : 'home';
@@ -4198,15 +4306,6 @@ export function createMindspaceWorkspace(ctx) {
     if (!host) return;
     host.replaceChildren();
     const left = el('div', 'ms-toolbar-left');
-    const toggleExplorerButton = iconNode('panel', { size: 16 });
-    const toggleExplorerBtn = el('button', 'ms-tool-btn');
-    toggleExplorerBtn.type = 'button';
-    toggleExplorerBtn.title = state.explorerOpen ? '收起文件目录' : '展开文件目录';
-    toggleExplorerBtn.setAttribute('aria-label', '切换文件目录');
-    toggleExplorerBtn.setAttribute('aria-pressed', String(state.explorerOpen));
-    toggleExplorerBtn.append(toggleExplorerButton);
-    toggleExplorerBtn.addEventListener('click', toggleExplorer);
-    left.append(toggleExplorerBtn);
     const backBtn = el('button', 'ms-tool-btn');
     backBtn.type = 'button';
     backBtn.title = '返回上一个位置';
@@ -4236,6 +4335,15 @@ export function createMindspaceWorkspace(ctx) {
         modeSwitch.setAttribute('role', 'group');
         modeSwitch.setAttribute('aria-label', '笔记模式');
         const currentMode = note.mode === 'source' ? 'source' : (note.mode === 'read' ? 'read' : 'edit');
+        if (currentMode === 'read') {
+          const findButton = el('button', 'ms-tool-btn');
+          findButton.type = 'button';
+          findButton.title = '在文档中查找（⌘F）';
+          findButton.setAttribute('aria-label', '在文档中查找');
+          findButton.append(iconNode('search', { size: 15 }));
+          findButton.addEventListener('click', () => state.mounted?.controller?.openFind?.());
+          right.append(findButton);
+        }
         for (const [mode, label, title] of [['read', '阅读', '只读渲染视图（⌘E 切换编辑）'], ['edit', '编辑', '直接编辑 Markdown（Live Preview）'], ['source', '源码', '完整 Markdown 源码（包含 Frontmatter）']]) {
           const button = el('button', `ms-mode-btn${currentMode === mode ? ' active' : ''}`, label);
           button.type = 'button';
@@ -4975,7 +5083,6 @@ export function createMindspaceWorkspace(ctx) {
     const active = activeTab();
     bar.append(el('span', 'ms-status-kind', statusKindsLabel()));
     let middle = '';
-    let right = state.connected ? '' : 'Runtime 未连接';
     if (active?.type === 'note') {
       middle = '';
     } else if (active?.type === 'asset') {
@@ -4986,15 +5093,18 @@ export function createMindspaceWorkspace(ctx) {
     } else if (active?.type === 'reviews') {
       middle = state.reviews.mode === 'issues' ? '待处理事项' : 'AI 提案';
     } else if (active?.type === 'maintenance') {
-      middle = state.status ? `${state.status.backend}${state.status.initialized ? ' · 已初始化' : ' · 未初始化'}` : '';
+      middle = state.status ? (statusActive() ? '已启用' : '未启用') : '';
     }
-    bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle), el('span', 'ms-grow'), el('span', 'ms-status-right', right));
+    if (middle) bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle));
+    const connection = el('span', 'ms-chrome-right');
+    connection.append(el('span', state.connected ? 'ms-conn-dot ms-conn-ok' : 'ms-conn-dot ms-conn-error'),
+      state.connected ? 'Runtime 已连接' : 'Runtime 未连接');
+    bar.append(connection);
   }
 
   function paintAll() {
     if (!state.open || !state.host || !state.shell) return;
     applyShellClasses();
-    paintChrome();
     paintRail();
     paintExplorerHead();
     paintExplorerTree();
@@ -5024,7 +5134,7 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- lifecycle
   function poll() {
-    if (!state.open || document.hidden || !sessionId() || state.action) return;
+    if (!state.open || document.hidden || state.action) return;
     if (state.statusQuery) return;
     const activeElement = document.activeElement;
     const typing = activeElement && state.host?.contains(activeElement)
@@ -5043,27 +5153,8 @@ export function createMindspaceWorkspace(ctx) {
     state.open = true;
     state.connected = ctx.connected ? ctx.connected() : true;
     state.theme = currentTheme();
-    const sid = sessionId();
-    if (sid && state.sessionFor !== sid) loadSessionState(sid);
-    else if (!sid && state.sessionFor) loadSessionState(null);
-    if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
     if (!ctx.knowledge?.focused?.() && !ctx.knowledge?.isOpen?.()) ctx.knowledge?.open?.();
     refreshStatus();
-    refreshExplorerData();
-    refreshSuggestions();
-    const active = activeTab();
-    if (active?.type === 'note') {
-      const note = ensureNoteState(active.id);
-      if (!note.detail && !note.loading) loadNode(active.id);
-    } else if (active?.type === 'asset') {
-      const assetState = ensureAssetState(active.id);
-      if (!assetState.detail && !assetState.loading) loadAsset(active.id);
-    } else if (active?.type === 'graph') {
-      ensureGraphLoaded();
-    } else if (active?.type === 'reviews') {
-      if (state.reviews.mode === 'proposals') refreshProposals();
-      else refreshIssues();
-    }
     if (!state.pollTimer) state.pollTimer = setInterval(poll, POLL_MS);
   }
 
@@ -5083,17 +5174,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function render(container) {
-    if (!state.open) {
-      state.open = true;
-      state.connected = ctx.connected ? ctx.connected() : true;
-      const sid = sessionId();
-      if (state.sessionFor !== sid) loadSessionState(sid);
-      if (state.spaceId) ctx.knowledge?.setSpace?.(state.spaceId);
-      refreshStatus();
-      refreshExplorerData();
-      refreshSuggestions();
-      if (!state.pollTimer) state.pollTimer = setInterval(poll, POLL_MS);
-    }
+    if (!state.open) open();
     state.host = container;
     buildShell(container);
     if (!state.resizeHandler) {
@@ -5110,28 +5191,10 @@ export function createMindspaceWorkspace(ctx) {
     }
   }
 
-  function resetForSessionChange() {
-    const sid = sessionId();
-    if (state.sessionFor !== sid) {
-      loadSessionState(sid);
-      state.open = true;
-      if (sid) {
-        refreshStatus();
-        refreshExplorerData();
-        refreshSuggestions();
-      }
-    }
-    if (state.open) paintAll();
-  }
-
-  function onSessionChanged() {
-    resetForSessionChange();
-  }
-
   function onConnection(frame) {
     state.connected = ctx.connected ? ctx.connected() : frame?.state === 'connected';
     state.connection = frame?.state ?? state.connection;
-    if (state.connected && state.open && sessionId()) {
+    if (state.connected && state.open) {
       refreshStatus();
       const active = activeTab();
       if (active?.type === 'note') { const note = state.notes[active.id]; if (note && !note.dirty) reloadNote(active.id); }
@@ -5145,22 +5208,10 @@ export function createMindspaceWorkspace(ctx) {
     paintAll();
   }
 
-  function onTurnSettled() {
-    if (!state.open || !sessionId()) return;
-    refreshStatus();
-  }
-
-  function onRuntimeEvent(frame) {
-    if (!state.open) return;
-    if (frame?.event === 'runtime' && frame.session_id === sessionId()) {
-      // Status counts are refreshed by the bounded poll; no per-event reload.
-    }
-  }
-
   function onThemeChange() {
     state.theme = currentTheme();
     state.editorAdapter?.setTheme?.(state.theme);
-    if (state.open) { paintRail(); paintChrome(); }
+    if (state.open) paintRail();
   }
 
   function handleKeydown(event) {
@@ -5168,7 +5219,7 @@ export function createMindspaceWorkspace(ctx) {
     if (document.querySelector('dialog[open]')) return false;
     const mod = event.metaKey || event.ctrlKey;
     const key = String(event.key ?? '').toLowerCase();
-    if (mod && !event.altKey && !event.shiftKey && key === 'k') {
+    if (statusActive() && mod && !event.altKey && !event.shiftKey && key === 'k') {
       event.preventDefault();
       focusExplorer();
       return true;
@@ -5233,7 +5284,7 @@ export function createMindspaceWorkspace(ctx) {
 
   const api = {
     state,
-    sessionId,
+    spaceActions,
     spaceField: () => (state.spaceId ? { space_id: state.spaceId } : {}),
     statusActive,
     currentTheme,
@@ -5251,6 +5302,7 @@ export function createMindspaceWorkspace(ctx) {
     retryVisualAnalysis,
     cancelVisual,
     createNoteFromVisual,
+    createNewNote,
     openNewNoteDialog,
     openNote,
     openAsset,
@@ -5331,8 +5383,7 @@ export function createMindspaceWorkspace(ctx) {
   };
 
   return {
-    render, open, close, consumeEvent, onTurnSettled, onSessionChanged, onConnection,
-    onRuntimeEvent, onThemeChange, handleKeydown,
+    render, open, close, consumeEvent, onConnection, openStorageSettings, onThemeChange, handleKeydown,
     focused: () => state.open,
     unsavedDraftCount: () => Object.values(state.notes).filter(note => note.dirty).length,
     flushPersisted: () => persist(),

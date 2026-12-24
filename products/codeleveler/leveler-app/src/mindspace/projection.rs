@@ -518,6 +518,10 @@ pub(crate) fn build_status(
         error,
     };
     let Some(service) = service else {
+        // The setup form must be usable before a Vault or State exists.
+        let (vault, state) = runtime.setup_paths();
+        status.vault_path = Some(vault);
+        status.state_path = Some(state);
         status.error = status.error.or_else(|| route.reason.clone());
         return status;
     };

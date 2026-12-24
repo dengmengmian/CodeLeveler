@@ -2603,6 +2603,11 @@ impl InProcessRuntimeClient {
         if !fresh {
             return;
         }
+        if applied.change.mindspace
+            && let Err(error) = self.app.mindspace().refresh_watcher().await
+        {
+            tracing::warn!(%error, "MindSpace watcher could not follow the new configuration");
+        }
         if applied.change.default_model || applied.change.models || applied.change.thinking {
             self.refresh_open_sessions().await;
         }
@@ -2931,13 +2936,19 @@ impl InProcessRuntimeClient {
             return stream.events.clone();
         }
         let (sender, _) = broadcast::channel(2048);
-        let all_events = self.events.clone();
-        let events = crate::event_bridge::RuntimeEventSender::projected(
-            sender,
-            all_events,
-            self.live_views.clone(),
-            session_id.clone(),
-        );
+        // The knowledge window has no chat, replay view or global chat broadcast.
+        let knowledge =
+            session_id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL;
+        let events = if knowledge {
+            crate::event_bridge::RuntimeEventSender::from(sender)
+        } else {
+            crate::event_bridge::RuntimeEventSender::projected(
+                sender,
+                self.events.clone(),
+                self.live_views.clone(),
+                session_id.clone(),
+            )
+        };
         let cancellation = self.session_events.shutdown.child_token();
         streams.insert(
             session_id.clone(),
@@ -2949,6 +2960,9 @@ impl InProcessRuntimeClient {
         );
         drop(streams);
         self.evict_idle_session_streams(std::time::Instant::now());
+        if knowledge {
+            return events;
+        }
         #[cfg(target_os = "macos")]
         let recordings = self.recordings.clone();
         let background_registry = self.app.background_tasks().clone();
@@ -11221,26 +11235,33 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
-                if self.app.mindspace().enabled() {
-                    let app = self.app.clone();
-                    let task_session = session_id.as_str().to_owned();
-                    let task_content = content.clone();
-                    let mindspace_result = tokio::task::spawn_blocking(move || {
-                        app.mindspace()
-                            .remember_active(Some(&task_session), &task_content)
-                    })
-                    .await
-                    .unwrap_or_else(|error| {
-                        let mut result = leveler_client_protocol::UiMindSpaceActionResult {
-                            action: "remember_note".to_owned(),
-                            status: "failed".to_owned(),
-                            ok: false,
-                            message: format!("MindSpace remember task failed: {error}"),
-                            ..Default::default()
-                        };
-                        result.current_content = None;
-                        result
-                    });
+                let target = if content.trim().is_empty() {
+                    Ok(self.app.mindspace().enabled())
+                } else {
+                    self.app
+                        .mindspace()
+                        .ensure_for_write(session_id.as_str(), false)
+                        .await
+                };
+                if !matches!(target, Ok(false)) {
+                    let mindspace_result = match target {
+                        Err(error) => mindspace_failed_action("remember_note", &error),
+                        Ok(_) => {
+                            let app = self.app.clone();
+                            let task_session = session_id.clone();
+                            tokio::task::spawn_blocking(move || {
+                                app.mindspace()
+                                    .remember_active(Some(task_session.as_str()), &content)
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                mindspace_failed_action(
+                                    "remember_note",
+                                    &format!("MindSpace remember task failed: {error}"),
+                                )
+                            })
+                        }
+                    };
                     let memory_result = UiMemoryActionResult {
                         action: "remember".to_owned(),
                         ok: mindspace_result.ok,
@@ -11293,6 +11314,41 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::ConfigureMindSpace {
+                session_id,
+                query_id,
+                create,
+                name,
+                vault_path,
+                state_path,
+            } => {
+                let outcome = if self.active.load().0 > 0 {
+                    Err("请等待正在运行的任务结束后再切换知识空间。".to_owned())
+                } else {
+                    self.app
+                        .mindspace()
+                        .configure_space(create, &name, &vault_path, &state_path)
+                        .await
+                };
+                let result = match outcome {
+                    Ok(_) => leveler_client_protocol::UiMindSpaceActionResult {
+                        action: "configure_space".into(),
+                        status: "applied".into(),
+                        ok: true,
+                        message: "知识空间已启用".into(),
+                        ..Default::default()
+                    },
+                    Err(error) => mindspace_failed_action("configure_space", &error),
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
                 Ok(())
             }
             ClientCommand::QueryMindSpace {
@@ -13754,11 +13810,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     }
                 };
                 let memory = self.app.memory().clone();
-                let config = self.app.config_manager().clone();
+                let mindspace = self.app.mindspace().clone();
                 let events = self.events_for(&session_id);
                 tokio::spawn(async move {
                     let outcome = memory
-                        .flush_capture(&config, &db, &session_id, &model)
+                        .flush_capture(&mindspace, &db, &session_id, &model)
                         .await;
                     let _ = events.send(RuntimeEvent::MemoryActionFinished {
                         query_id,

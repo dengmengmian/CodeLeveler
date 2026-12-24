@@ -29,7 +29,8 @@ function resolvedTheme() {
 }
 
 let workspace = null;
-let sessionId = null;
+// Protocol routing key only. This scope has no chat row or active conversation.
+const workspaceChannel = 'mindspace:workspace';
 let connectionState = { event: 'connection', state: 'connecting', runtime: { state: 'unverified' } };
 
 function applyTheme() {
@@ -38,8 +39,7 @@ function applyTheme() {
 }
 
 async function deliver(command) {
-  if (!sessionId) throw new Error('还没有可用的会话；请在 CodeLeveler 主窗口打开或新建会话。');
-  const envelope = commandEnvelope(sessionId, command, 0);
+  const envelope = commandEnvelope(workspaceChannel, command, 0);
   const result = await api.deliver(envelope);
   if (!result?.ok) {
     const error = new Error(result?.error?.message || 'Runtime 请求失败');
@@ -51,14 +51,14 @@ async function deliver(command) {
 
 const knowledge = createKnowledgeSpace({
   deliver: command => deliver(command),
-  sessionId: () => sessionId,
+  sessionId: () => workspaceChannel,
   busy: () => false,
   openPage: () => {},
 });
 
 workspace = createMindspaceWorkspace({
   deliver,
-  sessionId: () => sessionId,
+  channel: workspaceChannel,
   closePage: () => api.openMainWindow?.({}),
   openSettings: () => api.openMainWindow?.({ settings: true }),
   openExternal: url => (/^https?:\/\//i.test(String(url)) ? api.openExternal(url) : Promise.resolve()),
@@ -73,6 +73,7 @@ workspace = createMindspaceWorkspace({
   connected: () => connectionUsable(connectionState),
   reconnect: () => api.reconnect?.(),
   chooseAsset: () => api.chooseAsset?.(),
+  chooseDirectory: () => api.chooseDirectory(),
   knowledge,
   storage: window.localStorage,
 });
@@ -89,14 +90,7 @@ api.onEvent(frame => {
   workspace.consumeEvent(frame);
   knowledge.onRuntimeEvent(frame);
 });
-api.onSession?.(payload => {
-  const next = typeof payload?.session_id === 'string' && payload.session_id ? payload.session_id : null;
-  if (next && next !== sessionId) {
-    sessionId = next;
-    knowledge.onSessionChanged();
-    workspace.onSessionChanged();
-  }
-});
+api.onOpenSettings(() => workspace.openStorageSettings());
 api.onQuitInspect?.(() => {
   workspace.flushPersisted?.();
   api.quitInspectResult({ running: false, unsavedDrafts: workspace.unsavedDraftCount?.() ?? 0 });
@@ -116,10 +110,6 @@ window.addEventListener('beforeunload', () => {
 
 async function initialize() {
   try {
-    const info = await api.getSession();
-    if (typeof info?.session_id === 'string' && info.session_id) sessionId = info.session_id;
-  } catch { /* render without a session; the live update will follow */ }
-  try {
     const status = await api.getConnection();
     if (status && typeof status.state === 'string') connectionState = { ...connectionState, ...status };
   } catch { /* connection updates still arrive through the event stream */ }
@@ -127,6 +117,7 @@ async function initialize() {
   workspace.open();
   workspace.render(host);
   workspace.onConnection(connectionState);
+  if (await api.getOpenSettings()) workspace.openStorageSettings();
 }
 initialize().catch(error => {
   console.error('MindSpace window initialization failed', error);

@@ -197,7 +197,7 @@ export function renderGraphView(ws, host) {
     const center = state.scope === 'local' ? focusId : null;
     for (const node of currentView.nodes) {
       const nodeDegree = degree.get(node.node_id) ?? 0;
-      const radius = 5 + Math.min(7.5, Math.sqrt(nodeDegree) * 1.9);
+      const radius = 3.5 + Math.min(4.5, Math.sqrt(nodeDegree) * 1.2);
       let x;
       let y;
       if (node.node_id === center) { x = 0; y = 0; }
@@ -287,7 +287,7 @@ export function renderGraphView(ws, host) {
     const padding = 42;
     const width = Math.max(100, maxX - minX);
     const height = Math.max(100, maxY - minY);
-    const zoom = Math.max(0.35, Math.min(1.5, Math.min((stageSize.width - padding * 2) / width, (stageSize.height - padding * 2) / height)));
+    const zoom = Math.max(0.35, Math.min(1, Math.min((stageSize.width - padding * 2) / width, (stageSize.height - padding * 2) / height)));
     cameraState = {
       zoom,
       x: stageSize.width / 2 - ((minX + maxX) / 2) * zoom,
@@ -303,8 +303,8 @@ export function renderGraphView(ws, host) {
       if (!item) continue;
       entry.group.setAttribute('transform', `translate(${item.x.toFixed(2)} ${item.y.toFixed(2)})`);
       entry.circle.setAttribute('r', item.r.toFixed(2));
-      entry.label.setAttribute('y', (item.r + 15).toFixed(2));
-      if (entry.halo) entry.halo.setAttribute('r', (item.r + 8).toFixed(2));
+      entry.label.setAttribute('y', (item.r + 11.5).toFixed(2));
+      if (entry.halo) entry.halo.setAttribute('r', (item.r + 3.2).toFixed(2));
     }
     for (const entry of edgeElements.values()) {
       if (entry.labelOnly) continue;
@@ -594,9 +594,9 @@ export function renderGraphView(ws, host) {
         role: 'button',
         'aria-label': `${node.title}（${nodeTypeLabel(node.node_type)}${item.degree ? `，${item.degree} 个连接` : ''}）`,
       });
-      const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.r + 8).toFixed(2) });
+      const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.r + 3.2).toFixed(2) });
       const circle = svgNode('circle', { class: 'ms-gnode-shape', r: item.r.toFixed(2) });
-      const label = svgNode('text', { class: 'ms-gnode-name', x: 0, y: (item.r + 15).toFixed(2), 'text-anchor': 'middle' });
+      const label = svgNode('text', { class: 'ms-gnode-name', x: 0, y: (item.r + 11.5).toFixed(2), 'text-anchor': 'middle' });
       label.textContent = truncate(node.title, dense ? 14 : 22);
       const nodeTitle = svgNode('title');
       nodeTitle.textContent = `${node.title}${node.path ? ` · ${node.path}` : ''}`;

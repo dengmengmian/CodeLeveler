@@ -1,5 +1,6 @@
 //! JSONL desktop adapter; runtime host owns daemon lifetime and session truth.
 use leveler_client_protocol::mcp::{McpRequest, McpServerSpec, McpTransport};
+use leveler_client_protocol::mindspace::WORKSPACE_CHANNEL;
 use leveler_client_protocol::schedule::{
     ScheduleActionWire, ScheduleDraft, SchedulePatch, ScheduleRequest, ScheduleTriggerWire,
 };
@@ -332,6 +333,30 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && command.len() <= MAX_DESKTOP_USER_SHELL_BYTES
             && (1..=1000).contains(cols)
             && (1..=1000).contains(rows) => {}
+        _ => validate_mindspace_command(session, command)?,
+    }
+    if command.session_id().is_some_and(|id| id != session) {
+        anyhow::bail!("command session does not match envelope");
+    }
+    Ok(())
+}
+
+fn validate_mindspace_command(session: &SessionId, command: &ClientCommand) -> anyhow::Result<()> {
+    match command {
+        ClientCommand::ConfigureMindSpace {
+            query_id,
+            create,
+            name,
+            vault_path,
+            state_path,
+            ..
+        } if session.as_str() == WORKSPACE_CHANNEL
+            && valid_desktop_query_id(query_id)
+            && (!create || !name.trim().is_empty())
+            && name.chars().count() <= 128
+            && !name.chars().any(char::is_control)
+            && valid_mindspace_asset_path(vault_path)
+            && valid_mindspace_asset_path(state_path) => {}
         // MindSpace Knowledge Space. The bridge bounds every identity, hash,
         // pagination value and content length; authorization, state transitions,
         // CAS and filesystem paths stay with the runtime.
@@ -1657,6 +1682,7 @@ struct Bridge {
     client: Option<Arc<LocalSocketRuntimeClient>>,
     layout: Option<Layout>,
     selected: Option<SessionId>,
+    knowledge: Option<Arc<LocalSocketRuntimeClient>>,
     terminal_clients: std::collections::HashMap<(SessionId, String), Arc<LocalSocketRuntimeClient>>,
     subscription: Option<JoinHandle<()>>,
     /// The identity the attached runtime reported at install time. It is a
@@ -1878,6 +1904,53 @@ impl Bridge {
         }));
         Ok(())
     }
+    // Keep the global knowledge subscription independent of chat selection.
+    // The no-workspace layout uses the same local Runtime Host as other clients.
+    async fn knowledge_client(&mut self) -> anyhow::Result<Arc<LocalSocketRuntimeClient>> {
+        if let Some(client) = &self.knowledge {
+            return Ok(client.clone());
+        }
+        let layout = self.layout_for(None)?;
+        let launch = self.launch()?;
+        let handoff = Arc::new(DesktopHandoff(self.output.clone()));
+        let client = ensure_desktop_runtime(&layout, &launch, handoff.clone()).await?;
+        client.set_reviver(Arc::new(DaemonReviver::new(layout, launch, handoff)));
+        let mut events = client.subscribe_mindspace().await?;
+        let output = self.output.clone();
+        output
+            .send(json!({"event":"mindspace_connection","runtime":{"state":"ready"}}))
+            .await?;
+        tokio::spawn(async move {
+            use leveler_client_protocol::RuntimeEvent;
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let frame = match events.recv().await {
+                    Ok(RuntimeEvent::RuntimeLinkChanged { link }) => {
+                        json!({"event":"mindspace_connection","runtime":link_report(&link)})
+                    }
+                    Ok(RuntimeEvent::RuntimeReconnected { .. }) => {
+                        json!({"event":"mindspace_connection","runtime":{"state":"ready"}})
+                    }
+                    Ok(event) => {
+                        json!({"event":"runtime","session_id":WORKSPACE_CHANNEL,"data":event})
+                    }
+                    Err(RecvError::Lagged(n)) => {
+                        // A lagged receiver is still subscribed. Polling can recover reads,
+                        // and pending writes keep their unknown-outcome timeout.
+                        json!({"event":"runtime","session_id":WORKSPACE_CHANNEL,"data":{"error":format!("Knowledge event stream lagged by {n}")}})
+                    }
+                    Err(RecvError::Closed) => break,
+                };
+                if output.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let client = Arc::new(client);
+        self.knowledge = Some(client.clone());
+        Ok(client)
+    }
+
     async fn terminal_client(
         &mut self,
         session: &SessionId,
@@ -1937,21 +2010,38 @@ impl Bridge {
     /// the send on the read loop would deadlock the waiter it is waiting for.
     /// The runtime remains the authority for ordering and ownership; this only
     /// lets the bridge relay the next line while an earlier command is open.
-    fn spawn_delivery(
-        &self,
-        params: Value,
-        id: Value,
+    async fn spawn_delivery(
+        &mut self,
+        request: Request,
         output: mpsc::Sender<Value>,
     ) -> anyhow::Result<()> {
-        let envelope: CommandEnvelope = serde_json::from_value(params["envelope"].clone())?;
-        anyhow::ensure!(
-            self.selected.as_ref() == Some(&envelope.session_id),
-            "session is not selected"
-        );
-        validate_command(&envelope.session_id, &envelope.command)?;
-        let client = self.client()?;
+        let id = request.id;
+        let envelope: CommandEnvelope = serde_json::from_value(request.params["envelope"].clone())?;
+        let knowledge = request.method == "mindspace";
+        let client = if knowledge {
+            anyhow::ensure!(
+                envelope.session_id.as_str() == WORKSPACE_CHANNEL
+                    && envelope.expected_version.is_none(),
+                "invalid knowledge channel"
+            );
+            validate_mindspace_command(&envelope.session_id, &envelope.command)?;
+            self.knowledge_client().await?
+        } else {
+            anyhow::ensure!(
+                self.selected.as_ref() == Some(&envelope.session_id),
+                "session is not selected"
+            );
+            validate_command(&envelope.session_id, &envelope.command)?;
+            self.client()?
+        };
         tokio::spawn(async move {
-            let response = match client.deliver(envelope).await {
+            let result = if knowledge {
+                // Knowledge commands have no chat row for a delivery receipt.
+                client.send(envelope.command).await
+            } else {
+                client.deliver(envelope).await
+            };
+            let response = match result {
                 Ok(()) => json!({"id": id, "ok": true, "result": Value::Null}),
                 Err(error) => json!({
                     "id": id,
@@ -1970,6 +2060,11 @@ impl Bridge {
             // bridge answers before announcing a connection; it touches no
             // runtime, session or durable state.
             "ping" => Ok(json!({"ok": true})),
+            "mindspace_reconnect" => {
+                self.knowledge = None;
+                self.knowledge_client().await?;
+                Ok(json!({"ok":true}))
+            }
             // Read-only credential review for the Desktop composer. It reuses
             // the runtime's detector and never sends the value back.
             "secret_scan" => {
@@ -2582,6 +2677,7 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         client: None,
         layout: None,
         selected: None,
+        knowledge: None,
         terminal_clients: Default::default(),
         subscription: None,
         runtime_info: None,
@@ -2705,9 +2801,9 @@ async fn serve_requests(
                     continue;
                 }
             }
-            Ok(request) if request.method == "deliver" => {
+            Ok(request) if matches!(request.method.as_str(), "deliver" | "mindspace") => {
                 let id = request.id.clone();
-                match bridge.spawn_delivery(request.params, id.clone(), output.clone()) {
+                match bridge.spawn_delivery(request, output.clone()).await {
                     // The task writes this request's response when the runtime
                     // settles it; keep reading so an interactive command can
                     // receive the decision it is waiting for.
@@ -2935,6 +3031,7 @@ mod tests {
             client: None,
             layout: None,
             selected: None,
+            knowledge: None,
             terminal_clients: Default::default(),
             subscription: None,
             runtime_info: None,

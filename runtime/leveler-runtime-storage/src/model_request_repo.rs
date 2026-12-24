@@ -89,7 +89,7 @@ impl ModelCallKind {
 /// One model attempt, recorded for diagnostics rather than replay: this
 /// row holds no prompt or response text, only the shape of the exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelRequestRecord {
+pub struct ModelRequestRecord<S = SessionId> {
     /// Goal/root-turn budget owner. None for legacy or session-only auxiliary calls.
     pub budget_scope: Option<String>,
     /// Admission estimate kept separately from observed provider token totals.
@@ -101,9 +101,8 @@ pub struct ModelRequestRecord {
     /// The provider's own request id, when it reported one. A diagnostic
     /// attribute — repeats are the provider's business, not this table's.
     pub provider_request_id: Option<String>,
-    /// Owning session. Not stored on read-back from [`ModelRequestRepository::load_for_session`];
-    /// it is filled in from the queried session instead.
-    pub session_id: SessionId,
+    /// Owning session. Usage windows include calls with no session owner.
+    pub session_id: S,
     /// Provider key as configured (e.g. `deepseek`), not the vendor's own name.
     pub provider: String,
     /// Provider-side model id actually sent on the wire, which may differ from
@@ -243,7 +242,7 @@ struct ModelRequestRow {
 /// loader reads it.
 #[derive(sqlx::FromRow)]
 struct ScopedModelRequestRow {
-    session_id: String,
+    session_id: Option<String>,
     #[sqlx(flatten)]
     record: ModelRequestRow,
 }
@@ -251,10 +250,10 @@ struct ScopedModelRequestRow {
 /// Map one stored row into its record. The ONE place a row's stored shape is
 /// normalized (clamping signed storage, parsing the timestamp), so the
 /// session loader and the window loader cannot disagree about a row.
-fn record_from_row(
+fn record_from_row<S>(
     row: ModelRequestRow,
-    session_id: SessionId,
-) -> Result<ModelRequestRecord, StorageError> {
+    session_id: S,
+) -> Result<ModelRequestRecord<S>, StorageError> {
     let ModelRequestRow {
         budget_scope,
         estimated_tokens,
@@ -424,6 +423,24 @@ impl<'a> ModelRequestRepository<'a> {
     /// Fails if the row cannot be written — including a duplicate
     /// [`ModelRequestRecord::id`], which the database rejects.
     pub async fn insert(&self, record: &ModelRequestRecord) -> Result<(), StorageError> {
+        self.insert_with_owner(record, Some(&record.session_id))
+            .await
+    }
+
+    /// Append a call made outside a session. The caller's channel remains the
+    /// secret-scrubbing scope, but does not identify a row in `sessions`.
+    pub async fn insert_without_session(
+        &self,
+        record: &ModelRequestRecord,
+    ) -> Result<(), StorageError> {
+        self.insert_with_owner(record, None).await
+    }
+
+    async fn insert_with_owner(
+        &self,
+        record: &ModelRequestRecord,
+        owner: Option<&SessionId>,
+    ) -> Result<(), StorageError> {
         // A transport observation can quote the provider body. Project it
         // through the same session secret boundary as every other durable
         // diagnostic; the value is not needed to diagnose the failure.
@@ -444,7 +461,7 @@ impl<'a> ModelRequestRepository<'a> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         )
         .bind(&record.id)
-        .bind(record.session_id.as_str())
+        .bind(owner.map(SessionId::as_str))
         .bind(&record.provider)
         .bind(&record.model)
         .bind(record.input_tokens.min(i64::MAX as u64) as i64)
@@ -581,7 +598,7 @@ impl<'a> ModelRequestRepository<'a> {
             .collect()
     }
 
-    /// Recorded calls in a window, for usage reporting.
+    /// Session-owned calls in a window. For all usage, see [`Self::load_usage_window`].
     ///
     /// `session` restricts to one session; `from` is an inclusive lower bound
     /// and `to` an exclusive upper bound. Bounds compare against the stored
@@ -603,6 +620,42 @@ impl<'a> ModelRequestRepository<'a> {
         from: Option<Timestamp>,
         to: Option<Timestamp>,
     ) -> Result<Vec<ScopedModelRequest>, StorageError> {
+        self.window_rows(session, from, to)
+            .await?
+            .into_iter()
+            .filter_map(|row| Some((SessionId::new(row.session_id?), row.record)))
+            .map(|(session_id, row)| {
+                let record = record_from_row(row, session_id.clone())?;
+                Ok(ScopedModelRequest { session_id, record })
+            })
+            .collect()
+    }
+
+    /// As [`Self::load_window`], including requests without a session owner
+    /// when the window is not restricted to one session.
+    pub async fn load_usage_window(
+        &self,
+        session: Option<&SessionId>,
+        from: Option<Timestamp>,
+        to: Option<Timestamp>,
+    ) -> Result<Vec<ScopedModelRequest<Option<SessionId>>>, StorageError> {
+        self.window_rows(session, from, to)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let session_id = row.session_id.map(SessionId::new);
+                let record = record_from_row(row.record, session_id.clone())?;
+                Ok(ScopedModelRequest { session_id, record })
+            })
+            .collect()
+    }
+
+    async fn window_rows(
+        &self,
+        session: Option<&SessionId>,
+        from: Option<Timestamp>,
+        to: Option<Timestamp>,
+    ) -> Result<Vec<ScopedModelRequestRow>, StorageError> {
         let rows = sqlx::query_as::<_, ScopedModelRequestRow>(
             "SELECT session_id, id, provider, model, input_tokens, output_tokens, finish_reason, \
                     error_kind, latency_ms, retry_count, created_at, kind, provider_request_id, \
@@ -622,13 +675,7 @@ impl<'a> ModelRequestRepository<'a> {
         .fetch_all(self.db.pool())
         .await?;
 
-        rows.into_iter()
-            .map(|row| {
-                let session_id = SessionId::new(row.session_id.clone());
-                let record = record_from_row(row.record, session_id.clone())?;
-                Ok(ScopedModelRequest { session_id, record })
-            })
-            .collect()
+        Ok(rows)
     }
 }
 
@@ -742,11 +789,11 @@ impl SessionUsageTotals {
 /// A cross-session report has to attribute each row, so the session id travels
 /// with it instead of being filled in by the query.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScopedModelRequest {
+pub struct ScopedModelRequest<S = SessionId> {
     /// The session that owns the row.
-    pub session_id: SessionId,
+    pub session_id: S,
     /// The recorded attempt.
-    pub record: ModelRequestRecord,
+    pub record: ModelRequestRecord<S>,
 }
 
 /// A session's usage, separated into the root's own calls and each sub-agent's.
@@ -1630,7 +1677,37 @@ mod tests {
         );
     }
 
-    /// The window loader is what usage reporting reads: it must include a row AT
+    #[tokio::test]
+    async fn session_windows_never_invent_owners_for_unattributed_calls() {
+        let (db, session) = seeded().await;
+        let repo = ModelRequestRepository::new(&db);
+        repo.insert(&record("chat", &session)).await.unwrap();
+        let channel = SessionId::new("outside-chat");
+        let unowned = record("unowned", &channel);
+        assert!(
+            repo.insert(&unowned).await.is_err(),
+            "a missing chat must still fail"
+        );
+        repo.insert_without_session(&unowned).await.unwrap();
+        let usage = repo.load_usage_window(None, None, None).await.unwrap();
+        assert_eq!(usage.len(), 2);
+        assert_eq!(usage[0].session_id.as_ref(), Some(&session));
+        assert_eq!(usage[1].session_id, None);
+        assert_eq!(usage[1].record.cost_usd_micros, unowned.cost_usd_micros);
+        assert_eq!(
+            repo.load_usage_window(Some(&session), None, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let rows = repo.load_window(None, None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].record.id, "chat");
+        assert_eq!(repo.load_for_session(&session).await.unwrap().len(), 1);
+    }
+
+    /// The window loader must include a row AT
     /// the lower bound, exclude one at the upper bound, keep strict time order
     /// across sessions, and attribute every row to its own session.
     #[tokio::test]

@@ -86,15 +86,37 @@ job_retention_days = 14
 
 ## 可选 MindSpace 后端（R2+）
 
-上面的旧 Markdown 记忆仍是默认后端。MindSpace 是独立的可选后端，使用显式
-Vault 与 SQLite 状态，不复用 `~/.leveler/memory`。它**默认关闭**，在显式初始化
-Space 之前不会创建任何 Vault 或状态：
+记忆处于默认的 `active` 模式且尚未选择知识空间时，桌面端和 TUI 会在第一次
+执行有效的 `/remember <笔记>`，或后台首次提取到需要保存的记忆时，创建并启用
+MindSpace。前者直接在收件箱创建笔记，后者保存为待整理的观察记录。启动、查看
+知识空间、普通聊天没有提取出记忆时，都不会自动创建空间。
+
+程序优先采用已配置的 `vault_path` 和 `state_path`，将最终目录和空间 ID 写入
+全局配置。新目录必须为空。已有文件不会被覆盖，已绑定空间的目录失效时也不会重建。
+想继续使用旧记忆，可显式设置 `[mindspace]` 下的 `enabled = false`。
+关闭或暂停记忆也不会触发自动初始化。旧记忆中的文件不会自动迁移。
+
+**桌面端**打开「知识空间」即可创建或打开已有空间，无需先建立聊天会话。之后可从
+「知识空间 → 设置与维护 → 存储路径」或主窗口的「设置 → 存储管理 → 知识空间 → 配置存储路径」
+查看目录或切换空间。
+
+**终端**运行 `leveler mindspace tui` 独立打开知识空间。在已有 TUI 中也可以用
+`/mindspace`。按 `c` 创建、`o` 打开，按 Enter 逐项填写，按 `y` 确认，Esc 返回。
+`/memory` 仍按当前记忆后端显示内容。
+
+创建时填写名称，选择两个互不包含的新目录或空目录。笔记与资料目录默认为
+`~/Documents/MindSpace`，数据库与索引默认为 `<LevelerHome>/mindspace`。
+打开已有空间时要选择原来的两处目录，普通 Markdown 文件夹不能直接作为已初始化的空间。
+确认后两端使用同一份全局配置，重新打开时自动加载。切换空间会保留原目录的文件，
+不会自动搬迁笔记或导入旧记忆。
+
+如需手动配置，也可以先运行以下命令。
 
 ```sh
 leveler mindspace init --vault /绝对路径/vault --state /绝对路径/state --json
 ```
 
-然后在 `~/.leveler/config.toml` 配置唯一知识后端：
+再将返回的空间 ID 和对应的目录写入 `~/.leveler/config.toml`。
 
 ```toml
 [mindspace]
@@ -169,9 +191,6 @@ Vault 会被识别为冲突并保留用户字节。Full 权限下的 shell 命�
   `mindspace_visual` 等）聚合持久化 `model_requests` 账本，支持 RFC 3339
   `since`/`until` 时间范围与 Provider/Model 分组。费用只按已计价行估算；未配置
   定价时显示为未知，不会显示为零成本。账本只保存用量元数据，不保存提示词或响应正文。
-
-首次创建 Space（`leveler mindspace init`）与编辑 `[mindspace]` 配置仍需显式
-CLI/配置文件步骤；Desktop 负责日常知识操作、备份恢复、用量查看与后端切换。
 
 ## 数据位置
 

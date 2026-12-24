@@ -951,7 +951,7 @@ fn make_stored(
         evidence_observation_ids: evidence_ids.to_vec(),
         source_ids: source_ids.to_vec(),
         actor: "organizer".to_owned(),
-        session_id: Some(ctx.session_id.as_str().to_owned()),
+        session_id: super::r3::chat_origin(ctx.session_id.as_str()).map(str::to_owned),
         model: Some(ctx.route.to_string()),
     }
 }

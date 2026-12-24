@@ -498,3 +498,15 @@ test('desktop maintenance commands validate backup, restore, cutover and usage f
   {type:'apply_mind_space_cutover',...base,direction:'to_legacy',space_id:'sp_1'},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),JSON.stringify(bad));
 });
+
+test('only the knowledge window can configure a Space on its independent channel', () => {
+ const session_id = 'mindspace:workspace';
+ const command = { type: 'configure_mind_space', session_id, query_id: 'q', create: true, name: '笔记', vault_path: '/a/vault', state_path: '/a/state' };
+ const request = { ...envelope(command), session_id };
+ security.validateMindspaceEnvelope(request);
+ assert.throws(() => security.validateEnvelope(request));
+ for (const change of [{name:' '},{create:1},{vault_path:'relative'},{state_path:'bad\0path'},{space_id:'sp_other'},{extra:1}]) {
+   assert.throws(() => security.validateMindspaceEnvelope({...request,command:{...command,...change}}));
+ }
+ assert.throws(() => security.validateMindspaceEnvelope(envelope({type:'query_mind_space',session_id:'s1',query_id:'q'})));
+});

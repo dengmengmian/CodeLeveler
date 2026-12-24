@@ -23,7 +23,7 @@ protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{stan
 // a packaged app carries its own icon in the bundle and must ignore this path.
 const brandIcon=path.join(__dirname,'../../../../assets/brand/codeleveler-desktop-icon-512.png');
 let window,bridge,browser,mindspaceWindow=null;const folders=new Map();
-let mindspaceSessionId=null,mindspaceSessionLoaded=false;
+let mindspaceSessionId=null,mindspaceSessionLoaded=false,openMindspaceSettings=false;
 let quitApproved=false,quitPromptOpen=false,quitInspection=null;
 let selectedSource=null;
 let indexReadGeneration=0;
@@ -138,7 +138,6 @@ function setMindspaceSession(value){
   if(mindspaceSessionId===value)return;
   mindspaceSessionId=value;
   try{writeFileSync(mindspaceSessionFile(),JSON.stringify({session_id:value}),{mode:0o600});}catch{/* session choice is a convenience memory */}
-  if(mindspaceWindow&&!mindspaceWindow.isDestroyed()&&!mindspaceWindow.webContents.isDestroyed())mindspaceWindow.webContents.send('desktop:mindspace-session-changed',{session_id:value});
 }
 function mindspaceWindowAlive(){return !!mindspaceWindow&&!mindspaceWindow.isDestroyed();}
 function readMindspaceBounds(){
@@ -206,8 +205,7 @@ async function requestQuit(){
   app.quit();
 }
 function sendFrame(frame){if(window && !window.isDestroyed())window.webContents.send('desktop:event',frame);}
-function broadcastFrame(frame){
-  if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('desktop:event',frame);
+function sendMindspaceFrame(frame){
   if(mindspaceWindowAlive()&&!mindspaceWindow.webContents.isDestroyed())mindspaceWindow.webContents.send('desktop:event',frame);
 }
 function rememberTask(snapshot){if(!snapshot||typeof snapshot.id!=='string'||!selectedSource)return;lastTask={source_id:selectedSource,id:snapshot.id};}
@@ -233,7 +231,9 @@ async function restoreSession(){
 function ensureBridge(){
   if(bridge)return;
   bridge=new Bridge(runtimeBinary(),{
+    onMindspaceState:sendMindspaceFrame,
     onEvent:frame=>{
+      if(frame.session_id==='mindspace:workspace'){sendMindspaceFrame(frame);return;}
       userShellIpc?.observe(frame);
       const update=frame.event==='snapshot'?frame.data
         :frame.event==='runtime'&&frame.data?.type==='session_updated'?frame.data.session:null;
@@ -243,9 +243,9 @@ function ensureBridge(){
       }
       if(frame.event==='snapshot')rememberTask(frame.data);
       attachments.observe(frame);
-      broadcastFrame(frame);
+      sendFrame(frame);
     },
-    onState:state=>{broadcastFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
+    onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
   });
 }
 async function openChatWindow(){
@@ -280,13 +280,18 @@ async function openMainWindow({settings=false}={}){
   if(settings&&window&&!window.isDestroyed())window.webContents.send('desktop:open-settings');
   return window;
 }
-async function openMindspaceWindow(){
+async function openMindspaceWindow(settings=false){
   if(mindspaceWindowAlive()){
     if(mindspaceWindow.isMinimized())mindspaceWindow.restore();
+    if(settings){
+      if(mindspaceWindow.webContents.isLoading())openMindspaceSettings=true;
+      else mindspaceWindow.webContents.send('desktop:mindspace-settings');
+    }
     mindspaceWindow.show();
     mindspaceWindow.focus();
     return mindspaceWindow;
   }
+  openMindspaceSettings=settings;
   const saved=readMindspaceBounds();
   const work=screen.getPrimaryDisplay().workArea;
   const width=saved?.width??Math.max(1100,Math.min(1600,Math.round(work.width*.9)));
@@ -799,20 +804,27 @@ app.whenReady().then(async()=>{
   handle('desktop:browser-state',()=>browser.state());
   handle('desktop:browser-command',command=>browser.command(command));
   handle('desktop:browser-surface',surface=>browser.surface(surface));
-  handle('desktop:mindspace-open',()=>openMindspaceWindow().then(()=>({ok:true})));
+  handle('desktop:mindspace-open',options=>openMindspaceWindow(options?.settings===true).then(()=>({ok:true})));
   handle('desktop:mindspace-set-session',value=>{setMindspaceSession(value);return {ok:true};});
   handle('desktop:last-session',()=>loadMindspaceSession());
-  handleMindspace('desktop:mindspace-session',()=>({session_id:loadMindspaceSession()}));
-  handleMindspace('desktop:mindspace-connection',()=>bridge.status());
-  handleMindspace('desktop:mindspace-reconnect',()=>bridge.reconnect());
+  handleMindspace('desktop:mindspace-get-settings',()=>{
+    const requested=openMindspaceSettings;
+    openMindspaceSettings=false;
+    return requested;
+  });
+  handleMindspace('desktop:mindspace-directory',async()=>{
+    const result=await dialog.showOpenDialog(mindspaceWindow,{title:'选择知识空间目录',properties:['openDirectory','createDirectory']});
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  handleMindspace('desktop:mindspace-connection',()=>bridge.mindspaceStatus());
+  handleMindspace('desktop:mindspace-reconnect',()=>bridge.reconnect('mindspace_reconnect'));
   handleMindspace('desktop:mindspace-window-asset',async()=>{const result=await dialog.showOpenDialog(mindspaceWindow,{title:'导入 MindSpace 资料',properties:['openFile'],filters:[{name:'资料',extensions:['pdf','png','jpg','jpeg','webp','txt','docx']}]});if(result.canceled||!result.filePaths[0])return null;const selected=text(result.filePaths[0],'path');return {path:selected,name:path.basename(selected)};});
   handleMindspace('desktop:mindspace-open-external',async value=>{const url=new URL(text(value,'url'));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Invalid external URL');await shell.openExternal(url.href);return {ok:true};});
   handleMindspace('desktop:mindspace-copy-text',value=>copyText(value,clipboard));
   handleMindspace('desktop:mindspace-open-main',options=>{if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>key!=='settings')||typeof options.settings!=='boolean')throw new Error('Invalid window request');return openMainWindow(options).then(()=>({ok:true}));});
   handleMindspace('desktop:mindspace-deliver',envelope=>{
     validateMindspaceEnvelope(envelope);
-    if(!mindspaceSessionId||envelope.session_id!==mindspaceSessionId)throw new Error('MindSpace session not ready');
-    return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>({ok:false,error:{message:error.message,kind:error.kind??'outcome_unknown'}}));
+    return bridge.request('mindspace',{envelope}).then(()=>({ok:true}),error=>({ok:false,error:{message:error.message,kind:error.kind??'outcome_unknown'}}));
   });
   ensureBridge();
   loadMindspaceSession();

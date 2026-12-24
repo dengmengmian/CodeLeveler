@@ -529,6 +529,13 @@ pub const SLASH_DEFS: &[SlashDef] = &[
         SlashVisibility::Searchable,
         BusyPolicy::Always,
     ),
+    slash(
+        "/mindspace",
+        &[],
+        SlashCategory::View,
+        SlashVisibility::Searchable,
+        BusyPolicy::Always,
+    ),
     // A local note: it writes one Markdown file and reaches no model, so it
     // is allowed while a turn runs.
     slash(
@@ -739,6 +746,7 @@ fn slash_copy(name: &str, t: &UiText, brief: bool) -> &'static str {
         "/sessions" => s.sessions,
         "/rename" => s.rename,
         "/memory" => s.memory,
+        "/mindspace" => s.mindspace,
         "/remember" => s.remember,
         "/secret" => s.secret,
         "/dream" => s.dream,
@@ -1297,6 +1305,7 @@ mod surface_tests {
                 "/trust",
                 "/schedules",
                 "/memory",
+                "/mindspace",
                 "/remember",
                 "/dream",
                 "/flush",

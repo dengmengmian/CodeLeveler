@@ -153,8 +153,18 @@ pub(crate) fn parse_capture_observation(
         "{}\0{}\0{}\0{}",
         frontmatter.mkp_space, frontmatter.job_id, frontmatter.from_turn, frontmatter.through_turn
     );
-    let source_id = deterministic("src", "mkp-capture-source-v1", &source_seed)?;
     let observation_seed = format!("{}\0{}", source_seed, frontmatter.observation_ordinal);
+    // One source describes one file, with its own ordinal and content hash.
+    // Preserve the original identity of the first (and usually only) file.
+    let source_id = deterministic(
+        "src",
+        "mkp-capture-source-v1",
+        if frontmatter.observation_ordinal == 0 {
+            &source_seed
+        } else {
+            &observation_seed
+        },
+    )?;
     let observation_id = deterministic("obs", "mkp-capture-observation-v1", &observation_seed)?;
     let source_content_hash = hash_bytes(text.as_bytes());
     Ok(ParsedCaptureObservation {
@@ -404,6 +414,31 @@ mod tests {
         assert_eq!(first.observation_count, 1);
         assert!(first.observation_id.starts_with("obs_"));
         assert!(first.source_id.starts_with("src_"));
+    }
+
+    #[test]
+    fn first_capture_imports_every_observation_from_one_turn() {
+        use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+        let id = init_space(&cfg, "Notes", SpaceKind::Personal)
+            .unwrap()
+            .space_id;
+        let service = MindSpaceService::open_existing(&cfg, Some(&id)).unwrap();
+        for ordinal in 0..2 {
+            let file = write_observation(dir.path(), &id, ordinal, 2);
+            let name = format!("observation-{ordinal}.md");
+            let target = dir.path().join(&name);
+            std::fs::rename(file, &target).unwrap();
+            assert!(matches!(
+                import_capture_observation(&service, &target, &name).unwrap(),
+                ImportOutcome::Imported { .. }
+            ));
+        }
+        assert_eq!(
+            service.state().list_observations(&id, None).unwrap().len(),
+            2
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 import { el, iconNode } from '../ui.mjs';
 
 export const MAINTENANCE_TABS = [
+  ['storage', '存储路径'],
   ['usage', 'Token 与成本'],
   ['maintenance', '备份与切换'],
   ['settings', '健康与设置'],
@@ -51,8 +52,18 @@ export function renderMaintenanceView(ws, host, activeTab) {
       nav.append(button);
     }
     root.append(nav);
-    if (!ws.sessionId()) {
-      root.append(el('div', 'ms-state', '请先打开一个会话：维护查询通过该会话所属的运行时读取。'));
+    if (activeTab === 'storage') {
+      if (!status) {
+        root.append(el('div', 'ms-state', ws.state.statusError || '正在读取存储路径…'));
+        return;
+      }
+      const section = el('section', 'ms-storage');
+      section.append(el('h2', undefined, active ? status.active_space?.name || '当前知识空间' : '建议存储位置'));
+      const paths = el('dl');
+      paths.append(el('dt', undefined, '笔记与资料目录'), el('dd', undefined, status.vault_path || '未设置'),
+        el('dt', undefined, '状态目录'), el('dd', undefined, status.state_path || '未设置'));
+      section.append(paths, el('p', undefined, '选择另一组目录即可切换空间。原目录中的数据会保留在原处。'), ws.spaceActions());
+      root.append(section);
       return;
     }
     if (!ws.knowledge?.embed) {
@@ -61,7 +72,7 @@ export function renderMaintenanceView(ws, host, activeTab) {
     }
     knowledgeHost = el('div', 'ms-maintenance-host');
     root.append(knowledgeHost);
-    ws.knowledge.embed(knowledgeHost, activeTab, tabs);
+    ws.knowledge.embed(knowledgeHost, activeTab, tabs.filter(([id]) => id !== 'storage'));
   }
 
   paint();

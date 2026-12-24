@@ -185,6 +185,12 @@ function msPage(command,required,optional){
 function validMindspaceCommand(command){
   const keys=Object.keys(command);
   switch(command.type){
+    case 'configure_mind_space':
+      return msNoSpaceBase(command,['create','name','vault_path','state_path'])
+        && typeof command.create==='boolean' && typeof command.name==='string'
+        && (!command.create || nonblank(command.name)) && [...command.name].length<=128
+        && !/[\u0000-\u001f\u007f]/.test(command.name)
+        && msAssetPath(command.vault_path) && msAssetPath(command.state_path);
     case 'query_mind_space':
       return msBase(command,[],[]);
     case 'list_mind_space_nodes':
@@ -583,8 +589,9 @@ function validateEnvelope(envelope,authorizeAttachment){
   }
 }
 // The MindSpace window has its own narrow IPC boundary: only typed MindSpace
-// commands bound to the main-provided session may cross it.
+// commands on the dedicated knowledge channel may cross it.
 function validateMindspaceEnvelope(envelope){
+  if(envelope?.session_id!=='mindspace:workspace')throw new Error('Invalid MindSpace channel');
   if(!envelope||!string(envelope.command_id)||!string(envelope.session_id)||typeof envelope.issued_at!=='string'||!Number.isFinite(Date.parse(envelope.issued_at)))throw new Error('Invalid command envelope');
   const command=envelope.command;
   if(!command||typeof command.type!=='string'||!validMindspaceCommand(command))throw new Error('Unsupported MindSpace command');

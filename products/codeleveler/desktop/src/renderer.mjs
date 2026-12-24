@@ -34,7 +34,7 @@ import {
   beginDiffQuery, expireDiffQuery, retainInterruptedThoughts, mergeRestoredConversation,
   reconcileBackgroundJobs, settledJobState, sessionModelState, sameModel,
 } from './state.mjs';
-import { fileIcon } from './icons.mjs';
+import { brandLogo, fileIcon } from './icons.mjs';
 import {
   runState, triggerLabel, filterLabel, formatDateTime,
   runUsage, attentionLabel, modeLabel, policyLabel, overlapLabel, misfireLabel,
@@ -76,9 +76,7 @@ import {
 
 const api = window.desktop;
 const $ = id => document.getElementById(id);
-// The independent MindSpace window follows the session currently shown in
-// this chat window; Main remembers the last confirmed id so MindSpace keeps
-// working after this window closes.
+// Remember the last chat for restoration in the main window only.
 let publishedMindspaceSession = null;
 function publishMindspaceSession() {
   const id = current?.session?.id;
@@ -11795,6 +11793,13 @@ function renderStorageSettings(content) {
     result.setAttribute('role', 'status');
     content.append(result);
   }
+  const knowledgeStorage = settingsBlock('知识空间');
+  const paths = el('button', 'settings-shortcut-button', '配置存储路径');
+  paths.type = 'button';
+  paths.addEventListener('click', () => action(() => api.openMindspace({ settings: true })));
+  knowledgeStorage.append(settingRow('本地存储', '在知识空间中查看或更换笔记、资料和状态目录', paths));
+
+  content.append(knowledgeStorage);
   renderStorageSessionOverview(content);
   if (storageUsage) {
     const usage = settingsBlock('应用占用');
@@ -17855,21 +17860,6 @@ function renderStreamingMessage() {
 }
 
 /* ------------------------------------------------------------------- boot */
-
-// In-app mark: "indent" (assets/brand/codeleveler-mark-indent.svg). Drawn
-// in currentColor so it follows the light/dark theme.
-function brandLogo(size) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('class', 'brand-logo');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = '<g fill="currentColor"><rect x="3" y="4.2" width="11" height="4.6" rx="2.3"/>'
-    + '<rect x="6.5" y="9.7" width="14.5" height="4.6" rx="2.3"/>'
-    + '<rect x="10" y="15.2" width="11" height="4.6" rx="2.3"/></g>';
-  return svg;
-}
 
 // Overlay-style scrollbars: a scroller shows its thumb only while it is being
 // scrolled (wheel, keys, drag) and fades out shortly after, like macOS.

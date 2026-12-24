@@ -77,7 +77,7 @@ await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await writeFile(path.join(workspace, 'README.md'), '# MindSpace UI V1.2 acceptance workspace\n');
 spawnSync('git', ['init', '-q'], { cwd: workspace });
-spawnSync('git', ['add', '.']);
+spawnSync('git', ['add', '.'], { cwd: workspace });
 spawnSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'seed'], { cwd: workspace });
 const homeEnv = { ...process.env, LEVELER_HOME: home };
 const versionOut = spawnSync(binary, ['--version'], { env: homeEnv, encoding: 'utf8' });
@@ -154,7 +154,7 @@ await writeFile(path.join(vault, nInvalid.path), invalidBytes);
 const nConflict = cliNote('冲突笔记', '03-Knowledge', '# 冲突笔记\n\n服务器初始版本。\n');
 await writeFile(path.join(vault, nConflict.path), `${fmBlock(nConflict.node_id, '冲突笔记')}# 冲突笔记\n\n服务器初始版本。\n`);
 const nLink = cliNote('链接测试', '03-Knowledge', '# 链接测试\n\n占位。\n');
-await writeFile(path.join(vault, nLink.path), `${fmBlock(nLink.node_id, '链接测试')}# 链接测试\n\n[[03-Knowledge/Alpha/Beta/阿尔法笔记|阿尔法]]\n`);
+await writeFile(path.join(vault, nLink.path), `${fmBlock(nLink.node_id, '链接测试')}# 链接测试\n\n[[03-Knowledge/Alpha/Beta/未命名笔记|未命名]]\n`);
 const nProtected = cliNote('文件操作笔记', '00-Inbox', '# 文件操作笔记\n\n用于重命名与移动。\n');
 for (const fileName of ['diagram.png', 'manual-zh.pdf', 'scanned.pdf', 'notes-zh.txt', 'plan.docx']) {
   const out = runCli(['mindspace', 'assets', 'import', path.join(fixturesDir, fileName), '--vault', vault, '--state', state, '--json'], { allowFailure: true });
@@ -267,7 +267,7 @@ async function ensureDirExpanded(name, { nested = false } = {}) {
   const expanded = await row.getAttribute('aria-expanded');
   if (expanded !== 'true') { await row.click(); await sleep(200); }
 }
-async function openNoteFromExplorer(directory, title) {
+async function openNoteFromExplorer(directory, title, mode = 'edit') {
   if (directory) await ensureDirExpanded(directory);
   const row = page.locator('.ms-explorer-scroll .ms-tree-row').filter({ hasText: title }).first();
   await row.waitFor({ timeout: 15000 });
@@ -280,6 +280,10 @@ async function openNoteFromExplorer(directory, title) {
     return (article.querySelector('.cm-content')?.innerText ?? '').includes(expected);
   }, title, { timeout: 20000 });
   await sleep(260);
+  if (mode) {
+    const label = mode === 'read' ? '阅读' : (mode === 'source' ? '源码' : '编辑');
+    await clickMode(label);
+  }
 }
 async function clickTab(titlePart) {
   const tab = page.locator('.ms-tab').filter({ hasText: titlePart }).first();
@@ -327,6 +331,31 @@ try {
   await page.waitForFunction(() => window.desktop && document.querySelector('.ms-shell'), null, { timeout: 20000 });
   await waitWorkspaceStatus();
   await resize(1280, 800);
+  const header = await page.evaluate(() => {
+    const brand = document.querySelector('.sidebar-brand')?.getBoundingClientRect();
+    const toggle = document.querySelector('[aria-label="切换文件目录"]').getBoundingClientRect();
+    const toolbar = document.querySelector('.ms-toolbar').getBoundingClientRect();
+    return {
+      brand: document.querySelector('.brand-name')?.textContent,
+      brandCenter: brand && brand.y + brand.height / 2,
+      toggleCenter: toggle.y + toggle.height / 2,
+      toolbarCenter: toolbar.y + toolbar.height / 2,
+      toggleInSidebar: toggle.right <= toolbar.left,
+      hasWindowPath: Boolean(document.querySelector('.ms-chrome-path')),
+    };
+  });
+  record('single_window_header', header.brand === 'CodeLeveler' && !header.hasWindowPath
+    && header.toggleInSidebar && Math.abs(header.brandCenter - header.toolbarCenter) <= 1
+    && Math.abs(header.toggleCenter - header.toolbarCenter) <= 1, header);
+  const explorerToggle = page.getByRole('button', { name: '切换文件目录' });
+  await explorerToggle.click();
+  await page.waitForFunction(() => document.querySelector('.ms-explorer').getBoundingClientRect().width === 0);
+  const collapsedToggle = await explorerToggle.boundingBox();
+  const collapsedToolbar = await page.locator('.ms-toolbar').boundingBox();
+  record('collapsed_toggle_outside_toolbar_drag_region',
+    collapsedToggle.x + collapsedToggle.width <= collapsedToolbar.x, { collapsedToggle, collapsedToolbar });
+  await explorerToggle.click();
+  await page.waitForFunction(() => document.activeElement.matches('.ms-explorer-search'));
   clearClipboard();
   record('independent_mindspace_window_and_runtime_ready',
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(win => win.webContents.getURL().includes('/mindspace.html'))),
@@ -337,7 +366,15 @@ try {
 
   // ---------------------------------------------------------------- R1 / R2
   mark('frontmatter-zero-indent-and-direct-edit');
-  await openNoteFromExplorer('03-Knowledge', '关系笔记');
+  await openNoteFromExplorer('03-Knowledge', '关系笔记', null);
+  const defaultNoteOpen = await page.evaluate(() => ({
+    mode: document.querySelector('.ms-note-view')?.dataset.mode,
+    hasBody: Boolean(document.querySelector('.ms-doc-body')),
+    hasEditor: Boolean(document.querySelector('.ms-editor-wrap .cm-editor')),
+  }));
+  record('default_note_open_uses_read_mode',
+    defaultNoteOpen.mode === 'read' && defaultNoteOpen.hasBody && !defaultNoteOpen.hasEditor, defaultNoteOpen);
+  await clickMode('编辑');
   const initialRelations = await page.evaluate(() => {
     const article = document.querySelector('.ms-note-view');
     const content = document.querySelector('.ms-note-view .cm-content')?.innerText ?? '';
@@ -358,7 +395,7 @@ try {
       modeButtons: [...document.querySelectorAll('.ms-mode-btn')].map(button => button.textContent),
     };
   });
-  record('default_direct_edit_hides_serde_yaml_frontmatter_and_duplicate_h1',
+  record('edit_mode_hides_serde_yaml_frontmatter_and_duplicate_h1',
     initialRelations.mode === 'edit'
       && initialRelations.source === 'body'
       && initialRelations.fmState === 'valid'
@@ -381,18 +418,32 @@ try {
       managed: row.dataset.fieldManaged,
       text: row.innerText,
       hasInput: Boolean(row.querySelector('input')),
+      hasSelect: Boolean(row.querySelector('select')),
       hasSourceButton: Boolean(row.querySelector('.ms-property-source')),
     }));
-    return { rows, summary: document.querySelector('.ms-properties-summary')?.innerText ?? '' };
+    return { rows, summary: document.querySelector('.ms-properties-summary')?.innerText ?? '', hiddenRows: rows.filter(row => ['mkp_version', 'mkp_space', 'mkp_node', 'mkp_type', 'mkp_created', 'mkp_updated', 'mkp_relations'].includes(row.key)).map(row => row.key) };
   });
-  record('properties_projection_managed_readonly_and_lossless_custom_fields',
-    propertiesView.rows.some(row => row.key === 'mkp_relations' && row.managed === 'true' && !row.hasInput && row.text.includes('托管'))
+  record('properties_hide_non_editable_managed_fields_and_expose_editable_ones',
+    propertiesView.rows.some(row => row.key === 'mkp_title' && row.managed === 'true' && row.hasInput)
+    && propertiesView.rows.some(row => row.key === 'mkp_status' && row.managed === 'true' && row.hasSelect)
+    && propertiesView.hiddenRows.length === 0
     && propertiesView.rows.some(row => row.key === 'author' && row.managed === 'false' && row.hasInput)
     && propertiesView.rows.some(row => row.key === 'tags' && row.hasInput)
     && propertiesView.rows.some(row => row.key === 'summary' && !row.hasInput && row.hasSourceButton)
     && propertiesView.rows.some(row => row.key === 'nested_obj' && !row.hasInput && row.hasSourceButton)
-    && propertiesView.summary.includes('属性 14'),
+    && propertiesView.summary.includes('属性 7') && propertiesView.summary.includes('元数据 2') && propertiesView.summary.includes('自定义属性 5'),
     propertiesView);
+  const statusSelect = page.locator('.ms-properties select[data-field-key="mkp_status"]');
+  await statusSelect.selectOption('draft');
+  await waitSaved(nRelations.node_id);
+  const statusDraft = await readFileText(nRelations.path);
+  await statusSelect.selectOption('active');
+  await waitSaved(nRelations.node_id);
+  const statusActive = await readFileText(nRelations.path);
+  record('properties_edit_status_updates_managed_markdown_only',
+    /mkp_status: draft\b/.test(statusDraft) && /mkp_status: active\b/.test(statusActive)
+      && statusActive.replace('mkp_status: active', 'mkp_status: draft') === statusDraft,
+    { draft: statusDraft.split('\n').find(line => line.startsWith('mkp_status:')), active: statusActive.split('\n').find(line => line.startsWith('mkp_status:')) });
 
   mark('autosave-body-property-title-lossless');
   const beforeBodyBytes = await readFileText(nRelations.path);
@@ -515,20 +566,53 @@ try {
   await sleep(240);
   const sourceView = await page.evaluate(() => {
     const wrap = document.querySelector('.ms-editor-wrap');
+    const styleOf = element => {
+      if (!element) return null;
+      const lineStyle = getComputedStyle(element);
+      const token = element.querySelector('span') ?? element;
+      const tokenStyle = getComputedStyle(token);
+      return {
+        fontSize: parseFloat(lineStyle.fontSize),
+        color: tokenStyle.color,
+        fontWeight: parseInt(tokenStyle.fontWeight, 10) || 400,
+      };
+    };
+    const fmLines = [...document.querySelectorAll('.ms-editor-wrap .cm-line.cm-src-frontmatter')];
+    const fmLine = fmLines.find(line => !line.classList.contains('cm-src-frontmatter-delimiter'));
+    const headingLine = [...document.querySelectorAll('.ms-editor-wrap .cm-line')].find(line => line.textContent.trim() === '# 复杂渲染');
+    const titleNode = document.querySelector('.ms-note-view .ms-inline-title');
+    const editorWrapNode = document.querySelector('.ms-note-view .ms-editor-wrap');
     return {
       mode: document.querySelector('.ms-note-view')?.dataset.mode,
       inlineTitle: document.querySelectorAll('.ms-inline-title').length,
+      titleTop: titleNode?.textContent ?? '',
+      titleBeforeEditor: Boolean(titleNode && editorWrapNode && (titleNode.compareDocumentPosition(editorWrapNode) & Node.DOCUMENT_POSITION_FOLLOWING)),
       properties: document.querySelectorAll('.ms-properties').length,
       content: document.querySelector('.ms-note-view .cm-content')?.innerText ?? '',
       view: wrap?.dataset.frontmatterView,
+      frontmatterLineCount: fmLines.filter(line => !line.classList.contains('cm-src-frontmatter-delimiter')).length,
+      frontmatterDelimiterCount: fmLines.filter(line => line.classList.contains('cm-src-frontmatter-delimiter')).length,
+      frontmatterStyle: styleOf(fmLine),
+      headingStyle: styleOf(headingLine),
     };
   });
-  record('source_mode_shows_full_raw_markdown_with_frontmatter_and_h1',
-    sourceView.mode === 'source' && sourceView.inlineTitle === 0 && sourceView.properties === 0
-      && sourceView.view === 'source'
-      && sourceView.content.includes('mkp_version: 1') && sourceView.content.includes('# 复杂渲染')
-      && sourceView.content.includes('mkp_title: "复杂渲染"'),
-    sourceView.content.slice(0, 160));
+  record('source_mode_shows_title_above_full_raw_markdown_with_frontmatter_and_h1',
+    sourceView.mode === 'source' && sourceView.inlineTitle === 1 && sourceView.properties === 0
+      && sourceView.view === 'source' && sourceView.titleBeforeEditor && sourceView.titleTop.includes('复杂渲染')
+      && sourceView.content.includes('mkp_title: "复杂渲染"') && sourceView.content.includes('mkp_status: active')
+      && sourceView.content.includes('custom_note: complex') && sourceView.content.includes('# 复杂渲染')
+      && !sourceView.content.includes('mkp_version') && !sourceView.content.includes('mkp_space')
+      && !sourceView.content.includes('mkp_node') && !sourceView.content.includes('mkp_type')
+      && !sourceView.content.includes('mkp_created') && !sourceView.content.includes('mkp_updated'),
+    { inlineTitle: sourceView.inlineTitle, titleTop: sourceView.titleTop, titleBeforeEditor: sourceView.titleBeforeEditor, content: sourceView.content.slice(0, 200) });
+  record('source_mode_frontmatter_is_styled_as_muted_metadata_distinct_from_body_headings',
+    sourceView.frontmatterLineCount >= 3 && sourceView.frontmatterDelimiterCount === 2
+      && sourceView.frontmatterStyle && sourceView.headingStyle
+      && sourceView.frontmatterStyle.fontSize < sourceView.headingStyle.fontSize
+      && sourceView.frontmatterStyle.fontWeight <= 500
+      && sourceView.headingStyle.fontWeight >= 600
+      && sourceView.frontmatterStyle.color !== sourceView.headingStyle.color,
+    { lineCount: sourceView.frontmatterLineCount, delimiters: sourceView.frontmatterDelimiterCount, frontmatter: sourceView.frontmatterStyle, heading: sourceView.headingStyle });
   await clickMode('编辑');
   await openNoteFromExplorer('03-Knowledge', 'CRLF笔记');
   await page.locator('.ms-note-view .cm-content').click();
@@ -544,7 +628,7 @@ try {
     { fmTail: crlfAfter.slice(crlfAfter.indexOf('# CRLF笔记') - 12, crlfAfter.indexOf('# CRLF笔记') + 40), info: crlfInfo.valid });
 
   mark('reading-mode-complex-markdown-safety');
-  await openNoteFromExplorer('03-Knowledge', '复杂渲染');
+  await openNoteFromExplorer('03-Knowledge', '复杂渲染', null);
   await clickMode('阅读');
   await page.waitForSelector('.ms-doc-body');
   const readState = await page.evaluate(async () => {
@@ -563,6 +647,21 @@ try {
       codeBlocks: body?.querySelectorAll('.md-code-block').length ?? 0,
       highlighted: body?.querySelectorAll('.md-code-block [class*="hljs-"]').length ?? 0,
       copyButtons: body?.querySelectorAll('.md-copy-btn').length ?? 0,
+      copyButtonLayout: (() => {
+        const button = body?.querySelector('.md-copy-btn');
+        if (!button) return null;
+        const style = getComputedStyle(button);
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const textRects = [...range.getClientRects()];
+        range.detach?.();
+        return {
+          whiteSpace: style.whiteSpace,
+          width: button.getBoundingClientRect().width,
+          height: button.getBoundingClientRect().height,
+          textLines: textRects.length,
+        };
+      })(),
       tableTabIndex: table?.getAttribute('tabindex'),
       tableScrolls: Boolean(table && table.scrollWidth > table.clientWidth),
       pageOverflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -588,6 +687,8 @@ try {
     readState.h2 >= 1 && readState.h3 === 1 && readState.h4 === 1
       && readState.tasks.length === 2 && readState.tasks.every(task => task.disabled) && readState.tasks[0].checked === true && readState.tasks[1].checked === false
       && readState.codeBlocks === 2 && readState.highlighted > 0 && readState.copyButtons === 2
+      && readState.copyButtonLayout?.whiteSpace === 'nowrap' && readState.copyButtonLayout.textLines === 1
+      && readState.copyButtonLayout.width > 28 && readState.copyButtonLayout.height <= 24
       && readState.tableTabIndex === '0' && readState.tableScrolls === true && readState.pageOverflow === false
       && readState.imgSrc.startsWith('data:image/png;base64,') && readState.imgAlt === '示意图' && readState.imgWidth > 0
       && readState.caption.includes('示意图') && readState.missingImages >= 1
@@ -693,6 +794,7 @@ try {
     sides: [...document.querySelectorAll('.ms-conflict-side')].map(side => side.innerText),
     status: document.querySelector('.ms-save-label')?.dataset.saveStatus,
     editor: document.querySelector('.ms-note-view .cm-content')?.innerText ?? '',
+    banner: document.querySelector('.ms-banner')?.innerText ?? '',
   }));
   const conflictDisk = await readFileText(nConflict.path);
   record('cas_conflict_preserves_both_sides_pauses_autosave_and_never_overwrites',
@@ -701,8 +803,10 @@ try {
       && conflictState.sides.some(text => text.includes('服务器当前版本') && text.includes('SERVEREXTERNALV12'))
       && conflictState.editor.includes('LOCALDRAFTV12')
       && conflictState.status === 'conflict'
+      && conflictState.banner.includes('保存未写入') && conflictState.banner.includes('本地修改仍保留')
+      && !conflictState.banner.includes('技术信息')
       && conflictDisk === conflictExternal,
-    { status: conflictState.status, diskUnchanged: conflictDisk === conflictExternal, text: conflictState.text.slice(0, 200), sides: conflictState.sides, editorTail: conflictState.editor.slice(-120) });
+    { status: conflictState.status, diskUnchanged: conflictDisk === conflictExternal, text: conflictState.text.slice(0, 200), sides: conflictState.sides, editorTail: conflictState.editor.slice(-120), banner: conflictState.banner });
   await page.locator('.ms-conflict button').filter({ hasText: '复制本地草稿' }).click();
   await sleep(180);
   const copiedDraft = await clipboardText();
@@ -752,31 +856,33 @@ try {
   record('new_folder_validates_name_and_creates_visible_directory',
     invalidFolderError.includes('/') && await exists(path.join(vault, '03-Knowledge', 'Alpha')),
     { invalidFolderError });
-  // Context menu note actions.
+  // Context menu note actions: create a nested folder, then create a note directly as a Markdown file.
   await ensureDirExpanded('03-Knowledge');
   const alphaRow = page.locator('.ms-tree-row').filter({ hasText: /^Alpha/ }).first();
   await alphaRow.click({ button: 'right' });
+  await page.locator('.ms-context-item').filter({ hasText: '新建子文件夹' }).click();
+  const betaDialog = page.locator('dialog.ms-text-dialog');
+  await betaDialog.waitFor({ state: 'visible' });
+  await betaDialog.locator('input').fill('Beta');
+  await betaDialog.getByRole('button', { name: '新建文件夹' }).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.ms-text-dialog'), null, { timeout: 15000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('Beta')), null, { timeout: 15000 });
+  record('directory_context_menu_creates_nested_subfolder', await exists(path.join(vault, '03-Knowledge', 'Alpha', 'Beta')), {});
+  const betaFolderRow = page.locator('.ms-tree-row[title="03-Knowledge/Alpha/Beta"]').first();
+  await betaFolderRow.waitFor({ state: 'visible' });
+  await betaFolderRow.click({ button: 'right' });
   await page.locator('.ms-context-item').filter({ hasText: '在此新建笔记' }).click();
-  const newNoteDialog = page.locator('dialog.ms-note-dialog');
-  await newNoteDialog.waitFor({ state: 'visible' });
-  const pickerSelectedBefore = await newNoteDialog.locator('.ms-dir-picker-item.selected').getAttribute('data-path');
-  const subInput = newNoteDialog.locator('.ms-dir-picker-input');
-  await subInput.fill('Beta');
-  await newNoteDialog.getByRole('button', { name: '新建子文件夹' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.ms-dir-picker-item.selected').length === 1 && document.querySelector('.ms-dir-picker-item.selected')?.dataset.path === '03-Knowledge/Alpha/Beta', null, { timeout: 15000 });
-  const pickerSelectedAfter = await newNoteDialog.locator('.ms-dir-picker-item.selected').getAttribute('data-path');
-  await newNoteDialog.locator('input').first().fill('阿尔法笔记');
-  await newNoteDialog.locator('textarea').fill('# 阿尔法笔记\n\n这是在新子文件夹中创建的笔记。\n');
-  await newNoteDialog.getByRole('button', { name: '创建笔记' }).click();
-  await page.waitForFunction(() => !document.querySelector('dialog.ms-note-dialog'), null, { timeout: 15000 });
-  await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-inline-title')?.textContent.includes('阿尔法笔记'), null, { timeout: 20000 });
-  await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row.selected')].some(row => row.textContent.includes('阿尔法笔记')), null, { timeout: 15000 });
-  const alphaPath = '03-Knowledge/Alpha/Beta/阿尔法笔记.md';
+  await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-inline-title')?.textContent.includes('未命名笔记'), null, { timeout: 20000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row.selected')].some(row => row.textContent.includes('未命名笔记')), null, { timeout: 15000 });
+  const alphaPath = '03-Knowledge/Alpha/Beta/未命名笔记.md';
   nAlphaNotePath = alphaPath;
-  record('new_note_dialog_uses_folder_tree_and_inline_subfolder_creation',
-    pickerSelectedBefore === '03-Knowledge/Alpha' && pickerSelectedAfter === '03-Knowledge/Alpha/Beta'
-      && await exists(path.join(vault, alphaPath)),
-    { pickerSelectedBefore, pickerSelectedAfter, path: alphaPath });
+  const alphaContent = await readFileText(alphaPath);
+  record('new_note_creates_markdown_file_directly_in_selected_folder',
+    alphaContent.includes('# 未命名笔记')
+      && alphaContent.includes('mkp_title: 未命名笔记')
+      && await page.locator('dialog.ms-note-dialog').count() === 0
+      && await page.locator('.ms-banner').filter({ hasText: '新建笔记已完成' }).count() === 0,
+    { alphaPath, tail: alphaContent.split('\n').slice(-4) });
   await shot('v12-new-note-created-edit-light-1280');
 
   // Rename folder Alpha -> Gamma (link migration).
@@ -790,20 +896,20 @@ try {
   await renameFolderDialog.getByRole('button', { name: '重命名并迁移' }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.ms-text-dialog'), null, { timeout: 20000 });
   await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('Gamma')), null, { timeout: 15000 });
-  const migratedPath = '03-Knowledge/Gamma/Beta/阿尔法笔记.md';
+  const migratedPath = '03-Knowledge/Gamma/Beta/未命名笔记.md';
   const linkNoteAfter = await readFileText(nLink.path);
   record('folder_rename_moves_subtree_updates_open_note_and_migrates_qualified_links',
     await exists(path.join(vault, migratedPath))
       && !(await exists(path.join(vault, '03-Knowledge/Alpha')))
-      && linkNoteAfter.includes('03-Knowledge/Gamma/Beta/阿尔法笔记')
-      && !linkNoteAfter.includes('03-Knowledge/Alpha/Beta/阿尔法笔记'),
+      && linkNoteAfter.includes('03-Knowledge/Gamma/Beta/未命名笔记')
+      && !linkNoteAfter.includes('03-Knowledge/Alpha/Beta/未命名笔记'),
     { linkLine: linkNoteAfter.split('\n').filter(line => line.includes('[[')) });
 
   // Move the note to 01-Projects via context menu.
   await ensureDirExpanded('03-Knowledge');
   await ensureDirExpanded('Gamma', { nested: true }).catch(() => {});
   await ensureDirExpanded('Beta', { nested: true }).catch(() => {});
-  const alphaNoteRow = page.locator('.ms-explorer-scroll .ms-tree-row').filter({ hasText: '阿尔法笔记' }).first();
+  const alphaNoteRow = page.locator('.ms-explorer-scroll .ms-tree-row').filter({ hasText: '未命名笔记' }).first();
   await alphaNoteRow.click({ button: 'right' });
   await page.locator('.ms-context-item').filter({ hasText: '移动到…' }).click();
   const moveDialog = page.locator('dialog.ms-dir-dialog');
@@ -812,20 +918,73 @@ try {
   await moveDialog.getByRole('button', { name: '移动到这里' }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.ms-dir-dialog'), null, { timeout: 20000 });
   await sleep(800);
-  const movedPath = '01-Projects/阿尔法笔记.md';
+  const movedPath = '01-Projects/未命名笔记.md';
   record('move_note_via_target_directory_tree',
     await exists(path.join(vault, movedPath)) && !(await exists(path.join(vault, migratedPath))),
     { movedPath });
 
-  // Copy path + delete to trash + restore.
+  // Toolbar new note follows the selected folder and creates unique Markdown files without a dialog.
   await ensureDirExpanded('01-Projects');
-  const movedRow = page.locator('.ms-tree-row').filter({ hasText: '阿尔法笔记' }).first();
-  await movedRow.click({ button: 'right' });
+  const movedRow = page.locator('.ms-tree-row[title="01-Projects/未命名笔记.md"]').first();
+  await movedRow.click();
+  await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-title')?.textContent.includes('未命名笔记'), null, { timeout: 20000 });
+  const knowledgeFolderRow = page.locator('.ms-tree-row.ms-dir-row').filter({ hasText: /^03-Knowledge/ }).first();
+  await knowledgeFolderRow.click();
+  await page.locator('.ms-explorer-action').filter({ hasText: '新建笔记' }).click();
+  await page.waitForFunction(() => document.querySelector('.ms-tree-row.selected')?.title === '03-Knowledge/未命名笔记.md', null, { timeout: 20000 });
+  const selectedFolderPath = '03-Knowledge/未命名笔记.md';
+  await page.locator('.ms-explorer-action').filter({ hasText: '新建笔记' }).click();
+  await page.waitForFunction(() => document.querySelector('.ms-tree-row.selected')?.title === '03-Knowledge/未命名笔记 1.md', null, { timeout: 20000 });
+  const secondPath = '03-Knowledge/未命名笔记 1.md';
+  record('toolbar_new_note_uses_selected_folder_and_unique_name_without_dialog',
+    await exists(path.join(vault, selectedFolderPath)) && await exists(path.join(vault, secondPath))
+      && await page.locator('dialog.ms-note-dialog').count() === 0,
+    { selectedFolderPath, secondPath });
+
+  // Reading a heading-less note has no standalone "查找" row under the title.
+  await clickMode('阅读');
+  await page.waitForFunction(() => document.querySelector('.ms-note-view')?.dataset.mode === 'read'
+    && !document.querySelector('.ms-reading-tools')
+    && Boolean(document.querySelector('.ms-toolbar button[aria-label="在文档中查找"]')), null, { timeout: 20000 });
+  await page.locator('.ms-toolbar button[aria-label="在文档中查找"]').click();
+  await page.waitForSelector('.ms-find-bar');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.ms-find-bar'));
+  record('find_control_lives_in_toolbar_not_under_headingless_title', true, {});
+  await clickMode('编辑');
+  await page.waitForFunction(() => document.querySelector('.ms-note-view')?.dataset.mode === 'edit'
+    && document.querySelector('.ms-editor-empty-hint'), null, { timeout: 20000 });
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await sleep(80);
+  const emptyHintState = await page.evaluate(() => {
+    const hint = document.querySelector('.ms-editor-empty-hint');
+    return { text: hint?.textContent ?? '', display: hint ? getComputedStyle(hint).display : null };
+  });
+  await page.locator('.ms-editor-host .cm-content').click({ position: { x: 40, y: 260 } });
+  await page.keyboard.insertText('BLANK_EDIT_V12');
+  await page.waitForFunction(() => (document.querySelector('.ms-note-view .cm-content')?.innerText ?? '').includes('BLANK_EDIT_V12'), null, { timeout: 10000 });
+  const blankEditState = await page.evaluate(() => {
+    const hint = document.querySelector('.ms-editor-empty-hint');
+    return {
+      activeInEditor: Boolean(document.activeElement?.closest?.('.cm-editor')),
+      hintDisplay: hint ? getComputedStyle(hint).display : 'removed',
+      text: document.querySelector('.ms-note-view .cm-content')?.innerText ?? '',
+    };
+  });
+  record('edit_mode_empty_body_shows_hint_and_blank_click_focuses_editor',
+    emptyHintState.text.includes('开始输入正文') && emptyHintState.display !== 'none'
+      && blankEditState.activeInEditor && ['none', 'removed'].includes(blankEditState.hintDisplay)
+      && blankEditState.text.includes('BLANK_EDIT_V12'),
+    { emptyHintState, activeInEditor: blankEditState.activeInEditor, hintDisplay: blankEditState.hintDisplay });
+
+  // Copy path + delete to trash + restore.
+  const movedRowAgain = page.locator('.ms-tree-row[title="01-Projects/未命名笔记.md"]').first();
+  await movedRowAgain.click({ button: 'right' });
   await page.locator('.ms-context-item').filter({ hasText: '复制路径' }).click();
   await sleep(200);
   const copiedPath = await clipboardText();
   record('copy_path_writes_space_relative_path', copiedPath === movedPath, { copiedPath });
-  await movedRow.click({ button: 'right' });
+  await movedRowAgain.click({ button: 'right' });
   await page.locator('.ms-context-item').filter({ hasText: '删除（移到回收站）' }).click();
   const deleteDialog = page.locator('dialog.confirm-modal');
   await deleteDialog.waitFor({ state: 'visible' });
@@ -838,7 +997,7 @@ try {
     { trashFiles });
   await page.locator('.ms-restore-deleted').click();
   await page.waitForFunction(() => !document.querySelector('.ms-restore-deleted'), null, { timeout: 20000 });
-  await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('阿尔法笔记')), null, { timeout: 15000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('未命名笔记')), null, { timeout: 15000 });
   record('restore_last_deleted_returns_note_to_original_path', await exists(path.join(vault, movedPath)), { movedPath });
 
   // Rename a standalone note with H1 + mkp_title sync and content preserved.
@@ -927,6 +1086,27 @@ try {
   await page.waitForFunction(() => document.querySelector('.ms-inspector')?.innerText.includes('选中节点'), null, { timeout: 15000 });
   const selectedNodeId = await firstNode.getAttribute('data-node-id');
   record('graph_click_selects_node_and_updates_inspector', Boolean(selectedNodeId) && Boolean(await page.locator('.ms-gnode.selected').count()), { selectedNodeId });
+  await page.locator('.ms-gnode.selected').focus();
+  await sleep(120);
+  const selectedNodeVisual = await page.locator('.ms-gnode.selected').evaluate(node => {
+    const halo = node.querySelector('.ms-gnode-halo');
+    const shape = node.querySelector('.ms-gnode-shape');
+    const style = getComputedStyle(node);
+    return {
+      focused: node.matches(':focus'),
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+      haloRadius: Number(halo?.getAttribute('r') ?? 0),
+      shapeRadius: Number(shape?.getAttribute('r') ?? 0),
+    };
+  });
+  record('graph_selected_node_focus_has_small_halo_without_rectangular_outline',
+    selectedNodeVisual.focused
+      && selectedNodeVisual.outlineStyle === 'none'
+      && selectedNodeVisual.haloRadius - selectedNodeVisual.shapeRadius >= 1
+      && selectedNodeVisual.haloRadius - selectedNodeVisual.shapeRadius <= 4
+      && selectedNodeVisual.shapeRadius <= 9,
+    selectedNodeVisual);
   const zoomBefore = await page.locator('.ms-graph-stage').getAttribute('data-zoom');
   await page.locator('.ms-graph-stage').hover({ position: { x: 300, y: 220 } });
   await page.mouse.wheel(0, -320);
@@ -1194,7 +1374,9 @@ try {
   const finalNodes = runCli(['mindspace', 'nodes', 'list', '--vault', vault, '--state', state, '--json']);
   record('runtime_reconcile_clean_and_notes_preserved',
     finalReconcile.identity_conflicts === 0 && finalReconcile.parse_errors === 1
-      && finalNodes.some(node => node.path === '01-Projects/阿尔法笔记.md')
+      && finalNodes.some(node => node.path === '01-Projects/未命名笔记.md')
+      && finalNodes.some(node => node.path === '03-Knowledge/未命名笔记.md')
+      && finalNodes.some(node => node.path === '03-Knowledge/未命名笔记 1.md')
       && finalNodes.some(node => node.path === nRelations.path),
     { reconcile: finalReconcile, nodeCount: finalNodes.length });
   record('no_renderer_errors', errors.length === 0, errors);

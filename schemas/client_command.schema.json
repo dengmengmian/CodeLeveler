@@ -2524,6 +2524,51 @@
       }
     },
     {
+      "description": "Explicitly create or open an existing Space and select its global paths. Local clients only. The channel identifies where to send the outcome.",
+      "type": "object",
+      "required": [
+        "create",
+        "name",
+        "session_id",
+        "state_path",
+        "type",
+        "vault_path"
+      ],
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "state_path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "configure_mind_space"
+          ]
+        },
+        "vault_path": {
+          "type": "string"
+        }
+      }
+    },
+    {
       "description": "Read-only MindSpace overview for the bound (or authorized selected) Space: backend facts, counters, watcher/capture/dream activity, settings, health summary, directories and recent notes. Answered by [`crate::RuntimeEvent::MindSpaceLoaded`].",
       "type": "object",
       "required": [

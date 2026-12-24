@@ -52,7 +52,7 @@ pub async fn query_usage(
         return Ok(aggregate(scope, now, None, None, &[]));
     };
     let rows = ModelRequestRepository::new(db)
-        .load_window(range.session.as_ref(), range.from, range.to)
+        .load_usage_window(range.session.as_ref(), range.from, range.to)
         .await
         .map_err(AppError::from)?;
     Ok(aggregate(scope, now, range.from, range.to, &rows))
@@ -144,7 +144,7 @@ fn aggregate(
     now: Timestamp,
     from: Option<Timestamp>,
     to: Option<Timestamp>,
-    rows: &[leveler_storage::ScopedModelRequest],
+    rows: &[leveler_storage::ScopedModelRequest<Option<SessionId>>],
 ) -> UiUsageReport {
     let mut report = UiUsageReport {
         scope,
@@ -251,7 +251,7 @@ fn aggregate(
 /// A row the provider answered without reporting usage. It is a request that
 /// happened, and NOT a measured zero: the client must say "unavailable" rather
 /// than print `0 tokens` for it.
-fn is_unmeasured(record: &ModelRequestRecord) -> bool {
+fn is_unmeasured(record: &ModelRequestRecord<Option<SessionId>>) -> bool {
     record.input_tokens == 0 && record.output_tokens == 0
 }
 
@@ -266,15 +266,15 @@ mod tests {
         model: &str,
         input: u64,
         output: u64,
-    ) -> leveler_storage::ScopedModelRequest {
+    ) -> leveler_storage::ScopedModelRequest<Option<SessionId>> {
         leveler_storage::ScopedModelRequest {
-            session_id: SessionId::new("s1"),
+            session_id: Some(SessionId::new("s1")),
             record: ModelRequestRecord {
                 budget_scope: None,
                 estimated_tokens: None,
                 id: leveler_core::EventId::generate().into_inner(),
                 provider_request_id: None,
-                session_id: SessionId::new("s1"),
+                session_id: Some(SessionId::new("s1")),
                 provider: provider.into(),
                 model: model.into(),
                 input_tokens: input,

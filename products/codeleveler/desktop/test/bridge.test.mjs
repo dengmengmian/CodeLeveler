@@ -89,3 +89,18 @@ test('manual reconnect re-handshakes a live child instead of resetting a timer',
    assert.equal(result.method,'reconnect_runtime');
  }finally{await bridge.close();}
 });
+
+test('knowledge connection changes independently of the selected chat runtime',async()=>{
+ const {binary,args}=peer();
+ const states=[];
+ const bridge=new bridgeModule.Bridge(binary,{args,onMindspaceState:frame=>states.push(frame),retryDelaysMs:[]});
+ try {
+   await bridge.request('knowledge-link',{state:'ready'});
+   await bridge.request('link',{state:'restore_failed'});
+   assert.equal(states.at(-1)?.runtime.state,'ready');
+   assert.equal(bridge.status().runtime.state,'restore_failed');
+   await bridge.request('knowledge-link',{state:'reconnecting'});
+   assert.equal(states.at(-1).runtime.state,'reconnecting');
+   assert.equal(bridge.status().runtime.state,'restore_failed');
+ } finally { await bridge.close(); }
+});

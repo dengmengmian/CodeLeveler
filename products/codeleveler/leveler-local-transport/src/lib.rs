@@ -1340,14 +1340,19 @@ mod transport {
     /// to retire. FullAccess is equivalent to direct execution (no sandbox, no
     /// approvals), and the retirement controls belong to the runtime owner.
     fn requires_trusted_local_control(command: &leveler_client_protocol::ClientCommand) -> bool {
-        matches!(
-            command,
-            leveler_client_protocol::ClientCommand::SetPermissionProfile {
-                mode: PermissionProfile::FullAccess,
-                ..
-            } | leveler_client_protocol::ClientCommand::ShutdownWhenIdle { .. }
-                | leveler_client_protocol::ClientCommand::ForceRetire { .. }
-        )
+        command
+            .session_id()
+            .is_some_and(|id| id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL)
+            || matches!(
+                command,
+                ClientCommand::ConfigureMindSpace { .. }
+                    | leveler_client_protocol::ClientCommand::SetPermissionProfile {
+                        mode: PermissionProfile::FullAccess,
+                        ..
+                    }
+                    | leveler_client_protocol::ClientCommand::ShutdownWhenIdle { .. }
+                    | leveler_client_protocol::ClientCommand::ForceRetire { .. }
+            )
     }
 
     /// Serve one connection. Generic over the stream so the same request
@@ -1424,7 +1429,7 @@ mod transport {
                     return send_result(
                         &mut stream,
                         Err(ClientError::Runtime(
-                            "permission escalation and runtime retirement require trusted local access"
+                            "runtime controls and knowledge configuration require trusted local access"
                                 .into(),
                         )),
                     )
@@ -1494,7 +1499,7 @@ mod transport {
                     return send_result(
                         &mut stream,
                         Err(ClientError::Runtime(
-                            "permission escalation and runtime retirement require trusted local access"
+                            "runtime controls and knowledge configuration require trusted local access"
                                 .into(),
                         )),
                     )
@@ -1743,6 +1748,18 @@ mod transport {
                 session_id,
                 client_kind,
             } => {
+                if session_id.as_ref().is_some_and(|id| {
+                    id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+                }) && (!transport_trusted || client_kind == ClientKind::Remote)
+                {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "knowledge workspace requires trusted local access".into(),
+                        )),
+                    )
+                    .await;
+                }
                 // Held for exactly as long as this subscription is served, so
                 // a client that dies without closing still decrements.
                 let _waiter = match client_kind {
@@ -1754,11 +1771,12 @@ mod transport {
                     }
                     _ => None,
                 };
-                send_response(&mut stream, WireResponse::Ack).await?;
                 let mut events = match session_id {
                     Some(session_id) => runtime.subscribe_session(&session_id),
                     None => runtime.subscribe(),
                 };
+                // The first query may arrive as soon as the peer sees the ACK.
+                send_response(&mut stream, WireResponse::Ack).await?;
                 // Split so the peer can be watched for EOF while events are
                 // written. Without a reader here the loop only discovers a
                 // departed client the next time it tries to write, which on an
@@ -2398,6 +2416,18 @@ mod transport {
             Ok(events)
         }
 
+        /// Wait for the knowledge stream before sending the initial query.
+        /// No chat snapshot or durable chat record exists for this stream.
+        pub async fn subscribe_mindspace(
+            &self,
+        ) -> Result<broadcast::Receiver<RuntimeEvent>, ClientError> {
+            let channel = SessionId::new(leveler_client_protocol::mindspace::WORKSPACE_CHANNEL);
+            self.ensure_session_subscription(&channel)
+                .await
+                .map(|events| events.subscribe())
+                .map_err(transport_client_error)
+        }
+
         /// Read a session snapshot while preserving whether the failure was a
         /// liveness timeout. Timeouts are retryable reads; every other failure
         /// keeps its typed client meaning.
@@ -2646,6 +2676,7 @@ mod transport {
                     ClientCommand::QueryGlobalTasks { .. }
                         | ClientCommand::QueryDiagnostics { .. }
                         | ClientCommand::QuerySettings { .. }
+                        | ClientCommand::ConfigureMindSpace { .. }
                         | ClientCommand::ManageMcp { .. }
                         | ClientCommand::ManageSchedule { .. }
                         | ClientCommand::ListSkills { .. }
@@ -2687,6 +2718,7 @@ mod transport {
                     ClientCommand::QueryGlobalTasks { .. }
                         | ClientCommand::QueryDiagnostics { .. }
                         | ClientCommand::QuerySettings { .. }
+                        | ClientCommand::ConfigureMindSpace { .. }
                         | ClientCommand::ManageMcp { .. }
                         | ClientCommand::ManageSchedule { .. }
                         | ClientCommand::ListSkills { .. }
@@ -3796,6 +3828,9 @@ mod transport {
         events: broadcast::Sender<RuntimeEvent>,
         shutdown: &CancellationToken,
     ) {
+        if session_id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL {
+            return;
+        }
         let mut delay = Duration::from_millis(250);
         let mut timeout_reported = false;
         loop {
@@ -7709,6 +7744,14 @@ mod tests {
         let (addr, runtime, shutdown) = tcp_server("authority-token").await;
         let sid = SessionId::new("s1");
         for command in [
+            ClientCommand::ConfigureMindSpace {
+                session_id: sid.clone(),
+                query_id: Some(leveler_client_protocol::CommandId::generate()),
+                create: true,
+                name: "Notes".into(),
+                vault_path: "/vault".into(),
+                state_path: "/state".into(),
+            },
             ClientCommand::SetPermissionProfile {
                 session_id: sid.clone(),
                 mode: PermissionProfile::FullAccess,

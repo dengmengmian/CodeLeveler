@@ -10,6 +10,8 @@ import {
 function memoryStorage() {
   const map = new Map();
   return {
+    get length() { return map.size; },
+    key: index => [...map.keys()][index],
     getItem: key => map.has(key) ? map.get(key) : null,
     setItem: (key, value) => map.set(key, String(value)),
     removeItem: key => map.delete(key),
@@ -84,6 +86,20 @@ test('workspace tab persistence round-trips the active tab and panel state', () 
   assert.equal(restored.inspectorOpen, false);
   assert.equal(restored.inspectorTab, 'sources');
   assert.deepEqual(restored.expanded, ['01-Projects']);
+});
+
+test('workspace restores one matching legacy draft without merging sessions or replacing newer space data', () => {
+  const storage = memoryStorage();
+  const saved = { spaceId: 'a', tabs: [createTab('note', 'n1', '草稿')], drafts: [{ nodeId: 'n1', draft: '旧版正文' }] };
+  savePersisted(storage, 'chat-a', saved);
+  savePersisted(storage, 'chat-b', { ...saved, spaceId: 'b' });
+  assert.deepEqual(loadPersisted(storage, 'space:a').drafts.map(row => row.draft), ['旧版正文']);
+  assert.equal(loadPersisted(storage, 'space:c').drafts.length, 0);
+  savePersisted(storage, 'other-chat-a', saved);
+  assert.equal(loadPersisted(storage, 'space:a').drafts.length, 0);
+  savePersisted(storage, 'space:a', { ...saved, drafts: [{ nodeId: 'n1', draft: '新版正文' }] });
+  assert.equal(loadPersisted(storage, 'space:a').drafts[0].draft, '新版正文');
+  assert.equal(loadPersisted(storage, 'chat-a').drafts[0].draft, '旧版正文');
 });
 
 test('directory tree strips the top directory prefix and nests subfolders and assets', () => {
@@ -235,10 +251,10 @@ test('review labels localize runtime enum strings without inventing states', () 
 
 test('inactive MindSpace copy uses structured status fields instead of matching reasons', () => {
   const uninit = mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'MindSpace state is not initialized at /private/tmp/example' });
-  assert.equal(uninit.title, 'MindSpace 尚未初始化');
+  assert.equal(uninit.title, '知识空间尚未初始化');
   assert.ok(!uninit.desc.includes('/private/tmp'));
-  assert.equal(mindSpaceInactiveView({ backend: 'legacy_memory', initialized: true }).title, '当前使用 Legacy Memory');
+  assert.equal(mindSpaceInactiveView({ backend: 'legacy_memory', initialized: true }).title, '当前使用原有记忆');
   assert.match(mindSpaceInactiveView({ backend: 'disabled', enabled: false, initialized: false }).desc, /均已关闭/);
   // Reason text alone (even when it looks English) must not pick a state.
-  assert.equal(mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'legacy memory rollout is off and MindSpace is disabled' }).title, 'MindSpace 尚未初始化');
+  assert.equal(mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'legacy memory rollout is off and MindSpace is disabled' }).title, '知识空间尚未初始化');
 });

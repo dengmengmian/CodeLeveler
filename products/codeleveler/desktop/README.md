@@ -44,6 +44,8 @@ npm start
 
 点击左侧「知识空间」或菜单「MindSpace → 打开 MindSpace 知识空间」（`⌘⇧M` / `Ctrl+Shift+M`）会打开独立的 MindSpace 原生窗口，不再占用聊天窗口。再次触发会聚焦已有窗口；关闭聊天窗口不影响正在使用的 MindSpace，关闭 MindSpace 后聊天和会话继续保留。正常退出应用会提示 MindSpace 未保存草稿，并在重启后恢复标签页和草稿；草稿仍需通过受控保存写回 Vault。
 
+首次进入可直接创建或打开知识空间，无需新建聊天会话。使用默认记忆设置时，首次通过 `/remember` 保存笔记或自动提取到有效记忆也会创建空间。默认笔记目录为 `~/Documents/MindSpace`，状态目录为 `<LevelerHome>/mindspace`。创建时指定名称和两个独立的空目录，分别保存笔记资料与本地数据库。打开已有知识空间时请选择原来的两个目录。主窗口「设置 → 存储管理 → 知识空间 → 配置存储路径」和知识空间「设置与维护 → 存储路径」共用同一入口。切换空间不搬迁文件。终端可运行 `leveler mindspace tui` 或在 TUI 内输入 `/mindspace`，两端共用全局配置。
+
 MindSpace 窗口使用独立最小权限 preload，只通过主进程共享的 Runtime Bridge 与既有类型化协议访问知识权威，不直接读取 SQLite 或写入 Vault。窗口布局、编辑草稿与所选标签分别保存在本地 UI 状态，知识、Revision、CAS、审批和提交仍由 Runtime 负责。工作区包含图标栏、文件树与 Space、多标签编辑/阅读区、右侧关联面板、全局/局部图谱、AI 审核，以及设置与维护次级入口（Token 与成本、备份与切换、健康与设置）。
 
 Markdown 编辑器由 `src/mindspace/editor-adapter.mjs` 封装本地打包的 CodeMirror 6；PDF 由本地 `pdfjs-dist` 渲染，图片/DOCX/TXT/OCR 与来源跳转均使用真实资料。第三方依赖版本、许可证与体积审计记录见 `THIRD_PARTY_NOTICES.md`，`vendor/codemirror6` 构建脚本为 `scripts/build-vendor.mjs`（`npm ci` 后运行 `node scripts/build-vendor.mjs` 可重建）。
@@ -54,6 +56,7 @@ Markdown 编辑器由 `src/mindspace/editor-adapter.mjs` 封装本地打包的 C
 
 ```sh
 npm run build && npm run typecheck && npm run lint && npm test
+LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-setup.mjs
 LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-ui-v1.mjs
 LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-ux-closure.mjs
 LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-attention-complete.mjs
@@ -64,7 +67,7 @@ LEVELER_GRAPH10K_REPORT=/abs/path/to/scale-10000.json \
 LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-graph-10k.mjs
 ```
 
-当前正式入口就是以上五个独立窗口脚本：基础验收（独立窗口生命周期、两窗并发、Runtime 断线重连、CAS 冲突、真实 PDF/图片/DOCX/TXT、OCR 对照、全局/局部图谱、审核提交、R5.1 维护入口与响应式浅/深主题截图）、UX 边缘/维护闭环、Attention/Review 完整状态、10k 节点图谱和最终视觉矩阵。证据分别输出到 `docs/dev/mindspace-ui-v1/evidence/` 下的 `real-electron/`、`final-electron/`、`final-integration/attention/`、`final-integration/graph10k/` 与 `final-visual/`。这些验收不访问真实 Provider、不修改现有 HOME 配置。
+独立窗口脚本覆盖无会话首次配置与切换、基础验收（独立窗口生命周期、两窗并发、Runtime 断线重连、CAS 冲突、真实 PDF/图片/DOCX/TXT、OCR 对照、全局/局部图谱、审核提交、R5.1 维护入口与响应式浅/深主题截图）、UX 边缘/维护闭环、Attention/Review 完整状态、10k 节点图谱和最终视觉矩阵。首次配置截图可通过 `LEVELER_SETUP_OUTPUT` 指定目录。其余证据分别输出到 `docs/dev/mindspace-ui-v1/evidence/` 下的 `real-electron/`、`final-electron/`、`final-integration/attention/`、`final-integration/graph10k/` 与 `final-visual/`。这些验收不访问真实 Provider、不修改现有 HOME 配置。
 
 历史 R3/R4/R4.1/R5.1 脚本（`r3-mindspace-real.mjs`、`r4-mindspace-real.mjs`、`r41-mindspace-vision.mjs`、`r51-mindspace-desktop.mjs`、`r3-attention-desktop.mjs`、`r3-knowledge-fixture.mjs`、`r4-resource-fixture.mjs`）定位的是已退役的内嵌知识页面 DOM，保留为历史证据，不属于当前必跑入口；真实外部 Provider 与 Obsidian 的专项证据沿用 R5 Final 记录。
 

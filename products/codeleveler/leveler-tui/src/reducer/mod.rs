@@ -145,6 +145,9 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             search.selected = 0;
             return Vec::new();
         }
+        if state.active_screen == Screen::Memory && crate::mindspace::insert_text(state, text) {
+            return Vec::new();
+        }
         if state.active_screen == Screen::Help {
             state.help.query.push_str(text);
             state.help.selected = 0;

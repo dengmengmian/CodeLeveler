@@ -15,7 +15,8 @@ function subscribe(channel, callback) {
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
   platform: process.platform,
   deliver: envelope => invoke('desktop:mindspace-deliver', envelope),
-  getSession: () => invoke('desktop:mindspace-session'),
+  chooseDirectory: () => invoke('desktop:mindspace-directory'),
+  getOpenSettings: () => invoke('desktop:mindspace-get-settings'),
   getConnection: () => invoke('desktop:mindspace-connection'),
   reconnect: () => invoke('desktop:mindspace-reconnect'),
   chooseAsset: () => invoke('desktop:mindspace-window-asset'),
@@ -23,7 +24,7 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   copyText: text => invoke('desktop:mindspace-copy-text', String(text ?? '')),
   openMainWindow: options => invoke('desktop:mindspace-open-main', { settings: options?.settings === true }),
   onEvent: callback => subscribe('desktop:event', callback),
-  onSession: callback => subscribe('desktop:mindspace-session-changed', callback),
+  onOpenSettings: callback => subscribe('desktop:mindspace-settings', callback),
   onQuitInspect: callback => subscribe('desktop:quit-inspect', callback),
   quitInspectResult: payload => ipcRenderer.send('desktop:quit-inspect-result', {
     running: payload?.running === true,

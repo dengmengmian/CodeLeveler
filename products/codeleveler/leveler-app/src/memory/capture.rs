@@ -36,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{MemoryActivity, MemoryActivityKind, MemoryRuntime};
 use crate::config_manager::ConfigManager;
+use crate::mindspace::MindSpaceRuntime;
 
 /// System instruction for the extraction call.
 const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from the specified turn range. \
@@ -155,7 +156,12 @@ impl crate::Application {
                 return;
             }
         }
-        runtime.kick_capture_worker(db, session_id.clone(), model.clone(), self.config.clone());
+        runtime.kick_capture_worker(
+            db,
+            session_id.clone(),
+            model.clone(),
+            self.mindspace.clone(),
+        );
     }
 
     /// The memory runtime this application owns.
@@ -235,7 +241,7 @@ impl crate::Application {
                 db.clone(),
                 SessionId::new(session),
                 model.clone(),
-                self.config.clone(),
+                self.mindspace.clone(),
             );
         }
     }
@@ -336,7 +342,7 @@ impl MemoryRuntime {
         db: Database,
         session_id: SessionId,
         model: ModelRef,
-        config: Arc<ConfigManager>,
+        mindspace: MindSpaceRuntime,
     ) {
         // TEST-ONLY, debug builds: hold the automatic worker so a real runtime
         // can be driven to `/flush` a genuinely non-empty queue. The queue is
@@ -353,9 +359,15 @@ impl MemoryRuntime {
         };
         let runtime = self.clone();
         tokio::spawn(async move {
-            let report =
-                run_capture_worker(&runtime, &config, &db, &session_id, &model, cancel.clone())
-                    .await;
+            let report = run_capture_worker(
+                &runtime,
+                &mindspace,
+                &db,
+                &session_id,
+                &model,
+                cancel.clone(),
+            )
+            .await;
             let produced = report.produced;
             runtime.finish_capture_worker(&key);
             // A pause or global disable that landed while this job was in
@@ -365,7 +377,7 @@ impl MemoryRuntime {
             if !cancel.is_cancelled() && runtime.config_for(Some(session_id.as_str())).can_capture()
             {
                 runtime
-                    .run_capture_followups(&config, &db, &session_id, &model, produced)
+                    .run_capture_followups(&runtime.config, &db, &session_id, &model, produced)
                     .await;
             }
         });
@@ -378,7 +390,7 @@ impl MemoryRuntime {
     /// instead of waiting for a queue it cannot observe.
     pub(crate) async fn flush_capture(
         &self,
-        config: &Arc<ConfigManager>,
+        mindspace: &MindSpaceRuntime,
         db: &Database,
         session_id: &SessionId,
         model: &ModelRef,
@@ -397,10 +409,11 @@ impl MemoryRuntime {
             self.finish_capture_worker(&key);
             return FlushOutcome::Failed(error);
         }
-        let report = run_capture_worker(self, config, db, session_id, model, cancel.clone()).await;
+        let report =
+            run_capture_worker(self, mindspace, db, session_id, model, cancel.clone()).await;
         self.finish_capture_worker(&key);
         if !cancel.is_cancelled() && self.config_for(Some(session_id.as_str())).can_capture() {
-            self.run_capture_followups(config, db, session_id, model, report.produced)
+            self.run_capture_followups(&self.config, db, session_id, model, report.produced)
                 .await;
         }
         match report.drain {
@@ -434,6 +447,9 @@ impl MemoryRuntime {
         model: &ModelRef,
         produced: bool,
     ) {
+        if config.mindspace_enabled() {
+            return;
+        }
         let memory_config = self.config_for(Some(session_id.as_str()));
         if memory_config.can_expose_memory() {
             match self.promote_hidden_observations().await {
@@ -631,7 +647,7 @@ pub(crate) struct CaptureWorkerReport {
 /// provider outage.
 async fn run_capture_worker(
     runtime: &MemoryRuntime,
-    config: &Arc<ConfigManager>,
+    mindspace: &MindSpaceRuntime,
     db: &Database,
     session_id: &SessionId,
     model: &ModelRef,
@@ -647,6 +663,7 @@ async fn run_capture_worker(
             drain: CaptureDrain::Cancelled,
         };
     }
+    let capture_target = mindspace.settings();
     let storage = runtime.storage.clone();
     let scope = session_id.as_str().to_owned();
     let store = {
@@ -738,8 +755,16 @@ async fn run_capture_worker(
             },
         );
         let range = lease.job.range;
-        let outcome =
-            extract_range(runtime, config, db, session_id, model, &lease.job, &cancel).await;
+        let outcome = extract_range(
+            runtime,
+            &runtime.config,
+            db,
+            session_id,
+            model,
+            &lease.job,
+            &cancel,
+        )
+        .await;
         match outcome {
             Ok(outcome) => {
                 // The extraction model reads the persisted transcript, which
@@ -751,6 +776,33 @@ async fn run_capture_worker(
                 let observations = match &outcome {
                     CaptureOutcomeDraft::Observations(values) => values.len(),
                     CaptureOutcomeDraft::Noop => 0,
+                };
+                // A no-op must not create a Space. Once an extraction has real
+                // content, send those exact observations to the new backend.
+                let outcome = if observations > 0 {
+                    match mindspace
+                        .adopt_capture(&lease.job, &outcome, db, session_id, model, &capture_target)
+                        .await
+                    {
+                        Ok(true) => CaptureOutcomeDraft::Noop,
+                        Ok(false) => outcome,
+                        Err(detail) => {
+                            tracing::warn!(%detail, "could not persist first MindSpace capture");
+                            fail_lease(&store, &lease, &detail, false).await;
+                            runtime.record_activity(
+                                &scope,
+                                MemoryActivity {
+                                    kind: MemoryActivityKind::Failed,
+                                    last_error: Some(detail.clone()),
+                                    ..Default::default()
+                                },
+                            );
+                            failure.get_or_insert((detail, false));
+                            break;
+                        }
+                    }
+                } else {
+                    outcome
                 };
                 let commit_store = store.clone();
                 let commit_lease = lease.clone();

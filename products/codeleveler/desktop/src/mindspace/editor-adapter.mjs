@@ -10,7 +10,7 @@ import {
   tags, highlightSelectionMatches, StateEffect, StateField, Decoration, WidgetType,
 } from '../vendor/codemirror6.mjs';
 import {
-  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, parseFrontmatter, summarizeFrontmatter,
+  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, isHiddenManagedField, parseFrontmatter, summarizeFrontmatter,
 } from './frontmatter.mjs';
 
 const highlightStyle = HighlightStyle.define([
@@ -157,14 +157,38 @@ export function createMarkdownEditorAdapter({
     const doc = state.doc;
     const text = doc.toString();
     const { ranges: hidden, fm, h1 } = protectedRanges(text);
-    if (frontmatterView !== FRONTMATTER_VIEW_BODY) return Decoration.none;
+    if (frontmatterView !== FRONTMATTER_VIEW_BODY) {
+      if (!fm.hasFrontmatter || fm.bodyStart <= 0) return Decoration.none;
+      const decorations = [];
+      const hiddenRanges = fm.valid
+        ? fm.fields.filter(field => isHiddenManagedField(field)).map(field => ({ from: field.lineStart, to: field.fieldEnd }))
+        : [];
+      for (let number = 1; number <= doc.lines; number += 1) {
+        const line = doc.line(number);
+        if (line.from >= fm.bodyStart) break;
+        if (hiddenRanges.some(range => line.from < range.to && line.to > range.from)) {
+          decorations.push(Decoration.line({ class: 'cm-src-hidden-managed' }).range(line.from));
+          continue;
+        }
+        const trimmed = line.text.trim();
+        const delimiter = trimmed === '---' || trimmed === '...';
+        decorations.push(Decoration.line({
+          class: delimiter ? 'cm-src-frontmatter cm-src-frontmatter-delimiter' : 'cm-src-frontmatter',
+        }).range(line.from));
+      }
+      return Decoration.set(decorations, true);
+    }
     if (fm.hasFrontmatter && !fm.valid) return Decoration.none;
     const decorations = [];
     if (fm.hasFrontmatter && fm.bodyStart > 0) {
       decorations.push(Decoration.replace({ widget: new HiddenRangeWidget(), block: true }).range(0, fm.bodyStart));
     }
     if (h1 && h1.fullEnd > h1.start) {
-      decorations.push(Decoration.replace({ widget: new HiddenRangeWidget(), block: true }).range(h1.start, h1.fullEnd));
+      const rawTitle = text.slice(h1.start, h1.end);
+      const hideTo = rawTitle.endsWith('\r') ? h1.end - 1 : h1.end;
+      if (hideTo > h1.start) {
+        decorations.push(Decoration.replace({ widget: new HiddenRangeWidget(), block: true }).range(h1.start, hideTo));
+      }
     }
     const visibleStart = Math.max(...hidden.map(range => range.to), 0);
     const main = state.selection.main;
@@ -638,12 +662,31 @@ export function createMarkdownEditorAdapter({
       dispatchDocument(String(next ?? ''), { selection: options.selection ?? null, preserveHistory: options.preserveHistory !== false });
     },
     getDocument() { return view ? view.state.doc.toString() : ''; },
-    focus() { view?.focus(); },
+    focus() {
+      if (!view) return;
+      this.ensureVisibleSelection();
+      view.focus();
+    },
+    ensureVisibleSelection() {
+      if (!view || frontmatterView !== FRONTMATTER_VIEW_BODY) return;
+      const text = view.state.doc.toString();
+      const ranges = protectedRanges(text).ranges;
+      const visibleStart = Math.max(...ranges.map(range => range.to), 0);
+      const main = view.state.selection.main;
+      if (main.from < visibleStart || main.to < visibleStart) {
+        view.dispatch({ selection: EditorSelection.cursor(Math.min(visibleStart, view.state.doc.length)) });
+      }
+    },
     focusBody() {
       if (!view) return;
       const ranges = protectedRanges(view.state.doc.toString()).ranges;
       const start = Math.max(...ranges.map(range => range.to), 0);
       view.dispatch({ selection: EditorSelection.cursor(Math.min(start, view.state.doc.length)) });
+      view.focus();
+    },
+    focusEnd() {
+      if (!view) return;
+      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length), scrollIntoView: true });
       view.focus();
     },
     setSelection(selection) {

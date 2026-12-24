@@ -2072,7 +2072,7 @@ fn flush_welcome_cleanup(stdout: &mut Stdout, state: &mut AppState) -> io::Resul
 /// runs the same stop path once; a second signal stops waiting for cleanup.
 /// Windows has no SIGHUP/SIGTERM equivalent for a console close; Ctrl+C is
 /// forwarded when it reaches the process as a signal rather than a raw-mode key.
-fn spawn_termination_forwarder(tx: mpsc::UnboundedSender<()>) {
+pub(crate) fn spawn_termination_forwarder(tx: mpsc::UnboundedSender<()>) {
     #[cfg(unix)]
     tokio::spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};

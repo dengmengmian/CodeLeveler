@@ -104,7 +104,7 @@ await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await writeFile(path.join(workspace, 'README.md'), '# MindSpace UI V1.1 acceptance workspace\n');
 spawnSync('git', ['init', '-q'], { cwd: workspace });
-spawnSync('git', ['add', '.']);
+spawnSync('git', ['add', '.'], { cwd: workspace });
 spawnSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'seed'], { cwd: workspace });
 const homeEnv = { ...process.env, LEVELER_HOME: home };
 const version = spawnSync(binary, ['--version'], { env: homeEnv, encoding: 'utf8' });
@@ -1202,7 +1202,7 @@ try {
   mark('space-isolation');
   const picker = page.locator('.ms-space-select');
   await picker.selectOption(space2);
-  await page.waitForFunction(() => document.querySelector('.ms-chrome-path')?.innerText.includes('UI V1.1 Other Space'), null, { timeout: 25000 });
+  await page.waitForFunction(() => document.querySelector('.ms-crumb')?.innerText.includes('UI V1.1 Other Space'), null, { timeout: 25000 });
   await waitWorkspaceStatus();
   await ensureDirExpanded('00-Inbox');
   await openNoteFromExplorer('00-Inbox', 'Memory Engine');
@@ -1215,7 +1215,7 @@ try {
   }));
   record('space_isolation_no_cross_space_merge', otherRelated.count === 0, otherRelated);
   await picker.selectOption(spaceId);
-  await page.waitForFunction(() => document.querySelector('.ms-chrome-path')?.innerText.includes('UI V1.1 Acceptance Space'), null, { timeout: 25000 });
+  await page.waitForFunction(() => document.querySelector('.ms-crumb')?.innerText.includes('UI V1.1 Acceptance Space'), null, { timeout: 25000 });
   await waitWorkspaceStatus();
   await ensureDirExpanded('01-Projects');
   const nestedAgain = page.locator('.ms-tree-row').filter({ hasText: 'CodeLeveler' }).first();

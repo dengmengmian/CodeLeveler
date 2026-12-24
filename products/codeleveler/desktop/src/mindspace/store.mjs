@@ -96,27 +96,15 @@ const REVIEW_ACTION_LABELS = {
 // diagnostic reason is never parsed for routing.
 export function mindSpaceInactiveView(status) {
   if (status?.backend === 'legacy_memory') {
-    return { title: '当前使用 Legacy Memory', desc: '可在「备份与切换」中启用 MindSpace。' };
+    return { title: '当前使用原有记忆', desc: '创建或打开空间后，笔记和资料会显示在这里。' };
   }
-  if (status?.backend === 'disabled') {
-    if (status?.enabled === false) {
-      return { title: '知识空间已禁用', desc: 'Legacy Memory 与 MindSpace 均已关闭；可在「备份与切换」中启用。' };
-    }
-    if (status?.initialized === false) {
-      return {
-        title: 'MindSpace 尚未初始化',
-        desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
-      };
-    }
-    return { title: '知识空间已禁用', desc: '可在「备份与切换」中检查切换预检并启用 MindSpace。' };
+  if (status?.backend === 'disabled' && status.enabled === false) {
+    return { title: '知识空间已禁用', desc: '原有记忆和知识空间均已关闭。创建或打开空间即可启用。' };
   }
-  if (status?.initialized === false) {
-    return {
-      title: 'MindSpace 尚未初始化',
-      desc: '尚未找到已初始化的知识空间数据；请先初始化，或到「备份与切换」查看预检与步骤。',
-    };
+  if (status?.backend === 'disabled' && status.initialized !== false) {
+    return { title: '知识空间已禁用', desc: '请在「备份与切换」中检查当前配置。' };
   }
-  return { title: 'MindSpace 尚未初始化', desc: '可在「备份与切换」中检查初始化与切换预检。' };
+  return { title: '知识空间尚未初始化', desc: '请创建新空间，或在「存储路径」中选择已有空间的目录。' };
 }
 
 export function proposalStateLabel(value) { return PROPOSAL_STATE_LABELS[value] ?? String(value ?? '-'); }
@@ -288,23 +276,40 @@ export function sanitizePersisted(raw) {
   };
 }
 
-export function loadPersisted(storage, sessionId) {
-  if (!storage || !sessionId) return defaultWorkspacePersisted();
+export function loadPersisted(storage, key) {
+  if (!storage || !key) return defaultWorkspacePersisted();
   try {
-    const text = storage.getItem(`${MS_STORAGE_PREFIX}${sessionId}`);
-    if (!text) return defaultWorkspacePersisted();
-    return sanitizePersisted(JSON.parse(text));
+    const text = storage.getItem(MS_STORAGE_PREFIX + key);
+    const space = key.startsWith('space:') ? key.slice(6) : null;
+    if (text) {
+      const saved = sanitizePersisted(JSON.parse(text));
+      return !space || saved.spaceId === space ? saved : defaultWorkspacePersisted();
+    }
+    // Older builds keyed tabs and drafts by chat. Only reuse an unambiguous
+    // match for the authorized Space. Leave all original records intact.
+    let matching;
+    if (space) {
+      for (let i = 0; i < storage.length; i++) {
+        const candidate = storage.key(i);
+        if (!candidate?.startsWith(MS_STORAGE_PREFIX) || candidate.startsWith(MS_STORAGE_PREFIX + 'space:')) continue;
+        const saved = loadPersisted(storage, candidate.slice(MS_STORAGE_PREFIX.length));
+        if (saved.spaceId !== space) continue;
+        if (matching) return defaultWorkspacePersisted();
+        matching = saved;
+      }
+    }
+    return matching ?? defaultWorkspacePersisted();
   } catch {
     return defaultWorkspacePersisted();
   }
 }
 
-export function savePersisted(storage, sessionId, snapshot) {
-  if (!storage || !sessionId) return false;
+export function savePersisted(storage, key, snapshot) {
+  if (!storage || !key) return false;
   try {
     const clean = sanitizePersisted(snapshot);
     clean.activeKey = snapshot.activeKey && clean.tabs.some(tab => tab.key === snapshot.activeKey) ? snapshot.activeKey : clean.tabs[0].key;
-    storage.setItem(`${MS_STORAGE_PREFIX}${sessionId}`, JSON.stringify(clean));
+    storage.setItem(MS_STORAGE_PREFIX + key, JSON.stringify(clean));
     return true;
   } catch {
     return false;

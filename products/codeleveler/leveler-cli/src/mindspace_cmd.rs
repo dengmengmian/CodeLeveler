@@ -1,9 +1,8 @@
 //! `leveler mindspace` — explicit local diagnostics for the MindSpace
 //! knowledge foundation.
 //!
-//! Commands compose the same `leveler-mindspace` service and storage APIs the
-//! runtime uses later; they never drive an agent turn or create a Vault before
-//! an explicit `init`.
+//! Diagnostics use local storage APIs. The interactive page uses the trusted
+//! runtime's knowledge stream and never starts a conversation.
 
 use leveler_mindspace::asset::AssetImportMode;
 use leveler_mindspace::model::{DecisionAction, ObservationStatus, ProposalState, now_utc_rfc3339};
@@ -41,11 +40,41 @@ fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(any(unix, windows))]
+async fn knowledge_tui(layout: leveler_project::Layout) -> anyhow::Result<std::process::ExitCode> {
+    use std::io::IsTerminal;
+    use std::sync::Arc;
+
+    anyhow::ensure!(
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        "interactive TUI requires terminal stdin and stdout"
+    );
+    let global = leveler_app::GlobalConfig::load()?;
+    let client = crate::run_cmds::ensure_tui_runtime(&layout).await?;
+    client.set_reviver(Arc::new(leveler_runtime_host::DaemonReviver::new(
+        layout,
+        crate::run_cmds::daemon_launch()?,
+        leveler_runtime_host::NonInteractiveHandoffUi::new(),
+    )));
+    let events = client.subscribe_mindspace().await?;
+    leveler_tui::mindspace::run(
+        Arc::new(client),
+        events,
+        leveler_tui::Locale::resolve(global.lang.as_deref()),
+    )
+    .await?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 pub async fn cmd_mindspace(
     layout: leveler_project::Layout,
     command: MindspaceCommand,
 ) -> anyhow::Result<std::process::ExitCode> {
     match command {
+        #[cfg(any(unix, windows))]
+        MindspaceCommand::Tui => knowledge_tui(layout).await,
+        #[cfg(not(any(unix, windows)))]
+        MindspaceCommand::Tui => anyhow::bail!("local runtime is unavailable on this platform"),
         MindspaceCommand::Init {
             paths,
             name,

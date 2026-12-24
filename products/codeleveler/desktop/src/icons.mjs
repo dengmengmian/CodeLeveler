@@ -4,6 +4,21 @@
 
 const NS = 'http://www.w3.org/2000/svg';
 
+// In-app mark: "indent" (assets/brand/codeleveler-mark-indent.svg). Drawn
+// in currentColor so it follows the light/dark theme.
+export function brandLogo(size) {
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('class', 'brand-logo');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = '<g fill="currentColor"><rect x="3" y="4.2" width="11" height="4.6" rx="2.3"/>'
+    + '<rect x="6.5" y="9.7" width="14.5" height="4.6" rx="2.3"/>'
+    + '<rect x="10" y="15.2" width="11" height="4.6" rx="2.3"/></g>';
+  return svg;
+}
+
 /** @type {Record<string, string[]>} */
 const paths = {
   compose: ['M11.5 4.5H7A3.5 3.5 0 0 0 3.5 8v9A3.5 3.5 0 0 0 7 20.5h9a3.5 3.5 0 0 0 3.5-3.5v-4.5', 'M17.9 3.6a1.9 1.9 0 0 1 2.7 2.7l-7.4 7.4-3.4.9.9-3.4z'],

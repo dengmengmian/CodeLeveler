@@ -946,7 +946,7 @@ fn legacy_retirement_message(
 }
 
 #[cfg(any(unix, windows))]
-fn daemon_launch() -> anyhow::Result<leveler_runtime_host::DetachedRuntimeLaunch> {
+pub(crate) fn daemon_launch() -> anyhow::Result<leveler_runtime_host::DetachedRuntimeLaunch> {
     Ok(leveler_runtime_host::DetachedRuntimeLaunch {
         executable: std::env::current_exe()?,
         ready_prefix: "leveler-tui-ready".to_string(),
@@ -1086,7 +1086,9 @@ fn map_ensure_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 #[cfg(any(unix, windows))]
-async fn ensure_tui_runtime(layout: &Layout) -> anyhow::Result<LocalSocketRuntimeClient> {
+pub(crate) async fn ensure_tui_runtime(
+    layout: &Layout,
+) -> anyhow::Result<LocalSocketRuntimeClient> {
     // Execution-service recovery belongs to the runtime that will own the
     // state, and it must not delay this client's first frame. The daemon
     // reconciles the host after publishing readiness; the session snapshot

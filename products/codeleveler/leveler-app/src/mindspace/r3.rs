@@ -19,6 +19,10 @@ pub(crate) struct OpenedSpace {
     pub service: MindSpaceService,
 }
 
+pub(crate) fn chat_origin(channel: &str) -> Option<&str> {
+    (channel != leveler_client_protocol::mindspace::WORKSPACE_CHANNEL).then_some(channel)
+}
+
 impl MindSpaceRuntime {
     /// Open the active bound Space (default) or another authorized Space in
     /// the same MindSpace state. Authorization is decided from the durable
@@ -268,7 +272,7 @@ impl MindSpaceRuntime {
                 content,
             },
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
             &now,
         ) {
             Ok(outcome) => user_outcome_action("create_note", outcome),
@@ -298,7 +302,7 @@ impl MindSpaceRuntime {
             expected_revision_id,
             content,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
             &now,
         ) {
             Ok(outcome) => user_outcome_action("update_note", outcome),
@@ -351,7 +355,7 @@ impl MindSpaceRuntime {
             expected_hash,
             expected_revision,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("rename_node", error.to_string()),
@@ -379,7 +383,7 @@ impl MindSpaceRuntime {
             expected_hash,
             expected_revision,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("move_node", error.to_string()),
@@ -403,7 +407,7 @@ impl MindSpaceRuntime {
             directory,
             new_name,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("rename_directory", error.to_string()),
@@ -427,7 +431,7 @@ impl MindSpaceRuntime {
             directory,
             target_parent,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("move_directory", error.to_string()),
@@ -453,7 +457,7 @@ impl MindSpaceRuntime {
             expected_hash,
             expected_revision,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("delete_node", error.to_string()),
@@ -475,7 +479,7 @@ impl MindSpaceRuntime {
             &opened.service,
             directory,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
             Err(error) => projection::action_failed("delete_directory", error.to_string()),
@@ -522,7 +526,7 @@ impl MindSpaceRuntime {
             expected_content_hash,
             expected_revision_id,
             &principal,
-            Some(session_id),
+            chat_origin(session_id),
             &now,
         ) {
             Ok(outcome) => user_outcome_action("restore_revision", outcome),
@@ -1292,5 +1296,51 @@ fn file_outcome_action(
         affected_paths: outcome.affected_paths,
         trash_id: outcome.trash_id,
         ..UiMindSpaceActionResult::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn independent_notes_do_not_record_the_event_channel_as_a_chat() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let layout = leveler_project::Layout::from_parts(
+            root.join("repo"),
+            root.join("configs"),
+            root.join("runtime"),
+        );
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        let app = crate::Application::assemble_for_home(layout).unwrap();
+        let runtime = app.mindspace();
+        let id = runtime
+            .configure_space(
+                true,
+                "Personal",
+                root.join("notes").to_str().unwrap(),
+                root.join("state").to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        for (origin, title) in [
+            (
+                leveler_client_protocol::mindspace::WORKSPACE_CHANNEL,
+                "Independent",
+            ),
+            ("chat-1", "Chat"),
+        ] {
+            let result = runtime.create_note(None, origin, None, None, title.into(), "body".into());
+            assert!(result.ok, "{result:?}");
+        }
+        let service = runtime.open_service_for_space(None).unwrap().service;
+        let proposals = service.state().list_proposals(&id, None).unwrap();
+        assert_eq!(proposals.len(), 2);
+        assert!(proposals.iter().any(|p| p.origin.session_id.is_none()));
+        assert!(
+            proposals
+                .iter()
+                .any(|p| p.origin.session_id.as_deref() == Some("chat-1"))
+        );
+        runtime.shutdown_workers().await;
     }
 }

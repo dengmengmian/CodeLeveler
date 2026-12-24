@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   listTasks:options=>invoke('desktop:list',options),
   chooseFolder:()=>invoke('desktop:folder'),
   chooseMindspaceAsset:()=>invoke('desktop:mindspace-asset'),
-  openMindspace:()=>invoke('desktop:mindspace-open'),
+  openMindspace:options=>invoke('desktop:mindspace-open',{settings:options?.settings===true}),
   mindspaceSetSession:sessionId=>invoke('desktop:mindspace-set-session',sessionId),
   lastSession:()=>invoke('desktop:last-session'),
   getManagedWorkspaceBase:()=>invoke('desktop:managed-workspace-base'),

@@ -1,7 +1,7 @@
 // MindSpace landing view: recent notes, real counts and quick paths into the
 // workspace. It never reads SQLite; every number comes from QueryMindSpace.
 import { el, iconNode } from '../ui.mjs';
-import { formatCount, formatTime, mindSpaceInactiveView } from './store.mjs';
+import { formatCount, formatTime } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 
@@ -15,18 +15,23 @@ export function renderHomeView(ws, host) {
     root.replaceChildren();
     const status = ws.state.status;
     const active = status?.backend === 'mindspace' && status.initialized;
-    root.append(el('h1', 'ms-home-title', '知识首页'));
-
-    if (!ws.sessionId()) {
-      const box = el('div', 'ms-state');
-      box.append(el('strong', undefined, '先打开一个会话'), el('p', undefined, '请先在 CodeLeveler 打开或新建会话。'));
-      const back = el('button', 'button secondary small', '返回会话');
-      back.type = 'button';
-      back.addEventListener('click', () => ws.closePage());
-      box.append(back);
-      root.append(box);
+    if (status && !active) {
+      const setup = el('section', 'ms-setup');
+      const symbol = el('div', 'ms-setup-mark');
+      symbol.append(iconNode('folderTree', { size: 32 }));
+      setup.append(symbol, el('h1', undefined, '知识空间'),
+        el('p', undefined, '在本地整理笔记与资料，或打开已有的知识空间。'),
+        ws.spaceActions());
+      const details = el('div', 'ms-setup-status');
+      const maintenance = el('button', undefined, '打开备份与切换');
+      maintenance.type = 'button';
+      maintenance.addEventListener('click', () => ws.openMaintenance('maintenance'));
+      details.append(maintenance);
+      setup.append(details);
+      root.append(setup);
       return;
     }
+    root.append(el('h1', 'ms-home-title', '知识首页'));
     if (!status) {
       const box = el('div', 'ms-state');
       box.append(el('strong', undefined, ws.state.statusError ? '知识空间状态不可用' : '正在读取知识空间…'));
@@ -39,26 +44,6 @@ export function renderHomeView(ws, host) {
         retry.addEventListener('click', () => ws.reloadStatus(true));
         box.append(retry);
       }
-      root.append(box);
-      return;
-    }
-    if (!active) {
-      const copy = mindSpaceInactiveView(status);
-      const box = el('section', 'ms-backend-card');
-      box.append(el('h2', undefined, copy.title));
-      box.append(el('p', 'ms-muted', copy.desc));
-      const actions = el('div', 'ms-row');
-      const maintenance = el('button', 'button primary small', '打开备份与切换');
-      maintenance.type = 'button';
-      maintenance.addEventListener('click', () => ws.openMaintenance('maintenance'));
-      const usage = el('button', 'button secondary small', '查看 Token 与成本');
-      usage.type = 'button';
-      usage.addEventListener('click', () => ws.openMaintenance('usage'));
-      const settings = el('button', 'button ghost small', 'CodeLeveler 设置');
-      settings.type = 'button';
-      settings.addEventListener('click', () => ws.openSettings('general'));
-      actions.append(maintenance, usage, settings);
-      box.append(actions);
       root.append(box);
       return;
     }
@@ -80,7 +65,7 @@ export function renderHomeView(ws, host) {
         empty.append(el('p', undefined, '暂无笔记'));
         const create = el('button', 'button primary small', '新建笔记');
         create.type = 'button';
-        create.addEventListener('click', () => ws.openNewNoteDialog());
+        create.addEventListener('click', () => ws.createNewNote());
         empty.append(create);
         recentCard.append(empty);
       } else {

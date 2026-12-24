@@ -930,6 +930,21 @@ impl StateStore {
         Some(self.path.to_string_lossy().into_owned())
     }
 
+    /// Check a user-selected database without running schema setup or opening it for writes.
+    pub fn inspect_existing(path: &Path) -> MindSpaceResult<Self> {
+        let store = Self {
+            conn: Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            path: path.to_path_buf(),
+        };
+        let version = store.get_meta("schema_version")?;
+        if version != Some(STATE_SCHEMA_VERSION.to_string()) {
+            return Err(MindSpaceError::Unsupported(
+                "not a supported MindSpace state database".to_owned(),
+            ));
+        }
+        Ok(store)
+    }
+
     pub fn open_existing(path: &Path) -> MindSpaceResult<Self> {
         if !path.is_file() {
             return Err(MindSpaceError::NotInitialized(format!(
@@ -4749,6 +4764,20 @@ mod tests {
             created_at: now_utc_rfc3339(),
             updated_at: now_utc_rfc3339(),
         }
+    }
+
+    #[test]
+    fn probe_rejects_an_unrelated_database_without_modifying_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated (id INTEGER);")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = StateStore::inspect_existing(&path);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

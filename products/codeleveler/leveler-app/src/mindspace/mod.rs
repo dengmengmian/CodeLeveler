@@ -1,7 +1,7 @@
 //! Optional MindSpace automatic memory/knowledge runtime.
 //!
-//! Disabled unless `[mindspace].enabled = true` and an explicitly initialized
-//! Space exists. When enabled, this runtime is the single knowledge backend
+//! An unconfigured Space is initialized only on a real memory write.
+//! When enabled, this runtime is the single knowledge backend
 //! for the workspace: it routes settled turns through the shared
 //! `CaptureStore` (MKP observation format), imports observations into
 //! MindSpace state, asks Dream for structured ProposalDrafts, and injects a
@@ -64,6 +64,8 @@ const WEEKLY_SECS: i64 = 7 * 24 * 60 * 60;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MindSpaceSettings {
     pub enabled: bool,
+    /// An explicit disable (including rollback) must survive subsequent writes.
+    pub initialize_on_write: bool,
     pub vault_path: Option<PathBuf>,
     pub state_path: Option<PathBuf>,
     pub space_id: Option<String>,
@@ -79,6 +81,7 @@ impl Default for MindSpaceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            initialize_on_write: true,
             vault_path: None,
             state_path: None,
             space_id: None,
@@ -217,7 +220,8 @@ pub(crate) struct MindSpaceRuntime {
     scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_started: Arc<AtomicBool>,
     watcher_started: Arc<AtomicBool>,
-    watcher_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
+    watcher_generation: Arc<tokio::sync::Mutex<u64>>,
+    watcher_token: Arc<Mutex<Option<CancellationToken>>>,
     watcher_status: Arc<Mutex<watcher::WatcherStatus>>,
     reassessment_tasks: Arc<Mutex<HashSet<String>>>,
     visual_workers: Arc<Mutex<HashSet<String>>>,
@@ -247,7 +251,8 @@ impl MindSpaceRuntime {
             scheduler_token: Arc::new(tokio::sync::Mutex::new(None)),
             scheduler_started: Arc::new(AtomicBool::new(false)),
             watcher_started: Arc::new(AtomicBool::new(false)),
-            watcher_token: Arc::new(tokio::sync::Mutex::new(None)),
+            watcher_generation: Arc::new(tokio::sync::Mutex::new(0)),
+            watcher_token: Arc::new(Mutex::new(None)),
             watcher_status: Arc::new(Mutex::new(watcher::WatcherStatus::default())),
             reassessment_tasks: Arc::new(Mutex::new(HashSet::new())),
             visual_workers: Arc::new(Mutex::new(HashSet::new())),
@@ -374,6 +379,12 @@ impl MindSpaceRuntime {
             return Err(format!(
                 "MindSpace state is not initialized at {}; run `leveler mindspace init` first",
                 config.state_path.display()
+            ));
+        }
+        if !config.vault_path.is_dir() {
+            return Err(format!(
+                "MindSpace Vault is missing at {}. Check the storage path before writing.",
+                config.vault_path.display()
             ));
         }
         let workspace_key = self.workspace_key();
@@ -632,27 +643,49 @@ impl MindSpaceRuntime {
     }
 
     pub(crate) fn ensure_watcher_task(&self, binding: ResolvedBinding) {
+        // Publish cancellation before spawning. A second setup command may
+        // switch Vaults before the first watch task has ever been polled.
+        let mut slot = self
+            .watcher_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.settings().enabled || self.watcher_started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let runtime = self.clone();
         let token = CancellationToken::new();
-        let watcher_token = self.watcher_token.clone();
-        tokio::spawn(async move {
-            {
-                let mut slot = watcher_token.lock().await;
-                *slot = Some(token.clone());
-            }
-            watcher::run_watcher(runtime.clone(), binding, token).await;
-            let mut slot = watcher_token.lock().await;
-            if slot.as_ref().is_some_and(|current| current.is_cancelled()) {
-                *slot = None;
-            }
-        });
+        *slot = Some(token.clone());
+        tokio::spawn(watcher::run_watcher(self.clone(), binding, token));
+    }
+
+    /// The writer and the config bridge may both see the same generation.
+    /// Stop the previous Vault once, then always bind to the latest route.
+    pub(crate) async fn refresh_watcher(&self) -> Result<(), String> {
+        let mut observed = self.watcher_generation.lock().await;
+        let version = self.config.snapshot().version;
+        if *observed == version {
+            return Ok(());
+        }
+        self.stop_watcher().await;
+        if self.watcher_started.load(Ordering::SeqCst) {
+            return Err("Previous MindSpace watcher is still stopping".to_owned());
+        }
+        if let Some(binding) = self.resolve_binding()? {
+            self.spawn_scheduler();
+            self.ensure_watcher_task(binding);
+        } else {
+            self.shutdown_workers().await;
+        }
+        *observed = version;
+        Ok(())
     }
 
     pub(crate) async fn stop_watcher(&self) {
-        if let Some(token) = self.watcher_token.lock().await.take() {
+        if let Some(token) = self
+            .watcher_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             token.cancel();
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -799,6 +832,111 @@ impl MindSpaceRuntime {
             .enqueue_for_prompt(session_id, range, eligible_len.saturating_sub(1))
             .map_err(|error| error.to_string())?;
         Ok(Some((range.start_turn(), range.through_turn())))
+    }
+
+    /// A first extraction was already leased in the previous queue. Commit
+    /// it with the original range and prompt index, without asking the model
+    /// for a second extraction or copying any earlier memory.
+    pub(crate) async fn adopt_capture(
+        &self,
+        job: &leveler_memory::CaptureJob,
+        outcome: &leveler_memory::CaptureOutcomeDraft,
+        db: &Database,
+        session_id: &SessionId,
+        model: &ModelRef,
+        capture_target: &MindSpaceSettings,
+    ) -> Result<bool, String> {
+        if !self.ensure_for_write(session_id.as_str(), true).await? {
+            return Ok(false);
+        }
+        let runtime = self.clone();
+        let job = job.clone();
+        let range = job.range;
+        let outcome = outcome.clone();
+        let mut expected = capture_target.clone();
+        let (binding, imported) = tokio::task::spawn_blocking(move || {
+            let binding = runtime
+                .resolve_binding()?
+                .ok_or("MindSpace was disabled during capture")?;
+            // An in-flight extraction must not follow a manual Space switch.
+            let memory = runtime.memory.config_for(Some(&job.session_id));
+            runtime.setup_defaults(&mut expected);
+            let target = runtime.resolved_config(&expected)?;
+            if !expected.can_initialize(memory, true)
+                || !runtime.settings().auto_capture
+                || target.vault_path != binding.config.vault_path
+                || target.state_path != binding.config.state_path
+            {
+                return Err("MindSpace target or capture policy changed during extraction".into());
+            }
+            let store = Self::open_capture_store(&binding.capture_layout)?;
+            let session = &job.session_id;
+            store.ensure_session(session).map_err(|e| e.to_string())?;
+            let cursor = store.cursors(session).map_err(|e| e.to_string())?;
+            if cursor.requested.saturating_add(1) < range.start_turn() {
+                let skip = leveler_memory::CaptureRange::try_new(
+                    cursor.requested + 1,
+                    range.start_turn() - 1,
+                )
+                .map_err(|e| e.to_string())?;
+                store
+                    .record_skipped_range(session, skip)
+                    .map_err(|e| e.to_string())?;
+            }
+            store
+                .enqueue_for_prompt(session, range, job.source_prompt_index)
+                .map_err(|e| e.to_string())?;
+            let request = ClaimRequest {
+                owner: leveler_core::new_uuid_string(),
+                now: leveler_core::now().timestamp(),
+                duration: DECISION_LEASE,
+            };
+            let lease = store
+                .claim_for_session(session, &request)
+                .map_err(|e| e.to_string())?
+                .ok_or("MindSpace capture is already claimed")?;
+            if lease.job.job_id != job.job_id {
+                store
+                    .release_cancelled(&lease, "different capture range")
+                    .map_err(|e| e.to_string())?;
+                return Err("Another MindSpace capture is pending for this session".to_owned());
+            }
+            let now = leveler_core::now().timestamp();
+            if let Err(error) = store.commit(&lease, &outcome, now) {
+                store
+                    .fail_retryable(&lease, now, &error.to_string())
+                    .map_err(|e| e.to_string())?;
+                return Err(error.to_string());
+            }
+            let (imported, _, errors) = Self::import_inbox_blocking(&binding)?;
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            Ok((binding, imported))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        self.record_activity(
+            session_id.as_str(),
+            MindSpaceActivity {
+                kind: "capturing".into(),
+                last_captured_range: Some((range.start_turn(), range.through_turn())),
+                last_imported_observations: imported,
+                ..Default::default()
+            },
+        );
+        if imported > 0 {
+            self.kick_automatic_dream(
+                binding,
+                db.clone(),
+                session_id.clone(),
+                model.clone(),
+                false,
+                "capture",
+            )
+            .await;
+        }
+        Ok(true)
     }
 
     /// Route one settled turn into MindSpace capture and schedule its worker.

@@ -30,6 +30,13 @@ const MANAGED_LABELS = {
   mkp_aliases: '别名',
 };
 
+const VISIBLE_MANAGED_KEYS = new Set(['mkp_title', 'mkp_status']);
+
+export function isHiddenManagedField(fieldOrKey) {
+  const key = typeof fieldOrKey === 'string' ? fieldOrKey : fieldOrKey?.key;
+  return Boolean(key && key.startsWith(MANAGED_PREFIX)) && !VISIBLE_MANAGED_KEYS.has(key);
+}
+
 const SUMMARY_MANAGED_KEYS = [
   'mkp_type', 'mkp_status', 'mkp_tags', 'mkp_sources', 'mkp_relations', 'mkp_aliases',
 ];
@@ -532,15 +539,16 @@ function replaceFieldValue(raw, field, token) {
 }
 
 /** Replace one custom top-level scalar or single-line flow array field. */
-export function updateFrontmatterField(text, key, input) {
+export function updateFrontmatterField(text, key, input, { allowManaged = false } = {}) {
   const raw = String(text ?? '');
   const fm = parseFrontmatter(raw);
   if (!fm.hasFrontmatter) throw new Error('当前笔记没有 Frontmatter');
   if (!fm.valid) throw new Error('Frontmatter 无法解析，请先在完整源码模式修复');
   const field = fm.fields.find(item => item.key === key);
   if (!field) throw new Error(`字段 ${key} 不存在`);
-  if (field.managed) throw new Error('托管字段只读，请在完整源码模式中编辑');
-  if (!field.editable || field.multiline || field.nested) throw new Error('该值需要完整源码模式编辑');
+  if (field.managed && !allowManaged) throw new Error('托管字段只读，请在完整源码模式中编辑');
+  if (!field.editable && !(allowManaged && field.managed)) throw new Error('该值需要完整源码模式编辑');
+  if (field.multiline || field.nested) throw new Error('该值需要完整源码模式编辑');
   const token = field.flowArray ? flowArrayToken(input) : quoteToken(field.style, input);
   const next = replaceFieldValue(raw, field, token);
   const check = parseFrontmatter(next);

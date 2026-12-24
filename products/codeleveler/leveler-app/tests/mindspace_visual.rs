@@ -131,6 +131,10 @@ struct Harness {
 }
 
 async fn harness(responses: Vec<MockResponse>) -> Harness {
+    scoped_harness(responses, false).await
+}
+
+async fn scoped_harness(responses: Vec<MockResponse>, standalone: bool) -> Harness {
     install_config();
     let root = fixture_root();
     let workspace = root.path().to_path_buf();
@@ -209,10 +213,13 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             .with_collaboration(leveler_agent::CollaborationMode::Chat),
     );
     let model = ModelRef::new("mock", "m");
-    let session = app
-        .create_session(&model, "mindspace visual integration")
-        .await
-        .unwrap();
+    let session = if standalone {
+        SessionId::new(leveler_client_protocol::mindspace::WORKSPACE_CHANNEL)
+    } else {
+        app.create_session(&model, "mindspace visual integration")
+            .await
+            .unwrap()
+    };
     let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
         model,
@@ -259,7 +266,7 @@ impl Harness {
     }
 
     async fn import(&self, path: &std::path::Path) -> (String, String) {
-        let mut rx = self.client.subscribe();
+        let mut rx = self.client.subscribe_session(&self.session);
         let query = leveler_core::CommandId::new("r41-import".to_owned());
         self.client
             .send(ClientCommand::ImportMindSpaceAsset {
@@ -288,7 +295,7 @@ impl Harness {
         command: ClientCommand,
         query: &str,
     ) -> leveler_client_protocol::UiMindSpaceActionResult {
-        let mut rx = self.client.subscribe();
+        let mut rx = self.client.subscribe_session(&self.session);
         let query_id = leveler_core::CommandId::new(query.to_owned());
         let command = with_query(command, query_id.clone());
         self.client.send(command).await.unwrap();
@@ -1557,12 +1564,22 @@ fn organizer_response(items: serde_json::Value) -> MockResponse {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_ocr_chunks_enter_organizer_proposals_with_model_derived_lineage() {
-    let harness = harness(vec![visual_response(ocr_output(
-        "R41_PROPOSAL_TOKEN 部署说明",
-    ))])
+    check_ocr_proposal(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_ocr_and_organizer_record_usage_without_creating_a_chat() {
+    check_ocr_proposal(true).await;
+}
+
+async fn check_ocr_proposal(standalone: bool) {
+    let harness = scoped_harness(
+        vec![visual_response(ocr_output("R41_PROPOSAL_TOKEN 部署说明"))],
+        standalone,
+    )
     .await;
     let (asset_id, hash) = harness.import(&diagram_png()).await;
-    let mut rx = harness.client.subscribe();
+    let mut rx = harness.client.subscribe_session(&harness.session);
     let plan = harness
         .request(
             ClientCommand::RequestMindSpaceVisualAnalysis {
@@ -1589,6 +1606,19 @@ async fn visual_ocr_chunks_enter_organizer_proposals_with_model_derived_lineage(
     let task = plan.visual_task_id.clone().unwrap();
     let completed = harness.wait_completed_update(&mut rx, &task).await;
     assert_eq!(completed.status, "completed");
+    let db = leveler_storage::Database::connect(&harness.root.path().join("state/sessions.db"))
+        .await
+        .unwrap();
+    let ledger = leveler_storage::ModelRequestRepository::new(&db)
+        .summarize_usage(None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger.lanes.len(),
+        1,
+        "OCR must be recorded before proposal generation"
+    );
+    assert_eq!(ledger.lanes[0].cost_usd_micros, Some(180));
     let service = harness.service();
     let chunks = service
         .state()
@@ -1687,4 +1717,36 @@ async fn visual_ocr_chunks_enter_organizer_proposals_with_model_derived_lineage(
     assert_eq!(payload["claimed_observations"][0]["model_derived"], true);
     assert_eq!(payload["claimed_observations"][0]["chunk_origin"], "ocr");
     assert!(user_content.contains("R41_PROPOSAL_TOKEN"));
+
+    let rows = sqlx::query_as::<_, (String, Option<String>, i64, i64, Option<i64>)>(
+        "SELECT kind, session_id, input_tokens, output_tokens, cost_usd_micros FROM model_requests ORDER BY rowid",
+    ).fetch_all(db.pool()).await.unwrap();
+    let owner = (!standalone).then(|| harness.session.as_str().to_owned());
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        ("mindspace_visual".into(), owner.clone(), 120, 30, Some(180))
+    );
+    assert_eq!(rows[1].0, "mindspace_asset_proposal");
+    assert_eq!(rows[1].1, owner);
+    assert_eq!((rows[1].2, rows[1].3), (300, 60));
+    let report = leveler_app::usage::query_usage(
+        &db,
+        &harness.session,
+        leveler_client_protocol::UiUsageScope::All,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.requests, 2);
+    assert_eq!((report.input_tokens, report.output_tokens), (420, 90));
+    if standalone {
+        assert!(
+            leveler_storage::SessionRepository::new(&db)
+                .list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

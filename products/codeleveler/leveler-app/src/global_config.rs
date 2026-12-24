@@ -290,8 +290,8 @@ impl GlobalMemory {
 
 /// `[mindspace]`: optional MindSpace knowledge foundation.
 ///
-/// Disabled by default. Enabling requires an explicitly initialized Space
-/// (state.sqlite must exist); ordinary startup never creates a Vault or state.
+/// An absent enable flag allows setup on the first memory write. Ordinary
+/// startup never creates a Vault or state, and explicit choices are sticky.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalMindspace {
@@ -323,6 +323,7 @@ impl GlobalMindspace {
         let defaults = crate::mindspace::MindSpaceSettings::default();
         crate::mindspace::MindSpaceSettings {
             enabled: self.enabled.unwrap_or(defaults.enabled),
+            initialize_on_write: self.enabled.is_none() && self.space_id.is_none(),
             vault_path: self.vault_path,
             state_path: self.state_path,
             space_id: self
@@ -1013,6 +1014,16 @@ impl GlobalConfig {
                 ))
             }
         }
+    }
+
+    /// Resolve only the settings needed to re-check a write under the config lock.
+    pub(crate) fn memory_settings(
+        self,
+    ) -> (
+        leveler_memory::config::MemoryConfig,
+        crate::mindspace::MindSpaceSettings,
+    ) {
+        (self.memory.resolve().0, self.mindspace.resolve())
     }
 
     /// Load the global config, or an empty one if the file is absent. A present

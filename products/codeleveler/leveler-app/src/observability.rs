@@ -160,9 +160,12 @@ pub(crate) async fn record_auxiliary_call_in_registry(
         created_at: leveler_core::now(),
         reasoning_effort: reasoning_effort.map(ToOwned::to_owned),
     };
-    leveler_storage::ModelRequestRepository::new(db)
-        .insert(&record)
-        .await
+    let ledger = leveler_storage::ModelRequestRepository::new(db);
+    if crate::mindspace::r3::chat_origin(session_id.as_str()).is_some() {
+        ledger.insert(&record).await
+    } else {
+        ledger.insert_without_session(&record).await
+    }
 }
 
 /// A stable class for an auxiliary call failure: never the provider's raw

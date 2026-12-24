@@ -1,7 +1,12 @@
-//! TUI Knowledge Space (`/memory` when MindSpace is the active backend).
+//! TUI Knowledge Space (`/mindspace` or `/memory` when MindSpace is the active backend).
 //!
 //! The page is a projection over the typed MindSpace protocol. It never opens
 //! `state.sqlite` or the Vault directly.
+
+mod setup;
+mod standalone;
+pub(crate) use setup::insert_text;
+pub use standalone::run;
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +46,7 @@ pub enum MindSpaceTab {
 
 #[derive(Debug, Default)]
 pub struct MindSpaceState {
+    setup: Option<Box<setup::Setup>>,
     pub active: bool,
     pub status: Option<UiMindSpaceStatus>,
     pub status_query: Option<CommandId>,
@@ -114,6 +120,22 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
                 return;
             }
             state.mindspace.status_query = None;
+            if state.mindspace.status.as_ref().is_some_and(|old| {
+                old.selected_space_id != status.selected_space_id
+                    || old.vault_path != status.vault_path
+                    || old.state_path != status.state_path
+                    || old.backend != status.backend
+            }) {
+                // Another client can switch the global space. Discard the old
+                // projection, but keep this user's form and pending action.
+                let old = std::mem::take(&mut state.mindspace);
+                activate(state);
+                state.mindspace.setup = old.setup;
+                state.mindspace.action_query = old.action_query;
+                state.mindspace.action_label = old.action_label;
+                state.mindspace.action_started = old.action_started;
+                state.mindspace.action_timed_out = old.action_timed_out;
+            }
             let previous = state.mindspace.status.as_ref().map(|old| {
                 (
                     old.counts.nodes,
@@ -526,12 +548,29 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
             action,
             result,
         } => {
+            if action == "configure_space" {
+                if query_id.is_none() || state.mindspace.action_query != query_id {
+                    return;
+                }
+                if result.ok {
+                    // Drop all cached lists, previews and outstanding queries before
+                    // requesting the new Space, even if the item counts match.
+                    state.mindspace.reset();
+                    activate(state);
+                } else if let Some(setup) = &mut state.mindspace.setup {
+                    setup.confirming = false;
+                }
+            }
             if state.mindspace.action_query == query_id {
                 state.mindspace.action_query = None;
                 state.mindspace.action_label = None;
                 state.mindspace.action_started = None;
             }
-            let message = format!("{} · {}", action.replace('_', " "), result.message);
+            let message = if action == "configure_space" {
+                result.message.clone()
+            } else {
+                format!("{} · {}", action.replace('_', " "), result.message)
+            };
             if result.ok {
                 state.mindspace.notice = Some(message.clone());
                 state.mindspace.error = None;
@@ -639,6 +678,19 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
 // ---------------------------------------------------------------------------
 // Activation and queries
 // ---------------------------------------------------------------------------
+
+pub fn open(state: &mut AppState) -> Vec<Effect> {
+    state.memory = Default::default();
+    state.mindspace.reset();
+    state.active_screen = Screen::Memory;
+    state.screen_scroll = 0;
+    activate(state);
+    if !state.runtime_connected {
+        state.mindspace.status_error = Some(state.t().connection_lost.to_string());
+        return Vec::new();
+    }
+    vec![send_status_query(state, Instant::now())]
+}
 
 pub fn activate(state: &mut AppState) {
     let now = Instant::now();
@@ -1255,6 +1307,9 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         return Vec::new();
     }
+    if state.mindspace.setup.is_some() {
+        return setup::key(state, key);
+    }
     if state.mindspace.filter_editing {
         handle_filter_key(state, key);
         return Vec::new();
@@ -1408,10 +1463,15 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
     }
     match key.code {
+        KeyCode::Char('c' | 'o') if key.modifiers.is_empty() => {
+            setup::start(state, key.code == KeyCode::Char('c'));
+            Vec::new()
+        }
         KeyCode::Esc => {
             crate::memory::close(state);
             Vec::new()
         }
+        _ if !primary_ready(state) && key.code != KeyCode::Char('r') => Vec::new(),
         KeyCode::Tab | KeyCode::BackTab => {
             let next = match state.mindspace.tab {
                 MindSpaceTab::Notes => MindSpaceTab::Proposals,
@@ -1682,6 +1742,10 @@ pub fn select_row(state: &mut AppState, key: &str) {
 }
 
 pub fn back(state: &mut AppState) {
+    if state.mindspace.setup.is_some() {
+        setup::key(state, &KeyEvent::from(KeyCode::Esc));
+        return;
+    }
     if state.mindspace.filter_editing {
         state.mindspace.filter_editing = false;
         return;
@@ -1747,17 +1811,45 @@ fn header_lines(state: &AppState, width: usize, text: &MindSpaceText) -> Vec<Lin
         return lines;
     };
     if !status.initialized || status.backend != "mindspace" {
-        let reason = status
+        if let Some(error) = status
             .error
-            .clone()
-            .or_else(|| status.reason.clone())
-            .unwrap_or_else(|| text.unavailable_disabled.to_owned());
-        push_wrapped(
-            &mut lines,
-            &format!("{} · {}", text.unavailable, reason),
-            Style::default().fg(theme.status.error),
-            width,
-        );
+            .as_deref()
+            .filter(|s| *s != "MindSpace is disabled")
+        {
+            push_wrapped(
+                &mut lines,
+                &format!("{} · {}", text.unavailable, error),
+                Style::default().fg(theme.status.error),
+                width,
+            );
+        } else {
+            push_wrapped(
+                &mut lines,
+                text.unavailable_disabled,
+                Style::default().fg(theme.text.primary),
+                width,
+            );
+        }
+        for (label, path) in [
+            (text.setup_fields[1], &status.vault_path),
+            (text.setup_fields[2], &status.state_path),
+        ] {
+            if let Some(path) = path {
+                lines.push(Line::default());
+                push_wrapped(
+                    &mut lines,
+                    label,
+                    Style::default().fg(theme.text.muted),
+                    width,
+                );
+                push_wrapped(
+                    &mut lines,
+                    path,
+                    Style::default().fg(theme.text.primary),
+                    width,
+                );
+            }
+        }
         return lines;
     }
     let space_name = status
@@ -1892,6 +1984,13 @@ fn header_lines(state: &AppState, width: usize, text: &MindSpaceText) -> Vec<Lin
 
 fn footer_hint(state: &AppState) -> String {
     let text = state.t().mindspace;
+    if !primary_ready(state) {
+        return if state.mindspace.status.is_some() {
+            format!("{} · {}", text.setup_choices, text.setup_close)
+        } else {
+            text.setup_close.to_owned()
+        };
+    }
     if state.mindspace.filter_editing {
         return text.footer_filter.to_owned();
     }
@@ -1900,12 +1999,15 @@ fn footer_hint(state: &AppState) -> String {
         Some("proposal") => text.footer_proposal_detail.to_owned(),
         Some("issue") => text.footer_issue_detail.to_owned(),
         Some("asset") => text.footer_asset_detail.to_owned(),
-        _ => match state.mindspace.tab {
-            MindSpaceTab::Notes => text.footer_notes.to_owned(),
-            MindSpaceTab::Proposals => text.footer_proposals.to_owned(),
-            MindSpaceTab::Issues => text.footer_issues.to_owned(),
-            MindSpaceTab::Resources => text.footer_assets.to_owned(),
-        },
+        _ => {
+            let hint = match state.mindspace.tab {
+                MindSpaceTab::Notes => text.footer_notes,
+                MindSpaceTab::Proposals => text.footer_proposals,
+                MindSpaceTab::Issues => text.footer_issues,
+                MindSpaceTab::Resources => text.footer_assets,
+            };
+            format!("{} · {hint}", text.setup_choices)
+        }
     }
 }
 
@@ -3082,6 +3184,10 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if inner.width < 4 || inner.height < 4 {
         return;
     }
+    if let Some(setup) = &state.mindspace.setup {
+        setup::render(frame, inner, state, setup);
+        return;
+    }
     let width = inner.width as usize;
     let header = header_lines(state, width, &state.t().mindspace);
     let header_rows = (header.len() as u16).min(inner.height.saturating_sub(3));
@@ -3711,6 +3817,192 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn mindspace_slash_opens_setup_without_a_model_turn() {
+        use crate::action::Action;
+        use crate::reducer::reduce;
+        let mut state = state();
+        state.runtime_connected = true;
+        state.composer.replace("/mindspace");
+        let effects = reduce(&mut state, Action::Key(KeyEvent::from(KeyCode::Enter)));
+        let [Effect::Send(ClientCommand::QueryMindSpace { query_id, .. })] = effects.as_slice()
+        else {
+            panic!("expected knowledge status only, got {effects:?}");
+        };
+        assert_eq!(state.active_screen, Screen::Memory);
+        assert!(state.mindspace.active);
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceLoaded {
+                query_id: query_id.clone(),
+                status: Box::new(UiMindSpaceStatus {
+                    backend: "legacy_memory".to_owned(),
+                    vault_path: Some("/vault".to_owned()),
+                    state_path: Some("/state".to_owned()),
+                    ..Default::default()
+                }),
+            },
+        );
+        let text = rendered(&mut state, 80, 24);
+        assert!(
+            text.contains("创建知识空间") && text.contains("打开已有知识空间"),
+            "{text}"
+        );
+        assert!(text.contains("/vault") && text.contains("/state"), "{text}");
+        assert!(text.contains("Esc 关闭"), "{text}");
+        assert!(handle_key(&mut state, &KeyEvent::from(KeyCode::Char('4'))).is_empty());
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('c')));
+        assert!(rendered(&mut state, 88, 24).contains("都必须为空或尚不存在"));
+    }
+
+    #[test]
+    fn external_space_switch_invalidates_even_same_size_lists() {
+        let mut state = active_state();
+        let id = CommandId::generate();
+        state.mindspace.status_query = Some(id.clone());
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceLoaded {
+                query_id: Some(id),
+                status: Box::new(UiMindSpaceStatus {
+                    selected_space_id: Some("sp_other".to_owned()),
+                    ..status()
+                }),
+            },
+        );
+        assert!(state.mindspace.nodes.is_empty() && state.mindspace.preview.is_none());
+        assert!(state.mindspace.proposals.is_empty() && state.mindspace.issues.is_empty());
+        assert!(!state.mindspace.nodes_loaded);
+    }
+
+    #[test]
+    fn setup_requires_confirmation_and_reloads_the_selected_space() {
+        use crate::action::Action;
+        use crate::reducer::reduce;
+        let press = |s: &mut AppState, code| reduce(s, Action::Key(KeyEvent::from(code)));
+        for create in [true, false] {
+            let mut state = active_state();
+            state.composer.replace("chat draft");
+            if create {
+                state.mindspace.status = Some(UiMindSpaceStatus {
+                    backend: "legacy_memory".into(),
+                    error: Some("MindSpace is disabled".into()),
+                    ..Default::default()
+                });
+            }
+            let root = std::env::temp_dir();
+            let vault = root.join("我的 笔记").display().to_string();
+            let db = root.join("data").display().to_string();
+            let status = state.mindspace.status.as_mut().unwrap();
+            status.vault_path = Some("/previous".into());
+            status.state_path = Some(db.clone());
+            assert!(press(&mut state, KeyCode::Char(if create { 'c' } else { 'o' })).is_empty());
+            assert!(rendered(&mut state, 80, 24).contains("/previous"));
+            if create {
+                reduce(&mut state, Action::TextInput("我的笔记".into()));
+                assert!(press(&mut state, KeyCode::Enter).is_empty());
+            }
+            reduce(
+                &mut state,
+                Action::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+            );
+            reduce(&mut state, Action::Paste(vault.clone()));
+            assert_eq!(state.composer.text(), "chat draft");
+            assert!(press(&mut state, KeyCode::Enter).is_empty());
+            assert!(press(&mut state, KeyCode::Enter).is_empty());
+            assert!(rendered(&mut state, 80, 24).contains("全局知识后端"));
+            let effects = press(&mut state, KeyCode::Char('y'));
+            let [Effect::Send(command)] = effects.as_slice() else {
+                panic!("expected one configure command, got {effects:?}");
+            };
+            let payload = serde_json::to_value(command).unwrap();
+            assert_eq!(payload["type"], "configure_mind_space");
+            assert_eq!(payload["create"], create);
+            assert_eq!(payload["vault_path"], vault);
+            assert_eq!(payload["state_path"], db);
+            assert_eq!(payload["name"], if create { "我的笔记" } else { "" });
+            assert!(press(&mut state, KeyCode::Char('y')).is_empty());
+            let query_id = state.mindspace.action_query.clone();
+            apply_runtime_event(
+                &mut state,
+                RuntimeEvent::MindSpaceActionFinished {
+                    query_id,
+                    action: "configure_space".into(),
+                    result: Box::new(UiMindSpaceActionResult {
+                        action: "configure_space".into(),
+                        ok: true,
+                        ..Default::default()
+                    }),
+                },
+            );
+            assert!(state.mindspace.nodes.is_empty());
+            assert!(matches!(
+                tail_queries(&mut state, Instant::now()).as_slice(),
+                [Effect::Send(ClientCommand::QueryMindSpace { .. })]
+            ));
+        }
+    }
+
+    #[test]
+    fn setup_timeout_refreshes_the_runtime_status_without_resubmitting() {
+        let mut state = active_state();
+        setup::start(&mut state, false);
+        assert!(begin_action(
+            &mut state,
+            CommandId::generate(),
+            "configure_space"
+        ));
+        state.mindspace.action_started = Some(Instant::now() - Duration::from_secs(25));
+        tail_queries(&mut state, Instant::now());
+        assert!(rendered(&mut state, 100, 24).contains("按 r 刷新确认"));
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('r')));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientCommand::QueryMindSpace { .. })]
+        ));
+        assert!(state.mindspace.setup.is_none() && state.mindspace.action_query.is_none());
+        assert!(state.mindspace.status.is_none() && state.mindspace.preview.is_none());
+    }
+
+    #[test]
+    fn setup_failure_keeps_paths_for_retry_and_escape_cancels() {
+        let mut state = active_state();
+        let path = std::env::temp_dir().display().to_string();
+        let status = state.mindspace.status.as_mut().unwrap();
+        status.vault_path = Some(path.clone());
+        status.state_path = Some(path.clone());
+        for code in [
+            KeyCode::Char('o'),
+            KeyCode::Enter,
+            KeyCode::Enter,
+            KeyCode::Char('y'),
+        ] {
+            handle_key(&mut state, &KeyEvent::from(code));
+        }
+        let query_id = state.mindspace.action_query.clone();
+        assert!(query_id.is_some());
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceActionFinished {
+                query_id,
+                action: "configure_space".into(),
+                result: Box::new(UiMindSpaceActionResult {
+                    action: "configure_space".into(),
+                    ok: false,
+                    message: "wrong state".into(),
+                    ..Default::default()
+                }),
+            },
+        );
+        let text = rendered(&mut state, 140, 24);
+        assert!(
+            text.contains("wrong state") && text.contains(&path),
+            "{text}"
+        );
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Esc));
+        assert!(rendered(&mut state, 140, 24).contains("R3 笔记"));
     }
 
     #[test]

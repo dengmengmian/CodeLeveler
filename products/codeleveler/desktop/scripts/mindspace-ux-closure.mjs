@@ -152,7 +152,7 @@ async function makeFixture(name, {
   await mkdir(workspace, { recursive: true });
   await writeFile(path.join(workspace, 'README.md'), `# UX closure workspace ${name}\n`);
   spawnSync('git', ['init', '-q'], { cwd: workspace });
-  spawnSync('git', ['add', '.']);
+  spawnSync('git', ['add', '.'], { cwd: workspace });
   spawnSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'seed'], { cwd: workspace });
   const env = { ...process.env, LEVELER_HOME: home };
   let spaceId = null;
@@ -289,17 +289,17 @@ async function runBackendStates() {
   try {
     await launchFixture(legacy);
     await legacy.page.waitForSelector('.ms-home-view');
-    await legacy.page.waitForFunction(() => document.querySelector('.ms-home-view')?.innerText.includes('Legacy Memory'), null, { timeout: 20000 });
+    await legacy.page.waitForSelector('.ms-setup');
     const home = await legacy.page.locator('.ms-home-view').innerText();
-    record('edge_legacy_home', home.includes('当前使用 Legacy Memory') && !home.includes('Vault:'), home);
+    record('edge_legacy_home', home.includes('创建知识空间') && home.includes('打开已有知识空间') && !home.includes('Vault:'), home);
     const explorer = await legacy.page.locator('.ms-explorer-scroll').innerText();
-    record('edge_legacy_explorer', explorer.includes('当前使用 Legacy Memory'), explorer);
+    record('edge_legacy_explorer', explorer.includes('当前使用原有记忆'), explorer);
     await shot(legacy, 'edge-legacy-light-1280');
     await legacy.page.locator('.ms-home-view button').filter({ hasText: '打开备份与切换' }).click();
     await legacy.page.waitForSelector('.ms-maintenance-view .ms-maintenance-host');
     await legacy.page.waitForFunction(() => document.querySelector('.ms-maintenance-tabs')?.innerText.includes('Token 与成本'), null, { timeout: 20000 });
     const tabs = await legacy.page.locator('.ms-maintenance-tabs button').allInnerTexts();
-    record('edge_legacy_maintenance_tabs', tabs.length === 2 && tabs.includes('Token 与成本') && tabs.includes('备份与切换'), tabs);
+    record('edge_legacy_maintenance_tabs', tabs.length === 3 && tabs.includes('存储路径') && tabs.includes('Token 与成本') && tabs.includes('备份与切换'), tabs);
     await legacy.page.waitForFunction(() => document.querySelector('.ms-maintenance-host')?.innerText.includes('记忆后端切换'), null, { timeout: 20000 });
     await shot(legacy, 'edge-legacy-maintenance-light-1280');
     states.push('legacy');
@@ -309,9 +309,9 @@ async function runBackendStates() {
   try {
     await launchFixture(disabled);
     await disabled.page.waitForSelector('.ms-home-view');
-    await disabled.page.waitForFunction(() => document.querySelector('.ms-home-view')?.innerText.includes('知识空间已禁用'), null, { timeout: 20000 });
+    await disabled.page.waitForSelector('.ms-setup');
     const home = await disabled.page.locator('.ms-home-view').innerText();
-    record('edge_disabled_home', home.includes('知识空间已禁用') && !home.includes('legacy memory rollout'), home);
+    record('edge_disabled_home', home.includes('创建知识空间') && home.includes('打开已有知识空间') && !home.includes('legacy memory rollout'), home);
     const explorer = await disabled.page.locator('.ms-explorer-scroll').innerText();
     record('edge_disabled_explorer', explorer.includes('知识空间已禁用'), explorer);
     states.push('disabled');
@@ -321,9 +321,10 @@ async function runBackendStates() {
   try {
     await launchFixture(uninitialized);
     await uninitialized.page.waitForSelector('.ms-home-view');
-    await uninitialized.page.waitForFunction(() => document.querySelector('.ms-home-view')?.innerText.includes('MindSpace 尚未初始化'), null, { timeout: 20000 });
+    await uninitialized.page.waitForSelector('.ms-setup');
     const home = await uninitialized.page.locator('.ms-home-view').innerText();
-    record('edge_uninitialized_home', home.includes('MindSpace 尚未初始化') && !home.includes('/home/mindspace/state'), home);
+    record('edge_uninitialized_home', home.includes('创建知识空间') && home.includes('打开已有知识空间')
+      && (await uninitialized.page.locator('.ms-explorer-scroll').innerText()).includes('知识空间尚未初始化') && !home.includes('/home/mindspace/state'), home);
     await shot(uninitialized, 'edge-uninitialized-light-1280');
     states.push('uninitialized');
   } finally { await cleanupFixture(uninitialized); }
@@ -338,9 +339,10 @@ async function runBackendStates() {
     const explorer = await empty.page.locator('.ms-explorer-scroll').innerText();
     record('edge_empty_vault_explorer', explorer.includes('暂无笔记'), explorer);
     await empty.page.locator('.ms-explorer-action').filter({ hasText: '新建笔记' }).click();
-    await empty.page.waitForSelector('dialog.ms-note-dialog[open]');
-    await empty.page.locator('dialog.ms-note-dialog button').filter({ hasText: '取消' }).click();
-    record('edge_empty_new_note_dialog', true);
+    await empty.page.locator('.ms-note-view .ms-inline-title').filter({ hasText: '未命名笔记' }).waitFor();
+    const emptyNote = await readFile(path.join(empty.vault, '00-Inbox', '未命名笔记.md'), 'utf8');
+    record('edge_empty_new_note_creates_markdown_directly',
+      emptyNote.includes('# 未命名笔记') && await empty.page.locator('dialog.ms-note-dialog').count() === 0, {});
     await shot(empty, 'edge-empty-vault-light-1280');
     states.push('empty');
   } finally { await cleanupFixture(empty); }
@@ -652,15 +654,19 @@ async function runActiveClosure() {
     await fixture.page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
     await fixture.page.waitForSelector('.ms-explorer-action');
     await fixture.page.locator('.ms-explorer-action').filter({ hasText: '新建笔记' }).click();
-    const noteDialog = fixture.page.locator('dialog.ms-note-dialog');
-    await noteDialog.waitFor({ state: 'visible', timeout: 10000 });
-    const fields = noteDialog.locator('.ms-field');
-    await fields.filter({ hasText: '标题' }).locator('input').fill('恢复前新增笔记');
-    await fields.filter({ hasText: '文件名' }).locator('input').fill('ux-restore-after');
-    await fields.filter({ hasText: 'Markdown' }).locator('textarea').fill('# 恢复前新增\n\nRECOVERY_AFTER_BACKUP_TOKEN\n');
-    await noteDialog.getByRole('button', { name: '创建笔记', exact: true }).click();
-    await fixture.page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-title')?.textContent.includes('恢复前新增笔记'), null, { timeout: 30000 });
-    const afterBackupPath = path.join(fixture.vault, '00-Inbox', 'ux-restore-after.md');
+    assert.equal(await fixture.page.locator('dialog.ms-note-dialog').count(), 0);
+    await fixture.page.waitForFunction(() => document.querySelector('.ms-note-view .ms-inline-title')?.textContent.includes('未命名笔记'), null, { timeout: 30000 });
+    const afterBackupPath = path.join(fixture.vault, '00-Inbox', '未命名笔记.md');
+    const noteTitle = fixture.page.locator('.ms-inline-title');
+    await noteTitle.click();
+    await fixture.page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    await fixture.page.keyboard.insertText('RECOVERY_AFTER_BACKUP_TOKEN');
+    await noteTitle.evaluate(element => element.blur());
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const saved = await readFile(afterBackupPath, 'utf8').catch(() => '');
+      if (saved.includes('RECOVERY_AFTER_BACKUP_TOKEN')) break;
+      await sleep(200);
+    }
     assert.match(await readFile(afterBackupPath, 'utf8'), /RECOVERY_AFTER_BACKUP_TOKEN/);
 
     await fixture.page.locator('.ms-rail-bottom .ms-rail-btn[aria-label="设置与维护"]').click();
@@ -717,7 +723,7 @@ async function runActiveClosure() {
       return tabs.includes('备份与切换') && tabs.includes('Token 与成本') && !tabs.includes('健康与设置');
     }, null, { timeout: 30000 });
     await fixture.page.locator('.ms-tab').filter({ hasText: '知识首页' }).click();
-    await fixture.page.waitForFunction(() => document.querySelector('.ms-home-view')?.innerText.includes('当前使用 Legacy Memory'), null, { timeout: 20000 });
+    await fixture.page.waitForFunction(() => document.querySelector('.ms-home-view .ms-setup') && document.querySelector('.ms-explorer-scroll')?.innerText.includes('当前使用原有记忆'), null, { timeout: 20000 });
     record('closure_workspace_reflects_rollback', true);
     await fixture.page.locator('.ms-rail-bottom .ms-rail-btn[aria-label="设置与维护"]').click();
     await fixture.page.waitForSelector('.ms-maintenance-view .ms-maintenance-host');
@@ -765,8 +771,8 @@ async function runActiveClosure() {
     await fixture.page.locator('.ms-review-mode button').filter({ hasText: 'AI 提案' }).click();
     await fixture.page.waitForFunction(() => [...document.querySelectorAll('.ms-review-row')].some(row => row.innerText.includes('未知示例')), null, { timeout: 20000 });
     await selectReviewRow(fixture, '未知示例');
-    const bridgeLines = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' }).stdout.split('\n')
-      .filter(line => line.includes(binary) && line.includes('desktop-bridge'));
+    const bridgeLines = spawnSync('ps', ['-ax', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout.split('\n')
+      .filter(line => Number(line.trim().split(/\s+/)[1]) === fixture.app.process().pid && line.includes(binary) && line.includes('desktop-bridge'));
     assert.equal(bridgeLines.length, 1, `expected one shared bridge, found ${bridgeLines.length}`);
     const bridgePid = Number(bridgeLines[0].trim().split(/\s+/)[0]);
     process.kill(bridgePid, 'SIGSTOP');
@@ -783,8 +789,8 @@ async function runActiveClosure() {
     }));
     record('runtime_disconnect_visible', disconnected.chrome.includes('Runtime 未连接') && disconnected.banner.includes('Runtime 连接已断开') && disconnected.retryVisible, disconnected);
     await fixture.page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 已连接'), null, { timeout: 30000 });
-    const bridgeAfter = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' }).stdout.split('\n')
-      .filter(line => line.includes(binary) && line.includes('desktop-bridge'));
+    const bridgeAfter = spawnSync('ps', ['-ax', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout.split('\n')
+      .filter(line => Number(line.trim().split(/\s+/)[1]) === fixture.app.process().pid && line.includes(binary) && line.includes('desktop-bridge'));
     assert.equal(bridgeAfter.length, 1, `expected one shared bridge after reconnect, found ${bridgeAfter.length}`);
     const bridgeAfterPid = Number(bridgeAfter[0].trim().split(/\s+/)[0]);
     assert.notEqual(bridgeAfterPid, bridgePid);
@@ -838,8 +844,6 @@ async function runVisionAndScale() {
     const bulk = largeNodes.filter(node => node.path.startsWith('03-Knowledge/批量节点')).slice(0, 40);
     record('large_fixture_nodes', largeNodes.length >= 300 && bulk.length >= 40, { nodes: largeNodes.length, bulk: bulk.length });
     await launchFixture(large, { openMindspace: false });
-    const sessionId = await large.chat.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
-    assert.ok(sessionId, 'chat session id missing');
     const tabs = [
       { key: 'home', type: 'home', id: null, title: '知识首页' },
       ...bulk.map(node => ({ key: `note:${node.node_id}`, type: 'note', id: node.node_id, title: node.title || node.path })),
@@ -858,7 +862,7 @@ async function runVisionAndScale() {
       graphRelationType: 'all',
       drafts: [],
     };
-    await large.chat.evaluate(({ key, value }) => localStorage.setItem(key, value), { key: `codeleveler.mindspace.workspace.v1.${sessionId}`, value: JSON.stringify(snapshot) });
+    await large.chat.evaluate(({ key, value }) => localStorage.setItem(key, value), { key: `codeleveler.mindspace.workspace.v1.space:${large.spaceId}`, value: JSON.stringify(snapshot) });
     await openMindspaceFor(large);
     await large.page.waitForFunction(() => document.querySelectorAll('.ms-tab').length >= 41, null, { timeout: 30000 });
     await large.app.evaluate(({ BrowserWindow }) => {
@@ -906,25 +910,20 @@ async function runVisionAndScale() {
     assert.equal(deny.status, 0, `policy update failed: ${deny.stderr}`);
     assert.equal(deny.stdout.trim(), '1', `expected one policy row updated: ${deny.stdout}`);
     await launchFixture(denied, { openMindspace: false });
-    const deniedSid = await denied.chat.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
-    assert.ok(deniedSid, 'denied fixture session id missing');
     const deniedSnapshot = {
       spaceId: deniedSpaceId,
-      tabs: [{ key: 'home', type: 'home', id: null, title: '知识首页' }],
+      tabs: [{ key: 'home', type: 'home', id: null, title: '受限 Space' }],
       activeKey: 'home', history: ['home'], historyIndex: 0, expanded: [], explorerOpen: true,
       inspectorOpen: true, inspectorTab: 'related', graphScope: 'global', graphRelationType: 'all', drafts: [],
     };
-    await denied.chat.evaluate(({ key, value }) => localStorage.setItem(key, value), { key: `codeleveler.mindspace.workspace.v1.${deniedSid}`, value: JSON.stringify(deniedSnapshot) });
+    await denied.chat.evaluate(({ key, value }) => localStorage.setItem(key, value), { key: `codeleveler.mindspace.workspace.v1.space:${deniedSpaceId}`, value: JSON.stringify(deniedSnapshot) });
     await openMindspaceFor(denied);
     await denied.page.waitForSelector('.ms-home-view');
-    await denied.page.waitForFunction(() => {
-      const home = document.querySelector('.ms-home-view')?.innerText ?? '';
-      const banner = document.querySelector('.ms-banner')?.innerText ?? '';
-      return /不存在或无权访问/.test(banner) && home.includes('概览') && !home.includes('正在读取知识空间');
-    }, null, { timeout: 20000 });
+    await denied.page.waitForFunction(() => document.querySelector('.ms-home-view')?.innerText.includes('概览'));
     const deniedText = await denied.page.locator('.ms-home-view').innerText();
-    const deniedBanner = await denied.page.locator('.ms-banner').first().innerText();
-    record('edge_unauthorized_space_falls_back_safely', deniedBanner.includes('不存在或无权访问') && deniedText.includes('概览') && !deniedText.includes('TypeError'), deniedBanner.slice(0, 200));
+    const deniedVisible = await denied.page.locator('.ms-space-select option, .ms-space-name, .ms-tab')
+      .filter({ hasText: '受限 Space' }).count();
+    record('edge_unauthorized_space_not_restored', !deniedVisible && !deniedText.includes('TypeError'), deniedText.slice(0, 200));
     await shot(denied, 'edge-unauthorized-space-light-1280');
   } finally { await cleanupFixture(denied); }
 }
