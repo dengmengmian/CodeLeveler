@@ -1,0 +1,24 @@
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running tests/r5_backup.rs (target/debug/deps/r5_backup-f0b3283f34a87993)
+
+running 16 tests
+test backup_records_external_reference_without_copying_it ... ok
+test backup_payload_is_owner_only ... ok
+test commit_and_forget_are_busy_while_backup_holds_scope_lease ... ok
+test active_commit_lease_blocks_backup_until_released ... ok
+test backup_captures_vault_state_and_is_verifiable ... ok
+test active_scope_lease_blocks_restore_until_released_and_restore_clears_ghosts ... ok
+test forget_revival_preflight_detects_forgotten_assets_sources_and_revisions ... ok
+test manifest_records_hashes_and_metadata_but_never_file_bodies ... ok
+test preflight_rejects_unsupported_backup_version_and_different_target_space ... ok
+test restore_blocks_or_explicitly_overrides_forget_revival ... ok
+test restore_into_isolated_home_recovers_nodes_sources_and_index_is_rebuilt ... ok
+test verify_detects_missing_payload_file_and_preflight_blocks ... ok
+test restore_refuses_to_overwrite_without_replace_and_keeps_displaced_data ... ok
+test verify_detects_payload_and_manifest_tampering ... ok
+test restore_rejects_target_state_owning_a_different_space ... ok
+test backup_while_vault_is_edited_stays_verifiable_and_restorable ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+

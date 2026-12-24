@@ -1,0 +1,449 @@
+{
+  "scope": "prepared exact 10,000-node dataset (R5 scale benchmark) + real Electron + shared bridge + real Runtime + typed protocol + isolated test HOME/profile/workspace",
+  "passed": true,
+  "checks": [
+    {
+      "name": "graph10k_dataset_exact_10000_nodes",
+      "passed": true,
+      "detail": {
+        "status": {
+          "initialized": true,
+          "index_status": "ready",
+          "spaces": [
+            {
+              "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+              "node_count": 10000,
+              "index_status": "ready"
+            }
+          ]
+        },
+        "state_counts": {
+          "nodes": 10000,
+          "relations": 9998,
+          "revisions": 10501,
+          "sources": 1221
+        },
+        "vault_files": 10011
+      }
+    },
+    {
+      "name": "graph10k_typed_protocol_query_bounded",
+      "passed": true,
+      "detail": {
+        "meta": {
+          "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+          "node_limit": 240,
+          "edge_limit": 480,
+          "total_nodes": 10000,
+          "total_edges": 239,
+          "truncated": true,
+          "nodes": 240,
+          "edges": 239
+        },
+        "samples": [
+          170.3,
+          135,
+          162
+        ]
+      }
+    },
+    {
+      "name": "graph10k_nodes_match_vault_and_edges_are_typed",
+      "passed": true,
+      "detail": {
+        "nodes": 240,
+        "pathsExist": 240,
+        "titlesMatch": 24,
+        "edgeKinds": {
+          "relation": 239
+        },
+        "relationEdges": 239,
+        "wikilinkEdges": 0,
+        "sampleNode": {
+          "path": "03-知识/set-00/note-00000.md",
+          "title": "知识节点 0"
+        },
+        "sampleEdges": [
+          {
+            "dangling": false,
+            "edge_id": "rel:rel_01makn2re996jj9z8eymyvfjh8",
+            "from_node_id": "nd_01makmxhc64zp4g7etyqqawxa0",
+            "kind": "relation",
+            "relation_id": "rel_01makn2re996jj9z8eymyvfjh8",
+            "relation_type": "related_to",
+            "sources": [],
+            "status": "active",
+            "to_node_id": "nd_01makmxhchp7ksr7gch28bfy08"
+          },
+          {
+            "dangling": false,
+            "edge_id": "rel:rel_01makn2re9vzbke09jjst0j297",
+            "from_node_id": "nd_01makmxhbnfkn8mgrtmv14t0vc",
+            "kind": "relation",
+            "relation_id": "rel_01makn2re9vzbke09jjst0j297",
+            "relation_type": "related_to",
+            "sources": [],
+            "status": "active",
+            "to_node_id": "nd_01makmxhc64zp4g7etyqqawxa0"
+          },
+          {
+            "dangling": false,
+            "edge_id": "rel:rel_01makn2rea0zcydb6zqcmppzxp",
+            "from_node_id": "nd_01makmxhenv4znph7bkcwr2zcj",
+            "kind": "relation",
+            "relation_id": "rel_01makn2rea0zcydb6zqcmppzxp",
+            "relation_type": "related_to",
+            "sources": [],
+            "status": "active",
+            "to_node_id": "nd_01makmxhf6ns5dee6k721spf3c"
+          }
+        ]
+      }
+    },
+    {
+      "name": "graph10k_ui_bounded_and_degraded",
+      "passed": true,
+      "detail": {
+        "stats": "显示 240 / 共 10000 个节点 · 238 / 共 239 条边 · 大图已简化",
+        "nodes": 240,
+        "edges": 238,
+        "degrade": true,
+        "degradeText": "大图简化显示：已隐藏部分标签与阴影以保证交互流畅",
+        "domTotal": 2071,
+        "toolbarRect": {
+          "top": 129,
+          "bottom": 210.09375,
+          "width": 734
+        },
+        "stageRect": {
+          "top": 210.09375,
+          "bottom": 721,
+          "width": 734,
+          "height": 510.90625
+        },
+        "lag": {
+          "maxLag_ms": 44,
+          "ticks": 5
+        }
+      }
+    },
+    {
+      "name": "graph10k_filter_usable",
+      "passed": true,
+      "detail": {
+        "wikilink": {
+          "stats": "显示 240 / 共 10000 个节点 · 0 / 共 239 条边 · 大图已简化",
+          "nodes": 240,
+          "edges": 0
+        },
+        "all": {
+          "stats": "显示 240 / 共 10000 个节点 · 238 / 共 239 条边 · 大图已简化",
+          "nodes": 240,
+          "edges": 238
+        }
+      }
+    },
+    {
+      "name": "graph10k_search_filters_nodes",
+      "passed": true,
+      "detail": {
+        "match": 1,
+        "dim": 239
+      }
+    },
+    {
+      "name": "graph10k_node_select_updates_inspector",
+      "passed": true,
+      "detail": {
+        "selected": "知识节点 0",
+        "inspector": "关联上下文\n关联\n来源\n历史\n选中节点\n知识节点 0\n笔记\nactive\n信任 user_authored\n03-知识/set-00/note-00000.md\n打开节点\n局部图谱\n正在读取节点关系与来源…"
+      }
+    },
+    {
+      "name": "graph10k_node_jump_opens_note",
+      "passed": true,
+      "detail": {
+        "jumpedTitle": "知识节点 0"
+      }
+    },
+    {
+      "name": "graph10k_local_graph_bounded",
+      "passed": true,
+      "detail": {
+        "stats": "局部图谱 · 1 个节点 · 0 条边",
+        "nodes": 1,
+        "edges": 0
+      }
+    },
+    {
+      "name": "graph10k_dom_bounded_across_toggles",
+      "passed": true,
+      "detail": {
+        "domSamples": [
+          2105,
+          430,
+          2105,
+          430,
+          2105,
+          430
+        ],
+        "globalSamples": [
+          2105,
+          2105,
+          2105
+        ],
+        "localSamples": [
+          430,
+          430,
+          430
+        ]
+      }
+    },
+    {
+      "name": "graph10k_desktop_responsive_after_graph",
+      "passed": true,
+      "detail": {
+        "responsiveness_ms": 2,
+        "errors": []
+      }
+    },
+    {
+      "name": "graph10k_dataset_unchanged_after_ui",
+      "passed": true,
+      "detail": {
+        "index_status": "ready",
+        "spaces": [
+          {
+            "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+            "name": "R5 Scale",
+            "kind": "personal",
+            "vault_path": "/private/tmp/leveler-ui-v1-10k-fixture/home/mindspace/vault",
+            "node_count": 10000,
+            "revision_count": 10501,
+            "pending_proposals": 19,
+            "index_status": "ready"
+          }
+        ],
+        "vaultFilesAfter": 10011
+      }
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "errors": [],
+  "timings_ms": {
+    "launch_to_first_assistant_reply": 1991,
+    "open_mindspace_window": 225,
+    "typed_graph_query": [
+      170.3,
+      135,
+      162
+    ],
+    "graph_first_render": 256,
+    "renderer_max_event_loop_lag": 44,
+    "filter_wikilink": 54,
+    "filter_all": 54,
+    "graph_search": 9,
+    "node_select": 9,
+    "node_jump": 104,
+    "local_graph": 38,
+    "ui_responsiveness_after_graph": 2
+  },
+  "memory": {
+    "before_graph": [
+      {
+        "type": "Browser",
+        "pid": 28312,
+        "memoryKB": 179808,
+        "cpuPercent": 0
+      },
+      {
+        "type": "GPU",
+        "pid": 28315,
+        "memoryKB": 92160,
+        "cpuPercent": 0
+      },
+      {
+        "type": "Utility",
+        "pid": 28316,
+        "memoryKB": 41600,
+        "cpuPercent": 0
+      },
+      {
+        "type": "Tab",
+        "pid": 28319,
+        "memoryKB": 148224,
+        "cpuPercent": 0
+      },
+      {
+        "type": "Tab",
+        "pid": 29078,
+        "memoryKB": 168864,
+        "cpuPercent": 0
+      }
+    ],
+    "after_graph": [
+      {
+        "type": "Browser",
+        "pid": 28312,
+        "memoryKB": 196288,
+        "cpuPercent": 1.411316855488245,
+        "idleWakeupsPerSecond": 26
+      },
+      {
+        "type": "GPU",
+        "pid": 28315,
+        "memoryKB": 106160,
+        "cpuPercent": 1.2074200802112365,
+        "idleWakeupsPerSecond": 158
+      },
+      {
+        "type": "Utility",
+        "pid": 28316,
+        "memoryKB": 41520,
+        "cpuPercent": 0,
+        "idleWakeupsPerSecond": 0
+      },
+      {
+        "type": "Tab",
+        "pid": 28319,
+        "memoryKB": 153072,
+        "cpuPercent": 0.16324050888493483,
+        "idleWakeupsPerSecond": 40
+      },
+      {
+        "type": "Tab",
+        "pid": 29078,
+        "memoryKB": 358272,
+        "cpuPercent": 6.486113306143641,
+        "idleWakeupsPerSecond": 50
+      }
+    ],
+    "renderer_js_heap": {
+      "usedJSHeapSize": 12733462,
+      "totalJSHeapSize": 24063306,
+      "jsHeapSizeLimit": 4395630592
+    }
+  },
+  "dataset": {
+    "seed": "r5-scale-seed-20261223-v1",
+    "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+    "prepared_root": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace",
+    "scale_report": "/tmp/leveler-ui-v1-10k-fixture/scale-10000.json",
+    "state_counts": {
+      "nodes": 10000,
+      "relations": 9998,
+      "revisions": 10501,
+      "sources": 1221
+    },
+    "dataset": {
+      "assets": 10,
+      "attention_issues": 20,
+      "extracted_chunks": 10,
+      "nodes": 10000,
+      "observations": 200,
+      "proposals": 20,
+      "relations": 9999,
+      "revisions": 10501,
+      "sources": 1000,
+      "tombstones": 10,
+      "vault_files": 10011,
+      "visual_ocr_chunks": 20
+    },
+    "index_db": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace/state/index.sqlite",
+    "index_sha256": "51b93da5c8549734ead9f3baecdc240c58eb3bf3925bea9582d08d6805ed47af",
+    "vault_files": 10011,
+    "index_status": "ready",
+    "cli_status": {
+      "initialized": true,
+      "index_status": "ready",
+      "spaces": [
+        {
+          "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+          "node_count": 10000,
+          "index_status": "ready"
+        }
+      ]
+    }
+  },
+  "graph": {
+    "meta": {
+      "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+      "node_limit": 240,
+      "edge_limit": 480,
+      "total_nodes": 10000,
+      "total_edges": 239,
+      "truncated": true,
+      "nodes": 240,
+      "edges": 239
+    },
+    "query_samples": [
+      {
+        "elapsed_ms": 170.3,
+        "meta": {
+          "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+          "node_limit": 240,
+          "edge_limit": 480,
+          "total_nodes": 10000,
+          "total_edges": 239,
+          "truncated": true,
+          "nodes": 240,
+          "edges": 239
+        }
+      },
+      {
+        "elapsed_ms": 135,
+        "meta": {
+          "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+          "node_limit": 240,
+          "edge_limit": 480,
+          "total_nodes": 10000,
+          "total_edges": 239,
+          "truncated": true,
+          "nodes": 240,
+          "edges": 239
+        }
+      },
+      {
+        "elapsed_ms": 162,
+        "meta": {
+          "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+          "node_limit": 240,
+          "edge_limit": 480,
+          "total_nodes": 10000,
+          "total_edges": 239,
+          "truncated": true,
+          "nodes": 240,
+          "edges": 239
+        }
+      }
+    ],
+    "ui": {
+      "stats": "显示 240 / 共 10000 个节点 · 238 / 共 239 条边 · 大图已简化",
+      "nodes": 240,
+      "edges": 238,
+      "degrade": true,
+      "degradeText": "大图简化显示：已隐藏部分标签与阴影以保证交互流畅",
+      "domTotal": 2071,
+      "toolbarRect": {
+        "top": 129,
+        "bottom": 210.09375,
+        "width": 734
+      },
+      "stageRect": {
+        "top": 210.09375,
+        "bottom": 721,
+        "width": 734,
+        "height": 510.90625
+      }
+    }
+  },
+  "runtime_head": "a049d37b7d8efba2edd431c30ce320ea925b4997",
+  "binary_version": "1.0.30 (a049d37b7d8e)",
+  "screenshots": [
+    "graph-10k-light-1280.png"
+  ]
+}

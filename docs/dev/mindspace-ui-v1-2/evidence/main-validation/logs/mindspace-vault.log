@@ -1,0 +1,32 @@
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.03s
+     Running tests/forget_safety.rs (target/debug/deps/forget_safety-5ff0e6159dc8b991)
+
+running 6 tests
+test tombstone_is_durable_before_unlink_and_recovery_completes_deletion ... ok
+test shared_blob_is_kept_when_still_referenced ... ok
+test pending_tombstone_with_changed_file_is_quarantined_not_deleted ... ok
+test forget_requires_matching_hash_and_is_idempotent ... ok
+test source_and_revision_forget_have_distinct_semantics ... ok
+test privacy_forget_purges_revisions_blobs_index_and_blocks_recreation ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/vault_consistency.rs (target/debug/deps/vault_consistency-8067db8e19c896a5)
+
+running 12 tests
+test path_escape_and_symlink_files_are_rejected_or_ignored ... ok
+test parse_errors_and_unsupported_versions_stay_untouched ... ok
+test adopts_plain_markdown_and_preserves_body_bytes ... ok
+test cjk_search_works_after_cross_directory_move ... ok
+test external_rename_and_move_preserve_stable_identity ... ok
+test duplicate_node_id_is_reported_without_rewriting_or_merging ... ok
+test broken_wikilinks_and_dangling_relations_are_reported_untouched ... ok
+test unique_content_match_moves_node_without_mkp_node ... ok
+test unicode_and_special_character_filenames_round_trip ... ok
+test preserves_unknown_frontmatter_fields_and_crlf_body ... ok
+test vault_relocation_preserves_identity_and_revisions ... ok
+test bulk_100_files_add_modify_move_delete ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.32s
+

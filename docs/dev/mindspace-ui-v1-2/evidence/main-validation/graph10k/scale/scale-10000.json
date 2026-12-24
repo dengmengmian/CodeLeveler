@@ -1,0 +1,104 @@
+{
+  "correctness": {
+    "cjk_queries_nonempty": 20,
+    "cjk_queries_total": 20,
+    "indexed_nodes_after_rebuild": 10000,
+    "recall_hits": 50,
+    "recall_queries": 50
+  },
+  "dataset": {
+    "assets": 10,
+    "attention_issues": 20,
+    "extracted_chunks": 10,
+    "nodes": 10000,
+    "observations": 200,
+    "proposals": 20,
+    "relations": 9999,
+    "revisions": 10501,
+    "sources": 1000,
+    "tombstones": 10,
+    "vault_files": 10011,
+    "visual_ocr_chunks": 20
+  },
+  "environment": {
+    "arch": "aarch64",
+    "code_version": "1.0.30",
+    "max_scan_files": 10000,
+    "os": "macos",
+    "profile": "debug"
+  },
+  "latency": {
+    "graph_depth2": {
+      "max_ms": 22.271583,
+      "mean_ms": 21.16,
+      "p50_ms": 21.079,
+      "p95_ms": 21.539,
+      "p99_ms": 22.272,
+      "samples": 20
+    },
+    "recall": {
+      "max_ms": 0.9821249999999999,
+      "mean_ms": 0.726,
+      "p50_ms": 0.722,
+      "p95_ms": 0.802,
+      "p99_ms": 0.982,
+      "samples": 50
+    },
+    "search_cjk": {
+      "max_ms": 5.8187500000000005,
+      "mean_ms": 5.505,
+      "p50_ms": 5.479,
+      "p95_ms": 5.64,
+      "p99_ms": 5.819,
+      "samples": 20
+    },
+    "search_shared": {
+      "max_ms": 1.621208,
+      "mean_ms": 1.49,
+      "p50_ms": 1.49,
+      "p95_ms": 1.561,
+      "p99_ms": 1.615,
+      "samples": 100
+    },
+    "search_unique": {
+      "max_ms": 0.959875,
+      "mean_ms": 0.622,
+      "p50_ms": 0.61,
+      "p95_ms": 0.697,
+      "p99_ms": 0.813,
+      "samples": 200
+    }
+  },
+  "paths": {
+    "index_db": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace/state/index.sqlite",
+    "state": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace/state",
+    "vault": "/tmp/leveler-ui-v1-10k-fixture/home/mindspace/vault"
+  },
+  "resources": {
+    "current_rss_mb": 206.09,
+    "index_bytes": 26963968,
+    "state_db_bytes": 29908992,
+    "state_tree_bytes": 65224868,
+    "state_tree_files": 10505,
+    "vault_bytes": 3931316
+  },
+  "seed": "r5-scale-seed-20261223-v1",
+  "space_id": "sp_01makmxgh8ydvaby5efcc6eb53",
+  "state_counts": {
+    "nodes": 10000,
+    "relations": 9998,
+    "revisions": 10501,
+    "sources": 1221
+  },
+  "timings_ms": {
+    "generate_corpus": 557.0,
+    "incremental_100_edit_reconcile": 5368.0,
+    "index_rebuild": 2565.0,
+    "initial_reconcile": 165804.0,
+    "list_nodes": 34.0,
+    "open_existing": 1.0,
+    "proposal_commit": 358.0,
+    "proposal_decide": 0.0,
+    "unchanged_reconcile": 1670.0
+  }
+}

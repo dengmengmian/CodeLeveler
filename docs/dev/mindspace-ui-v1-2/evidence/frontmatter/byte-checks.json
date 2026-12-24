@@ -1,0 +1,52 @@
+{
+  "generated_by": "actual production frontmatter module on clean main a049d37b",
+  "source_sha256": "6bceea2f686d622babab823003a0f87684fa997bea1df268dafe6834fbd02dee",
+  "parsed": {
+    "valid": true,
+    "error": null,
+    "field_count": 10,
+    "relations_kind": "sequence",
+    "relations_editable": false,
+    "raw_preserved": true
+  },
+  "author_edit": {
+    "before_sha256": "6bceea2f686d622babab823003a0f87684fa997bea1df268dafe6834fbd02dee",
+    "after_sha256": "54f4ebdf528da2766272ff1157de7186a9a9ccb44db416d6d5c103afadab3e24",
+    "changed_lines": [
+      {
+        "line": 16,
+        "before": "author: \"张三\"",
+        "after": "author: \"李四\""
+      }
+    ],
+    "relations_block_preserved": true,
+    "body_preserved": true
+  },
+  "title_edit": {
+    "before_sha256": "6bceea2f686d622babab823003a0f87684fa997bea1df268dafe6834fbd02dee",
+    "after_sha256": "d2a651361755907529d1d57445508cdda41e55997bee42db588d41ed16aa99d6",
+    "mkp_title_line": "mkp_title: \"关系笔记改名\"",
+    "h1_line": "# 关系笔记改名",
+    "custom_fields_preserved": true,
+    "relations_preserved": true,
+    "comment_preserved": true
+  },
+  "crlf": {
+    "original_crlf_count": 23,
+    "edited_crlf_count": 23,
+    "lone_lf_after_edit": 0,
+    "title_line": "mkp_title: \"CRLF 标题\"",
+    "h1_line": "# CRLF 标题"
+  },
+  "invalid_yaml": {
+    "valid": false,
+    "error": "unclosed_quote",
+    "bytes_unchanged_on_projection": true,
+    "source_sha256": "6bc1fb8f5fb77b8ce94be7cf02900c4ee57be8701f2911dca7ff403c98f96458"
+  },
+  "reading_projection": {
+    "has_frontmatter_fence_in_body": false,
+    "body_sha256": "a3196a2b1a0301b6ebd38835345c84dd543a4c4bb14fc0541d91abf377bb295d",
+    "title": "关系笔记"
+  }
+}

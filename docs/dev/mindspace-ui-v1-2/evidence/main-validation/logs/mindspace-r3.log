@@ -1,0 +1,14 @@
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s
+     Running tests/r3_direct_and_attention.rs (target/debug/deps/r3_direct_and_attention-e846d95f4565305d)
+
+running 6 tests
+test reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart ... ok
+test low_auto_auto_commit_never_overwrites_a_conflicting_file ... ok
+test defer_and_conflict_issues_persist_dedup_and_survive_reopen ... ok
+test user_note_gates_reject_traversal_secrets_and_duplicate_paths ... ok
+test low_auto_auto_commit_is_opt_in_bounded_and_only_for_inbox_inbox_creates ... ok
+test user_can_create_edit_and_restore_markdown_through_the_commit_authority ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+

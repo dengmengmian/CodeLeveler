@@ -1,0 +1,218 @@
+   Compiling serde_core v1.0.228
+   Compiling stable_deref_trait v1.2.1
+   Compiling num-traits v0.2.19
+   Compiling zerofrom v0.1.8
+   Compiling tokio v1.54.1
+   Compiling typenum v1.20.1
+   Compiling tracing v0.1.44
+   Compiling libsqlite3-sys v0.30.1
+   Compiling mio v1.2.1
+   Compiling yoke v0.8.3
+   Compiling generic-array v0.14.7
+   Compiling crypto-common v0.1.7
+   Compiling zerovec v0.11.6
+   Compiling zerotrie v0.2.4
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling ring v0.17.14
+   Compiling zeroize v1.9.0
+   Compiling tokio-stream v0.1.18
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling rustls-pki-types v1.15.0
+   Compiling icu_collections v2.1.1
+   Compiling regex-automata v0.4.16
+   Compiling icu_locale_core v2.1.1
+   Compiling rustls v0.23.46
+   Compiling getrandom v0.3.4
+   Compiling num-integer v0.1.46
+   Compiling atoi v2.0.0
+   Compiling num-bigint v0.4.8
+   Compiling compression-codecs v0.4.38
+   Compiling num-iter v0.1.45
+   Compiling num-rational v0.4.2
+   Compiling num-complex v0.4.6
+   Compiling webpki-roots v1.0.11
+   Compiling icu_provider v2.1.1
+   Compiling num v0.4.3
+   Compiling tree-sitter-bash v0.25.1
+   Compiling fraction v0.15.4
+   Compiling fancy-regex v0.14.0
+   Compiling icu_properties v2.1.2
+   Compiling icu_normalizer v2.1.1
+   Compiling regex v1.13.1
+   Compiling serde v1.0.228
+   Compiling serde_json v1.0.157
+   Compiling uuid v1.23.4
+   Compiling idna_adapter v1.2.1
+   Compiling idna v1.1.0
+   Compiling url v2.5.9
+   Compiling chrono v0.4.45
+   Compiling either v1.16.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling sqlx-core v0.8.6
+   Compiling serde_yaml_ng v0.10.0
+   Compiling rustls-webpki v0.103.16
+   Compiling leveler-lifecycle v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-lifecycle)
+   Compiling tree-sitter v0.25.10
+   Compiling ahash v0.8.12
+   Compiling fluent-uri v0.3.2
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling email_address v0.2.9
+   Compiling toml_edit v0.22.27
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-core)
+   Compiling referencing v0.26.2
+   Compiling tokio-util v0.7.18
+   Compiling hyper v1.10.1
+   Compiling leveler-extensions v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-extensions)
+   Compiling hyper-util v0.1.20
+   Compiling tower v0.5.3
+   Compiling tokio-rustls v0.26.4
+   Compiling async-compression v0.4.42
+   Compiling hyper-rustls v0.27.9
+   Compiling tower-http v0.6.11
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-grants)
+   Compiling uuid-simd v0.8.0
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-model)
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling tempfile v3.27.0
+   Compiling jsonschema v0.26.2
+   Compiling leveler-definition-trust v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-definition-trust)
+   Compiling sqlx-sqlite v0.8.6
+   Compiling reqwest v0.12.28
+   Compiling leveler-coding-workflow v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-workflow)
+   Compiling leveler-execution v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-execution)
+   Compiling toml v0.8.23
+   Compiling leveler-skills v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-skills)
+   Compiling leveler-test-support v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/tools/leveler-test-support)
+   Compiling sqlx-macros-core v0.8.6
+   Compiling leveler-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-protocol)
+   Compiling leveler-agent-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-agent-core)
+   Compiling leveler-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-context)
+   Compiling sqlx-macros v0.8.6
+   Compiling leveler-coding-context v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-context)
+   Compiling sqlx v0.8.6
+   Compiling leveler-provider v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-provider)
+   Compiling leveler-runtime-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-runtime-storage)
+   Compiling leveler-storage v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-storage)
+   Compiling leveler-engine-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-engine-core)
+   Compiling leveler-coding-engine v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.70s
+     Running unittests src/lib.rs (target/debug/deps/leveler_engine-d78c559ea913739b)
+
+running 110 tests
+test engine::crash_recovery_marker_tests::a_real_tool_failure_is_not_a_recovery_marker ... ok
+test engine::crash_recovery_marker_tests::the_user_acknowledged_marker_is_recognised_as_recovery_control ... ok
+test engine::crash_recovery_marker_tests::a_success_row_with_the_marker_text_is_not_an_acknowledgement ... ok
+test engine::multi_turn_session_tests::a_snapshot_that_breaks_the_invariant_is_not_used ... ok
+test engine::multi_turn_session_tests::a_bounded_load_keeps_a_tool_result_the_snapshot_owns ... ok
+test engine::multi_turn_session_tests::an_unpairable_join_is_not_silently_repaired ... ok
+test engine::multi_turn_session_tests::an_unwatermarked_snapshot_preserves_the_full_transcript ... ok
+test engine::multi_turn_session_tests::a_bounded_load_joins_the_tail_at_the_absolute_watermark ... ok
+test engine::multi_turn_session_tests::budget_prior_under_threshold_prefers_raw_over_stale_snapshot ... ok
+test engine::multi_turn_session_tests::unwatermarked_snapshot_does_not_duplicate_recent_messages ... ok
+test engine::multi_turn_session_tests::watermark_merge_survives_duplicate_rounds ... ok
+test event::contract_tests::full_context_and_model_content_are_local_only ... ok
+test event::compaction_ledger_event_tests::legacy_compacted_rows_still_deserialize_unchanged ... ok
+test event::contract_tests::lifecycle_and_control_surface_are_projectable ... ok
+test event::contract_tests::legacy_tool_started_without_risk_remains_readable_and_unknown ... ok
+test event::contract_tests::legacy_turn_finished_without_outcome_defaults_to_completed ... ok
+test event::contract_tests::delegation_stage_is_persisted_local_only_and_round_trips ... ok
+test event::contract_tests::persisted_events_round_trip_through_to_row_and_from_payload ... ok
+test event::contract_tests::source_and_model_content_have_no_public_projection ... ok
+test event::contract_tests::executed_tests_survive_command_window_serialization_including_zero ... ok
+test event::contract_tests::a_child_budget_limit_is_durable_and_optional ... ok
+test event::compaction_ledger_event_tests::a_compaction_ledger_round_trips_through_the_event_log ... ok
+test event::contract_tests::sub_agent_progress_has_a_transient_engine_event_shape ... ok
+test event::contract_tests::skill_delivery_audit_is_persisted_local_only_and_round_trips ... ok
+test event::contract_tests::transient_events_are_never_persisted_and_carry_no_replay_value ... ok
+test event::execution_kind_tests::legacy_orchestrate_kind_parses_as_direct ... ok
+test event::contract_tests::public_projection_does_not_serialize_sensitive_event_fields ... ok
+test event::contract_tests::rule_delivery_audit_is_persisted_local_only_and_round_trips ... ok
+test event::retired_memory_compatibility_tests::old_memory_rows_decode_without_restoring_a_product_interface ... ok
+test event::task_outcome_tests::a_tool_task_outcome_roundtrips_through_the_durable_log ... ok
+test event::contract_tests::tool_started_keeps_its_model_step_and_a_legacy_row_stays_unknown ... ok
+test event::turn_usage_tests::an_absent_cache_measurement_stays_absent ... ok
+test event::turn_usage_tests::booked_usage_sums_each_durable_request_once ... ok
+test log::tests::a_legacy_request_settles_without_inventing_a_tool_call ... ok
+test log::tests::a_clarification_is_pending_until_its_terminal_event ... ok
+test log::tests::a_legacy_request_row_remains_readable ... ok
+test log::tests::a_durable_skip_says_so_in_the_tool_result ... ok
+test log::tests::a_cancelled_task_invalidates_its_pending_question ... ok
+test log::tests::a_malformed_verification_report_still_fails_closed ... ok
+test log::tests::a_durable_answer_settles_the_question_and_closes_its_tool_call ... ok
+test log::tests::a_task_terminal_with_the_legacy_verification_string_still_replays ... ok
+test log::tests::a_task_terminal_written_before_the_verification_report_still_replays ... ok
+test log::tests::a_settled_clarification_never_returns_to_pending ... ok
+test log::tests::a_second_durable_answer_changes_nothing ... ok
+test log::tests::background_facts_pair_only_the_matching_start ... ok
+test log::tests::an_image_only_answer_is_durable_and_replayable ... ok
+test log::tests::child_reconciliation_reads_only_child_events ... ok
+test log::tests::corrupt_legacy_row_fails_closed_with_provenance_and_no_payload_echo ... ok
+test log::tests::checkpoint_cuts_keep_replacement_epochs_and_preserve_raw_recovery_evidence ... ok
+test log::tests::dangling_tool_calls_read_only_tool_and_approval_events ... ok
+test log::tests::event_log_works_over_the_memory_store_without_sqlite ... ok
+test log::tests::a_second_terminal_for_one_child_is_refused_at_write ... ok
+test log::tests::newer_schema_version_is_a_hard_error_on_replay ... ok
+test log::tests::a_fully_settled_session_has_no_unfinished_children ... ok
+test log::tests::pending_clarifications_keep_their_ask_order ... ok
+test log::tests::an_all_transient_batch_forwards_without_persisting ... ok
+test log::tests::latest_context_snapshot_is_scoped_to_the_requested_turn ... ok
+test log::tests::settling_an_unknown_request_is_reported_truthfully ... ok
+test log::tests::dangling_tool_calls_flags_started_without_finished ... ok
+test log::tests::a_batch_persists_canonicals_in_order_and_forwards_transients_in_place ... ok
+test log::tests::an_approval_marks_its_own_call_not_the_most_recent_one ... ok
+test log::tests::an_unattributed_approval_still_marks_the_most_recent_call ... ok
+test log::tests::replay_reconstructs_the_terminal_outcome_projection ... ok
+test ports::call_kind_policy_tests::auxiliary_kinds_never_implicitly_ask_for_max ... ok
+test ports::call_kind_policy_tests::compaction_asks_for_the_middle_not_the_floor ... ok
+test ports::call_kind_policy_tests::mechanical_auxiliary_tasks_ask_for_low ... ok
+test ports::call_kind_policy_tests::stored_tokens_round_trip_through_the_kind_taxonomy ... ok
+test ports::call_kind_policy_tests::the_users_own_work_keeps_the_resolved_policy ... ok
+test ports::priced_tests::a_proven_unsent_attempt_keeps_its_known_zero_cost ... ok
+test ports::priced_tests::a_reasoning_breakdown_does_not_change_the_price ... ok
+test ports::priced_tests::absent_usage_is_not_priced_as_free ... ok
+test ports::priced_tests::reasoning_does_not_invent_a_cost_for_an_unpriced_model ... ok
+test log::tests::transient_events_are_forwarded_but_not_persisted ... ok
+test recorders::approver_delegation_tests::recording_approver_reports_the_inner_approver_s_humanity ... ok
+test log::tests::persists_before_forwarding ... ok
+test recorders::tests::an_overflow_names_the_event_and_the_producer ... ok
+test recorders::tests::canonical_overflow_is_retained_and_reported ... ok
+test recorders::tests::flush_after_overload_reports_the_failure ... ok
+test recorders::tests::resource_approval_audit_uses_the_exact_host_request_binding ... ok
+test recorders::tests::a_four_agent_burst_fits_the_turn_s_buffer ... ok
+test recorders::tests::tool_timing_uses_one_monotonic_timeline_and_survives_the_event_queue ... ok
+test recorders::tests::transient_overflow_is_lossy_without_failing_the_turn ... ok
+test session_context::fold_semantics_tests::a_fatal_summarizer_error_is_not_hidden_as_soft_pressure ... ok
+test session_context::fold_semantics_tests::cancellation_is_never_swallowed_as_a_soft_summary_failure ... ok
+test session_context::fold_semantics_tests::extending_an_existing_snapshot_is_not_a_new_fold ... ok
+test session_context::fold_semantics_tests::hard_pressure_fails_explicitly_when_the_fold_still_cannot_fit ... ok
+test session_context::fold_semantics_tests::hard_pressure_folds_mechanically_when_no_briefing_arrives ... ok
+test session_context::fold_semantics_tests::hard_pressure_folds_with_a_briefing_when_one_arrives ... ok
+test session_context::fold_semantics_tests::no_pressure_never_folds ... ok
+test session_context::fold_semantics_tests::soft_pressure_folds_when_a_briefing_is_produced ... ok
+test session_context::fold_semantics_tests::soft_pressure_keeps_the_original_history_when_no_briefing_arrives ... ok
+test session_context::fold_semantics_tests::hard_pressure_reduces_saved_results_before_refusing_the_fold ... ok
+test session_context::history_projection_tests::a_persisted_legacy_row_is_projected_on_read ... ok
+test log::tests::replay_roundtrips_rich_payloads ... ok
+test session_context::transcript_start_tests::a_transcript_that_may_still_fit_is_loaded_whole ... ok
+test session_context::transcript_start_tests::a_watermark_bounds_a_transcript_that_cannot_fit ... ok
+test session_context::transcript_start_tests::a_zero_watermark_is_the_beginning ... ok
+test session_context::transcript_start_tests::no_watermark_means_no_bound ... ok
+test session_context::transcript_start_tests::the_earlier_of_the_two_watermarks_wins ... ok
+test turn::lineage_tests::internal_turn_payload_keeps_mechanical_identity_and_lineage ... ok
+test turn::lineage_tests::v1_initiating_payload_remains_readable ... ok
+test session_context::fold_semantics_tests::the_briefing_is_asked_for_the_rounds_the_fold_elides ... ok
+test turn::lineage_tests::v2_payload_round_trips_objective_and_root ... ok
+test window::tests::old_rows_still_decode ... ok
+test session_context::projection_pressure_tests::raw_reasoning_that_is_not_replayed_does_not_fold_history ... ok
+test log::tests::unknown_event_type_is_a_hard_error_on_replay ... ok
+test log::tests::workspace_snapshot_is_persisted_with_its_turn_and_call ... ok
+test log::tests::unfinished_children_are_the_ones_with_no_finish_event ... ok
+test log::tests::whole_session_replays_across_a_secret_bearing_event ... ok
+test reaper::tests::repeating_an_interruption_does_not_report_the_terminal_twice ... ok
+
+test result: ok. 110 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+

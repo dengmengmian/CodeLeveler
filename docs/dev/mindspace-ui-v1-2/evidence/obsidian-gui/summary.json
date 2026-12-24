@@ -1,0 +1,18 @@
+{
+  "app": "/Applications/Obsidian.app",
+  "version": "1.9.12",
+  "isolation": {
+    "profile": "/private/tmp/obs_v12/profile",
+    "vault": "/private/tmp/obs_v12/vault",
+    "home": "/tmp/obs_v12/home",
+    "note": "Existing user Obsidian process/profile was not stopped or modified; a separate isolated profile/process was launched."
+  },
+  "checks": {
+    "properties_projection": "Obsidian Properties showed author=张三, tags=[obsidian], mkp_version=1 for 测试.md",
+    "wikilink_reading_view": "Reading view rendered internal link 另一篇 and click opened 另一篇 with backlink 返回 测试",
+    "external_edit_saved": "Obsidian saved OBSIDIAN_GUI_EDIT to 测试.md and OBSIDIAN_ROUNDTRIP_V12 to Runtime-created 03-Knowledge/兼容笔记.md",
+    "properties_edit_saved": "Editing author via Obsidian Properties wrote author: 李四; tags/mkp_version/body remained",
+    "runtime_roundtrip": "Runtime reconcile after Obsidian edit reported external_edits=1, identity_conflicts=0, parse_errors=0, index_synced=true; node_id nd_01maknc5470j4rv3b4afpvd2c8 preserved at 03-Knowledge/兼容笔记.md"
+  },
+  "screenshots": ["shot-reading2.png", "shot-link2.png", "prop-edited-ok.png", "runtime-note-edited.png"]
+}

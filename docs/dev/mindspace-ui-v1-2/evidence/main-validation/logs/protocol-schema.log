@@ -1,0 +1,25 @@
+   Compiling serde_derive_internals v0.29.1
+   Compiling futures-macro v0.3.32
+   Compiling tokio v1.54.1
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-core)
+   Compiling async-trait v0.1.89
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/domains/coding/leveler-coding-grants)
+   Compiling schemars_derive v0.8.22
+   Compiling futures-util v0.3.32
+   Compiling schemars v0.8.22
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-core)
+   Compiling futures-executor v0.3.32
+   Compiling tokio-util v0.7.18
+   Compiling futures v0.3.32
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/runtime/leveler-model)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/products/codeleveler/leveler-client-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.44s
+     Running tests/schema_export.rs (target/debug/deps/schema_export-c09b06a7090c7348)
+
+running 3 tests
+test client_command_schema_is_current ... ok
+test ui_session_snapshot_schema_is_current ... ok
+test runtime_event_schema_is_current ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+

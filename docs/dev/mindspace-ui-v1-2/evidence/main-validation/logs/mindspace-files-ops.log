@@ -1,0 +1,63 @@
+   Compiling serde_core v1.0.228
+   Compiling crypto-common v0.2.2
+   Compiling cc v1.2.66
+   Compiling zerocopy v0.8.53
+   Compiling ahash v0.8.12
+   Compiling syn v2.0.118
+   Compiling serde v1.0.228
+   Compiling smallvec v1.16.7
+   Compiling cipher v0.5.2
+   Compiling getrandom v0.4.3
+   Compiling libsqlite3-sys v0.30.1
+   Compiling num-traits v0.2.19
+   Compiling serde_derive v1.0.228
+   Compiling hashbrown v0.17.1
+   Compiling simd-adler32 v0.3.9
+   Compiling rustix v1.1.6
+   Compiling indexmap v2.14.0
+   Compiling digest v0.11.3
+   Compiling miniz_oxide v0.8.9
+   Compiling nix v0.29.0
+   Compiling thiserror-impl v2.0.18
+   Compiling parking_lot_core v0.9.12
+   Compiling blake3 v1.8.7
+   Compiling aho-corasick v1.1.4
+   Compiling serde_json v1.0.157
+   Compiling regex-automata v0.4.16
+   Compiling hashbrown v0.14.5
+   Compiling hashlink v0.9.1
+   Compiling parking_lot v0.12.5
+   Compiling thiserror v2.0.18
+   Compiling flate2 v1.1.9
+   Compiling tokio-macros v2.7.0
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling mio v1.2.1
+   Compiling aes v0.9.4
+   Compiling tempfile v3.27.0
+   Compiling rusqlite v0.32.1
+   Compiling tokio v1.54.1
+   Compiling tracing v0.1.44
+   Compiling regex v1.13.1
+   Compiling sha2 v0.11.0
+   Compiling md-5 v0.11.0
+   Compiling ecb v0.2.1
+   Compiling cbc v0.2.1
+   Compiling log v0.4.33
+   Compiling zip v6.0.0
+   Compiling getrandom v0.2.17
+   Compiling lopdf v0.48.0
+   Compiling chrono v0.4.45
+   Compiling serde_yaml_ng v0.10.0
+   Compiling leveler-memory v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-memory)
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.91s
+     Running tests/files_ops.rs (target/debug/deps/files_ops-904a2ed969c9e945)
+
+running 3 tests
+test file_operations_enforce_runtime_write_authorization_not_only_ui_checks ... ok
+test moving_a_folder_updates_depth_relative_links ... ok
+test directory_and_note_operations_preserve_identity_links_and_cas ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+

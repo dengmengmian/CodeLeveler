@@ -1,0 +1,37 @@
+   Compiling leveler-mindspace v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler/capabilities/leveler-mindspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.15s
+     Running tests/r41_visual.rs (target/debug/deps/r41_visual-3e90ef7bbc422e63)
+
+running 5 tests
+test visual_output_validation_distinguishes_no_text_from_invalid_json ... ok
+test pdf_outline_identifies_text_pages_and_blank_scanned_pages ... ok
+test visual_rows_are_bounded_and_deterministic ... ok
+test visual_recovery_never_replays_dispatched_unknown_remote_work ... ok
+test visual_completion_builds_model_derived_lineage_search_and_forget ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/r4_assets.rs (target/debug/deps/r4_assets-018e5641f1912d10)
+
+running 18 tests
+test filename_validation_rejects_unsafe_names ... ok
+test external_reference_permission_denied_is_distinct_from_missing ... ok
+test docx_paragraphs_headings_and_tables_are_extracted_without_fake_pages ... ok
+test dedup_keeps_original_name_and_new_bytes_with_same_name_stay_separate ... ok
+test crash_windows_recover_only_verified_bytes_and_report_unverifiable_state ... ok
+test external_reference_registration_extraction_change_and_forget_boundaries ... ok
+test forgetting_a_citing_node_never_deletes_the_shared_asset_original ... ok
+test forget_asset_is_tombstone_first_removes_index_and_refuses_reimport ... ok
+test assets_stay_isolated_between_spaces_sharing_one_state_database ... ok
+test forgetting_one_chunk_source_removes_only_that_derived_chunk ... ok
+test image_formats_are_identified_with_dimensions_and_no_fake_understanding ... ok
+test managed_import_pdf_chinese_extracts_pages_and_search_grounding ... ok
+test moved_managed_original_is_relocated_by_hash_with_stable_asset_and_source_identity ... ok
+test real_cupsfilter_pdf_fixtures_extract_normalized_chinese_pages ... ok
+test rebuild_index_reincludes_assets_and_missing_index_is_reported ... ok
+test scanned_corrupt_and_unsupported_documents_report_explicit_limits ... ok
+test txt_utf8_utf16_and_invalid_encoding_are_explicit ... ok
+test long_documents_are_bounded_and_partially_reported ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+

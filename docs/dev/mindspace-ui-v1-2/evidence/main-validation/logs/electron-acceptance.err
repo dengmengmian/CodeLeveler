@@ -1,0 +1,14 @@
+[ui-v1.2] launch-and-open
+[ui-v1.2] frontmatter-zero-indent-and-direct-edit
+[ui-v1.2] autosave-body-property-title-lossless
+[ui-v1.2] live-preview-source-crlf-selection-protection
+[ui-v1.2] reading-mode-complex-markdown-safety
+[ui-v1.2] invalid-yaml-reading-and-edit
+[ui-v1.2] conflict-and-draft-protection
+[ui-v1.2] file-tree-context-menus-and-operations
+[ui-v1.2] force-graph-interactions-and-settings
+[ui-v1.2] assets-reader-regression
+[ui-v1.2] dirty-close-dialog
+[ui-v1.2] review-and-maintenance-regression
+[ui-v1.2] responsive-and-theme
+[ui-v1.2] PASS (63 checks, 11 screenshots)

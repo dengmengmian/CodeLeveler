@@ -1,0 +1,902 @@
+{
+  "scope": "real Electron 44.5.1 + Bridge + real Runtime + isolated HOME/Vault/State/profile/workspace + test-only SSE provider",
+  "platform": "darwin",
+  "arch": "arm64",
+  "binary": "/Users/mengmian/Develop/app/CodeLeveler/target/debug/leveler",
+  "binary_version": "1.0.30 (a049d37b7d8e)",
+  "binary_sha256": "74c80db78b36639b32d758c12b0aa4f684b6eb16718603e9b3102ff1a6ab64ce",
+  "runtime_head": "a049d37b7d8efba2edd431c30ce320ea925b4997",
+  "started_at": "2026-12-24T10:24:42.637Z",
+  "passed": true,
+  "checks": [
+    {
+      "name": "independent_mindspace_window_and_runtime_ready",
+      "passed": true,
+      "detail": {
+        "windows": 2
+      }
+    },
+    {
+      "name": "chat_preservation_main_window_still_shows_reply",
+      "passed": true,
+      "detail": "CodeLeveler"
+    },
+    {
+      "name": "default_direct_edit_hides_serde_yaml_frontmatter_and_duplicate_h1",
+      "passed": true,
+      "detail": {
+        "mode": "edit",
+        "source": "body",
+        "fmState": "valid",
+        "content": "这是正文，包含 自身相对 与 复杂渲染。\n\n\n小节\n\n\n•列表项\n\n",
+        "title": "关系笔记",
+        "hasEditor": true,
+        "hasFormatBar": false,
+        "properties": 1,
+        "h1InEditor": 0,
+        "cmH1Lines": 0,
+        "saveButtons": 0,
+        "modeButtons": [
+          "阅读",
+          "编辑",
+          "源码"
+        ]
+      }
+    },
+    {
+      "name": "properties_projection_managed_readonly_and_lossless_custom_fields",
+      "passed": true,
+      "detail": {
+        "rows": [
+          {
+            "key": "mkp_version",
+            "managed": "true",
+            "text": "版本\nmkp_version\n托管\n1",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_space",
+            "managed": "true",
+            "text": "Space\nmkp_space\n托管\nsp_01maks9sfwjpkxet5jnrkvg42d",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_node",
+            "managed": "true",
+            "text": "节点\nmkp_node\n托管\nnd_01maks9sgh10fr1f8t3p7g40f9",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_type",
+            "managed": "true",
+            "text": "类型\nmkp_type\n托管\nnote",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_title",
+            "managed": "true",
+            "text": "标题\nmkp_title\n托管\n关系笔记",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_status",
+            "managed": "true",
+            "text": "状态\nmkp_status\n托管\nactive",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_created",
+            "managed": "true",
+            "text": "创建\nmkp_created\n托管\n2026-12-24T10:24:43Z",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_updated",
+            "managed": "true",
+            "text": "更新\nmkp_updated\n托管\n2026-12-24T10:24:43Z",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "mkp_relations",
+            "managed": "true",
+            "text": "关系\nmkp_relations\n托管\n1 项",
+            "hasInput": false,
+            "hasSourceButton": false
+          },
+          {
+            "key": "author",
+            "managed": "false",
+            "text": "author",
+            "hasInput": true,
+            "hasSourceButton": false
+          },
+          {
+            "key": "tags",
+            "managed": "false",
+            "text": "tags",
+            "hasInput": true,
+            "hasSourceButton": false
+          },
+          {
+            "key": "summary",
+            "managed": "false",
+            "text": "summary\n多行摘要第一行\n第二行\n\n源码编辑",
+            "hasInput": false,
+            "hasSourceButton": true
+          },
+          {
+            "key": "nested_obj",
+            "managed": "false",
+            "text": "nested_obj\n{\"inner\":\"value\"}\n源码编辑",
+            "hasInput": false,
+            "hasSourceButton": true
+          },
+          {
+            "key": "unknown_flag",
+            "managed": "false",
+            "text": "unknown_flag",
+            "hasInput": true,
+            "hasSourceButton": false
+          }
+        ],
+        "summary": "属性 14\n属性摘要 · MindSpace 元数据 9 · 自定义属性 5\n收起"
+      }
+    },
+    {
+      "name": "body_edit_autosaves_through_runtime_cas_without_touching_frontmatter",
+      "passed": true,
+      "detail": {
+        "before": 573,
+        "after": 591
+      }
+    },
+    {
+      "name": "property_edit_replaces_only_target_line_with_crlf_and_order_preserved",
+      "passed": true,
+      "detail": {
+        "authorLine": "author: \"李四\""
+      }
+    },
+    {
+      "name": "inline_title_syncs_h1_and_mkp_title_in_one_document_update",
+      "passed": true,
+      "detail": {
+        "title": [
+          "mkp_title: \"关系笔记改名\"",
+          "# 关系笔记改名"
+        ]
+      }
+    },
+    {
+      "name": "live_preview_applies_view_only_markers_on_non_active_lines",
+      "passed": true,
+      "detail": {
+        "h2": 1,
+        "strong": 1,
+        "list": 7,
+        "code": 4,
+        "content": "正文 粗体 斜体 删除 行内代码。\n\n\n二级标题\n\n\n三级标题\n\n\n四级标题\n\n\n五级标题\n\n\n六级标题\n\n\n- [x] 完成任务\n- [ ] 未完成任务\n\n\n•一级\n  •嵌套一\n  •嵌套二\n\n\n1. 第一\n2. 第二\n\n\n引用内容\n\n\n\n\n```js\nconst answer = 42;\nfunction add(a, b) { return a + b; }\n```\n\n\n```python\ndef greet(name):\n    return f\"hello {name}\"\n```\n\n\n| 名称 | 数量 | 说明 |"
+      }
+    },
+    {
+      "name": "keyboard_undo_redo_selection_bubble_and_list_continuation",
+      "passed": true,
+      "detail": {
+        "selectionBarVisible": true,
+        "boldApplied": true,
+        "listTail": "恢复与长文档排版。\n\n\n滚动段落 34：用于验证阅读模式滚动位置恢复与长文档排版。\n滚动段落 35：用于验证阅读模式滚动位置恢复与长文档排版。\n\n\n滚动段落 36：用于验证阅读模式滚动位置恢复与长文档排版。\n\n\n•列表第一项\n- 列表第二项"
+      }
+    },
+    {
+      "name": "ime_composition_input_commits_cleanly",
+      "passed": true,
+      "detail": {
+        "supported": true,
+        "ok": true
+      }
+    },
+    {
+      "name": "source_mode_shows_full_raw_markdown_with_frontmatter_and_h1",
+      "passed": true,
+      "detail": "---\nmkp_version: 1\nmkp_space: sp_01maks9sfwjpkxet5jnrkvg42d\nmkp_node: nd_01maks9sj3zz095r8qew211049\nmkp_type: note\nmkp_title: \"复杂渲染\"\nmkp_status: active\nmkp_crea"
+    },
+    {
+      "name": "fold_selection_guard_keeps_frontmatter_and_crlf_bytes_exact",
+      "passed": true,
+      "detail": {
+        "fmTail": "ctive\r\n---\r\n# CRLF笔记\r\nBODY_GUARD_V12 \r\n首段。\r\n",
+        "info": true
+      }
+    },
+    {
+      "name": "markdown_gfm_rendering_code_tables_tasks_images_links_and_safety",
+      "passed": true,
+      "detail": {
+        "h2": 1,
+        "h3": 1,
+        "h4": 1,
+        "tasks": [
+          {
+            "disabled": true,
+            "checked": true,
+            "label": "已完成任务"
+          },
+          {
+            "disabled": true,
+            "checked": false,
+            "label": "未完成任务"
+          }
+        ],
+        "codeBlocks": 2,
+        "highlighted": 10,
+        "copyButtons": 2,
+        "tableTabIndex": "0",
+        "tableScrolls": true,
+        "pageOverflow": false,
+        "imgSrc": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAAZElEQVR4nO3PUQkAIBTAwJfEnIY1jCH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY8dgHf51kAan93JgAAAABJRU5ErkJggg==",
+        "imgAlt": "示意图",
+        "imgWidth": 64,
+        "caption": "示意图 · 图标题",
+        "missingImages": 2,
+        "external": {
+          "href": "https://example.com/docs",
+          "target": "_blank",
+          "rel": "noopener noreferrer"
+        },
+        "anchors": [
+          "https://example.com/docs"
+        ],
+        "rejected": [
+          "危险"
+        ],
+        "xss": false,
+        "scripts": 0,
+        "rawHtmlVisible": true,
+        "wikilinkResolved": 2,
+        "wikilinkMissing": 1,
+        "titleCount": 1,
+        "yamlLeak": false
+      }
+    },
+    {
+      "name": "code_copy_copies_exact_source",
+      "passed": true,
+      "detail": "const answer = 42;\nfunction add(a, b) { return a + b; }"
+    },
+    {
+      "name": "image_lightbox_opens_and_esc_returns",
+      "passed": true,
+      "detail": {
+        "lightboxOpen": true
+      }
+    },
+    {
+      "name": "toc_lists_h2_h4_and_navigates",
+      "passed": true,
+      "detail": [
+        "二级标题",
+        "三级标题",
+        "四级标题"
+      ]
+    },
+    {
+      "name": "document_find_highlights_matches_and_escape_closes",
+      "passed": true,
+      "detail": {
+        "count": "1/1",
+        "highlight": true
+      }
+    },
+    {
+      "name": "reading_scroll_position_restores_across_tab_switch",
+      "passed": true,
+      "detail": {
+        "scrollBefore": 640,
+        "scrollAfter": 640
+      }
+    },
+    {
+      "name": "relative_link_from_reading_opens_target_and_keeps_reading_mode",
+      "passed": true,
+      "detail": {
+        "readLinkMode": "read"
+      }
+    },
+    {
+      "name": "missing_wikilink_is_marked_and_click_does_not_create_note",
+      "passed": true,
+      "detail": {}
+    },
+    {
+      "name": "invalid_yaml_switches_to_full_source_warning_and_keeps_bytes",
+      "passed": true,
+      "detail": "Frontmatter 无法解析\n已保留完整源码，未修改原始内容\n\nFrontmatter 中存在未闭合的引号。\n\n当前显示完整 Markdown 源码；修复 Frontmatter 后方可切换回正文"
+    },
+    {
+      "name": "invalid_yaml_reading_shows_warning_and_raw_readonly_without_rendering_yaml",
+      "passed": true,
+      "detail": {
+        "warning": "Frontmatter 无法解析：Frontmatter 中存在未闭合的引号。。已保留完整原文，未把 YAML 当正文渲染。\n切到完整源码修复",
+        "text": "---\nmkp_version: 1\nmkp_space: sp_01maks9sfwjpkxet5jnrkvg42d\nmkp_node: nd_01maks9"
+      }
+    },
+    {
+      "name": "cas_conflict_preserves_both_sides_pauses_autosave_and_never_overwrites",
+      "passed": true,
+      "detail": {
+        "status": "conflict",
+        "diskUnchanged": true,
+        "text": "保存冲突：未覆盖任何一方内容\n\n内容已发生变化，未覆盖任何一方；请基于最新内容处理。\n\n技术信息\n我的本地草稿\n… 省略 5 行未变化 …\nmkp_title: \"冲突笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T10:24:43Z\nmkp_updated: 2026-12-24T10:24:43Z\n（本地草稿缺少此行）\n（本地草稿缺少此行）\n---",
+        "sides": [
+          "我的本地草稿\n… 省略 5 行未变化 …\nmkp_title: \"冲突笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T10:24:43Z\nmkp_updated: 2026-12-24T10:24:43Z\n（本地草稿缺少此行）\n（本地草稿缺少此行）\n---\n# 冲突笔记\n服务器初始版本。\nLOCALDRAFTV12\n（本地草稿缺少此行）\n（本地草稿缺少此行）\n（本地草稿缺少此行）",
+          "服务器当前版本\n… 省略 5 行未变化 …\nmkp_title: \"冲突笔记\"\nmkp_status: active\n（此行在服务器版本中不存在）\n（此行在服务器版本中不存在）\nmkp_created: 2026-12-24T10:25:06Z\nmkp_updated: 2026-12-24T10:25:06Z\n---\n# 冲突笔记\n（此行在服务器版本中不存在）\n（此行在服务器版本中不存在）\n\nSERVEREXTERNALV12\n"
+        ],
+        "editorTail": "服务器初始版本。\nLOCALDRAFTV12"
+      }
+    },
+    {
+      "name": "conflict_copy_local_draft",
+      "passed": true,
+      "detail": "24:43Z\n---\n# 冲突笔记\n服务器初始版本。\nLOCALDRAFTV12"
+    },
+    {
+      "name": "conflict_reload_requires_confirmation_and_cancel_keeps_conflict",
+      "passed": true,
+      "detail": {}
+    },
+    {
+      "name": "conflict_confirmed_reload_restores_server_version_and_clears_draft",
+      "passed": true,
+      "detail": "SERVEREXTERNALV12\n\n"
+    },
+    {
+      "name": "folder_context_menu_has_required_actions",
+      "passed": true,
+      "detail": [
+        "在此新建笔记",
+        "新建子文件夹",
+        "重命名…",
+        "移动到…",
+        "复制路径",
+        "删除文件夹（移到回收站）"
+      ]
+    },
+    {
+      "name": "new_folder_validates_name_and_creates_visible_directory",
+      "passed": true,
+      "detail": {
+        "invalidFolderError": "名称不能包含 / \\ : * ? \" < > |。"
+      }
+    },
+    {
+      "name": "new_note_dialog_uses_folder_tree_and_inline_subfolder_creation",
+      "passed": true,
+      "detail": {
+        "pickerSelectedBefore": "03-Knowledge/Alpha",
+        "pickerSelectedAfter": "03-Knowledge/Alpha/Beta",
+        "path": "03-Knowledge/Alpha/Beta/阿尔法笔记.md"
+      }
+    },
+    {
+      "name": "folder_rename_moves_subtree_updates_open_note_and_migrates_qualified_links",
+      "passed": true,
+      "detail": {
+        "linkLine": [
+          "[[03-Knowledge/Gamma/Beta/阿尔法笔记|阿尔法]]"
+        ]
+      }
+    },
+    {
+      "name": "move_note_via_target_directory_tree",
+      "passed": true,
+      "detail": {
+        "movedPath": "01-Projects/阿尔法笔记.md"
+      }
+    },
+    {
+      "name": "copy_path_writes_space_relative_path",
+      "passed": true,
+      "detail": {
+        "copiedPath": "01-Projects/阿尔法笔记.md"
+      }
+    },
+    {
+      "name": "delete_moves_note_to_vault_trash_not_permanent_forget",
+      "passed": true,
+      "detail": {
+        "trashFiles": [
+          "op_01maksam4a241ds3kfsesrmvzs.json",
+          "op_01maksam4a241ds3kfsesrmvzs.md"
+        ]
+      }
+    },
+    {
+      "name": "restore_last_deleted_returns_note_to_original_path",
+      "passed": true,
+      "detail": {
+        "movedPath": "01-Projects/阿尔法笔记.md"
+      }
+    },
+    {
+      "name": "rename_note_updates_path_h1_and_mkp_title_at_expected_base",
+      "passed": true,
+      "detail": {
+        "renamedPath": "00-Inbox/文件操作笔记改名.md",
+        "snippet": "操作笔记改名\nmkp_status: active\nmkp_created: 2026-12-24T10:24:43Z\nmkp_updated: 2026-12-24T10:24:43Z\n---\n# 文件操作笔记改名\n\n用于重命名与移动。\n"
+      }
+    },
+    {
+      "name": "delete_folder_moves_directory_to_trash",
+      "passed": true,
+      "detail": {
+        "trashDirs": [
+          "op_01maksap8a20tdtts2f57qnac5",
+          "op_01maksap8a20tdtts2f57qnac5.json"
+        ]
+      }
+    },
+    {
+      "name": "restore_last_deleted_restores_folder",
+      "passed": true,
+      "detail": {}
+    },
+    {
+      "name": "keyboard_context_menu_opens_and_escape_closes",
+      "passed": true,
+      "detail": {}
+    },
+    {
+      "name": "graph_renders_real_nodes_edges_with_labels_hidden_by_default",
+      "passed": true,
+      "detail": {
+        "nodes": 9,
+        "edges": 2,
+        "stats": "9 个节点 · 2 条边",
+        "labelOpacity": 0,
+        "settled": "true",
+        "canvasLabel": "知识图谱画布；方向键移动焦点，空格选中，Enter 打开，拖拽画布平移，滚轮缩放"
+      }
+    },
+    {
+      "name": "graph_hover_shows_tooltip_neighbors_dims_others_and_labels",
+      "passed": true,
+      "detail": {
+        "tooltip": "文件操作笔记改名\n笔记\n00-Inbox/文件操作笔记改名.md",
+        "tooltipHidden": false,
+        "hovered": 1,
+        "dim": 8,
+        "activeEdges": 0,
+        "labelOpacity": 1
+      }
+    },
+    {
+      "name": "graph_click_selects_node_and_updates_inspector",
+      "passed": true,
+      "detail": {
+        "selectedNodeId": "nd_01maks9sqrep10zsgth4k46ky9"
+      }
+    },
+    {
+      "name": "graph_wheel_zoom_changes_camera_within_bounds",
+      "passed": true,
+      "detail": {
+        "zoomBefore": "0.75",
+        "zoomAfter": "1.25"
+      }
+    },
+    {
+      "name": "graph_node_drag_moves_position_without_opening_note",
+      "passed": true,
+      "detail": {
+        "transformBefore": "translate(16.55 69.26)",
+        "transformAfter": "translate(44.73 72.57)"
+      }
+    },
+    {
+      "name": "graph_background_drag_pans_camera",
+      "passed": true,
+      "detail": {
+        "cameraBefore": "translate(470.15 117.09) scale(1.2477)",
+        "cameraAfter": "translate(410.15 77.09) scale(1.2477)"
+      }
+    },
+    {
+      "name": "graph_search_marks_matches_and_dims_others",
+      "passed": true,
+      "detail": {
+        "match": 1,
+        "dim": 7
+      }
+    },
+    {
+      "name": "graph_settings_toggle_color_groups_and_label_mode_and_persist",
+      "passed": true,
+      "detail": {
+        "colored": 9,
+        "legend": 4,
+        "labels": "always",
+        "labelOpacity": 1,
+        "persisted": {
+          "hiddenKinds": [],
+          "hiddenNodeTypes": [],
+          "colorByFolder": true,
+          "showLabels": "always",
+          "charge": 380,
+          "linkDistance": 105,
+          "gravity": 0.025,
+          "reduceMotion": null
+        }
+      }
+    },
+    {
+      "name": "graph_settings_filter_and_reduced_motion_settle_without_animation",
+      "passed": true,
+      "detail": {
+        "edges": 0,
+        "wikilinkEdges": 0,
+        "settled": "true"
+      }
+    },
+    {
+      "name": "graph_keyboard_space_selects_and_enter_opens_note",
+      "passed": true,
+      "detail": {
+        "keyboardSelected": 1
+      }
+    },
+    {
+      "name": "local_graph_shows_focus_and_first_degree_neighbors",
+      "passed": true,
+      "detail": {
+        "stats": "局部图谱 · 1 个节点 · 0 条边",
+        "nodes": 1,
+        "focus": 1
+      }
+    },
+    {
+      "name": "graph_double_click_opens_node_note",
+      "passed": true,
+      "detail": {}
+    },
+    {
+      "name": "assets_are_listed_as_real_resources",
+      "passed": true,
+      "detail": [
+        "diagram.pngIMG",
+        "manual-zh.pdfPDF",
+        "notes-zh.txtTXT",
+        "plan.docxDOCX",
+        "scanned.pdfPDF",
+        "05-Navigation0",
+        "90-Templates0",
+        "文件操作笔记改名",
+        "阿尔法笔记",
+        "链接测试",
+        "冲突笔记",
+        "CRLF笔记"
+      ]
+    },
+    {
+      "name": "pdf_asset_uses_real_pdfjs_viewer",
+      "passed": true,
+      "detail": {
+        "title": "manual-zh.pdf",
+        "canvases": 1,
+        "text": "manual-zh.pdf\nPDF · 16.8 KB · 2 段\n‹ 上一页\n下一页 ›\n/ 2\n−\n100%\n+\n适应宽度\n对照"
+      }
+    },
+    {
+      "name": "pdf_ocr_real_consent_and_model_derived_result",
+      "passed": true,
+      "detail": {
+        "text": "scanned.pdf\nPDF · 938 B\n无文本层\n解析提示：该文件没有可提取的文本层，可直接阅读原件或使用 OCR（模型识别）；OCR 结果标注 model_derived。\n技术信息\n‹ 上一页\n下一页 ›\n/ ?\n−\n100%\n+\n适应宽度\n收起对照\n正在渲染 PDF 页面…\n第 1 页 · 原文与模型派生结果\nfixture / fixture-vision · 默认\nOCR 文字提取\n视觉理解\n识别全部页面…\n发送页面图片前会确认；结果由模型生成（model_derived），不替代原文。\n模型派生结果（1）\nOCR 文字提取\n已完成\nmodel_derived\n第 1 页\n12/24 18:25\n可见文字（模型派生）\nOCR_V12\n视觉描述（模型派生）\nfixture\n文字区域\nOCR_V12\n用量：1 次 · 输入 0 · 输出 0 · 2 ms · 费用未知\n基于结果新建笔记…\n重新分析…\n提取文本（0）\n当前页没有提取文本（可能为扫描页或超出解析片段上限）。\n来源定位（1）\nobserved\nsrc_6dxjynnk…\npdf_page · 原件",
+        "rows": 1,
+        "derived": true
+      }
+    },
+    {
+      "name": "image_asset_opens_in_internal_viewer",
+      "passed": true,
+      "detail": {
+        "title": "diagram.png",
+        "img": true
+      }
+    },
+    {
+      "name": "txt_asset_opens_with_extracted_text",
+      "passed": true,
+      "detail": {
+        "title": "notes-zh.txt",
+        "text": "notes-zh.txt\nTXT · 114 B · 1 段\n3 行\n1\n第一行 中文资料 EPSILON_R4_TXT 记录\n2\n第二行 运维窗口 2026-12-22\n3\n第三行 回滚验证 ZETA_R4_TXT"
+      }
+    },
+    {
+      "name": "docx_asset_opens_extracted_content_view",
+      "passed": true,
+      "detail": {
+        "title": "plan.docx",
+        "text": "plan.docx\nDOCX · 1.2 KB · 6 段\n提取内容视图\n季度发布计划\n\n本段包含 GAMMA_R4_DOCX 与中文说明。\n\n第二段 DELTA_R4_DOCX，用于页面/段落定位之外的表格验证。\n\n项目\t状态\n资料迁移\t已完成\n验收代号\tGAMMA_R4_TABLE"
+      }
+    },
+    {
+      "name": "dirty_close_dialog_offers_cancel_discard_save_and_cancel_keeps_tab",
+      "passed": true,
+      "detail": [
+        "取消",
+        "放弃修改并关闭",
+        "保存并关闭"
+      ]
+    },
+    {
+      "name": "dirty_close_save_and_close_writes_via_cas_and_closes_tab",
+      "passed": true,
+      "detail": {
+        "tail": " \"CRLF笔记\"\r\nmkp_status: active\r\n---\r\n# CRLF笔记\r\nBODY_GUARD_V12 \r\n首段。\r\n CLOSECHECK1"
+      }
+    },
+    {
+      "name": "review_center_renders_and_remains_interactive",
+      "passed": true,
+      "detail": {
+        "text": "AI 提案\n待处理事项\n待确认\n已批准待应用\n已应用\n已拒绝\n已暂缓\n冲突\n全部\n“待确认”下没有提案。\n选择左侧提案查看差异、证据与审批操作。",
+        "root": true
+      }
+    },
+    {
+      "name": "maintenance_backup_cutover_views_render",
+      "passed": true,
+      "detail": {
+        "text": "设置与维护\nCodeLeveler 设置\nToken 与成本\n备份与切换\n健康与设置\n记忆后端切换\n重新预检\n\n在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。\n\n当前生效后端\nMindSpace（mindspace）\nMindSpace 开关\n已开启\nLegacy Memory 目录\n/Users/mengmian/.leveler-ui-v12-zlLGAw/home/memory\nVault 路径\n/Users/mengmian/.leveler-ui-v12-zlLGAw/home/mindspace/vault\nState 路径\n/Users/mengmian/.leveler-ui-v12-zlLGAw/home/mindspace/state\nSpace\nsp_01maks9sfwjpkxet5jnrkvg42d\n回滚到 Legacy Memory 预检\n预检通过\nMindSpace → Legacy Memory\n配置文件\n/Users/mengmian/.level"
+      }
+    },
+    {
+      "name": "responsive_1600_1280_960_light_dark_no_overflow_and_toolbar_visible",
+      "passed": true,
+      "detail": [
+        {
+          "w": 1600,
+          "theme": "light",
+          "overflow": false,
+          "toolbar": {
+            "left": 316,
+            "right": 1310,
+            "width": 994
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 1064.6875,
+              "right": 1106.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 1108.6875,
+              "right": 1150.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 1152.6875,
+              "right": 1194.6875,
+              "visible": true
+            }
+          ]
+        },
+        {
+          "w": 1600,
+          "theme": "dark",
+          "overflow": false,
+          "toolbar": {
+            "left": 316,
+            "right": 1310,
+            "width": 994
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 1064.6875,
+              "right": 1106.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 1108.6875,
+              "right": 1150.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 1152.6875,
+              "right": 1194.6875,
+              "visible": true
+            }
+          ]
+        },
+        {
+          "w": 1280,
+          "theme": "light",
+          "overflow": false,
+          "toolbar": {
+            "left": 290,
+            "right": 1024,
+            "width": 734
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 778.6875,
+              "right": 820.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 822.6875,
+              "right": 864.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 866.6875,
+              "right": 908.6875,
+              "visible": true
+            }
+          ]
+        },
+        {
+          "w": 1280,
+          "theme": "dark",
+          "overflow": false,
+          "toolbar": {
+            "left": 290,
+            "right": 1024,
+            "width": 734
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 778.6875,
+              "right": 820.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 822.6875,
+              "right": 864.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 866.6875,
+              "right": 908.6875,
+              "visible": true
+            }
+          ]
+        },
+        {
+          "w": 960,
+          "theme": "light",
+          "overflow": false,
+          "toolbar": {
+            "left": 290,
+            "right": 960,
+            "width": 670
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 714.6875,
+              "right": 756.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 758.6875,
+              "right": 800.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 802.6875,
+              "right": 844.6875,
+              "visible": true
+            }
+          ]
+        },
+        {
+          "w": 960,
+          "theme": "dark",
+          "overflow": false,
+          "toolbar": {
+            "left": 290,
+            "right": 960,
+            "width": 670
+          },
+          "modes": [
+            {
+              "text": "阅读",
+              "left": 714.6875,
+              "right": 756.6875,
+              "visible": true
+            },
+            {
+              "text": "编辑",
+              "left": 758.6875,
+              "right": 800.6875,
+              "visible": true
+            },
+            {
+              "text": "源码",
+              "left": 802.6875,
+              "right": 844.6875,
+              "visible": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "runtime_reconcile_clean_and_notes_preserved",
+      "passed": true,
+      "detail": {
+        "reconcile": {
+          "scanned_files": 9,
+          "unchanged": 8,
+          "adopted": 0,
+          "adopted_existing_identity": 0,
+          "external_edits": 0,
+          "moves": 0,
+          "renames": 0,
+          "deleted": 0,
+          "revived": 0,
+          "parse_errors": 1,
+          "identity_conflicts": 0,
+          "pending_adoptions": 0,
+          "truncated": false,
+          "index_synced": true,
+          "index_error": null,
+          "intent_recovery": {
+            "rolled_forward": [],
+            "aborted": [],
+            "conflicted": [],
+            "critical": []
+          },
+          "forget_recovery": {
+            "completed": [],
+            "failed": []
+          },
+          "warnings": []
+        },
+        "nodeCount": 9
+      }
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "v12-new-note-created-edit-light-1280.png",
+    "v12-graph-force-light-1280.png",
+    "v12-edit-light-1600x1000.png",
+    "v12-edit-dark-1600x1000.png",
+    "v12-edit-light-1280x800.png",
+    "v12-edit-dark-1280x800.png",
+    "v12-edit-light-960x600.png",
+    "v12-edit-dark-960x600.png",
+    "v12-read-light-1280.png",
+    "v12-edit-light-1280.png",
+    "v12-graph-light-1280.png"
+  ],
+  "errors": [],
+  "finished_at": "2026-12-24T10:25:54.152Z"
+}

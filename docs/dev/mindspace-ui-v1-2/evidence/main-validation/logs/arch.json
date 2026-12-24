@@ -1,0 +1,8 @@
+{
+  "status": "PASS",
+  "packages_checked": 50,
+  "rules_checked": 64,
+  "ratchet_entries": 0,
+  "ratcheted_exceptions_observed": 0,
+  "issues": []
+}

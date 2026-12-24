@@ -1,0 +1,31 @@
+{
+  "performed_at": "2026-12-24T10:40:34.393Z",
+  "removed": {
+    "implementation_worktree": "/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-2",
+    "temporary_branch": "mindspace-ui-v1-2",
+    "test_home_directories": 40,
+    "temp_paths": [
+      "/tmp/leveler-ui-v1-10k-fixture",
+      "/tmp/obs_v12",
+      "/tmp/ui-v12-out",
+      "/tmp/cargo-home-v12"
+    ]
+  },
+  "verified_absent": {
+    "temp_test_homes_remaining": 0,
+    "temp_fixture_exists": false,
+    "obsidian_temp_exists": false,
+    "implementation_worktree_exists": false,
+    "implementation_branch_exists": false
+  },
+  "preserved": {
+    "design_worktree": true,
+    "design_branch": true,
+    "reports_and_evidence": "/Users/mengmian/Develop/app/CodeLeveler/docs/dev/mindspace-ui-v1-2",
+    "installed_binary_replaced": false
+  },
+  "worktree_list_after": [
+    "worktree /Users/mengmian/Develop/app/CodeLeveler\nHEAD a049d37b7d8efba2edd431c30ce320ea925b4997\nbranch refs/heads/main",
+    "worktree /Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-2-design\nHEAD 16131020b6e5a9ec359a5ba959c9f1d1a2e52abe\nbranch refs/heads/mindspace-ui-v1-2-design"
+  ]
+}
