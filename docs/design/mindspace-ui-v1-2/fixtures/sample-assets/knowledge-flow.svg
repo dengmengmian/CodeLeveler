@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680">
+  <rect width="1200" height="680" fill="#fbfbfa"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif">
+    <text x="72" y="84" font-size="34" font-weight="700" fill="#161617">MindSpace 知识流动</text>
+    <text x="72" y="116" font-size="16" fill="#6e737a">同一份 Markdown 原文 · Capture → Dream → Proposal → Approval → Commit</text>
+    <g stroke="#c9ccd1" stroke-width="2" fill="none">
+      <path d="M215 300 H330" marker-end="url(#arrow)"/>
+      <path d="M485 300 H600" marker-end="url(#arrow)"/>
+      <path d="M755 300 H870" marker-end="url(#arrow)"/>
+      <path d="M1025 365 V455" marker-end="url(#arrow)"/>
+    </g>
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#aeb3ba"/>
+      </marker>
+    </defs>
+    <g>
+      <rect x="72" y="238" width="143" height="124" rx="18" fill="#ffffff" stroke="#d8dade" stroke-width="1.5"/>
+      <text x="143" y="292" text-anchor="middle" font-size="18" font-weight="650" fill="#161617">Capture</text>
+      <text x="143" y="320" text-anchor="middle" font-size="13" fill="#6e737a">观察与来源</text>
+    </g>
+    <g>
+      <rect x="330" y="238" width="155" height="124" rx="18" fill="#ffffff" stroke="#d8dade" stroke-width="1.5"/>
+      <text x="407" y="292" text-anchor="middle" font-size="18" font-weight="650" fill="#161617">Dream</text>
+      <text x="407" y="320" text-anchor="middle" font-size="13" fill="#6e737a">整理与关联</text>
+    </g>
+    <g>
+      <rect x="600" y="238" width="155" height="124" rx="18" fill="#ffffff" stroke="#d8dade" stroke-width="1.5"/>
+      <text x="677" y="292" text-anchor="middle" font-size="18" font-weight="650" fill="#161617">Proposal</text>
+      <text x="677" y="320" text-anchor="middle" font-size="13" fill="#6e737a">可审阅提案</text>
+    </g>
+    <g>
+      <rect x="870" y="238" width="155" height="124" rx="18" fill="#ffffff" stroke="#d8dade" stroke-width="1.5"/>
+      <text x="947" y="292" text-anchor="middle" font-size="18" font-weight="650" fill="#161617">Approval</text>
+      <text x="947" y="320" text-anchor="middle" font-size="13" fill="#6e737a">用户确认</text>
+    </g>
+    <g>
+      <rect x="878" y="455" width="147" height="104" rx="18" fill="#f3f6fb" stroke="#b7c5dd" stroke-width="1.5"/>
+      <text x="951" y="500" text-anchor="middle" font-size="18" font-weight="650" fill="#233247">Commit</text>
+      <text x="951" y="526" text-anchor="middle" font-size="13" fill="#58677d">Revision · CAS</text>
+    </g>
+    <g>
+      <rect x="72" y="455" width="680" height="104" rx="18" fill="#ffffff" stroke="#e0e2e5" stroke-width="1.5"/>
+      <text x="100" y="497" font-size="15" font-weight="650" fill="#161617">同一份 Markdown 原文</text>
+      <text x="100" y="526" font-size="14" fill="#6e737a">Frontmatter 原字节保留 · 标题 / 属性 / 正文同源 · 阅读 / Live Preview / 源码共享文档</text>
+    </g>
+    <path d="M951 559 V566 H412 V559" fill="none" stroke="#c9ccd1" stroke-width="2" stroke-dasharray="5 5"/>
+    <text x="72" y="630" font-size="13" fill="#9a9aa0">原型示意图 · 本地资产，不依赖网络</text>
+  </g>
+</svg>

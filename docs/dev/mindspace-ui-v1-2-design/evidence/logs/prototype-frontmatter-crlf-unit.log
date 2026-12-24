@@ -1,0 +1,6 @@
+parse_valid true
+field_edit_only_changed_line true
+field_edit_kept_crlf true
+title_edit_kept_crlf true
+serde_style_fields [{"key":"mkp_version","nested":false,"editable":true},{"key":"mkp_title","nested":false,"editable":true},{"key":"mkp_relations","nested":true,"editable":false}]
+serde_style_valid_and_title_editable true

@@ -1,0 +1,23 @@
+[ui-v1.1] launch-and-open
+[ui-v1.1] inspector-related-dedup
+[ui-v1.1] frontmatter-default-and-source
+[ui-v1.1] frontmatter-lossless-body-edit
+[ui-v1.1] frontmatter-crlf
+[ui-v1.1] frontmatter-invalid
+[ui-v1.1] obsidian-compatible-external-edit
+[ui-v1.1] review-long-diff-setup
+PROPOSAL_BANNER {"text":"资料知识提案已完成\n技术信息\n×","detail":"Organizer created 5 proposal(s) with document source lineage."}
+[ui-v1.1] review-status-flow-50
+[ui-v1.1] review-long-diff-1000
+[ui-v1.1] review-long-diff-300
+[ui-v1.1] review-conflict-and-relation
+[ui-v1.1] draft-restart-frontmatter
+[ui-v1.1] space-isolation
+{
+  "passed": true,
+  "checks": 68,
+  "screenshots": 17,
+  "errors": 0
+}
+
+[exited with code 0]

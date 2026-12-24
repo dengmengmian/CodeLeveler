@@ -1,0 +1,7 @@
+MindSpace 资料附录
+==================
+
+1. 阅读模式使用经过安全审查的 CommonMark / GFM 解析器。
+2. 同一份 Markdown 原文同时驱动阅读、Live Preview 与完整源码。
+3. 文件重命名与移动必须先审计 Wikilink、Source 与 Obsidian 外部引用。
+4. 正式实现继续使用 Revision / CAS / KnowledgeCommitAuthority。

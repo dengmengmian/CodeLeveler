@@ -1,0 +1,919 @@
+{
+  "scope": "MindSpace UI V1.2 v0.3 interactive prototype (offline Chrome, isolated browser contexts)",
+  "passed": true,
+  "checks": [
+    {
+      "name": "initial_open_directly_editable",
+      "passed": true,
+      "detail": {
+        "mode": "edit"
+      }
+    },
+    {
+      "name": "same_markdown_document_title",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "edit_hides_frontmatter_and_h1",
+      "passed": true,
+      "detail": {
+        "sample": "这是一篇真正复杂的 Markdown 技术笔记：中文与 English 混排，包含 加粗文本、斜体、删除线、inline"
+      }
+    },
+    {
+      "name": "live_preview_styles_markdown",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "single_editor_surface",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "gfm_headings_h2_h6",
+      "passed": true,
+      "detail": {
+        "h2": 6,
+        "h3": 3,
+        "h4": 1,
+        "h5": 1,
+        "h6": 1
+      }
+    },
+    {
+      "name": "gfm_inline_styles",
+      "passed": true,
+      "detail": {
+        "h2": 6,
+        "h3": 3,
+        "h4": 1,
+        "h5": 1,
+        "h6": 1,
+        "h1": 0,
+        "li": 24,
+        "tasks": 3,
+        "checked": [
+          true,
+          false,
+          true
+        ],
+        "tables": [
+          {
+            "cw": 654,
+            "sw": 654
+          },
+          {
+            "cw": 654,
+            "sw": 1002
+          }
+        ],
+        "codeBlocks": 3,
+        "highlighted": 12,
+        "copyButtons": 3,
+        "inlineCode": 9,
+        "strong": 2,
+        "em": 1,
+        "del": 1,
+        "blockquote": 3,
+        "hr": 1,
+        "wikilinks": 8,
+        "missingLinks": 1,
+        "externalLinks": [
+          {
+            "href": "https://commonmark.org/",
+            "target": "_blank",
+            "rel": "noopener noreferrer"
+          }
+        ],
+        "scripts": 0,
+        "frontmatterLeak": false,
+        "images": [
+          {
+            "src": "assets/knowledge-flow.png",
+            "complete": false,
+            "nw": 0
+          }
+        ],
+        "missingImages": 1,
+        "bodyOverflow": 0
+      }
+    },
+    {
+      "name": "gfm_nested_lists_and_tasks",
+      "passed": true,
+      "detail": {
+        "li": 24,
+        "tasks": 3,
+        "checked": [
+          true,
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "name": "gfm_tables_with_internal_scroll",
+      "passed": true,
+      "detail": [
+        {
+          "cw": 654,
+          "sw": 654
+        },
+        {
+          "cw": 654,
+          "sw": 1002
+        }
+      ]
+    },
+    {
+      "name": "code_blocks_highlight_and_copy",
+      "passed": true,
+      "detail": {
+        "codeBlocks": 3,
+        "highlighted": 12,
+        "copyButtons": 3
+      }
+    },
+    {
+      "name": "blockquote_and_hr",
+      "passed": true,
+      "detail": {
+        "blockquote": 3,
+        "hr": 1
+      }
+    },
+    {
+      "name": "wikilink_and_missing_link_visible",
+      "passed": true,
+      "detail": {
+        "wikilinks": 8,
+        "missingLinks": 1
+      }
+    },
+    {
+      "name": "external_link_is_safe",
+      "passed": true,
+      "detail": [
+        {
+          "href": "https://commonmark.org/",
+          "target": "_blank",
+          "rel": "noopener noreferrer"
+        }
+      ]
+    },
+    {
+      "name": "untrusted_html_not_executed",
+      "passed": true,
+      "detail": {
+        "scripts": 0
+      }
+    },
+    {
+      "name": "reading_frontmatter_not_leaked",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "image_loaded_with_ratio_and_missing_placeholder",
+      "passed": true,
+      "detail": {
+        "imageLoaded": {
+          "complete": true,
+          "nw": 1200,
+          "nh": 680,
+          "w": 655.984375,
+          "h": 372.59375
+        },
+        "missingImages": 1
+      }
+    },
+    {
+      "name": "reading_no_page_horizontal_overflow",
+      "passed": true,
+      "detail": {
+        "bodyOverflow": 0
+      }
+    },
+    {
+      "name": "code_copy_clipboard",
+      "passed": true,
+      "detail": "已复制"
+    },
+    {
+      "name": "image_lightbox_open_close",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "image_lightbox_escape",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "document_find_highlights_and_navigation",
+      "passed": true,
+      "detail": {
+        "findState": {
+          "count": "1/3",
+          "all": 3,
+          "cur": 1
+        },
+        "nextCount": "2/3"
+      }
+    },
+    {
+      "name": "document_find_close_clears",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "toc_navigation",
+      "passed": true,
+      "detail": {
+        "tocCount": 10,
+        "scrollAfterToc": 2698
+      }
+    },
+    {
+      "name": "missing_wikilink_status",
+      "passed": true,
+      "detail": "尚未找到笔记：尚未创建的笔记（原型不会自动创建）"
+    },
+    {
+      "name": "wikilink_opens_target_note",
+      "passed": true,
+      "detail": {
+        "active": "note:nd_demo_design",
+        "mode": "read"
+      }
+    },
+    {
+      "name": "heading_anchor_navigation",
+      "passed": true,
+      "detail": {
+        "top": 142.203125,
+        "contentTop": 118,
+        "contentBottom": 800
+      }
+    },
+    {
+      "name": "relative_markdown_link_opens_note",
+      "passed": true,
+      "detail": "note:nd_demo_arch"
+    },
+    {
+      "name": "attachment_link_opens_asset_reader",
+      "passed": true,
+      "detail": "asset:asset_txt"
+    },
+    {
+      "name": "three_modes_share_same_markdown",
+      "passed": true,
+      "detail": {
+        "lengths": [
+          4971,
+          4971,
+          4971
+        ]
+      }
+    },
+    {
+      "name": "source_mode_shows_frontmatter_and_markers",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "same_editor_node_across_modes",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "properties_managed_readonly_custom_editable",
+      "passed": true,
+      "detail": {
+        "managedInputs": 0,
+        "customInputs": 3
+      }
+    },
+    {
+      "name": "property_edit_changes_only_its_line",
+      "passed": true,
+      "detail": "author: \"验证作者\""
+    },
+    {
+      "name": "flow_list_property_edit",
+      "passed": true,
+      "detail": "tags: [Markdown, GFM, 验证标签]"
+    },
+    {
+      "name": "title_edit_updates_h1_and_mkp_title_in_one_doc",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "title_edit_preserves_frontmatter_bytes",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "debounced_autosave_saved",
+      "passed": true,
+      "detail": "已保存"
+    },
+    {
+      "name": "body_edit_preserves_frontmatter_exact",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "unsaved_then_autosaved_status",
+      "passed": true,
+      "detail": {
+        "dirtyStatus": "未保存",
+        "final": "已保存"
+      }
+    },
+    {
+      "name": "manual_save_shortcut",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "multiline_property_jumps_to_source",
+      "passed": true,
+      "detail": "source"
+    },
+    {
+      "name": "frontmatter_and_h1_protected_at_body_start",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "select_all_protects_hidden_frontmatter_and_h1",
+      "passed": true,
+      "detail": {
+        "sel": {
+          "anchor": 590,
+          "head": 4971,
+          "from": 590,
+          "to": 4971
+        },
+        "head": "# 复杂 Markdown 与知识工作流\nREPLACED_BODY",
+        "tail": " Markdown 与知识工作流\nREPLACED_BODY"
+      }
+    },
+    {
+      "name": "undo_restores_document",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "ime_composition_commits_without_corruption",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "undo_after_ime",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "redo_after_ime",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "list_enter_continuation",
+      "passed": true,
+      "detail": [
+        "- 列表第一项",
+        "- 列表第二项"
+      ]
+    },
+    {
+      "name": "tab_and_shift_tab_indent",
+      "passed": true,
+      "detail": {
+        "indented": "  - 列表第二项",
+        "dedented": "- 列表第二项"
+      }
+    },
+    {
+      "name": "markdown_paste_preserves_source",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "selection_toolbar_formats_selection",
+      "passed": true,
+      "detail": {
+        "barVisible": true
+      }
+    },
+    {
+      "name": "mode_switch_preserves_selection_and_editor",
+      "passed": true,
+      "detail": {
+        "selB": {
+          "anchor": 4982,
+          "head": 4984,
+          "from": 4982,
+          "to": 4984
+        },
+        "selA": {
+          "anchor": 4982,
+          "head": 4984,
+          "from": 4982,
+          "to": 4984
+        }
+      }
+    },
+    {
+      "name": "multi_tab_draft_isolation_a",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "multi_tab_draft_isolation_b",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "reading_scroll_position_restored",
+      "passed": true,
+      "detail": 1200
+    },
+    {
+      "name": "cas_conflict_preserves_draft_and_pauses",
+      "passed": true,
+      "detail": {
+        "status": "保存冲突 · 草稿保留",
+        "banner": "保存冲突：服务器版本已变化，未覆盖任何一方。\n本地草稿仍保留，自动保存已暂停。\n比较差异",
+        "hasDraft": true
+      }
+    },
+    {
+      "name": "conflict_compare_shows_local_and_server",
+      "passed": true,
+      "detail": {
+        "rows": 14,
+        "cols": 2,
+        "hasDraft": true,
+        "hasServer": "服务器版本 · rev_remote_sjau"
+      }
+    },
+    {
+      "name": "conflict_keep_draft_resolves_and_saves",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "conflict_reload_server_requires_confirm_and_discards_draft",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "closing_dirty_tab_prompts",
+      "passed": true,
+      "detail": "关闭笔记\n\n“复杂 Markdown 与知识工作流”有未保存的修改。关闭标签前要先保存吗？\n\n取消\n放弃并关闭\n保存并关闭"
+    },
+    {
+      "name": "folder_context_menu_items",
+      "passed": true,
+      "detail": [
+        "新建笔记",
+        "新建文件夹",
+        "重命名",
+        "移动到…",
+        "复制路径",
+        "删除"
+      ]
+    },
+    {
+      "name": "folder_new_note_defaults_target_folder",
+      "passed": true,
+      "detail": "03-Knowledge/Markdown"
+    },
+    {
+      "name": "file_name_illegal_and_conflict_states",
+      "passed": true,
+      "detail": {
+        "illegal": "名称包含非法字符：\\ / : * ? \" < > |",
+        "conflict": "文件冲突：03-Knowledge/Markdown/复杂 Markdown 与知识工作流.md 已存在（文件）"
+      }
+    },
+    {
+      "name": "folder_context_new_note_created_editable",
+      "passed": true,
+      "detail": {
+        "title": "新笔记验证",
+        "path": "03-Knowledge/Markdown/新笔记验证.md"
+      }
+    },
+    {
+      "name": "global_new_note_can_create_and_choose_subfolder",
+      "passed": true,
+      "detail": {
+        "activeSub": "03-Knowledge/Markdown/SubFolder",
+        "path": "03-Knowledge/Markdown/SubFolder/子目录笔记.md"
+      }
+    },
+    {
+      "name": "new_folder_created",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "file_context_menu_items",
+      "passed": true,
+      "detail": [
+        "打开",
+        "重命名",
+        "移动到…",
+        "复制路径",
+        "删除"
+      ]
+    },
+    {
+      "name": "file_rename_updates_path_and_title",
+      "passed": true,
+      "detail": {
+        "title": "子目录笔记改名",
+        "path": "03-Knowledge/Markdown/SubFolder/子目录笔记改名.md"
+      }
+    },
+    {
+      "name": "copy_path_uses_clipboard",
+      "passed": true,
+      "detail": "03-Knowledge/Markdown/SubFolder/子目录笔记改名.md"
+    },
+    {
+      "name": "permission_denied_for_protected_folder",
+      "passed": true,
+      "detail": "无法完成操作\n\n无权限：目录 05-Navigation 受 Runtime 保护（原型模拟）。\n\n知道了"
+    },
+    {
+      "name": "move_folder_into_descendant_fails_with_state",
+      "passed": true,
+      "detail": "移动失败：不能将文件夹移动到自身或子目录"
+    },
+    {
+      "name": "keyboard_context_menu",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "delete_removes_file_from_tree",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "graph_force_layout_nodes_edges_settled",
+      "passed": true,
+      "detail": {
+        "nodes": 23,
+        "edges": 89,
+        "visibleLabels": 0,
+        "camera": "translate(352.30 313.82) scale(1.6500)"
+      }
+    },
+    {
+      "name": "graph_hover_highlights_neighbors_and_dims_others",
+      "passed": true,
+      "detail": {
+        "hovered": 1,
+        "labeled": [
+          "nd_demo_complex"
+        ],
+        "neighbors": 8,
+        "dim": 14,
+        "activeEdges": 14,
+        "tooltip": "复杂 Markdown 与知识工作流\n笔记 · 14 个连接\n03-Knowledge/Markdown/复杂 Markdown 与知识工作流.md"
+      }
+    },
+    {
+      "name": "graph_wheel_zoom",
+      "passed": true,
+      "detail": {
+        "cam0": "translate(352.30 313.82) scale(1.6500)",
+        "cam1": "translate(350.20 310.88) scale(2.5877)"
+      }
+    },
+    {
+      "name": "graph_canvas_pan",
+      "passed": true,
+      "detail": {
+        "cam1": "translate(350.20 310.88) scale(2.5877)",
+        "cam2": "translate(410.20 270.88) scale(2.5877)"
+      }
+    },
+    {
+      "name": "graph_select_updates_inspector",
+      "passed": true,
+      "detail": {
+        "id": "nd_demo_complex",
+        "inspector": "选中节点\n复杂 Markdown 与知识工作流\n类型\n笔记 · 03-Knowledge / Markdown / 复杂 Markdown 与知识工作流.md\n一阶连接 · 8 · 14 条边\nMindSpace 设计原则\nWikilink · 支持\nAgent 系统设计手册.pdf\n资料引用 · 来源 p12\n产品架构\nWikilink\nProperties 与无损 Frontmatter\nWikilink · 输入\nMixed-language typesetting · 中英混排\nWikilink\n欢迎使用 MindSpace\nWikilink\n图谱交互与有界投影\nWikilink\n自定义笔记\nWikilink\n打开笔记"
+      }
+    },
+    {
+      "name": "graph_keyboard_selection_and_navigation",
+      "passed": true,
+      "detail": {
+        "cleared": null,
+        "kb": {
+          "focused": "nd_demo_arch",
+          "selected": "nd_demo_complex"
+        }
+      }
+    },
+    {
+      "name": "graph_search_highlights_and_selects",
+      "passed": true,
+      "detail": {
+        "search": {
+          "matches": 1,
+          "labels": [
+            "nd_demo_complex",
+            "nd_demo_memory"
+          ]
+        },
+        "selected": "nd_demo_memory"
+      }
+    },
+    {
+      "name": "graph_settings_color_groups_and_filters",
+      "passed": true,
+      "detail": {
+        "colors": {
+          "colored": 23,
+          "legend": 7
+        },
+        "filtered": {
+          "nodes": 20,
+          "edges": 78
+        },
+        "filtered2": {
+          "nodes": 23,
+          "edges": 13
+        }
+      }
+    },
+    {
+      "name": "graph_reduced_motion_settles_immediately",
+      "passed": true,
+      "detail": {
+        "setting": true,
+        "settled": "true"
+      }
+    },
+    {
+      "name": "graph_fit_view_control",
+      "passed": true,
+      "detail": {
+        "zoomed": "translate(422.13 260.29) scale(3.1570)",
+        "fitted": "translate(344.07 325.10) scale(1.6500)"
+      }
+    },
+    {
+      "name": "graph_local_scope_focus_ring",
+      "passed": true,
+      "detail": {
+        "scope": "local",
+        "nodes": 9,
+        "focus": "nd_demo_complex",
+        "focusLabelVisible": true,
+        "stats": "9 个节点 · 31 条连接"
+      }
+    },
+    {
+      "name": "graph_double_click_opens_note",
+      "passed": true,
+      "detail": {
+        "active": "note:nd_demo_design",
+        "mode": "edit"
+      }
+    },
+    {
+      "name": "source_tab_opens_pdf_reader_at_page",
+      "passed": true,
+      "detail": {
+        "sourceText": "来源资料 · 1\nAgent 系统设计手册.pdf\n04-Resources/Agent 系统设计手册.pdf · 第 12 页",
+        "pdf": {
+          "active": "asset:asset_pdf",
+          "page": "12 / 12",
+          "h2": "Knowledge & Runtime"
+        },
+        "pageAfter": "11 / 12",
+        "nextDisabled": true
+      }
+    },
+    {
+      "name": "image_asset_preview_and_lightbox",
+      "passed": true,
+      "detail": {
+        "img": "assets/knowledge-flow.png",
+        "lightbox": true
+      }
+    },
+    {
+      "name": "txt_asset_preview",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "inspector_history_tab",
+      "passed": true,
+      "detail": "修订历史\n当前版本\n2026-12-24 20:00 · rev 7\n当前"
+    },
+    {
+      "name": "review_approve_apply_updates_same_note",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "review_reject_status",
+      "passed": true,
+      "detail": [
+        {
+          "id": "prop_1",
+          "status": "applied"
+        },
+        {
+          "id": "prop_2",
+          "status": "rejected"
+        }
+      ]
+    },
+    {
+      "name": "narrow_960_overlays_light",
+      "passed": true,
+      "detail": {
+        "overlayBefore": true,
+        "explorerOpen": true,
+        "closedAfterNav": true,
+        "inspectorOpen": true,
+        "closedByScrim": true
+      }
+    },
+    {
+      "name": "narrow_960_overlays_dark",
+      "passed": true,
+      "detail": {
+        "overlayBefore": true,
+        "explorerOpen": true,
+        "closedAfterNav": true,
+        "inspectorOpen": true,
+        "closedByScrim": true
+      }
+    },
+    {
+      "name": "responsive_1600_1280_960_light_dark_no_overflow",
+      "passed": true,
+      "detail": [
+        {
+          "theme": "light",
+          "width": 1600,
+          "height": 1000,
+          "edit": {
+            "theme": "light",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": false
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 820
+          }
+        },
+        {
+          "theme": "light",
+          "width": 1280,
+          "height": 800,
+          "edit": {
+            "theme": "light",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": false
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 712
+          }
+        },
+        {
+          "theme": "light",
+          "width": 960,
+          "height": 600,
+          "edit": {
+            "theme": "light",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": true
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 820
+          }
+        },
+        {
+          "theme": "dark",
+          "width": 1600,
+          "height": 1000,
+          "edit": {
+            "theme": "dark",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": false
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 820
+          }
+        },
+        {
+          "theme": "dark",
+          "width": 1280,
+          "height": 800,
+          "edit": {
+            "theme": "dark",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": false
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 712
+          }
+        },
+        {
+          "theme": "dark",
+          "width": 960,
+          "height": 600,
+          "edit": {
+            "theme": "dark",
+            "body": 0,
+            "toolbar": 0,
+            "content": 0,
+            "isNarrow": true
+          },
+          "read": {
+            "body": 0,
+            "content": 0,
+            "tables": [
+              false,
+              true
+            ],
+            "noteWidth": 820
+          }
+        }
+      ]
+    },
+    {
+      "name": "action_simplification_no_duplicate_primary_controls",
+      "passed": true,
+      "detail": {
+        "saveButtons": 0,
+        "duplicateTitleButtons": 0,
+        "searchInputsInToolbar": 0,
+        "newNoteButtonsTop": 1,
+        "modeSwitches": 1,
+        "saveStatus": "已保存",
+        "formatButtons": 1
+      }
+    }
+  ],
+  "errors": [],
+  "screenshots": []
+}

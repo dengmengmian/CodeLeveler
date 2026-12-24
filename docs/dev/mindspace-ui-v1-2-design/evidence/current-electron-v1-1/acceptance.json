@@ -1,0 +1,1512 @@
+{
+  "scope": "real Electron + bridge + Runtime + isolated HOME/Vault/workspace + test-only SSE provider",
+  "binary": "/Users/mengmian/Develop/app/CodeLeveler/target/debug/leveler",
+  "binary_version": "1.0.30 (4d6ae85c4fb0)",
+  "binary_sha256": "7659af2f62623309eabe0a7c7cdb90cd4894c57543fd4436534ca8a5129d301e",
+  "runtime_head": "4d6ae85c4fb0c2d54b8612fc584aa63f2bcbb2dc",
+  "passed": true,
+  "checks": [
+    {
+      "name": "fixture_reconciled_with_expected_parse_error",
+      "passed": true,
+      "detail": {
+        "scanned_files": 10,
+        "unchanged": 1,
+        "adopted": 2,
+        "adopted_existing_identity": 0,
+        "external_edits": 6,
+        "moves": 0,
+        "renames": 0,
+        "deleted": 0,
+        "revived": 0,
+        "parse_errors": 1,
+        "identity_conflicts": 0,
+        "pending_adoptions": 0,
+        "truncated": false,
+        "index_synced": true,
+        "index_error": null,
+        "intent_recovery": {
+          "rolled_forward": [],
+          "aborted": [],
+          "conflicted": [],
+          "critical": []
+        },
+        "forget_recovery": {
+          "completed": [],
+          "failed": []
+        },
+        "warnings": []
+      }
+    },
+    {
+      "name": "independent_native_mindspace_window",
+      "passed": true,
+      "detail": [
+        {
+          "id": 2,
+          "url": "leveler-desktop://desktop/mindspace.html",
+          "focused": true,
+          "bounds": {
+            "x": 480,
+            "y": 129,
+            "width": 1280,
+            "height": 800
+          }
+        },
+        {
+          "id": 1,
+          "url": "leveler-desktop://desktop/index.html",
+          "focused": false,
+          "bounds": {
+            "x": 640,
+            "y": 164,
+            "width": 1280,
+            "height": 820
+          }
+        }
+      ]
+    },
+    {
+      "name": "multi_space_picker_available",
+      "passed": true,
+      "detail": [
+        "UI V1.1 Acceptance Space",
+        "UI V1.1 Other Space"
+      ]
+    },
+    {
+      "name": "inspector_entity_dedup",
+      "passed": true,
+      "detail": [
+        {
+          "key": "node:sp_01makbhef6rvxyhfkt7hj0mxnm:nd_01makbheh8eh6smdspk6t2hnf6",
+          "id": "nd_01makbheh8eh6smdspk6t2hnf6",
+          "type": "node",
+          "available": "true",
+          "title": "Memory Engine",
+          "relations": "4",
+          "chips": [
+            {
+              "text": "→ 支持",
+              "kind": "relation",
+              "direction": "outgoing",
+              "type": "supports"
+            },
+            {
+              "text": "← 依赖",
+              "kind": "relation",
+              "direction": "incoming",
+              "type": "depends_on"
+            },
+            {
+              "text": "Wikilink",
+              "kind": "wikilink",
+              "direction": "outgoing",
+              "type": "wikilink"
+            },
+            {
+              "text": "反向引用",
+              "kind": "wikilink",
+              "direction": "incoming",
+              "type": "wikilink"
+            }
+          ],
+          "openButton": true,
+          "disabled": null,
+          "detailRows": [
+            {
+              "kind": "relation",
+              "direction": "outgoing",
+              "type": "supports",
+              "id": "rel_0123456789abcdefghjkmnpqrs"
+            },
+            {
+              "kind": "relation",
+              "direction": "incoming",
+              "type": "depends_on",
+              "id": "rel_0123456789abcdefghjkmnpqrv"
+            },
+            {
+              "kind": "wikilink",
+              "direction": "outgoing",
+              "type": "wikilink",
+              "id": null
+            },
+            {
+              "kind": "wikilink",
+              "direction": "incoming",
+              "type": "wikilink",
+              "id": null
+            }
+          ],
+          "sourceButtons": [
+            "src_0123456789abcdefghjkmnpqrs"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "inspector_relation_semantics_preserved",
+      "passed": true,
+      "detail": {
+        "key": "node:sp_01makbhef6rvxyhfkt7hj0mxnm:nd_01makbheh8eh6smdspk6t2hnf6",
+        "id": "nd_01makbheh8eh6smdspk6t2hnf6",
+        "type": "node",
+        "available": "true",
+        "title": "Memory Engine",
+        "relations": "4",
+        "chips": [
+          {
+            "text": "→ 支持",
+            "kind": "relation",
+            "direction": "outgoing",
+            "type": "supports"
+          },
+          {
+            "text": "← 依赖",
+            "kind": "relation",
+            "direction": "incoming",
+            "type": "depends_on"
+          },
+          {
+            "text": "Wikilink",
+            "kind": "wikilink",
+            "direction": "outgoing",
+            "type": "wikilink"
+          },
+          {
+            "text": "反向引用",
+            "kind": "wikilink",
+            "direction": "incoming",
+            "type": "wikilink"
+          }
+        ],
+        "openButton": true,
+        "disabled": null,
+        "detailRows": [
+          {
+            "kind": "relation",
+            "direction": "outgoing",
+            "type": "supports",
+            "id": "rel_0123456789abcdefghjkmnpqrs"
+          },
+          {
+            "kind": "relation",
+            "direction": "incoming",
+            "type": "depends_on",
+            "id": "rel_0123456789abcdefghjkmnpqrv"
+          },
+          {
+            "kind": "wikilink",
+            "direction": "outgoing",
+            "type": "wikilink",
+            "id": null
+          },
+          {
+            "kind": "wikilink",
+            "direction": "incoming",
+            "type": "wikilink",
+            "id": null
+          }
+        ],
+        "sourceButtons": [
+          "src_0123456789abcdefghjkmnpqrs"
+        ]
+      }
+    },
+    {
+      "name": "inspector_backlink_preserved",
+      "passed": true,
+      "detail": {
+        "key": "node:sp_01makbhef6rvxyhfkt7hj0mxnm:nd_01makbheh8eh6smdspk6t2hnf6",
+        "id": "nd_01makbheh8eh6smdspk6t2hnf6",
+        "type": "node",
+        "available": "true",
+        "title": "Memory Engine",
+        "relations": "4",
+        "chips": [
+          {
+            "text": "→ 支持",
+            "kind": "relation",
+            "direction": "outgoing",
+            "type": "supports"
+          },
+          {
+            "text": "← 依赖",
+            "kind": "relation",
+            "direction": "incoming",
+            "type": "depends_on"
+          },
+          {
+            "text": "Wikilink",
+            "kind": "wikilink",
+            "direction": "outgoing",
+            "type": "wikilink"
+          },
+          {
+            "text": "反向引用",
+            "kind": "wikilink",
+            "direction": "incoming",
+            "type": "wikilink"
+          }
+        ],
+        "openButton": true,
+        "disabled": null,
+        "detailRows": [
+          {
+            "kind": "relation",
+            "direction": "outgoing",
+            "type": "supports",
+            "id": "rel_0123456789abcdefghjkmnpqrs"
+          },
+          {
+            "kind": "relation",
+            "direction": "incoming",
+            "type": "depends_on",
+            "id": "rel_0123456789abcdefghjkmnpqrv"
+          },
+          {
+            "kind": "wikilink",
+            "direction": "outgoing",
+            "type": "wikilink",
+            "id": null
+          },
+          {
+            "kind": "wikilink",
+            "direction": "incoming",
+            "type": "wikilink",
+            "id": null
+          }
+        ],
+        "sourceButtons": [
+          "src_0123456789abcdefghjkmnpqrs"
+        ]
+      }
+    },
+    {
+      "name": "inspector_relation_sources_preserved",
+      "passed": true,
+      "detail": [
+        "src_0123456789abcdefghjkmnpqrs"
+      ]
+    },
+    {
+      "name": "inspector_unavailable_targets_not_openable",
+      "passed": true,
+      "detail": [
+        {
+          "key": "node:sp_01makbhef6rvxyhfkt7hj0mxnm:nd_0123456789abcdefghjkmnpqrs",
+          "id": "nd_0123456789abcdefghjkmnpqrs",
+          "type": "node",
+          "available": "false",
+          "title": "nd_0123456789abcdefghjkmnpqrs",
+          "relations": "1",
+          "chips": [
+            {
+              "text": "→ 相关",
+              "kind": "relation",
+              "direction": "outgoing",
+              "type": "related_to"
+            }
+          ],
+          "openButton": false,
+          "disabled": "true",
+          "detailRows": [
+            {
+              "kind": "relation",
+              "direction": "outgoing",
+              "type": "related_to",
+              "id": "rel_0123456789abcdefghjkmnpqrt"
+            }
+          ],
+          "sourceButtons": []
+        },
+        {
+          "key": "unresolved:sp_01makbhef6rvxyhfkt7hj0mxnm:不存在的笔记",
+          "id": "不存在的笔记",
+          "type": "unresolved",
+          "available": "false",
+          "title": "不存在的笔记",
+          "relations": "1",
+          "chips": [
+            {
+              "text": "Wikilink",
+              "kind": "wikilink",
+              "direction": "outgoing",
+              "type": "wikilink"
+            }
+          ],
+          "openButton": false,
+          "disabled": "true",
+          "detailRows": [
+            {
+              "kind": "wikilink",
+              "direction": "outgoing",
+              "type": "wikilink",
+              "id": null
+            }
+          ],
+          "sourceButtons": []
+        }
+      ]
+    },
+    {
+      "name": "inspector_responsive_960",
+      "passed": true,
+      "detail": {
+        "width": 960,
+        "scrollWidth": 960,
+        "inspector": {
+          "x": 660,
+          "y": 39,
+          "width": 300,
+          "height": 561,
+          "top": 39,
+          "right": 960,
+          "bottom": 600,
+          "left": 660
+        },
+        "relatedWidth": 264
+      }
+    },
+    {
+      "name": "inspector_related_opens_note",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "inspector_selected_related_highlight",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "inspector_relation_source_jump",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "reading_view_hides_managed_frontmatter",
+      "passed": true,
+      "detail": "这里是真正的笔记正文，用于 Frontmatter 编辑体验验收。\n\n设计原则\n保持正文编辑清爽\n元数据无损保留"
+    },
+    {
+      "name": "frontmatter_default_body_view",
+      "passed": true,
+      "detail": {
+        "contentText": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 5\n展开属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhej…\n标题:\n架构设计\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor:\n张三\ntags:\narchitecture、中文标签\nsummary:\n多行文本（2 行）\ncustom-quote:\nsingle quoted value\nunknown_flag:\ntrue\n# 架构设计\n\n\n这里是真正的笔记正文，用于 Frontmatter 编辑体验验收。\n\n\n## 设计原则\n\n\n- 保持正文编辑清爽\n- 元数据无损保留\n\n",
+        "lineTexts": [
+          "# 架构设计",
+          "",
+          "这里是真正的笔记正文，用于 Frontmatter 编辑体验验收。",
+          "",
+          "## 设计原则",
+          "",
+          "- 保持正文编辑清爽",
+          "- 元数据无损保留",
+          ""
+        ],
+        "widgetText": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 5\n展开属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhej…\n标题:\n架构设计\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor:\n张三\ntags:\narchitecture、中文标签\nsummary:\n多行文本（2 行）\ncustom-quote:\nsingle quoted value\nunknown_flag:\ntrue",
+        "widgetChips": [
+          {
+            "key": "mkp_type",
+            "text": "类型: note"
+          },
+          {
+            "key": "mkp_status",
+            "text": "状态: active"
+          },
+          {
+            "key": "mkp_version",
+            "text": "版本: 1"
+          },
+          {
+            "key": "mkp_space",
+            "text": "Space: sp_01makbhef…"
+          },
+          {
+            "key": "mkp_node",
+            "text": "节点: nd_01makbhej…"
+          },
+          {
+            "key": "mkp_title",
+            "text": "标题: 架构设计"
+          },
+          {
+            "key": "mkp_created",
+            "text": "创建: 2026-12-24T06:24:14Z"
+          },
+          {
+            "key": "mkp_updated",
+            "text": "更新: 2026-12-24T06:24:14Z"
+          },
+          {
+            "key": "author",
+            "text": "author: 张三"
+          },
+          {
+            "key": "tags",
+            "text": "tags: architecture、中文标签"
+          },
+          {
+            "key": "summary",
+            "text": "summary: 多行文本（2 行）"
+          },
+          {
+            "key": "custom-quote",
+            "text": "custom-quote: single quoted value"
+          },
+          {
+            "key": "unknown_flag",
+            "text": "unknown_flag: true"
+          }
+        ],
+        "view": "body",
+        "state": "valid",
+        "bodyPressed": "true",
+        "sourcePressed": "false",
+        "bodyActive": true,
+        "sourceActive": false,
+        "host": "valid"
+      }
+    },
+    {
+      "name": "frontmatter_responsive_960",
+      "passed": true,
+      "detail": {
+        "width": 960,
+        "scrollWidth": 960,
+        "widget": {
+          "x": 330,
+          "y": 335.71875,
+          "width": 585,
+          "height": 121,
+          "top": 335.71875,
+          "right": 915,
+          "bottom": 456.71875,
+          "left": 330
+        },
+        "workspace": {
+          "x": 290,
+          "y": 39,
+          "width": 670,
+          "height": 561,
+          "top": 39,
+          "right": 960,
+          "bottom": 600,
+          "left": 290
+        },
+        "switchVisible": true
+      }
+    },
+    {
+      "name": "frontmatter_expand_shows_raw_yaml",
+      "passed": true,
+      "detail": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 5\n收起属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhej…\n标题:\n架构设计\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor:\n张三\ntags:\narchitecture、中文标签\nsummary:\n多行"
+    },
+    {
+      "name": "frontmatter_source_mode_shows_full_markdown",
+      "passed": true,
+      "detail": "---\n# 用户注释：保留这个顺序与引号\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbhejaq604rv7d9daf0fgk\nmkp_type: note\nmkp_title: \"架构设计\"\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\naut"
+    },
+    {
+      "name": "frontmatter_folded_cursor_guard",
+      "passed": true,
+      "detail": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 5\n展开属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhej…\n标题:\n架构设计\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor"
+    },
+    {
+      "name": "frontmatter_lossless_body_save",
+      "passed": true,
+      "detail": "---\n# 用户注释：保留这个顺序与引号\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbheka3pt1c5sk1rf054fm\nmkp_type: note\nmkp_title: \"编辑验收笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\nauthor: \"张三\"\ntags: [architecture, \"中文标签\"]\nsummary: |\n  多行摘要第一行\n  多行摘要第二行\ncustom-quote: 'single quoted value'\nunknown_flag: true\n---\n# 编辑验收笔记\n\n正文首段用于无损保存与外部编辑验收。\n\n\n正文追加 V11_LOSSLESS_"
+    },
+    {
+      "name": "frontmatter_revision_cas_updated",
+      "passed": true,
+      "detail": {
+        "beforeHash": "f0c479a4f47d8ac6b287735e42786821ec35c639999b2ecead107242dadbb85c",
+        "afterHash": "22ce79437eccba639aa27ed4a88b8fda79232083df57fb9d9958459ba7ab244a",
+        "beforeRevision": "rev_01makbhesks8njwf3s0cenebpn",
+        "afterRevision": "rev_01makbhz2ve6j0nzk2pqwerb7v"
+      }
+    },
+    {
+      "name": "frontmatter_manual_source_edit_saved",
+      "passed": true,
+      "detail": "---\n# 用户注释：保留这个顺序与引号\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbheka3pt1c5sk1rf054fm\nmkp_type: note\nmkp_title: \"编辑验收笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\nauthor: \"张三\" # 手改属性\ntags: [architecture, \"中文标签\"]\nsummary: |\n  多行摘要第一行\n  多行摘要第二行\ncustom-quote: 'single quoted value'\nunknown_flag: true\n---\n# 编辑验收笔记\n\n正文首段用于无损保存与外"
+    },
+    {
+      "name": "frontmatter_crlf_folded",
+      "passed": true,
+      "detail": {
+        "hidden": true,
+        "summary": true,
+        "body": true
+      }
+    },
+    {
+      "name": "frontmatter_crlf_bytes_preserved",
+      "passed": true,
+      "detail": {
+        "fm": "[architecture, \"中文标签\"]\r\nsummary: |\r\n  多行摘要第一行\r\n  多行摘要第二行\r\ncustom-quote: 'single quoted value'\r\nunknown_flag: true\r\n---\r\n",
+        "body": "# CRLF笔记\r\n\r\n换行格式保留验收。\r\n\n\nCRLF_BODY_EDIT"
+      }
+    },
+    {
+      "name": "frontmatter_invalid_retains_full_source_and_warns",
+      "passed": true,
+      "detail": {
+        "warningText": "Frontmatter 无法解析\n已保留完整源码，未修改原始内容\n\n字段 title 的引号未闭合。\n\n当前显示完整 Markdown 源码；修复 Frontmatter 后方可切换回正文编辑。",
+        "contentText": "Frontmatter 无法解析\n已保留完整源码，未修改原始内容\n\n字段 title 的引号未闭合。\n\n当前显示完整 Markdown 源码；修复 Frontmatter 后方可切换回正文编辑。\n\n---\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbhepatqhdd4cv5dr1h2zm\nmkp_type: note\nmkp_title: 无效YAML笔记\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\ntitle: \"unterminated\n---\n# 无效YAML笔记\n\n\n格式不合法时必须保留完整源码。\n\n",
+        "view": "source",
+        "state": "invalid",
+        "bodyDisabled": true,
+        "sourceActive": true
+      }
+    },
+    {
+      "name": "frontmatter_no_frontmatter_draft_state",
+      "passed": true,
+      "detail": {
+        "widgets": 0,
+        "state": "none",
+        "view": "source",
+        "text": "# 草稿无Frontmatter"
+      }
+    },
+    {
+      "name": "external_frontmatter_refreshed_in_editor",
+      "passed": true,
+      "detail": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 6\n展开属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhek…\n标题:\n编辑验收笔记\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor:\n李四\ntags:\narchitecture、中文标签\nsummary:\n"
+    },
+    {
+      "name": "external_frontmatter_preserved_on_body_save",
+      "passed": true,
+      "detail": "---\n# 用户注释：保留这个顺序与引号\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbheka3pt1c5sk1rf054fm\nmkp_type: note\nmkp_title: \"编辑验收笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\nauthor: \"李四\" # 外部 Obsidian 修改\ntags: [architecture, \"中文标签\"]\nsummary: |\n  多行摘要第一行\n  多行摘要第二行\ncustom-quote: 'single quoted value'\nunknown_flag: true\nobsidian_field: true\n---\n# 编辑验收笔记\n\n正"
+    },
+    {
+      "name": "cas_conflict_preserves_external_frontmatter",
+      "passed": true,
+      "detail": {
+        "messageOk": true,
+        "vaultEqual": true,
+        "vaultAuthor": true,
+        "vaultNoDraft": true,
+        "localDraftHasMarker": true,
+        "vaultTail": ": true\n---\n# 编辑验收笔记\n\n正文首段用于无损保存与外部编辑验收。\n\n\n正文追加 V11_LOSSLESS_EDIT\n\nEXTERNAL_OBSIDIAN_BODY\n\n\nMINDSPACE_AFTER_OBSIDIAN_EDIT",
+        "localTail": "于无损保存与外部编辑验收。\n\n\n正文追加 V11_LOSSLESS_EDIT\n\nEXTERNAL_OBSIDIAN_BODY\n\n\nMINDSPACE_AFTER_OBSIDIAN_EDIT\n\nLOCAL_CONFLICT_DRAFT_V11"
+      }
+    },
+    {
+      "name": "cas_conflict_reload_keeps_clean_view",
+      "passed": true,
+      "detail": "正文首段用于无损保存与外部编辑验收。\n\n正文追加 V11_LOSSLESS_EDIT\n\nEXTERNAL_OBSIDIAN_BODY\n\nMINDSPACE_AFTER_OBSIDIAN_EDIT"
+    },
+    {
+      "name": "review_long_proposals_created",
+      "passed": true,
+      "detail": [
+        "待确认\n新建笔记 · 长Diff提案50\n03-Knowledge/长Diff提案50.md\n证据 1 · 12/24 14:24",
+        "待确认\n新建笔记 · 长Diff提案300\n03-Knowledge/长Diff提案300.md\n证据 1 · 12/24 14:24",
+        "待确认\n新建笔记 · 长Diff提案1000\n03-Knowledge/长Diff提案1000.md\n证据 1 · 12/24 14:24",
+        "待确认\n新增关系 · 产品架构\n01-Projects/CodeLeveler/产品架构.md\n证据 1 · 12/24 14:24",
+        "待确认\n更新笔记 · 编辑验收笔记\n03-Knowledge/编辑验收笔记.md\n证据 1 · 12/24 14:24"
+      ]
+    },
+    {
+      "name": "review_sticky_actions_50_top",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_pending_actions_correct",
+      "passed": true,
+      "detail": [
+        "打开目标笔记",
+        "拒绝",
+        "暂缓",
+        "批准"
+      ]
+    },
+    {
+      "name": "review_deferred_actions_correct",
+      "passed": true,
+      "detail": [
+        "打开目标笔记",
+        "拒绝",
+        "恢复"
+      ]
+    },
+    {
+      "name": "review_resume_returns_pending",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "review_approved_actions_correct",
+      "passed": true,
+      "detail": [
+        "打开目标笔记",
+        "提交应用"
+      ]
+    },
+    {
+      "name": "review_applied_actions_no_repeat",
+      "passed": true,
+      "detail": [
+        "打开目标笔记"
+      ]
+    },
+    {
+      "name": "review_approved_commit_applied_via_authority",
+      "passed": true,
+      "detail": "03-Knowledge/长Diff提案50.md"
+    },
+    {
+      "name": "review_sticky_actions_applied",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1115,
+            "right": 1207,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_long_diff_truncation_explicit",
+      "passed": true,
+      "detail": {
+        "diffLines": 201,
+        "truncatedMarkers": [
+          "        …diff too large: 0 removed lines, 1015 added lines omitted"
+        ],
+        "banner": true,
+        "hasPreview": true
+      }
+    },
+    {
+      "name": "review_long_diff_full_candidate_readable",
+      "passed": true,
+      "detail": {
+        "length": 40308
+      }
+    },
+    {
+      "name": "review_sticky_actions_1000",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_rejected_actions_correct",
+      "passed": true,
+      "detail": [
+        "打开目标笔记"
+      ]
+    },
+    {
+      "name": "review_long_diff_complete_scrollable",
+      "passed": true,
+      "detail": {
+        "diffLines": 315,
+        "truncated": 0,
+        "mainScrollHeight": 8472,
+        "mainClientHeight": 578
+      }
+    },
+    {
+      "name": "review_sticky_actions_300_top",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_diff_scrolls_to_bottom_without_overlap",
+      "passed": true,
+      "detail": {
+        "scrollTop": 7894,
+        "max": 7894,
+        "bodyBottom": 699.046875,
+        "footerTop": 717,
+        "footerBottom": 771,
+        "diffBottom": 266.984375,
+        "diffText": "1\n+\n---\n2\n+\nmkp_version: 1\n3\n+\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\n4\n+\nmkp_node: nd_6g1na0rfgmany7xy5zyn6zq5gy\n5\n+\nmkp_type: note\n6\n+\nmkp_title: 长Diff提案300\n7\n+\nmkp_status: draft\n8\n+\nmkp_trust: claimed\n9\n+\nmkp_sources:\n10\n+\n- src_1y9xx3yhmh3xkx3b64qrknx7xf\n11\n+\nmkp_created: 2026-12-24T06:24:36Z\n12\n+\nmkp_updated: 2026-12-24T06:24:39Z\n13\n+\n---\n14\n+\n# 长Diff提案300\n15\n+\n16\n+\n0001 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n17\n+\n0002 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n18\n+\n0003 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n19\n+\n0004 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n20\n+\n0005 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n21\n+\n0006 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n22\n+\n0007 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n23\n+\n0008 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n24\n+\n0009 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n25\n+\n0010 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n26\n+\n0011 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n27\n+\n0012 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n28\n+\n0013 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n29\n+\n0014 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n30\n+\n0015 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n31\n+\n0016 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n32\n+\n0017 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n33\n+\n0018 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n34\n+\n0019 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n35\n+\n0020 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n36\n+\n0021 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n37\n+\n0022 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n38\n+\n0023 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n39\n+\n0024 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n40\n+\n0025 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n41\n+\n0026 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n42\n+\n0027 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n43\n+\n0028 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n44\n+\n0029 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n45\n+\n0030 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n46\n+\n0031 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n47\n+\n0032 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n48\n+\n0033 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n49\n+\n0034 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n50\n+\n0035 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n51\n+\n0036 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n52\n+\n0037 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n53\n+\n0038 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n54\n+\n0039 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n55\n+\n0040 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n56\n+\n0041 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n57\n+\n0042 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n58\n+\n0043 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n59\n+\n0044 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n60\n+\n0045 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n61\n+\n0046 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n62\n+\n0047 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n63\n+\n0048 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n64\n+\n0049 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n65\n+\n0050 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n66\n+\n0051 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n67\n+\n0052 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n68\n+\n0053 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n69\n+\n0054 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n70\n+\n0055 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n71\n+\n0056 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n72\n+\n0057 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n73\n+\n0058 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n74\n+\n0059 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n75\n+\n0060 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n76\n+\n0061 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n77\n+\n0062 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n78\n+\n0063 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n79\n+\n0064 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n80\n+\n0065 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n81\n+\n0066 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n82\n+\n0067 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n83\n+\n0068 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n84\n+\n0069 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n85\n+\n0070 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n86\n+\n0071 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n87\n+\n0072 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n88\n+\n0073 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n89\n+\n0074 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n90\n+\n0075 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n91\n+\n0076 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n92\n+\n0077 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n93\n+\n0078 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n94\n+\n0079 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n95\n+\n0080 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n96\n+\n0081 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n97\n+\n0082 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n98\n+\n0083 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n99\n+\n0084 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n100\n+\n0085 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n101\n+\n0086 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n102\n+\n0087 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n103\n+\n0088 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n104\n+\n0089 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n105\n+\n0090 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n106\n+\n0091 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n107\n+\n0092 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n108\n+\n0093 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n109\n+\n0094 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n110\n+\n0095 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n111\n+\n0096 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n112\n+\n0097 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n113\n+\n0098 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n114\n+\n0099 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n115\n+\n0100 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n116\n+\n0101 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n117\n+\n0102 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n118\n+\n0103 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n119\n+\n0104 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n120\n+\n0105 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n121\n+\n0106 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n122\n+\n0107 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n123\n+\n0108 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n124\n+\n0109 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n125\n+\n0110 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n126\n+\n0111 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n127\n+\n0112 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n128\n+\n0113 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n129\n+\n0114 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n130\n+\n0115 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n131\n+\n0116 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n132\n+\n0117 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n133\n+\n0118 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n134\n+\n0119 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n135\n+\n0120 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n136\n+\n0121 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n137\n+\n0122 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n138\n+\n0123 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n139\n+\n0124 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n140\n+\n0125 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n141\n+\n0126 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n142\n+\n0127 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n143\n+\n0128 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n144\n+\n0129 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n145\n+\n0130 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n146\n+\n0131 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n147\n+\n0132 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n148\n+\n0133 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n149\n+\n0134 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n150\n+\n0135 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n151\n+\n0136 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n152\n+\n0137 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n153\n+\n0138 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n154\n+\n0139 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n155\n+\n0140 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n156\n+\n0141 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n157\n+\n0142 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n158\n+\n0143 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n159\n+\n0144 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n160\n+\n0145 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n161\n+\n0146 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n162\n+\n0147 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n163\n+\n0148 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n164\n+\n0149 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n165\n+\n0150 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n166\n+\n0151 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n167\n+\n0152 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n168\n+\n0153 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n169\n+\n0154 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n170\n+\n0155 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n171\n+\n0156 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n172\n+\n0157 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n173\n+\n0158 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n174\n+\n0159 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n175\n+\n0160 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n176\n+\n0161 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n177\n+\n0162 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n178\n+\n0163 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n179\n+\n0164 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n180\n+\n0165 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n181\n+\n0166 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n182\n+\n0167 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n183\n+\n0168 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n184\n+\n0169 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n185\n+\n0170 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n186\n+\n0171 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n187\n+\n0172 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n188\n+\n0173 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n189\n+\n0174 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n190\n+\n0175 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n191\n+\n0176 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n192\n+\n0177 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n193\n+\n0178 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n194\n+\n0179 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n195\n+\n0180 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n196\n+\n0181 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n197\n+\n0182 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n198\n+\n0183 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n199\n+\n0184 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n200\n+\n0185 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n201\n+\n0186 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n202\n+\n0187 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n203\n+\n0188 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n204\n+\n0189 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n205\n+\n0190 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n206\n+\n0191 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n207\n+\n0192 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n208\n+\n0193 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n209\n+\n0194 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n210\n+\n0195 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n211\n+\n0196 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n212\n+\n0197 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n213\n+\n0198 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n214\n+\n0199 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n215\n+\n0200 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n216\n+\n0201 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n217\n+\n0202 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n218\n+\n0203 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n219\n+\n0204 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n220\n+\n0205 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n221\n+\n0206 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n222\n+\n0207 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n223\n+\n0208 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n224\n+\n0209 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n225\n+\n0210 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n226\n+\n0211 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n227\n+\n0212 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n228\n+\n0213 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n229\n+\n0214 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n230\n+\n0215 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n231\n+\n0216 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n232\n+\n0217 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n233\n+\n0218 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n234\n+\n0219 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n235\n+\n0220 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n236\n+\n0221 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n237\n+\n0222 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n238\n+\n0223 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n239\n+\n0224 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n240\n+\n0225 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n241\n+\n0226 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n242\n+\n0227 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n243\n+\n0228 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n244\n+\n0229 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n245\n+\n0230 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n246\n+\n0231 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n247\n+\n0232 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n248\n+\n0233 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n249\n+\n0234 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n250\n+\n0235 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n251\n+\n0236 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n252\n+\n0237 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n253\n+\n0238 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n254\n+\n0239 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n255\n+\n0240 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n256\n+\n0241 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n257\n+\n0242 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n258\n+\n0243 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n259\n+\n0244 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n260\n+\n0245 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n261\n+\n0246 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n262\n+\n0247 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n263\n+\n0248 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n264\n+\n0249 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n265\n+\n0250 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n266\n+\n0251 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n267\n+\n0252 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n268\n+\n0253 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n269\n+\n0254 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n270\n+\n0255 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n271\n+\n0256 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n272\n+\n0257 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n273\n+\n0258 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n274\n+\n0259 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n275\n+\n0260 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n276\n+\n0261 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n277\n+\n0262 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n278\n+\n0263 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n279\n+\n0264 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n280\n+\n0265 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n281\n+\n0266 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n282\n+\n0267 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n283\n+\n0268 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n284\n+\n0269 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n285\n+\n0270 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n286\n+\n0271 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n287\n+\n0272 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n288\n+\n0273 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n289\n+\n0274 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n290\n+\n0275 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n291\n+\n0276 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n292\n+\n0277 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n293\n+\n0278 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n294\n+\n0279 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n295\n+\n0280 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n296\n+\n0281 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n297\n+\n0282 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n298\n+\n0283 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n299\n+\n0284 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n300\n+\n0285 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n301\n+\n0286 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n302\n+\n0287 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n303\n+\n0288 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n304\n+\n0289 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n305\n+\n0290 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n306\n+\n0291 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n307\n+\n0292 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n308\n+\n0293 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n309\n+\n0294 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n310\n+\n0295 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n311\n+\n0296 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n312\n+\n0297 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n313\n+\n0298 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n314\n+\n0299 ALPHA_LONG_DIFF_300 line 内容内容内容内容\n315\n+\n0300 ALPHA_LONG_DIFF_300 LAST 内容内容内容内容"
+      }
+    },
+    {
+      "name": "review_actions_do_not_move_on_scroll",
+      "passed": true,
+      "detail": {
+        "footerTopBefore": 717,
+        "footerTopAfterScroll": 717
+      }
+    },
+    {
+      "name": "review_poll_preserves_scroll_position",
+      "passed": true,
+      "detail": {
+        "pollBefore": {
+          "scrollTop": 480
+        },
+        "pollAfter": {
+          "scrollTop": 480,
+          "detail": true
+        }
+      }
+    },
+    {
+      "name": "review_keyboard_reaches_all_actions",
+      "passed": true,
+      "detail": {
+        "focusSequence": [
+          "打开目标笔记",
+          "拒绝",
+          "暂缓",
+          "批准"
+        ],
+        "visited": [
+          "打开目标笔记",
+          "拒绝",
+          "暂缓",
+          "批准"
+        ]
+      }
+    },
+    {
+      "name": "review_sticky_actions_1280_light",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_sticky_actions_1280_dark",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_sticky_actions_1600_light",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 930,
+            "bottom": 958,
+            "left": 1314,
+            "right": 1406,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 930,
+            "bottom": 958,
+            "left": 1413,
+            "right": 1457,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 930,
+            "bottom": 958,
+            "left": 1464,
+            "right": 1508,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 930,
+            "bottom": 958,
+            "left": 1515,
+            "right": 1559,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 917,
+          "bottom": 971,
+          "left": 621,
+          "right": 1595
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 971,
+          "left": 621,
+          "right": 1600
+        },
+        "innerWidth": 1600,
+        "innerHeight": 1000,
+        "scrollWidth": 1600,
+        "bodyScrollWidth": 1600
+      }
+    },
+    {
+      "name": "review_sticky_actions_1600_dark",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 930,
+            "bottom": 958,
+            "left": 1314,
+            "right": 1406,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 930,
+            "bottom": 958,
+            "left": 1413,
+            "right": 1457,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 930,
+            "bottom": 958,
+            "left": 1464,
+            "right": 1508,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 930,
+            "bottom": 958,
+            "left": 1515,
+            "right": 1559,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 917,
+          "bottom": 971,
+          "left": 621,
+          "right": 1595
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 971,
+          "left": 621,
+          "right": 1600
+        },
+        "innerWidth": 1600,
+        "innerHeight": 1000,
+        "scrollWidth": 1600,
+        "bodyScrollWidth": 1600
+      }
+    },
+    {
+      "name": "review_sticky_actions_960_dark",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 530,
+            "bottom": 558,
+            "left": 682,
+            "right": 774,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 530,
+            "bottom": 558,
+            "left": 781,
+            "right": 825,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 530,
+            "bottom": 558,
+            "left": 832,
+            "right": 876,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 530,
+            "bottom": 558,
+            "left": 883,
+            "right": 927,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 517,
+          "bottom": 571,
+          "left": 595,
+          "right": 955
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 571,
+          "left": 595,
+          "right": 960
+        },
+        "innerWidth": 960,
+        "innerHeight": 600,
+        "scrollWidth": 960,
+        "bodyScrollWidth": 960
+      }
+    },
+    {
+      "name": "review_responsive_960_no_overflow",
+      "passed": true,
+      "detail": {
+        "innerWidth": 960,
+        "innerHeight": 600,
+        "footer": {
+          "x": 595,
+          "y": 517,
+          "width": 360,
+          "height": 54,
+          "top": 517,
+          "right": 955,
+          "bottom": 571,
+          "left": 595
+        },
+        "main": {
+          "x": 595,
+          "y": 192.640625,
+          "width": 365,
+          "height": 378.359375,
+          "top": 192.640625,
+          "right": 960,
+          "bottom": 571,
+          "left": 595
+        },
+        "footerScrollWidth": 360,
+        "footerClientWidth": 360,
+        "mainScrollWidth": 360,
+        "mainClientWidth": 360,
+        "buttons": [
+          {
+            "x": 682,
+            "y": 530,
+            "width": 92,
+            "height": 28,
+            "top": 530,
+            "right": 774,
+            "bottom": 558,
+            "left": 682
+          },
+          {
+            "x": 781,
+            "y": 530,
+            "width": 44,
+            "height": 28,
+            "top": 530,
+            "right": 825,
+            "bottom": 558,
+            "left": 781
+          },
+          {
+            "x": 832,
+            "y": 530,
+            "width": 44,
+            "height": 28,
+            "top": 530,
+            "right": 876,
+            "bottom": 558,
+            "left": 832
+          },
+          {
+            "x": 883,
+            "y": 530,
+            "width": 44,
+            "height": 28,
+            "top": 530,
+            "right": 927,
+            "bottom": 558,
+            "left": 883
+          }
+        ]
+      }
+    },
+    {
+      "name": "review_sticky_actions_update",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 1002,
+            "right": 1094,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1101,
+            "right": 1145,
+            "visible": true
+          },
+          {
+            "text": "暂缓",
+            "top": 730,
+            "bottom": 758,
+            "left": 1152,
+            "right": 1196,
+            "visible": true
+          },
+          {
+            "text": "批准",
+            "top": 730,
+            "bottom": 758,
+            "left": 1203,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_commit_conflict_reported",
+      "passed": true,
+      "detail": "更新笔记 · 编辑验收笔记\n冲突\n需审批\n技术信息\n决定：批准 · 12/24 14:24 · desktop approve\n提交：冲突 · 待应用\n该提案因内容变化存在冲突，未覆盖任何一方；可重新评估或保留人工版本。\n技术信息\n变更差异\n更新笔记\n03-Knowledge/编辑验收笔记.md\n冲突原因：目标内容与提案基线不一致，已阻止覆盖。\n技术信息\n16\n16\ncustom-quote: 'single quoted value'"
+    },
+    {
+      "name": "review_conflict_does_not_overwrite_vault",
+      "passed": true,
+      "detail": "\n\n\n正文追加 V11_LOSSLESS_EDIT\n\nEXTERNAL_OBSIDIAN_BODY\n\n\nMINDSPACE_AFTER_OBSIDIAN_EDIT\n\n外部并发修改 EXTERNAL_REVIEW_CONFLICT_V11。\n"
+    },
+    {
+      "name": "review_sticky_actions_conflict",
+      "passed": true,
+      "detail": {
+        "buttons": [
+          {
+            "text": "打开目标笔记",
+            "top": 730,
+            "bottom": 758,
+            "left": 930,
+            "right": 1022,
+            "visible": true
+          },
+          {
+            "text": "拒绝",
+            "top": 730,
+            "bottom": 758,
+            "left": 1029,
+            "right": 1073,
+            "visible": true
+          },
+          {
+            "text": "保留人工版本",
+            "top": 730,
+            "bottom": 758,
+            "left": 1080,
+            "right": 1172,
+            "visible": true
+          },
+          {
+            "text": "重新评估",
+            "top": 730,
+            "bottom": 758,
+            "left": 1179,
+            "right": 1247,
+            "visible": true
+          }
+        ],
+        "footer": {
+          "top": 717,
+          "bottom": 771,
+          "left": 595,
+          "right": 1275
+        },
+        "main": {
+          "top": 192.640625,
+          "bottom": 771,
+          "left": 595,
+          "right": 1280
+        },
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "scrollWidth": 1280,
+        "bodyScrollWidth": 1280
+      }
+    },
+    {
+      "name": "review_conflict_keep_manual",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "review_relation_proposal_applied",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "inspector_graph_relation_semantics_consistent",
+      "passed": true,
+      "detail": {
+        "count": 4,
+        "memoryCount": 4,
+        "relations": "5",
+        "chips": [
+          "outgoing:supports",
+          "incoming:depends_on",
+          "outgoing:applies_to",
+          "outgoing:wikilink",
+          "incoming:wikilink"
+        ]
+      }
+    },
+    {
+      "name": "draft_restart_restores_frontmatter_folding",
+      "passed": true,
+      "detail": {
+        "hidden": true,
+        "summary": true,
+        "text": "属性摘要\nFrontmatter · MindSpace 元数据 8 · 自定义属性 5\n展开属性\n类型:\nnote\n状态:\nactive\n版本:\n1\nSpace:\nsp_01makbhef…\n节点:\nnd_01makbhen…\n标题:\n重启草稿笔记\n创建:\n2026-12-24T06:24:14Z\n更新:\n2026-12-24T06:24:14Z\nauthor:\n张三\ntags:\narchitecture、中文标签\nsummary:\n多行文本（2 行）\ncustom-quote:\nsingle quoted value\nunknown_flag:\ntrue\n# 重启草稿笔记\n\n\n重启后恢复草稿并保存。\n\n\n\n\nDRAFT_RESTART_V11"
+      }
+    },
+    {
+      "name": "draft_restart_save_preserves_frontmatter",
+      "passed": true,
+      "detail": "---\n# 用户注释：保留这个顺序与引号\nmkp_version: 1\nmkp_space: sp_01makbhef6rvxyhfkt7hj0mxnm\nmkp_node: nd_01makbhen93gm31r3pas6ks2qk\nmkp_type: note\nmkp_title: \"重启草稿笔记\"\nmkp_status: active\nmkp_created: 2026-12-24T06:24:14Z\nmkp_updated: 2026-12-24T06:24:14Z\nauthor: \"张三\"\ntags: [architecture, \"中文标签\"]\nsummary: |\n  多行摘要第一行\n  多行摘要第二行\ncustom-quote: 'single quoted"
+    },
+    {
+      "name": "space_isolation_switches_vault",
+      "passed": true,
+      "detail": "这是另一个 Space 中的同名笔记 OTHER_SPACE_MEMORY。"
+    },
+    {
+      "name": "space_isolation_no_cross_space_merge",
+      "passed": true,
+      "detail": {
+        "count": 0,
+        "titles": []
+      }
+    },
+    {
+      "name": "space_isolation_main_space_intact",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "chat_window_preserved_alongside_mindspace",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "v11-workspace-home-light-1280.png",
+    "v11-inspector-after-light-1280.png",
+    "v11-inspector-after-dark-1280.png",
+    "v11-inspector-after-light-960.png",
+    "v11-frontmatter-after-light-1280.png",
+    "v11-frontmatter-after-dark-1280.png",
+    "v11-frontmatter-after-light-960.png",
+    "v11-frontmatter-expanded-light-1280.png",
+    "v11-frontmatter-source-light-1280.png",
+    "v11-frontmatter-invalid-light-1280.png",
+    "v11-long-diff-1000-truncated-light-1280.png",
+    "v11-long-diff-after-bottom-light-1280.png",
+    "v11-long-diff-after-light-1280.png",
+    "v11-long-diff-after-dark-1280.png",
+    "v11-long-diff-after-light-1600.png",
+    "v11-long-diff-after-dark-960.png",
+    "v11-long-diff-after-light-960.png"
+  ],
+  "errors": [],
+  "completed_at": "2026-12-24T06:24:56.170Z"
+}
