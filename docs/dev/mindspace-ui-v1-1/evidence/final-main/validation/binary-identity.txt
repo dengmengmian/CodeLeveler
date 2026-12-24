@@ -1,0 +1,7 @@
+source_commit=c50c754c43e59c83b7ae97937c78c6e5a85c5f6b
+source_tree=e12e30a0a5afa780c77af90ffc1bba1927766787
+main_head_at_final_validation=c50c754c43e59c83b7ae97937c78c6e5a85c5f6b
+binary=target/debug/leveler
+binary_version=1.0.30 (c50c754c43e5)
+binary_bytes=353360936
+binary_sha256=884d17f959b51b7db2e1f8b8a8e7fa34b4c7dbfdfe75a1efc8f598ad95a6bdf3

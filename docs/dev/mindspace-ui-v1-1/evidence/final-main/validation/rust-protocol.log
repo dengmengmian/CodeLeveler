@@ -1,0 +1,240 @@
+   Compiling libc v0.2.186
+   Compiling futures-sink v0.3.32
+   Compiling futures-core v0.3.32
+   Compiling serde_derive_internals v0.29.1
+   Compiling futures-macro v0.3.32
+   Compiling futures-io v0.3.32
+   Compiling futures-task v0.3.32
+   Compiling schemars v0.8.22
+   Compiling slab v0.4.12
+   Compiling futures-channel v0.3.32
+   Compiling dyn-clone v1.0.20
+   Compiling leveler-coding-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-1/domains/coding/leveler-coding-core)
+   Compiling async-trait v0.1.89
+   Compiling leveler-coding-grants v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-1/domains/coding/leveler-coding-grants)
+   Compiling futures-util v0.3.32
+   Compiling schemars_derive v0.8.22
+   Compiling parking_lot_core v0.9.12
+   Compiling getrandom v0.4.3
+   Compiling errno v0.3.14
+   Compiling mio v1.2.1
+   Compiling socket2 v0.6.4
+   Compiling signal-hook-registry v1.4.8
+   Compiling uuid v1.23.4
+   Compiling parking_lot v0.12.5
+   Compiling tokio v1.54.1
+   Compiling leveler-core v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-1/runtime/leveler-core)
+   Compiling futures-executor v0.3.32
+   Compiling futures v0.3.32
+   Compiling tokio-util v0.7.18
+   Compiling leveler-model v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-1/runtime/leveler-model)
+   Compiling leveler-client-protocol v1.0.30 (/Users/mengmian/Develop/app/CodeLeveler-mindspace-ui-v1-1/products/codeleveler/leveler-client-protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.45s
+     Running unittests src/lib.rs (target/debug/deps/leveler_client_protocol-f0226a6a7e40995c)
+
+running 167 tests
+test client::tests::session_not_found_display_includes_id ... ok
+test client::tests::runtime_error_display_includes_message ... ok
+test approval::tests::an_unset_kind_defaults_to_single ... ok
+test approval::tests::a_legacy_single_question_request_has_no_questions ... ok
+test approval::tests::a_multi_question_request_roundtrips_its_shapes ... ok
+test budget::tests::a_status_round_trips_without_inventing_unknowns ... ok
+test command::tests::add_clipboard_image_roundtrips ... ok
+test command::tests::add_attachment_roundtrips ... ok
+test command::tests::add_attachment_data_roundtrips ... ok
+test approval::tests::resource_approval_roundtrips_and_legacy_does_not_offer_project ... ok
+test agents::tests::a_child_event_without_an_agent_identity_still_parses ... ok
+test command::tests::approval_decision_roundtrips ... ok
+test command::tests::cancel_btw_roundtrips ... ok
+test command::tests::cancel_child_roundtrips ... ok
+test command::tests::btw_roundtrips ... ok
+test command::tests::cancel_tool_call_roundtrips ... ok
+test command::tests::cancel_current_turn_roundtrips ... ok
+test command::tests::cancel_task_roundtrips ... ok
+test command::tests::compact_context_roundtrips ... ok
+test command::tests::legacy_answer_clarification_without_attachments_decodes ... ok
+test command::tests::legacy_force_cancel_wire_payload_is_a_plain_cancel ... ok
+test command::tests::clear_conversation_roundtrips ... ok
+test command::tests::answer_clarification_roundtrips ... ok
+test command::tests::legacy_steer_without_attachments_decodes ... ok
+test command::tests::delete_session_roundtrips ... ok
+test command::tests::generated_chrome_requests_roundtrip ... ok
+test command::tests::query_observability_omits_absent_query_id_on_the_wire ... ok
+test command::tests::query_diagnostics_roundtrips_with_its_requester_and_correlation ... ok
+test command::tests::interactive_user_shell_commands_roundtrip_through_serde ... ok
+test command::tests::query_observability_roundtrips ... ok
+test command::tests::mcp_management_roundtrips_with_its_request ... ok
+test command::tests::open_session_roundtrips ... ok
+test command::tests::query_observability_decodes_protocol_1_5_without_query_id ... ok
+test command::tests::request_diff_roundtrips ... ok
+test command::tests::query_usage_roundtrips_and_keeps_its_correlation_id ... ok
+test command::tests::quit_roundtrips ... ok
+test command::tests::restore_checkpoint_roundtrips ... ok
+test command::tests::resume_task_roundtrips_through_serde ... ok
+test command::tests::request_session_list_roundtrips ... ok
+test command::tests::retired_memory_command_is_rejected ... ok
+test command::tests::run_goal_roundtrips_through_serde ... ok
+test command::tests::review_commands_roundtrip_through_serde ... ok
+test command::tests::select_model_roundtrips ... ok
+test command::tests::session_menu_commands_roundtrip ... ok
+test command::tests::set_default_model_roundtrips ... ok
+test command::tests::set_permission_profile_roundtrips ... ok
+test command::tests::settings_query_roundtrips_with_its_requester_and_correlation ... ok
+test command::tests::set_thinking_level_roundtrips_without_a_provider_parameter ... ok
+test command::tests::submit_message_roundtrips_through_serde ... ok
+test command::tests::steer_current_turn_carries_attachments ... ok
+test command_envelope::tests::duplicate_command_receipt_does_not_readmit ... ok
+test command::tests::user_shell_commands_roundtrip_through_serde ... ok
+test command::tests::steer_user_input_carries_attachments ... ok
+test compaction_summary_tests::both_compaction_shapes_are_recognised ... ok
+test command_envelope::tests::envelope_round_trips_through_serde ... ok
+test diagnostics::tests::status_and_severity_are_independent ... ok
+test definition_trust::tests::a_legacy_absent_approved_content_and_optional_state_parse ... ok
+test definition_trust::tests::a_request_roundtrips_and_carries_both_previews ... ok
+test diagnostics::tests::the_wire_tag_is_the_stable_lowercase_name ... ok
+test diagnostics::tests::findings_roundtrip_with_a_stable_identity ... ok
+test event::tests::assistant_message_completed_roundtrips ... ok
+test event::tests::a_legacy_tool_call_started_decodes_without_a_round_identity ... ok
+test event::tests::a_legacy_review_report_without_verdict_still_decodes ... ok
+test event::tests::assistant_message_started_roundtrips ... ok
+test event::tests::agent_activity_roundtrips ... ok
+test event::tests::a_legacy_warning_event_does_not_claim_an_unregistered_task ... ok
+test event::tests::approval_requested_roundtrips ... ok
+test event::tests::assistant_text_delta_roundtrips ... ok
+test event::tests::a_legacy_plan_updated_decodes_without_an_operation_or_call ... ok
+test event::tests::attachment_added_roundtrips ... ok
+test event::tests::attachment_processing_failed_roundtrips ... ok
+test event::tests::background_task_exited_defaults_a_missing_stopped_bit_to_false ... ok
+test event::tests::clarification_requested_roundtrips ... ok
+test event::tests::checkpoint_created_roundtrips ... ok
+test event::tests::context_expanded_roundtrip ... ok
+test event::tests::context_updated_roundtrips ... ok
+test event::tests::context_compacted_roundtrip ... ok
+test event::tests::delivery_committed_roundtrips_the_named_answer ... ok
+test event::tests::goal_continuation_stopped_roundtrips ... ok
+test event::tests::distinct_non_completion_end_states_roundtrip ... ok
+test event::tests::diff_updated_roundtrips ... ok
+test event::tests::diagnostics_loaded_roundtrips_with_stable_finding_ids ... ok
+test event::tests::link_reconnect_tolerates_a_missing_max_attempts ... ok
+test event::tests::generated_chrome_events_roundtrip ... ok
+test event::tests::attachment_result_preserves_command_id_and_accepts_legacy_events ... ok
+test event::tests::model_retrying_carries_the_structured_failure_and_tolerates_legacy_events ... ok
+test event::tests::notification_roundtrips ... ok
+test event::tests::plan_updated_roundtrips ... ok
+test event::tests::history_wall_clock_is_optional_and_roundtrips_when_present ... ok
+test event::tests::parse_runtime_event_skips_unknown_variant ... ok
+test event::tests::runtime_build_observation_roundtrips_and_tolerates_an_absent_build ... ok
+test event::tests::session_completed_roundtrips ... ok
+test event::tests::runtime_ready_roundtrips ... ok
+test event::tests::observability_loaded_echoes_a_1_6_query_id ... ok
+test event::tests::runtime_link_states_carry_typed_failures ... ok
+test event::tests::observability_loaded_decodes_protocol_1_5_without_query_id ... ok
+test event::tests::session_list_roundtrips ... ok
+test event::tests::sub_agent_progress_is_a_distinct_runtime_event ... ok
+test event::tests::sub_agent_activity_roundtrips ... ok
+test event::tests::token_usage_roundtrips ... ok
+test event::tests::skill_delivery_roundtrips ... ok
+test event::tests::review_events_roundtrip ... ok
+test event::tests::tool_call_completed_roundtrips ... ok
+test event::tests::tool_call_started_roundtrips ... ok
+test event::tests::session_updated_roundtrips ... ok
+test event::tests::session_opened_roundtrips ... ok
+test event::tests::turn_completed_roundtrips ... ok
+test event::tests::skill_registry_queries_roundtrip ... ok
+test event::tests::turn_completed_with_warnings_roundtrips ... ok
+test event::tests::turn_cancelled_roundtrips ... ok
+test event::tests::turn_failed_roundtrips ... ok
+test event::tests::tool_output_loaded_roundtrips ... ok
+test event::tests::turn_finalizing_roundtrips_with_a_typed_stage ... ok
+test event::tests::turn_failed_with_structured_failure_roundtrips ... ok
+test event::tests::user_message_added_roundtrips ... ok
+test event::tests::turn_progress_roundtrips ... ok
+test goal_command::tests::a_bare_goal_is_a_usage_error_not_an_empty_goal ... ok
+test goal_command::tests::a_goal_task_runs_with_its_text_verbatim ... ok
+test goal_command::tests::a_pasted_multiline_goal_stays_whole ... ok
+test event::tests::user_shell_lifecycle_roundtrips ... ok
+test goal_command::tests::axis_commands_are_not_objectives ... ok
+test goal_command::tests::ordinary_text_is_not_a_command ... ok
+test goal_command::tests::the_command_word_is_case_insensitive_and_may_be_indented ... ok
+test mcp::tests::a_configured_server_is_not_connected_by_default ... ok
+test event::tests::usage_loaded_roundtrips_with_its_report ... ok
+test mcp::tests::a_response_tag_is_status_not_action ... ok
+test mcp::tests::a_tool_view_never_carries_an_environment_value ... ok
+test media::tests::human_size_converts_bytes_to_kb ... ok
+test media::tests::human_size_converts_bytes_to_mb ... ok
+test media::tests::human_size_leaves_small_values_as_bytes ... ok
+test mcp::tests::requests_roundtrip_with_a_stable_tag ... ok
+test media::tests::summary_includes_name_kind_size_and_dimensions ... ok
+test media::tests::paths_are_optional_and_stay_out_of_the_summary ... ok
+test media::tests::summary_omits_dimensions_when_missing ... ok
+test origin::tests::a_timeout_is_distinguishable_from_a_human_remote_decision ... ok
+test origin::tests::origins_serialize_with_a_kind_tag ... ok
+test origin::tests::the_default_origin_is_local ... ok
+test progress::tests::totals_are_zero_for_empty_diff ... ok
+test progress::tests::totals_sum_across_files ... ok
+test retirement::tests::a_deferred_upgrade_is_not_a_replacement_decision ... ok
+test retirement::tests::an_unknown_decision_tag_is_a_decode_error_not_a_default ... ok
+test retirement::tests::the_request_round_trips_with_its_generation_proof ... ok
+test secret::tests::debug_never_prints_the_value ... ok
+test secret::tests::the_wire_carries_the_value_and_a_command_debug_does_not ... ok
+test review::investigation_projection_tests::an_investigation_projects_and_round_trips_with_its_terminal_states ... ok
+test snapshot::tests::message_id_display_writes_value ... ok
+test settings::tests::provider_settings_never_carry_a_key_value ... ok
+test snapshot::tests::message_id_roundtrips_as_str ... ok
+test settings::tests::a_snapshot_roundtrips_without_optional_fields ... ok
+test snapshot::tests::old_snapshot_json_without_axes_stays_compatible ... ok
+test snapshot::tests::old_snapshot_json_without_thinking_stays_compatible ... ok
+test snapshot::tests::snapshot_omits_thinking_when_unset ... ok
+test snapshot::tests::runtime_idle_telemetry_is_optional_and_round_trips ... ok
+test snapshot::tests::snapshot_carries_product_axes_when_set ... ok
+test terminal::tests::terminal_requests_reject_invalid_identity_and_unbounded_payloads ... ok
+test usage::tests::partial_cost_is_reported_as_partial ... ok
+test usage::tests::scope_wire_tokens_are_stable ... ok
+test snapshot::tests::workspace_snapshot_distinguishes_none_from_legacy_repository ... ok
+test snapshot::tests::session_summary_preserves_declaration_and_accepts_legacy_rows ... ok
+test snapshot::tests::the_thinking_state_is_canonical_and_carries_no_provider_parameter ... ok
+test usage::tests::scopes_cycle_and_name_their_day_span ... ok
+test usage::tests::total_counts_input_and_output_only ... ok
+test usage::tests::unmeasured_usage_is_not_an_empty_scope ... ok
+test version::tests::same_major_is_compatible_across_minor ... ok
+test version::tests::envelope_wire_format_is_stable ... ok
+test version::tests::unknown_major_is_rejected_not_misparsed ... ok
+test version::tests::wrap_stamps_current_version_and_unwraps ... ok
+
+test result: ok. 167 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/event_transcript_golden.rs (target/debug/deps/event_transcript_golden-d4b17f6191c878d7)
+
+running 1 test
+test the_transcript_golden_matches_the_types ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/schema_export.rs (target/debug/deps/schema_export-49871d089e5b8c7e)
+
+running 3 tests
+test client_command_schema_is_current ... ok
+test ui_session_snapshot_schema_is_current ... ok
+test runtime_event_schema_is_current ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/snapshot_round_identity.rs (target/debug/deps/snapshot_round_identity-d888e40280b6459e)
+
+running 6 tests
+test an_explicit_null_round_decodes_as_unknown ... ok
+test a_known_round_round_trips ... ok
+test an_unknown_round_stays_off_the_wire ... ok
+test a_legacy_active_tool_decodes_with_an_unknown_round ... ok
+test a_session_snapshot_carries_the_rounds_of_its_running_calls ... ok
+test a_legacy_tool_call_started_event_decodes_with_an_unknown_round ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests leveler_client_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+PROTOCOL_EXIT=0

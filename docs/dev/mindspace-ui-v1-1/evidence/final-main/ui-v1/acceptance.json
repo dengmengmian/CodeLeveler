@@ -1,0 +1,771 @@
+{
+  "scope": "real Electron + bridge + Runtime + isolated HOME/Vault/workspace + test-only SSE provider",
+  "binary": "/Users/mengmian/Develop/app/codeleveler/target/debug/leveler",
+  "binary_version": "1.0.30 (c50c754c43e5)",
+  "runtime_head": "c50c754c43e59c83b7ae97937c78c6e5a85c5f6b",
+  "passed": true,
+  "checks": [
+    {
+      "name": "real_chat_session_ready",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "independent_native_mindspace_window",
+      "passed": true,
+      "detail": [
+        {
+          "id": 2,
+          "url": "leveler-desktop://desktop/mindspace.html",
+          "focused": true,
+          "bounds": {
+            "x": 480,
+            "y": 129,
+            "width": 1600,
+            "height": 960
+          }
+        },
+        {
+          "id": 1,
+          "url": "leveler-desktop://desktop/index.html",
+          "focused": false,
+          "bounds": {
+            "x": 640,
+            "y": 164,
+            "width": 1280,
+            "height": 820
+          }
+        }
+      ]
+    },
+    {
+      "name": "chat_window_content_untouched",
+      "passed": true,
+      "detail": {
+        "chatBefore": {
+          "messages": 2,
+          "header": true,
+          "entryHidden": true,
+          "sessionRows": 1
+        },
+        "chatAfterOpen": {
+          "messages": 2,
+          "header": true,
+          "entryHidden": true,
+          "sessionRows": 1
+        }
+      }
+    },
+    {
+      "name": "workspace_shell",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "workspace_shell_layout",
+      "passed": true,
+      "detail": {
+        "bodyClass": "ms-window",
+        "rail": 62,
+        "explorer": 254,
+        "workspace": 1284,
+        "inspector": 0,
+        "width": 1600,
+        "height": 960,
+        "shellInRoot": true
+      }
+    },
+    {
+      "name": "graph_rail_position",
+      "passed": true,
+      "detail": [
+        "打开 CodeLeveler 主窗口",
+        "MindSpace 工作区",
+        "知识图谱 · 全局与局部关系",
+        "待确认建议"
+      ]
+    },
+    {
+      "name": "workspace_rail_label",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "canonical_and_custom_directories",
+      "passed": true,
+      "detail": "custom directory visible, nested duplicate rows suppressed, no duplicate graph menu in tree"
+    },
+    {
+      "name": "markdown_read_view",
+      "passed": true,
+      "detail": "CodeLeveler 是 Agent Runtime。\n\n参见 Memory Engine 与 MindSpace 设计原则。\n\n目标\n可靠执行\n简单清晰\n\n核心原则：把复杂性留在系统内部。\n\nCapture → Dream → Proposal → Approval → Commit"
+    },
+    {
+      "name": "wikilinks_rendered",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "redundant_actions_removed",
+      "passed": true,
+      "detail": "UI V1 Acceptance Space\n/\n产品架构\n编辑"
+    },
+    {
+      "name": "active_file_highlight",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "workspace_three_column_layout",
+      "passed": true,
+      "detail": {
+        "rail": 62,
+        "explorer": 254,
+        "workspace": 994.625,
+        "inspector": 289.375,
+        "width": 1600
+      }
+    },
+    {
+      "name": "explorer_navigation_duplicates_removed",
+      "passed": true,
+      "detail": "工作区\n00-Inbox\n1\n01-Projects\n2\nCodeLeveler\n产品架构\n●\nMemory Engine\n02-Areas\n0\n03-Knowledge\n1\n04-Resources\n0\n05-Navigation\n1\n9"
+    },
+    {
+      "name": "wikilink_navigation_opens_tab",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "history_back_to_previous_note",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "history_forward",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "explorer_search_note",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_directory_preserved",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "chat_task_started_for_concurrency",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "codemirror6_editor_mounted",
+      "passed": true,
+      "detail": {
+        "editable": "true",
+        "aria": "Markdown 编辑器",
+        "hasCM": true
+      }
+    },
+    {
+      "name": "editor_dirty_state_visible",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "draft_preserved_across_tab_switch",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "unsaved_draft_not_written_to_vault",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "chat_task_running_during_mindspace_edit",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "concurrent_chat_task_completed",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "controlled_editor_save",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "revision_history_visible",
+      "passed": true,
+      "detail": {
+        "revisionRows": 2,
+        "current": "rev_01mak6ptyqw585qwr7xc1gr00h"
+      }
+    },
+    {
+      "name": "revision_restore",
+      "passed": true,
+      "detail": "restored revision removed the marker through the commit authority"
+    },
+    {
+      "name": "external_edit_reconciled_by_watcher",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "cas_conflict_reported_without_overwrite",
+      "passed": true,
+      "detail": "保存冲突：未覆盖任何一方内容\n\n内容已发生变化，未覆盖任何一方；请基于最新内容处理。\n\n技术信息\n我的本地草稿\n---\nmkp_version: 1\nmkp_space: sp_01mak6pngkt8srxj5m1f126q2x\nmkp_"
+    },
+    {
+      "name": "conflict_keeps_local_draft",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "conflict_reload_server_version",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "conflict_adopt_latest_then_save",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "real_pdf_canvas_rendered",
+      "passed": true,
+      "detail": {
+        "width": 879,
+        "height": 1137,
+        "dark": 231,
+        "styleWidth": 879,
+        "pageTotal": "/ 2"
+      }
+    },
+    {
+      "name": "pdf_default_focus_without_comparison_panel",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "pdf_original_extracted_comparison",
+      "passed": true,
+      "detail": "第 1 页 · 原文与模型派生结果\nfixture / fixture-vision · 默认\nOCR 文字提取\n视觉理解\n识别全部页面…\n发送页面图片前会确认；结果由模型生成（model_derived），不替代原文。\n第 1 页尚无 OCR/视觉理解结果。\n提取文本（1）\n原文提取\n第 1 页\nchk_1bpbzcwf…\n部署手册 第一页 部署窗口\nALPHA_R4_PDF\n在\n2026\n年生"
+    },
+    {
+      "name": "pdf_zoom",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "pdf_page_jump_and_next",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "image_reader_original_preview",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "image_default_focus_without_comparison_panel",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "image_reader_ocr_empty_state",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "visual_consent_dialog",
+      "passed": true,
+      "detail": "确认发送图片给外部模型？\n\n资料：diagram.png (ast_01mak6pzv08f86z22k3dzvzdjn)\n动作：OCR 文字提取（ocr）\nProvider / Model：fixture / fixture-vision\n发送内容：1 张页面图片；原始文件路径不会发送\n预计上传规模：约 0 KiB（估算，实际以渲染结果为准）\n预计 Token：3200\n预计费用（micro-U"
+    },
+    {
+      "name": "ocr_result_model_derived",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "docx_extracted_content_view",
+      "passed": true,
+      "detail": "plan.docx\nDOCX · 1.2 KB · 6 段\n提取内容视图\n季度发布计划\n\n本段包含 GAMMA_R4_DOCX 与中文说明。\n\n第二段 DELTA_R4_DOCX，用于页面/段落定位之外的表格验证。\n\n项目\t状态\n资料迁移\t已完成\n验收代号\tGAMMA_R4_TABLE"
+    },
+    {
+      "name": "txt_line_numbers",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "txt_search_highlight",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "corrupt_pdf_error_state",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "asset_proposal_requested",
+      "passed": true,
+      "detail": {
+        "proposalRequests": 1
+      }
+    },
+    {
+      "name": "review_center_pending_proposals",
+      "passed": true,
+      "detail": [
+        "待确认\n新增关系 · 产品架构\n01-Projects/CodeLeveler/产品架构.md\n证据 1 · 12/24 12:59",
+        "待确认\n新建笔记 · 资料部署结论\n03-Knowledge/资料部署结论.md\n证据 1 · 12/24 12:59"
+      ]
+    },
+    {
+      "name": "review_list_simplified",
+      "passed": true,
+      "detail": {
+        "selects": 1,
+        "buttons": 0,
+        "rowsHaveNull": false
+      }
+    },
+    {
+      "name": "review_diff_and_evidence",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "source_deep_link_opens_pdf",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "proposal_approved_and_committed",
+      "passed": true,
+      "detail": "03-Knowledge/资料部署结论.md"
+    },
+    {
+      "name": "semantic_relation_committed",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "note_toolbar_read_actions_simplified",
+      "passed": true,
+      "detail": "UI V1 Acceptance Space\n/\n资料部署结论\n编辑"
+    },
+    {
+      "name": "source_compare_in_inspector",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "global_graph_real_nodes_and_edges",
+      "passed": true,
+      "detail": "8 个节点 · 4 条边"
+    },
+    {
+      "name": "graph_chrome_simplified",
+      "passed": true,
+      "detail": {
+        "headingPresent": false,
+        "helpOpen": false,
+        "helpPopoverVisible": false,
+        "stats": "8 个节点 · 4 条边"
+      }
+    },
+    {
+      "name": "graph_help_disclosure_accessible",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "graph_rail_highlighted",
+      "passed": true,
+      "detail": "知识图谱 · 全局与局部关系"
+    },
+    {
+      "name": "graph_node_selection_inspector",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "graph_zoom_and_pan",
+      "passed": true,
+      "detail": {
+        "transformBefore": "translate(0 0) scale(1)",
+        "transformZoom": "translate(0 0) scale(1.2)",
+        "transformPan": "translate(70 40) scale(1.2)"
+      }
+    },
+    {
+      "name": "graph_relation_category_filter",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "graph_relation_type_filter",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "local_graph_mode",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "graph_node_opens_note",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "inspector_local_graph_entry",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "local_graph_source_edges",
+      "passed": true,
+      "detail": {
+        "sourceNodes": 1
+      }
+    },
+    {
+      "name": "graph_source_node_opens_real_asset",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "dirty_tab_close_guard",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "dirty_tab_close_cancelled_keeps_tab",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "duplicate_open_focuses_existing_window",
+      "passed": true,
+      "detail": [
+        {
+          "id": 2,
+          "url": "leveler-desktop://desktop/mindspace.html",
+          "focused": true,
+          "bounds": {
+            "x": 480,
+            "y": 129,
+            "width": 1600,
+            "height": 960
+          }
+        },
+        {
+          "id": 1,
+          "url": "leveler-desktop://desktop/index.html",
+          "focused": false,
+          "bounds": {
+            "x": 640,
+            "y": 164,
+            "width": 1280,
+            "height": 820
+          }
+        }
+      ]
+    },
+    {
+      "name": "single_shared_runtime_bridge",
+      "passed": true,
+      "detail": [
+        "53559 53544 /Users/mengmian/Develop/app/codeleveler/target/debug/leveler desktop-bridge"
+      ]
+    },
+    {
+      "name": "closing_mindspace_keeps_chat",
+      "passed": true,
+      "detail": [
+        {
+          "id": 1,
+          "url": "leveler-desktop://desktop/index.html",
+          "focused": true,
+          "bounds": {
+            "x": 640,
+            "y": 164,
+            "width": 1280,
+            "height": 820
+          }
+        }
+      ]
+    },
+    {
+      "name": "application_menu_opens_mindspace",
+      "passed": true,
+      "detail": {
+        "ok": true,
+        "label": "打开 MindSpace 知识空间"
+      }
+    },
+    {
+      "name": "mindspace_window_bounds_restored",
+      "passed": true,
+      "detail": {
+        "x": 480,
+        "y": 129,
+        "width": 1120,
+        "height": 760
+      }
+    },
+    {
+      "name": "reopen_mindspace_restores_tabs_and_draft",
+      "passed": true,
+      "detail": [
+        "知识首页",
+        "产品架构 ●",
+        "Memory Engine",
+        "MindSpace 设计原则",
+        "manual-zh.pdf",
+        "diagram.png",
+        "plan.docx",
+        "notes-zh.txt",
+        "corrupt.pdf",
+        "待确认建议",
+        "资料部署结论",
+        "知识图谱"
+      ]
+    },
+    {
+      "name": "reopened_draft_saved_through_authority",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "closing_chat_keeps_mindspace",
+      "passed": true,
+      "detail": [
+        {
+          "id": 3,
+          "url": "leveler-desktop://desktop/mindspace.html",
+          "focused": true,
+          "bounds": {
+            "x": 480,
+            "y": 129,
+            "width": 1120,
+            "height": 760
+          }
+        }
+      ]
+    },
+    {
+      "name": "mindspace_works_after_chat_closed",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "reopen_chat_restores_original_session",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "both_windows_visible_again",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "runtime_disconnect_projected_to_both_windows",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "runtime_reconnect_converges_both_windows",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "reconnect_keeps_single_bridge",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "both_windows_usable_after_reconnect",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "quit_prompt_mentions_unsaved_drafts",
+      "passed": true,
+      "detail": {
+        "type": "warning",
+        "title": "CodeLeveler",
+        "message": "退出 CodeLeveler？",
+        "detail": "MindSpace 有 1 篇笔记含未保存草稿；退出后草稿会在下次打开 MindSpace 时恢复。",
+        "buttons": [
+          "退出",
+          "取消"
+        ],
+        "defaultId": 0,
+        "cancelId": 1,
+        "noLink": true
+      }
+    },
+    {
+      "name": "cancelled_quit_keeps_both_windows",
+      "passed": true,
+      "detail": [
+        {
+          "id": 4,
+          "url": "leveler-desktop://desktop/index.html",
+          "focused": true,
+          "bounds": {
+            "x": 640,
+            "y": 164,
+            "width": 1280,
+            "height": 820
+          }
+        },
+        {
+          "id": 3,
+          "url": "leveler-desktop://desktop/mindspace.html",
+          "focused": false,
+          "bounds": {
+            "x": 480,
+            "y": 129,
+            "width": 1120,
+            "height": 760
+          }
+        }
+      ]
+    },
+    {
+      "name": "graceful_app_quit_exits",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "desktop_restart_restores_chat_session",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "restart_menu_opens_mindspace_directly",
+      "passed": true,
+      "detail": {
+        "ok": true,
+        "label": "打开 MindSpace 知识空间"
+      }
+    },
+    {
+      "name": "desktop_restart_restores_workspace",
+      "passed": true,
+      "detail": [
+        "知识首页",
+        "产品架构 ●",
+        "Memory Engine",
+        "MindSpace 设计原则",
+        "manual-zh.pdf",
+        "diagram.png",
+        "plan.docx",
+        "notes-zh.txt",
+        "corrupt.pdf",
+        "待确认建议",
+        "资料部署结论",
+        "知识图谱"
+      ]
+    },
+    {
+      "name": "desktop_restart_restores_unsaved_draft",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "restored_draft_saves_after_restart",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "restored_frontmatter_remains_valid",
+      "passed": true,
+      "detail": "---\nmkp_version: 1\nmkp_space: sp_01mak6pngkt8srxj5m1f126q2x\nmkp_node: nd_01mak6pnj2q8jtt2qp5chq1wwr\nmkp_type: note\nmkp_t"
+    },
+    {
+      "name": "maintenance_entry_tabs",
+      "passed": true,
+      "detail": [
+        "Token 与成本",
+        "备份与切换",
+        "健康与设置"
+      ]
+    },
+    {
+      "name": "r51_usage_reachable",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "r51_backup_and_verify_reachable",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "r51_health_settings_reachable",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "responsive_960_compact",
+      "passed": true,
+      "detail": {
+        "width": 960,
+        "scroll": false,
+        "inspectorDisplay": "none",
+        "explorerWidth": 228,
+        "contentWidth": 670
+      }
+    },
+    {
+      "name": "keyboard_cmd_k_search",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "keyboard_escape_toggles_inspector",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "no_renderer_errors",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "v1-workspace-home-light-1280.png",
+    "v1-note-light-1280.png",
+    "v1-editor-light-1280.png",
+    "v1-pdf-reader-light-1280.png",
+    "v1-pdf-comparison-light-1280.png",
+    "v1-ocr-consent-1280.png",
+    "v1-image-ocr-light-1280.png",
+    "v1-review-applied-light-1280.png",
+    "v1-committed-note-source-1280.png",
+    "v1-local-graph-light-1280.png",
+    "v1-maintenance-light-1280.png",
+    "v1-workspace-light-1600.png",
+    "v1-workspace-dark-1600.png",
+    "v1-workspace-light-1280.png",
+    "v1-workspace-dark-1280.png",
+    "v1-workspace-light-960.png",
+    "v1-workspace-dark-960.png",
+    "v1-graph-light-1280.png",
+    "v1-graph-dark-1280.png"
+  ],
+  "errors": []
+}
