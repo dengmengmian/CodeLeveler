@@ -10,6 +10,7 @@ import { renderGraphView } from './graph-view.mjs';
 import { renderReviewView } from './review-view.mjs';
 import { renderHomeView } from './home-view.mjs';
 import { renderMaintenanceView } from './maintenance-view.mjs';
+import { buildRelatedEntities } from './related.mjs';
 import {
   availabilityLabel, describeActionResult, localizeRuntimeError, parseStatusNotice,
   visionUnavailableCopy, visualErrorCopy,
@@ -81,6 +82,7 @@ function emptyNoteState() {
     detail: null, loading: false, error: null, query: null,
     mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
     dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
+    frontmatterView: 'body',
     revision: { id: null, detail: null, loading: false, error: null, query: null },
   };
 }
@@ -107,6 +109,7 @@ export function createMindspaceWorkspace(ctx) {
     spaceId: null,
     tabs: [createTab('home')], activeKey: 'home', history: ['home'], historyIndex: 0, viewTokens: {},
     explorerOpen: true, inspectorOpen: true, narrowInspectorShown: false, inspectorTab: 'related',
+    inspectorRelatedSelection: null, inspectorSourceFocus: null,
     expanded: new Set(),
     explorer: emptyExplorer(),
     notes: {}, assets: {},
@@ -897,6 +900,7 @@ export function createMindspaceWorkspace(ctx) {
           note.baseRevision = note.detail.node.current_revision_id;
         }
         note.mode = 'edit';
+        note.frontmatterView = 'body';
         note.focusEditor = true;
         persist();
         bumpView(tabKeyFor('note', nodeId));
@@ -905,6 +909,7 @@ export function createMindspaceWorkspace(ctx) {
     } else {
       if (note.mode === 'read') return;
       note.mode = 'read';
+      note.frontmatterView = 'body';
       bumpView(tabKeyFor('note', nodeId));
       paintAll();
     }
@@ -3386,60 +3391,159 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(el('hr', 'ms-inspector-sep'));
     }
 
-    scroll.append(panelLabel('语义关系'));
-    const relations = detail.relations ?? [];
-    if (!relations.length) scroll.append(el('div', 'ms-muted ms-small', '暂无语义关系'));
-    for (const relation of relations) {
-      const outgoing = relation.from_node_id === nodeId;
-      const other = outgoing ? relation.to_node_id : relation.from_node_id;
-      scroll.append(panelButton({
-        iconName: 'network',
-        title: `${outgoing ? '→' : '←'} ${nodeTitleById(other)}`,
-        desc: `${relationTypeLabel(relation.relation_type)} · ${relation.status || 'active'} · ${shortId(relation.relation_id)}`,
-        onClick: () => openNote(other, { title: nodeTitleById(other) }),
-        badgeText: relationTypeLabel(relation.relation_type),
-      }));
-    }
+    const knownNodes = collectKnownNodes();
+    const knownAssets = [];
+    const addAsset = info => {
+      if (!info?.asset_id || knownAssets.some(asset => asset.asset_id === info.asset_id)) return;
+      knownAssets.push(info);
+    };
+    for (const asset of state.explorer.assets ?? []) addAsset(asset);
+    for (const body of Object.values(state.assets)) addAsset(body.detail?.asset);
+    const spaceId = state.spaceId || state.status?.active_space?.space_id || state.status?.selected_space_id || null;
+    const entities = buildRelatedEntities({
+      nodeId,
+      spaceId,
+      detail,
+      graph: state.graph.graph,
+      knownNodes,
+      knownAssets,
+      resolveWikilink: parsed => {
+        const asset = findAssetByTarget(parsed.target);
+        if (asset) return { type: 'asset', asset };
+        const targetNode = findNodeByTarget(parsed.target);
+        if (targetNode) return { type: 'node', node: targetNode };
+        return null;
+      },
+    });
+    scroll.append(panelLabel(`关联知识${entities.length ? `（${entities.length}）` : ''}`));
+    if (!entities.length) scroll.append(el('div', 'ms-muted ms-small', '暂无关联知识'));
+    for (const entity of entities) {
+      const selected = state.inspectorRelatedSelection?.nodeId === nodeId
+        && state.inspectorRelatedSelection?.entityKey === entity.key;
+      const card = el('div', `ms-related-entity${entity.available ? '' : ' ms-related-unavailable'}${selected ? ' active' : ''}`);
+      card.dataset.entityKey = entity.key;
+      card.dataset.entityType = entity.type;
+      card.dataset.entityId = entity.id;
+      card.dataset.relationCount = String(entity.relations.length);
+      card.dataset.available = String(entity.available);
+      if (selected) card.setAttribute('aria-current', 'true');
+      if (entity.available) {
+        const row = el('button', 'ms-panel-item ms-related-open');
+        row.type = 'button';
+        row.title = `${entity.type === 'asset' ? '打开资料' : '打开笔记'} ${entity.title}`;
+        row.setAttribute('aria-label', `${entity.type === 'asset' ? '打开资料' : '打开笔记'}：${entity.title}`);
+        row.append(iconNode('fileText', { size: 15 }));
+        const copy = el('div', 'ms-panel-item-copy');
+        copy.append(
+          el('div', 'ms-item-title', entity.title),
+          el('div', 'ms-item-desc', entity.path || (entity.relations.length ? `${entity.relations.length} 项关系` : '')),
+        );
+        row.append(copy);
+        row.addEventListener('click', () => {
+          state.inspectorRelatedSelection = { nodeId, entityKey: entity.key };
+          if (entity.type === 'asset') {
+            openAsset(entity.id);
+          } else {
+            openNote(entity.id, { title: entity.title });
+            if (entity.anchors?.length) queueAnchorScroll(entity.anchors[0]);
+          }
+        });
+        card.append(row);
+      } else {
+        const row = el('div', 'ms-panel-item ms-related-open ms-related-disabled');
+        row.setAttribute('aria-disabled', 'true');
+        row.append(iconNode(entity.type === 'unresolved' ? 'link' : 'fileText', { size: 15 }));
+        const copy = el('div', 'ms-panel-item-copy');
+        copy.append(
+          el('div', 'ms-item-title', entity.title),
+          el('div', 'ms-item-desc', entity.unavailableReason || '不可打开'),
+        );
+        row.append(copy, badge('不可打开', 'muted'));
+        card.append(row);
+      }
 
-    const graph = state.graph.graph;
-    const incoming = (graph?.edges ?? []).filter(edge => edge.kind === 'wikilink' && edge.to_node_id === nodeId);
-    const incomingRelations = (graph?.edges ?? []).filter(edge => edge.kind === 'relation' && edge.to_node_id === nodeId && edge.from_node_id !== nodeId);
-    scroll.append(panelLabel(`反向链接${incoming.length + incomingRelations.length ? `（${incoming.length + incomingRelations.length}）` : ''}`));
-    if (!incoming.length && !incomingRelations.length) {
-      scroll.append(el('div', 'ms-muted ms-small', graph ? '暂无反向链接' : '正在读取图谱索引…'));
-    }
-    for (const edge of incoming) {
-      scroll.append(panelButton({
-        iconName: 'link', title: nodeTitleById(edge.from_node_id),
-        badgeText: '双链',
-        onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
-      }));
-    }
-    for (const edge of incomingRelations) {
-      scroll.append(panelButton({
-        iconName: 'network', title: `← ${nodeTitleById(edge.from_node_id)}`,
-        desc: relationTypeLabel(edge.relation_type),
-        onClick: () => openNote(edge.from_node_id, { title: nodeTitleById(edge.from_node_id) }),
-      }));
-    }
+      const uniqueRelations = [];
+      const seenChips = new Map();
+      for (const relation of entity.relations) {
+        const chipKey = `${relation.kind}:${relation.direction}:${relation.relationType}:${relation.status === 'unresolved' ? 'unresolved' : 'resolved'}`;
+        if (seenChips.has(chipKey)) {
+          seenChips.get(chipKey).count += 1;
+          continue;
+        }
+        const entry = { relation, count: 1 };
+        seenChips.set(chipKey, entry);
+        uniqueRelations.push(entry);
+      }
+      const relationChips = el('div', 'ms-related-relations');
+      for (const { relation, count } of uniqueRelations) {
+        const chip = el('span', `ms-related-rel ms-related-rel-${relation.kind === 'relation' ? 'semantic' : 'wikilink'} ms-related-rel-${relation.direction}${relation.status === 'unresolved' ? ' ms-related-rel-unresolved' : ''}`);
+        chip.dataset.relationKind = relation.kind;
+        chip.dataset.relationDirection = relation.direction;
+        chip.dataset.relationType = relation.relationType;
+        chip.dataset.relationStatus = relation.status || '';
+        if (relation.kind === 'relation') {
+          chip.textContent = `${relation.direction === 'outgoing' ? '→' : '←'} ${relation.directionLabel}${count > 1 ? ` ×${count}` : ''}`;
+          chip.title = `${relation.direction === 'outgoing' ? '当前笔记 → 该笔记' : '该笔记 → 当前笔记'} · ${relation.relationType}${relation.status ? ` · ${relation.status}` : ''}`;
+        } else if (relation.direction === 'outgoing') {
+          chip.textContent = `Wikilink${count > 1 ? ` ×${count}` : ''}`;
+          chip.title = '当前笔记通过正文 Wikilink 引用该笔记';
+        } else {
+          chip.textContent = `反向引用${count > 1 ? ` ×${count}` : ''}`;
+          chip.title = '该笔记通过正文 Wikilink 引用当前笔记';
+        }
+        relationChips.append(chip);
+      }
+      card.append(relationChips);
 
-    scroll.append(panelLabel('Wikilink'));
-    const outgoing = detail.wikilinks ?? [];
-    if (!outgoing.length) scroll.append(el('div', 'ms-muted ms-small', '暂无 Wikilink'));
-    for (const target of outgoing.slice(0, 24)) {
-      const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
-      const resolved = findNodeByTarget(parsed.target);
-      scroll.append(panelButton({
-        iconName: 'link', title: resolved?.title || parsed.alias || target,
-        desc: resolved ? (resolved.path || resolved.title) : '未解析',
-        onClick: () => openWikilink(nodeId, parsed),
-      }));
+      const relationDetails = el('details', 'ms-related-details');
+      relationDetails.append(el('summary', undefined, `关系详情（${entity.relations.length}）`));
+      const detailBody = el('div', 'ms-related-detail-body');
+      for (const relation of entity.relations) {
+        const row = el('div', 'ms-related-detail-row');
+        row.dataset.relationKind = relation.kind;
+        row.dataset.relationDirection = relation.direction;
+        row.dataset.relationType = relation.relationType;
+        if (relation.relationId) row.dataset.relationId = relation.relationId;
+        const directionText = relation.direction === 'outgoing' ? '当前笔记 → 该笔记' : '该笔记 → 当前笔记';
+        const kindText = relation.kind === 'relation'
+          ? `${relation.directionLabel}（${relation.relationType}）${relation.relationId ? ` · ${shortId(relation.relationId)}` : ''}`
+          : `${relation.direction === 'incoming' ? '反向引用' : 'Wikilink'}${relation.target ? ` · ${relation.target}` : ''}`;
+        row.append(
+          el('span', 'ms-related-detail-kind', kindText),
+          el('span', 'ms-muted ms-small', `${directionText}${relation.status ? ` · ${relation.status}` : ''}`),
+        );
+        if (relation.sources?.length) {
+          const sourceRow = el('div', 'ms-related-detail-sources');
+          sourceRow.append(el('span', 'ms-muted ms-small', '来源'));
+          for (const sourceId of relation.sources) {
+            const sourceButton = el('button', 'ms-link-button ms-related-source-jump', shortId(sourceId));
+            sourceButton.type = 'button';
+            sourceButton.dataset.sourceId = sourceId;
+            sourceButton.title = `在来源中查看 ${sourceId}`;
+            sourceButton.addEventListener('click', () => jumpToInspectorSource(sourceId));
+            sourceRow.append(sourceButton);
+          }
+          row.append(sourceRow);
+        }
+        detailBody.append(row);
+      }
+      relationDetails.append(detailBody);
+      card.append(relationDetails);
+      scroll.append(card);
     }
     scroll.append(el('hr', 'ms-inspector-sep'));
     const local = el('button', 'button secondary small', '在图谱中定位');
     local.type = 'button';
     local.addEventListener('click', () => openLocalGraph(nodeId));
     scroll.append(local);
+  }
+
+  function jumpToInspectorSource(sourceId) {
+    if (!sourceId) return;
+    state.inspectorTab = 'sources';
+    state.inspectorSourceFocus = sourceId;
+    persist();
+    paintInspector();
   }
 
   function paintNoteSources(scroll, detail) {
@@ -3449,7 +3553,10 @@ export function createMindspaceWorkspace(ctx) {
     for (const source of sources) {
       const locator = source.locator ?? {};
       const locLabel = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }) || '原件';
-      const box = el('div', 'ms-inspector-source');
+      const focused = state.inspectorSourceFocus === source.source_id;
+      const box = el('div', `ms-inspector-source${focused ? ' active' : ''}`);
+      box.dataset.sourceId = source.source_id;
+      if (focused) box.setAttribute('aria-current', 'true');
       const head = el('div', 'ms-meta-row');
       head.append(
         badge(source.evidence_level || 'unknown', source.evidence_level === 'observed' ? 'ok' : 'warning'),
@@ -3473,6 +3580,26 @@ export function createMindspaceWorkspace(ctx) {
         box.append(el('div', 'ms-muted ms-small', '此来源没有可打开的资料原件。'));
       }
       scroll.append(box);
+    }
+    const knownSourceIds = new Set(sources.map(source => source.source_id));
+    const relationSourceIds = [...new Set((detail.relations ?? []).flatMap(relation => relation.sources ?? []))]
+      .filter(sourceId => !knownSourceIds.has(sourceId));
+    if (relationSourceIds.length) {
+      scroll.append(panelLabel('关系引用的来源'));
+      for (const sourceId of relationSourceIds) {
+        const focused = state.inspectorSourceFocus === sourceId;
+        const box = el('div', `ms-inspector-source${focused ? ' active' : ''}`);
+        box.dataset.sourceId = sourceId;
+        if (focused) box.setAttribute('aria-current', 'true');
+        const head = el('div', 'ms-meta-row');
+        head.append(badge('关系来源', 'muted'), el('span', 'ms-mono', shortId(sourceId)));
+        box.append(head, el('div', 'ms-item-desc', '由关联关系引用；当前笔记的来源详情未包含此条记录。'));
+        scroll.append(box);
+      }
+    }
+    if (state.inspectorSourceFocus) {
+      const focused = [...scroll.querySelectorAll('.ms-inspector-source')].find(node => node.dataset.sourceId === state.inspectorSourceFocus);
+      if (focused) requestAnimationFrame(() => focused.scrollIntoView({ block: 'nearest' }));
     }
   }
 

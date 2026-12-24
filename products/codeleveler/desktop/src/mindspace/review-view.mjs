@@ -172,6 +172,7 @@ export function renderReviewView(ws, host) {
       return pane;
     }
     const proposal = detail.proposal;
+    const body = el('div', 'ms-review-detail-body');
     const header = el('div', 'ms-review-detail-head');
     const titleWrap = el('div');
     titleWrap.append(el('h1', undefined, proposalHeading(proposal, detail.target)));
@@ -182,9 +183,9 @@ export function renderReviewView(ws, host) {
     );
     titleWrap.append(meta);
     header.append(titleWrap);
-    pane.append(header);
+    body.append(header);
     if (proposal.state === 'approved' && proposal.risk === 'low_auto') {
-      pane.append(el('p', 'ms-muted ms-small', '已由策略批准，仍需提交应用。'));
+      body.append(el('p', 'ms-muted ms-small', '已由策略批准，仍需提交应用。'));
     }
 
     const tech = el('details', 'ms-review-tech');
@@ -205,13 +206,13 @@ export function renderReviewView(ws, host) {
       info.append(cell);
     }
     tech.append(info);
-    pane.append(tech);
+    body.append(tech);
     if (detail.decision) {
-      pane.append(el('div', 'ms-panel-note', `决定：${reviewActionLabel(detail.decision.action)} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
+      body.append(el('div', 'ms-panel-note', `决定：${reviewActionLabel(detail.decision.action)} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
     }
     if (detail.commit) {
       const applied = detail.commit.applied_at ? formatTime(detail.commit.applied_at) : '待应用';
-      pane.append(el('div', 'ms-panel-note', `提交：${detail.commit.conflict ? '冲突' : (detail.commit.applied_at ? '已应用' : '处理中')} · ${applied}`));
+      body.append(el('div', 'ms-panel-note', `提交：${detail.commit.conflict ? '冲突' : (detail.commit.applied_at ? '已应用' : '处理中')} · ${applied}`));
     }
     if (proposal.last_error) {
       const banner = el('div', 'ms-banner ms-banner-warning');
@@ -220,7 +221,7 @@ export function renderReviewView(ws, host) {
         : '该提案最近一次处理未成功，请查看技术信息。';
       banner.append(el('span', 'ms-banner-text', message));
       appendTechnicalDetail(banner, proposal.last_error);
-      pane.append(banner);
+      body.append(banner);
     }
 
     const target = detail.target;
@@ -273,7 +274,7 @@ export function renderReviewView(ws, host) {
         previews.append(details);
       }
       if (previews.childElementCount) section.append(previews);
-      pane.append(section);
+      body.append(section);
     }
 
     const evidence = el('section', 'ms-review-section');
@@ -304,7 +305,7 @@ export function renderReviewView(ws, host) {
       }
       evidence.append(box);
     }
-    pane.append(evidence);
+    body.append(evidence);
 
     if (detail.attention_issue_ids?.length) {
       const section = el('section', 'ms-review-section');
@@ -315,10 +316,8 @@ export function renderReviewView(ws, host) {
         button.addEventListener('click', () => ws.openIssue(issueId));
         section.append(button);
       }
-      pane.append(section);
+      body.append(section);
     }
-
-    pane.append(renderProposalActions(detail));
 
     if (detail.events?.length) {
       const section = el('section', 'ms-review-section');
@@ -333,34 +332,36 @@ export function renderReviewView(ws, host) {
         );
         section.append(row);
       }
-      pane.append(section);
+      body.append(section);
     }
+    pane.append(body, renderProposalActions(detail));
     return pane;
   }
 
   function renderProposalActions(detail) {
     const proposal = detail.proposal;
-    const actions = el('div', 'ms-action-row');
+    const actions = el('div', 'ms-action-row ms-review-actions');
     const busy = Boolean(ws.state.action);
-    const add = (label, className, handler) => {
+    const add = (label, className, handler, action = '') => {
       const button = el('button', `button ${className} small`, label);
       button.type = 'button';
       button.disabled = busy;
+      if (action) button.dataset.action = action;
       button.addEventListener('click', handler);
       actions.append(button);
     };
     if (detail.target?.node_id) {
-      add('打开目标笔记', 'secondary', () => ws.openNote(detail.target.node_id, { title: detail.target.path || '笔记' }));
+      add('打开目标笔记', 'secondary', () => ws.openNote(detail.target.node_id, { title: detail.target.path || '笔记' }), 'open-target');
     }
     if (proposal.state === 'pending') {
-      add('批准', 'primary', () => ws.decideProposal(proposal, 'approve', '批准提案'));
-      add('拒绝', 'secondary', () => ws.decideProposal(proposal, 'reject', '拒绝提案'));
-      add('暂缓', 'secondary', () => ws.decideProposal(proposal, 'defer', '暂缓提案'));
+      add('拒绝', 'secondary', () => ws.decideProposal(proposal, 'reject', '拒绝提案'), 'reject');
+      add('暂缓', 'secondary', () => ws.decideProposal(proposal, 'defer', '暂缓提案'), 'defer');
+      add('批准', 'primary', () => ws.decideProposal(proposal, 'approve', '批准提案'), 'approve');
     } else if (proposal.state === 'approved') {
-      add('提交应用', 'primary', () => ws.commitProposal(proposal));
+      add('提交应用', 'primary', () => ws.commitProposal(proposal), 'commit');
     } else if (proposal.state === 'deferred') {
-      add('恢复', 'primary', () => ws.decideProposal(proposal, 'resume', '恢复提案'));
-      add('拒绝', 'secondary', () => ws.decideProposal(proposal, 'reject', '拒绝提案'));
+      add('拒绝', 'secondary', () => ws.decideProposal(proposal, 'reject', '拒绝提案'), 'reject');
+      add('恢复', 'primary', () => ws.decideProposal(proposal, 'resume', '恢复提案'), 'resume');
     } else if (proposal.state === 'conflicted') {
       add('拒绝', 'secondary ms-danger-text', () => {
         confirmDialog({
@@ -368,15 +369,18 @@ export function renderReviewView(ws, host) {
           body: '将把该提案标记为已拒绝；不会修改 Vault 中的人工版本。',
           confirm: '拒绝', cancel: '取消', danger: true,
         }).then(ok => { if (ok) ws.decideProposal(proposal, 'reject', '拒绝冲突提案'); });
-      });
+      }, 'reject');
       const keep = el('button', 'button ghost small', '保留人工版本');
       keep.type = 'button';
+      keep.dataset.action = 'keep-manual';
       keep.title = '不对 Vault 执行任何操作；之后仍可重新评估来源证据。';
       keep.addEventListener('click', () => ws.setBanner('info', '已保留当前人工版本，未覆盖任何内容。'));
       actions.append(keep);
-      const recreate = el('button', 'button primary small', state.proposalReassessPending === proposal.proposal_id ? '重新评估中…' : '重新评估');
+      const reassessPending = state.proposalReassessPending === proposal.proposal_id;
+      const recreate = el('button', 'button primary small', reassessPending ? '重新评估中…' : '重新评估');
       recreate.type = 'button';
-      recreate.disabled = busy || state.proposalReassessPending === proposal.proposal_id;
+      recreate.dataset.action = 'reassess';
+      recreate.disabled = busy || reassessPending;
       recreate.title = '基于原始证据在最新内容上重新生成提案，仍需审批';
       recreate.addEventListener('click', () => {
         confirmDialog({
@@ -443,6 +447,7 @@ export function renderReviewView(ws, host) {
       return pane;
     }
     const issue = detail.issue;
+    const body = el('div', 'ms-review-detail-body');
     const header = el('div', 'ms-review-detail-head');
     const titleWrap = el('div');
     titleWrap.append(el('h1', undefined, `${issueKindLabel(issue.kind)}${detail.node ? ` · ${detail.node.title || detail.node.path}` : ''}`));
@@ -453,7 +458,7 @@ export function renderReviewView(ws, host) {
     );
     titleWrap.append(meta);
     header.append(titleWrap);
-    pane.append(header);
+    body.append(header);
     const tech = el('details', 'ms-review-tech');
     tech.append(el('summary', undefined, '技术信息'));
     const info = el('div', 'ms-info-grid');
@@ -468,8 +473,8 @@ export function renderReviewView(ws, host) {
       info.append(cell);
     }
     tech.append(info);
-    pane.append(tech);
-    if (issue.reason) pane.append(el('div', 'ms-panel-note', issue.reason));
+    body.append(tech);
+    if (issue.reason) body.append(el('div', 'ms-panel-note', issue.reason));
     if (detail.node) {
       const row = el('div', 'ms-linked-node');
       row.append(el('span', 'ms-muted ms-small', '涉及知识：'), el('strong', undefined, detail.node.title || detail.node.path));
@@ -477,7 +482,7 @@ export function renderReviewView(ws, host) {
       open.type = 'button';
       open.addEventListener('click', () => ws.openNote(detail.node.node_id));
       row.append(open);
-      pane.append(row);
+      body.append(row);
     }
     const evidence = el('section', 'ms-review-section');
     evidence.append(el('h3', undefined, '证据'));
@@ -504,7 +509,7 @@ export function renderReviewView(ws, host) {
       }
       evidence.append(box);
     }
-    pane.append(evidence);
+    body.append(evidence);
 
     if (detail.reassessment_proposal_ids?.length) {
       const section = el('section', 'ms-review-section');
@@ -515,7 +520,7 @@ export function renderReviewView(ws, host) {
         button.addEventListener('click', () => ws.openProposal(proposalId));
         section.append(button);
       }
-      pane.append(section);
+      body.append(section);
     }
 
     if (detail.events?.length) {
@@ -531,28 +536,29 @@ export function renderReviewView(ws, host) {
         );
         section.append(row);
       }
-      pane.append(section);
+      body.append(section);
     }
 
-    const actions = el('div', 'ms-action-row');
+    const actions = el('div', 'ms-action-row ms-review-actions');
     const busy = Boolean(ws.state.action) || issue.status === 'reassessing';
-    const add = (label, className, handler, disabled = false) => {
+    const add = (label, className, handler, disabled = false, action = '') => {
       const button = el('button', `button ${className} small`, label);
       button.type = 'button';
       button.disabled = busy || disabled;
+      if (action) button.dataset.action = action;
       button.addEventListener('click', handler);
       actions.append(button);
     };
     if (issue.status === 'reassessing') {
       actions.append(el('span', 'ms-muted ms-small', '正在重新评估…'));
     } else {
-      if (issue.status !== 'resolved') add('关闭', 'primary', () => ws.decideIssue(issue, 'resolve', '关闭待处理事项'));
-      if (issue.status !== 'deferred') add('暂缓', 'secondary', () => ws.decideIssue(issue, 'defer', '暂缓待处理事项'));
-      if (issue.status !== 'ignored') add('忽略', 'secondary', () => ws.decideIssue(issue, 'ignore', '忽略待处理事项'));
-      if (['resolved', 'ignored', 'deferred'].includes(issue.status)) add('重新打开', 'secondary', () => ws.decideIssue(issue, 'reopen', '重新打开待处理事项'));
-      add('重新评估', 'secondary', () => ws.reassessIssue(issue));
+      if (issue.status !== 'deferred') add('暂缓', 'secondary', () => ws.decideIssue(issue, 'defer', '暂缓待处理事项'), false, 'defer');
+      if (issue.status !== 'ignored') add('忽略', 'secondary', () => ws.decideIssue(issue, 'ignore', '忽略待处理事项'), false, 'ignore');
+      if (['resolved', 'ignored', 'deferred'].includes(issue.status)) add('重新打开', 'secondary', () => ws.decideIssue(issue, 'reopen', '重新打开待处理事项'), false, 'reopen');
+      add('重新评估', 'secondary', () => ws.reassessIssue(issue), false, 'reassess');
+      if (issue.status !== 'resolved') add('关闭', 'primary', () => ws.decideIssue(issue, 'resolve', '关闭待处理事项'), false, 'resolve');
     }
-    pane.append(actions);
+    pane.append(body, actions);
     return pane;
   }
 

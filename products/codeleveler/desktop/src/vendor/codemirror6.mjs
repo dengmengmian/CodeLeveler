@@ -27038,11 +27038,15 @@ var searchExtensions = [
 ];
 export {
   Compartment,
+  Decoration,
   EditorSelection,
   EditorState,
   EditorView,
   HighlightStyle,
+  StateEffect,
+  StateField,
   Transaction,
+  WidgetType,
   bracketMatching,
   defaultKeymap,
   drawSelection,

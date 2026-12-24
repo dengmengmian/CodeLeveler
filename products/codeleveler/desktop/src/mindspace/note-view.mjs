@@ -111,12 +111,57 @@ export function renderNoteView(ws, host, nodeId) {
       addFormat('H', '设为标题（## ）', 'heading');
       addFormat('[[ ]]', '插入 Wikilink', 'wikilink');
       addFormat('`', '行内代码', 'code');
-      formatBar.append(el('span', 'ms-format-hint', 'Markdown · ⌘S 保存'));
+      const viewSwitch = el('div', 'ms-editor-view-switch');
+      viewSwitch.setAttribute('role', 'group');
+      viewSwitch.setAttribute('aria-label', 'Frontmatter 与 Markdown 视图');
+      const bodyButton = el('button', 'ms-editor-view-btn', '正文');
+      bodyButton.type = 'button';
+      bodyButton.dataset.frontmatterView = 'body';
+      const sourceButton = el('button', 'ms-editor-view-btn', '完整源码');
+      sourceButton.type = 'button';
+      sourceButton.dataset.frontmatterView = 'source';
+      viewSwitch.append(bodyButton, sourceButton);
+      const formatHint = el('span', 'ms-format-hint', 'Markdown · ⌘S 保存');
+      formatBar.append(viewSwitch, formatHint);
       editorWrap.append(formatBar);
       const editorHost = el('div', 'ms-editor-host');
       editorHost.dataset.nodeId = nodeId;
       editorWrap.append(editorHost);
       article.append(editorWrap);
+      let currentFrontmatter = null;
+      const syncFrontmatterUi = state => {
+        if (!state) return;
+        currentFrontmatter = state;
+        const view = state.viewMode === 'source' ? 'source' : 'body';
+        const invalid = Boolean(state.hasFrontmatter && !state.valid);
+        bodyButton.classList.toggle('active', view === 'body');
+        bodyButton.setAttribute('aria-pressed', String(view === 'body'));
+        bodyButton.disabled = Boolean(ws.state.action) || invalid;
+        bodyButton.title = invalid
+          ? 'Frontmatter 无法解析，已保留完整源码；修复后可返回正文'
+          : '默认：正文编辑，Frontmatter 折叠为属性摘要';
+        sourceButton.classList.toggle('active', view === 'source');
+        sourceButton.setAttribute('aria-pressed', String(view === 'source'));
+        sourceButton.disabled = Boolean(ws.state.action);
+        sourceButton.title = '查看并编辑完整 Markdown 源码（包含 Frontmatter）';
+        const fmState = !state.hasFrontmatter ? 'none' : (state.valid ? 'valid' : 'invalid');
+        editorHost.dataset.frontmatterView = view;
+        editorHost.dataset.frontmatterState = fmState;
+        editorWrap.dataset.frontmatterView = view;
+        editorWrap.dataset.frontmatterState = fmState;
+        formatHint.textContent = view === 'source'
+          ? (invalid ? 'Frontmatter 无法解析 · 完整源码已保留' : '完整源码 · ⌘S 保存')
+          : 'Markdown · ⌘S 保存';
+        note.frontmatterView = view;
+      };
+      const switchFrontmatterView = mode => {
+        if (!adapter) return;
+        const next = adapter.setFrontmatterView(mode) ?? adapter.getFrontmatterState();
+        syncFrontmatterUi(next);
+        adapter.focus();
+      };
+      bodyButton.addEventListener('click', () => switchFrontmatterView('body'));
+      sourceButton.addEventListener('click', () => switchFrontmatterView('source'));
       adapter = createMarkdownEditorAdapter({
         onDocChange: text => {
           const dirty = ws.noteDraftChanged(nodeId, text);
@@ -128,13 +173,16 @@ export function renderNoteView(ws, host, nodeId) {
         onSelectionChange: selection => {
           ws.noteSelectionChanged(nodeId, selection);
         },
+        onFrontmatterStateChange: state => syncFrontmatterUi(state),
       });
       adapter.mount(editorHost, {
         doc: note.draft,
         selection: note.selection,
         readOnly: false,
         theme: ws.currentTheme(),
+        frontmatterView: note.frontmatterView === 'source' ? 'source' : 'body',
       });
+      syncFrontmatterUi(adapter.getFrontmatterState());
       ws.setActiveEditor(adapter);
       if (note.focusEditor) {
         note.focusEditor = false;

@@ -1,6 +1,7 @@
 // Pure MindSpace UI V1 state helpers: persistence validation, explorer tree
 // construction, graph filtering/layout and presentation labels. No DOM and no
 // runtime access lives here so the same rules can be unit tested in Node.
+import { parseFrontmatter } from './frontmatter.mjs';
 
 export const MS_STORAGE_PREFIX = 'codeleveler.mindspace.workspace.v1.';
 export const TAB_TYPES = ['home', 'note', 'asset', 'graph', 'reviews', 'maintenance'];
@@ -378,9 +379,9 @@ export function sortDirectories(directories, canonicalOrder = []) {
  * editing still receives the complete file so writes never drop metadata. */
 export function stripMarkdownFrontmatter(text) {
   const raw = String(text ?? '');
-  const match = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(raw);
-  if (!match || !/^---[\r\n]+mkp_version:/m.test(match[0])) return raw;
-  return raw.slice(match[0].length).replace(/^\s*\n/, '');
+  const info = parseFrontmatter(raw);
+  if (!info.hasFrontmatter || !info.valid || !info.managed.length) return raw;
+  return raw.slice(info.bodyStart).replace(/^\s*\n/, '');
 }
 
 export function parseWikilinkInner(inner) {

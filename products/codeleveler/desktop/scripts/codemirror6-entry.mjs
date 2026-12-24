@@ -2,10 +2,11 @@
 // only src/vendor/codemirror6.mjs through the Editor Adapter; it never reaches
 // into bare package specifiers at runtime.
 export {
-  EditorState, EditorSelection, Transaction, Compartment,
+  EditorState, EditorSelection, Transaction, Compartment, StateEffect, StateField,
 } from '@codemirror/state';
 export {
   EditorView, keymap, drawSelection, dropCursor, highlightActiveLine, placeholder,
+  Decoration, WidgetType,
 } from '@codemirror/view';
 export {
   defaultKeymap, history, historyKeymap, indentWithTab,
