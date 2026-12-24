@@ -1159,6 +1159,98 @@ pub enum ClientCommand {
         expected_content_hash: String,
         expected_revision_id: String,
     },
+    /// Create an empty directory under an existing relative Vault directory.
+    /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
+    CreateMindSpaceDirectory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        name: String,
+    },
+    /// Rename a note file, syncing its H1 and `mkp_title` in the same write.
+    /// The inspected base hash/revision are required for CAS refusal.
+    RenameMindSpaceNode {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        new_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_content_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision_id: Option<String>,
+    },
+    /// Move a note file to another relative Vault directory at an exact base.
+    MoveMindSpaceNode {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        target_directory: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_content_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision_id: Option<String>,
+    },
+    /// Rename a Vault directory and migrate directory-qualified links.
+    RenameMindSpaceDirectory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        directory: String,
+        new_name: String,
+    },
+    /// Move a Vault directory under another existing directory and migrate links.
+    MoveMindSpaceDirectory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        directory: String,
+        target_parent: String,
+    },
+    /// Move a note file into the Vault-local trash (recoverable, not Forget).
+    DeleteMindSpaceNode {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        node_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_content_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision_id: Option<String>,
+    },
+    /// Move a Vault directory into the Vault-local trash.
+    DeleteMindSpaceDirectory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        directory: String,
+    },
+    /// Restore a trashed note or directory by its opaque trash id.
+    RestoreMindSpaceTrash {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
+        trash_id: String,
+    },
     /// Restore an earlier revision as a new revert revision at an exact base.
     /// Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].
     RestoreMindSpaceRevision {
@@ -1637,6 +1729,14 @@ impl ClientCommand {
             | ClientCommand::DecideMindSpaceIssue { session_id, .. }
             | ClientCommand::ReassessMindSpaceIssue { session_id, .. }
             | ClientCommand::CreateMindSpaceNote { session_id, .. }
+            | ClientCommand::CreateMindSpaceDirectory { session_id, .. }
+            | ClientCommand::RenameMindSpaceNode { session_id, .. }
+            | ClientCommand::MoveMindSpaceNode { session_id, .. }
+            | ClientCommand::RenameMindSpaceDirectory { session_id, .. }
+            | ClientCommand::MoveMindSpaceDirectory { session_id, .. }
+            | ClientCommand::DeleteMindSpaceNode { session_id, .. }
+            | ClientCommand::DeleteMindSpaceDirectory { session_id, .. }
+            | ClientCommand::RestoreMindSpaceTrash { session_id, .. }
             | ClientCommand::UpdateMindSpaceNote { session_id, .. }
             | ClientCommand::RestoreMindSpaceRevision { session_id, .. }
             | ClientCommand::SetMindSpaceAutoCommit { session_id, .. }

@@ -11,6 +11,7 @@ pub mod blob_store;
 pub mod config;
 pub mod error;
 pub mod exchange;
+pub mod files;
 pub mod forget;
 pub mod health;
 pub mod ids;

@@ -62,7 +62,7 @@ impl UserNoteOutcome {
     }
 }
 
-fn segment_is_safe(segment: &str, field: &str) -> MindSpaceResult<()> {
+pub(crate) fn segment_is_safe(segment: &str, field: &str) -> MindSpaceResult<()> {
     if segment.is_empty() || segment == "." || segment == ".." {
         return Err(MindSpaceError::InvalidModel(format!(
             "{field} contains an empty or traversal segment"
@@ -226,17 +226,11 @@ pub fn render_user_note(
         mapping.insert(serde_yaml::Value::String(key.to_owned()), value);
     };
     insert("mkp_version", serde_yaml::Value::Number(1.into()));
-    insert(
-        "mkp_space",
-        serde_yaml::Value::String(space_id.to_owned()),
-    );
+    insert("mkp_space", serde_yaml::Value::String(space_id.to_owned()));
     insert("mkp_node", serde_yaml::Value::String(node_id.to_owned()));
     insert("mkp_type", serde_yaml::Value::String("note".to_owned()));
     insert("mkp_title", serde_yaml::Value::String(title.clone()));
-    insert(
-        "mkp_status",
-        serde_yaml::Value::String("active".to_owned()),
-    );
+    insert("mkp_status", serde_yaml::Value::String("active".to_owned()));
     insert("mkp_created", serde_yaml::Value::String(now.to_owned()));
     insert("mkp_updated", serde_yaml::Value::String(now.to_owned()));
     let yaml = serde_yaml::to_string(&mapping)
@@ -253,7 +247,7 @@ pub fn render_user_note(
     Ok(content)
 }
 
-fn authorize_write(
+pub(crate) fn authorize_write(
     service: &MindSpaceService,
     principal: &str,
     path: &str,
@@ -355,14 +349,13 @@ fn map_commit_outcome(
             }
         }
         CommitOutcome::AlreadyApplied { .. } => {
-            let node = node_id
-                .and_then(|id| {
-                    service
-                        .state()
-                        .get_node(&service.space().space_id, id)
-                        .ok()
-                        .flatten()
-                });
+            let node = node_id.and_then(|id| {
+                service
+                    .state()
+                    .get_node(&service.space().space_id, id)
+                    .ok()
+                    .flatten()
+            });
             UserNoteOutcome {
                 status: "unchanged".to_owned(),
                 node_id: node_id.map(str::to_owned),
@@ -380,21 +373,22 @@ fn map_commit_outcome(
             proposal,
             actual_hash,
         } => {
-            let node = node_id
-                .and_then(|id| {
-                    service
-                        .state()
-                        .get_node(&service.space().space_id, id)
-                        .ok()
-                        .flatten()
-                });
+            let node = node_id.and_then(|id| {
+                service
+                    .state()
+                    .get_node(&service.space().space_id, id)
+                    .ok()
+                    .flatten()
+            });
             let reason = proposal
                 .last_error
                 .clone()
                 .unwrap_or_else(|| "commit conflict".to_owned());
             let actual = actual_hash.or_else(|| current_file_hash(service, path));
             conflicted(
-                node_id.map(str::to_owned).or_else(|| proposal.changes[0].target_node_id().map(str::to_owned)),
+                node_id
+                    .map(str::to_owned)
+                    .or_else(|| proposal.changes[0].target_node_id().map(str::to_owned)),
                 path.to_owned(),
                 expected_hash.map(str::to_owned),
                 expected_revision_id.map(str::to_owned),

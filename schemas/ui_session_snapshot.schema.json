@@ -10854,7 +10854,7 @@
       ],
       "properties": {
         "action": {
-          "description": "`create_note`, `update_note`, `restore_revision`, `remember_note`, `proposal_decision`, `proposal_commit`, `issue_action`, `issue_reassess`, `auto_commit_setting`, `migrate_layout`.",
+          "description": "`create_note`, `update_note`, `restore_revision`, `remember_note`, `proposal_decision`, `proposal_commit`, `issue_action`, `issue_reassess`, `auto_commit_setting`, `migrate_layout`, `create_directory`, `rename_node`, `move_node`, `rename_directory`, `move_directory`, `delete_node`, `delete_directory`, `restore_trash`.",
           "type": "string"
         },
         "actual_revision_id": {
@@ -10863,6 +10863,13 @@
             "string",
             "null"
           ]
+        },
+        "affected_paths": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "asset_available": {
           "default": null,
@@ -11069,6 +11076,13 @@
         "status": {
           "description": "`applied`, `unchanged`, `conflicted`, `accepted`, `rejected`, `already_applied`, or `failed`.",
           "type": "string"
+        },
+        "trash_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "vision_model": {
           "default": null,

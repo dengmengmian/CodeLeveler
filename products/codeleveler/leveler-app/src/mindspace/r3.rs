@@ -4,9 +4,7 @@ use leveler_client_protocol::{
     UiMindSpaceActionResult, UiMindSpaceIssueAction, UiMindSpaceMigrationResult,
     UiMindSpaceProposalAction, UiMindSpaceStatus,
 };
-use leveler_mindspace::model::{
-    DecisionAction, ProposalState, now_utc_rfc3339,
-};
+use leveler_mindspace::model::{DecisionAction, ProposalState, now_utc_rfc3339};
 use leveler_mindspace::proposal::{CommitOutcome, decide_proposal};
 use leveler_mindspace::state::{IssueStatus, IssueUserAction, KnowledgeIssue};
 use leveler_mindspace::user::{
@@ -54,11 +52,9 @@ impl MindSpaceRuntime {
                 let binding = self
                     .resolve_binding()?
                     .ok_or_else(|| "MindSpace is disabled".to_owned())?;
-                let service = MindSpaceService::open_existing(
-                    &binding.config,
-                    Some(&binding.space_id),
-                )
-                .map_err(|error| format!("MindSpace Space could not be opened: {error}"))?;
+                let service =
+                    MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                        .map_err(|error| format!("MindSpace Space could not be opened: {error}"))?;
                 if !projection::space_allows_read(&service, service.space()) {
                     return Err(format!(
                         "principal is not authorized to read space {}",
@@ -310,6 +306,200 @@ impl MindSpaceRuntime {
         }
     }
 
+    pub(crate) fn create_directory(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        parent: Option<String>,
+        name: String,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("create_directory", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        let _ = session_id;
+        match leveler_mindspace::files::create_directory(
+            &opened.service,
+            parent.as_deref(),
+            &name,
+            &principal,
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("create_directory", error.to_string()),
+        }
+    }
+
+    pub(crate) fn rename_node(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        node_id: &str,
+        new_name: &str,
+        expected_hash: Option<&str>,
+        expected_revision: Option<&str>,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("rename_node", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::rename_node(
+            &opened.service,
+            node_id,
+            new_name,
+            expected_hash,
+            expected_revision,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("rename_node", error.to_string()),
+        }
+    }
+
+    pub(crate) fn move_node(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        node_id: &str,
+        target_directory: &str,
+        expected_hash: Option<&str>,
+        expected_revision: Option<&str>,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("move_node", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::move_node(
+            &opened.service,
+            node_id,
+            target_directory,
+            expected_hash,
+            expected_revision,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("move_node", error.to_string()),
+        }
+    }
+
+    pub(crate) fn rename_directory(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        directory: &str,
+        new_name: &str,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("rename_directory", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::rename_directory(
+            &opened.service,
+            directory,
+            new_name,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("rename_directory", error.to_string()),
+        }
+    }
+
+    pub(crate) fn move_directory(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        directory: &str,
+        target_parent: &str,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("move_directory", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::move_directory(
+            &opened.service,
+            directory,
+            target_parent,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("move_directory", error.to_string()),
+        }
+    }
+
+    pub(crate) fn delete_node(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        node_id: &str,
+        expected_hash: Option<&str>,
+        expected_revision: Option<&str>,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("delete_node", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::delete_node(
+            &opened.service,
+            node_id,
+            expected_hash,
+            expected_revision,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("delete_node", error.to_string()),
+        }
+    }
+
+    pub(crate) fn delete_directory(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        directory: &str,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("delete_directory", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        match leveler_mindspace::files::delete_directory(
+            &opened.service,
+            directory,
+            &principal,
+            Some(session_id),
+        ) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("delete_directory", error.to_string()),
+        }
+    }
+
+    pub(crate) fn restore_trash(
+        &self,
+        requested_space: Option<&str>,
+        session_id: &str,
+        trash_id: &str,
+    ) -> UiMindSpaceActionResult {
+        let opened = match self.open_service_for_space(requested_space) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("restore_trash", error),
+        };
+        let principal = opened.service.space().principal_id.clone();
+        let _ = session_id;
+        match leveler_mindspace::files::restore_trash(&opened.service, trash_id, &principal) {
+            Ok(outcome) => file_outcome_action(outcome),
+            Err(error) => projection::action_failed("restore_trash", error.to_string()),
+        }
+    }
+
     pub(crate) fn restore_revision(
         &self,
         requested_space: Option<&str>,
@@ -357,9 +547,7 @@ impl MindSpaceRuntime {
             Err(error) => return projection::action_failed("remember_note", error),
         };
         let now = now_utc_rfc3339();
-        let language = Language::resolve(
-            self.config.snapshot().loaded.lang.as_deref(),
-        );
+        let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
         let (title, filename) = remember_title_and_filename(body, language, &now);
         let principal = opened.service.space().principal_id.clone();
         match create_user_note(
@@ -392,11 +580,7 @@ impl MindSpaceRuntime {
             Err(error) => return projection::action_failed("proposal_decision", error),
         };
         let space_id = opened.service.space().space_id.clone();
-        let current = match opened
-            .service
-            .state()
-            .get_proposal(&space_id, proposal_id)
-        {
+        let current = match opened.service.state().get_proposal(&space_id, proposal_id) {
             Ok(Some(proposal)) if proposal.origin.actor != "user" => proposal,
             Ok(_) => {
                 return projection::action_failed(
@@ -411,9 +595,7 @@ impl MindSpaceRuntime {
         if current.content_hash != expected_content_hash {
             let mut result = projection::action_failed(
                 "proposal_decision",
-                format!(
-                    "proposal {proposal_id} changed; re-read it before deciding"
-                ),
+                format!("proposal {proposal_id} changed; re-read it before deciding"),
             );
             result.status = "conflicted".to_owned();
             result.conflict_kind = Some("stale_content_hash".to_owned());
@@ -481,11 +663,7 @@ impl MindSpaceRuntime {
             Err(error) => return projection::action_failed("proposal_commit", error),
         };
         let space_id = opened.service.space().space_id.clone();
-        let current = match opened
-            .service
-            .state()
-            .get_proposal(&space_id, proposal_id)
-        {
+        let current = match opened.service.state().get_proposal(&space_id, proposal_id) {
             Ok(Some(proposal)) if proposal.origin.actor != "user" => proposal,
             Ok(_) => {
                 return projection::action_failed(
@@ -525,10 +703,7 @@ impl MindSpaceRuntime {
         if current.state != ProposalState::Approved {
             let mut result = projection::action_failed(
                 "proposal_commit",
-                format!(
-                    "cannot commit proposal in state {}",
-                    current.state.as_str()
-                ),
+                format!("cannot commit proposal in state {}", current.state.as_str()),
             );
             result.status = "rejected".to_owned();
             result.proposal_id = Some(proposal_id.to_owned());
@@ -540,26 +715,22 @@ impl MindSpaceRuntime {
                 proposal,
                 revision_id,
             }) => {
-                let node_id = proposal.changes.first().and_then(|change| {
-                    change.target_node_id().map(str::to_owned)
-                });
-                let path = proposal
+                let node_id = proposal
                     .changes
                     .first()
-                    .and_then(|change| match change {
-                        leveler_mindspace::model::Change::WriteNode { path, .. } => {
-                            Some(path.clone())
-                        }
-                        _ => node_id.as_deref().and_then(|id| {
-                            opened
-                                .service
-                                .state()
-                                .get_node(&space_id, id)
-                                .ok()
-                                .flatten()
-                                .map(|node| node.path)
-                        }),
-                    });
+                    .and_then(|change| change.target_node_id().map(str::to_owned));
+                let path = proposal.changes.first().and_then(|change| match change {
+                    leveler_mindspace::model::Change::WriteNode { path, .. } => Some(path.clone()),
+                    _ => node_id.as_deref().and_then(|id| {
+                        opened
+                            .service
+                            .state()
+                            .get_node(&space_id, id)
+                            .ok()
+                            .flatten()
+                            .map(|node| node.path)
+                    }),
+                });
                 UiMindSpaceActionResult {
                     action: "proposal_commit".to_owned(),
                     status: "applied".to_owned(),
@@ -584,10 +755,9 @@ impl MindSpaceRuntime {
                 action: "proposal_commit".to_owned(),
                 status: "conflicted".to_owned(),
                 ok: false,
-                message: proposal
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| "proposal commit conflicted with current content".to_owned()),
+                message: proposal.last_error.clone().unwrap_or_else(|| {
+                    "proposal commit conflicted with current content".to_owned()
+                }),
                 proposal_id: Some(proposal.proposal_id),
                 proposal_state: Some(proposal.state.as_str().to_owned()),
                 expected_hash: Some(expected_content_hash.to_owned()),
@@ -745,8 +915,10 @@ impl MindSpaceRuntime {
             Err(error) => return projection::action_failed("migrate_layout", error),
         };
         if plan.plan_hash != expected_plan_hash {
-            let mut result =
-                projection::action_failed("migrate_layout", "layout plan changed; preview it again");
+            let mut result = projection::action_failed(
+                "migrate_layout",
+                "layout plan changed; preview it again",
+            );
             result.status = "conflicted".to_owned();
             result.conflict_kind = Some("stale_plan_hash".to_owned());
             return result;
@@ -883,12 +1055,9 @@ pub(crate) fn begin_proposal_reassessment(
         ));
     }
     let seed = format!("{proposal_id}\0{expected_content_hash}");
-    let operation_id = leveler_mindspace::ids::deterministic_id(
-        "op",
-        "mkp-proposal-reassess-v1",
-        seed.as_bytes(),
-    )
-    .map_err(|error| error.to_string())?;
+    let operation_id =
+        leveler_mindspace::ids::deterministic_id("op", "mkp-proposal-reassess-v1", seed.as_bytes())
+            .map_err(|error| error.to_string())?;
     Ok((proposal, operation_id))
 }
 
@@ -1024,7 +1193,9 @@ fn remember_title_and_filename(
     }
     let sanitized = sanitize_filename_text(&title);
     let has_han = sanitized.chars().any(is_han);
-    let has_latin = sanitized.chars().any(|character| character.is_ascii_alphabetic());
+    let has_latin = sanitized
+        .chars()
+        .any(|character| character.is_ascii_alphabetic());
     let stamp = now_rfc3339
         .chars()
         .filter(|character| character.is_ascii_digit())
@@ -1061,7 +1232,11 @@ fn sanitize_filename_text(text: &str) -> String {
             last_space = false;
         }
     }
-    let trimmed = out.trim_matches([' ', '.']).chars().take(60).collect::<String>();
+    let trimmed = out
+        .trim_matches([' ', '.'])
+        .chars()
+        .take(60)
+        .collect::<String>();
     if trimmed.is_empty() {
         "note".to_owned()
     } else {
@@ -1074,4 +1249,48 @@ fn is_han(character: char) -> bool {
         character as u32,
         0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
     )
+}
+
+fn file_outcome_action(
+    outcome: leveler_mindspace::files::FileOperationOutcome,
+) -> UiMindSpaceActionResult {
+    let ok = !matches!(outcome.status.as_str(), "conflicted" | "failed");
+    let message = match outcome.status.as_str() {
+        "applied" => match outcome.action.as_str() {
+            "create_directory" => "Directory created.".to_owned(),
+            "rename_node" => "Note renamed.".to_owned(),
+            "move_node" => "Note moved.".to_owned(),
+            "rename_directory" => "Directory renamed and links migrated.".to_owned(),
+            "move_directory" => "Directory moved and links migrated.".to_owned(),
+            "delete_node" | "delete_directory" => "Moved to Vault trash.".to_owned(),
+            "restore_trash" => "Restored from Vault trash.".to_owned(),
+            _ => "Applied.".to_owned(),
+        },
+        "unchanged" => "No change was needed.".to_owned(),
+        _ => outcome
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Operation could not be applied.".to_owned()),
+    };
+    let conflict_kind =
+        (outcome.status == "conflicted").then(|| "file_operation_conflict".to_owned());
+    UiMindSpaceActionResult {
+        action: outcome.action,
+        status: outcome.status.clone(),
+        ok,
+        message,
+        node_id: outcome.node_id,
+        path: outcome.path,
+        revision_id: outcome.revision_id,
+        content_hash: outcome.content_hash,
+        expected_hash: outcome.expected_hash,
+        expected_revision_id: outcome.expected_revision_id,
+        actual_revision_id: outcome.actual_revision_id,
+        conflict_kind,
+        reason: outcome.reason,
+        warnings: Vec::new(),
+        affected_paths: outcome.affected_paths,
+        trash_id: outcome.trash_id,
+        ..UiMindSpaceActionResult::default()
+    }
 }

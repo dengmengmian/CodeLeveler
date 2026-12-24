@@ -12072,6 +12072,376 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     });
                 Ok(())
             }
+            ClientCommand::CreateMindSpaceDirectory {
+                session_id,
+                query_id,
+                space_id,
+                parent,
+                name,
+            } => {
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("create_directory", &error),
+                    Ok(space) => {
+                        let parent_check = mindspace_optional_directory(&parent);
+                        if name.trim().is_empty() || name.len() > 128 || name.contains('\0') {
+                            mindspace_failed_action("create_directory", "invalid directory name")
+                        } else {
+                            match parent_check {
+                                Err(error) => mindspace_failed_action("create_directory", &error),
+                                Ok(parent) => {
+                                    let app = self.app.clone();
+                                    let session = session_id.as_str().to_owned();
+                                    tokio::task::spawn_blocking(move || {
+                                        app.mindspace().create_directory(
+                                            space.as_deref(),
+                                            &session,
+                                            parent,
+                                            name,
+                                        )
+                                    })
+                                    .await
+                                    .unwrap_or_else(|error| {
+                                        mindspace_failed_action(
+                                            "create_directory",
+                                            &format!("create directory task failed: {error}"),
+                                        )
+                                    })
+                                }
+                            }
+                        }
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::RenameMindSpaceNode {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                new_name,
+                expected_content_hash,
+                expected_revision_id,
+            } => {
+                let valid = mindspace_id_ok(&node_id)
+                    && !new_name.trim().is_empty()
+                    && new_name.len() <= 256
+                    && !new_name.contains('\0')
+                    && expected_content_hash
+                        .as_deref()
+                        .is_none_or(mindspace_hash_ok)
+                    && expected_revision_id.as_deref().is_none_or(mindspace_id_ok);
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("rename_node", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("rename_node", "invalid node id, name or base")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().rename_node(
+                                space.as_deref(),
+                                &session,
+                                &node_id,
+                                &new_name,
+                                expected_content_hash.as_deref(),
+                                expected_revision_id.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "rename_node",
+                                &format!("rename node task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::MoveMindSpaceNode {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                target_directory,
+                expected_content_hash,
+                expected_revision_id,
+            } => {
+                let valid = mindspace_id_ok(&node_id)
+                    && !target_directory.trim().is_empty()
+                    && target_directory.len() <= 512
+                    && !target_directory.contains('\0')
+                    && expected_content_hash
+                        .as_deref()
+                        .is_none_or(mindspace_hash_ok)
+                    && expected_revision_id.as_deref().is_none_or(mindspace_id_ok);
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("move_node", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("move_node", "invalid node id, directory or base")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().move_node(
+                                space.as_deref(),
+                                &session,
+                                &node_id,
+                                &target_directory,
+                                expected_content_hash.as_deref(),
+                                expected_revision_id.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "move_node",
+                                &format!("move node task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::RenameMindSpaceDirectory {
+                session_id,
+                query_id,
+                space_id,
+                directory,
+                new_name,
+            } => {
+                let valid = !directory.trim().is_empty()
+                    && directory.len() <= 512
+                    && !directory.contains('\0')
+                    && !new_name.trim().is_empty()
+                    && new_name.len() <= 128
+                    && !new_name.contains('\0');
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("rename_directory", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("rename_directory", "invalid directory or name")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().rename_directory(
+                                space.as_deref(),
+                                &session,
+                                &directory,
+                                &new_name,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "rename_directory",
+                                &format!("rename directory task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::MoveMindSpaceDirectory {
+                session_id,
+                query_id,
+                space_id,
+                directory,
+                target_parent,
+            } => {
+                let valid = !directory.trim().is_empty()
+                    && directory.len() <= 512
+                    && !directory.contains('\0')
+                    && !target_parent.trim().is_empty()
+                    && target_parent.len() <= 512
+                    && !target_parent.contains('\0');
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("move_directory", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("move_directory", "invalid directory or target")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().move_directory(
+                                space.as_deref(),
+                                &session,
+                                &directory,
+                                &target_parent,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "move_directory",
+                                &format!("move directory task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::DeleteMindSpaceNode {
+                session_id,
+                query_id,
+                space_id,
+                node_id,
+                expected_content_hash,
+                expected_revision_id,
+            } => {
+                let valid = mindspace_id_ok(&node_id)
+                    && expected_content_hash
+                        .as_deref()
+                        .is_none_or(mindspace_hash_ok)
+                    && expected_revision_id.as_deref().is_none_or(mindspace_id_ok);
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("delete_node", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("delete_node", "invalid node id or base")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace().delete_node(
+                                space.as_deref(),
+                                &session,
+                                &node_id,
+                                expected_content_hash.as_deref(),
+                                expected_revision_id.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "delete_node",
+                                &format!("delete node task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::DeleteMindSpaceDirectory {
+                session_id,
+                query_id,
+                space_id,
+                directory,
+            } => {
+                let valid = !directory.trim().is_empty()
+                    && directory.len() <= 512
+                    && !directory.contains('\0');
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("delete_directory", &error),
+                    Ok(_) if !valid => {
+                        mindspace_failed_action("delete_directory", "invalid directory")
+                    }
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace()
+                                .delete_directory(space.as_deref(), &session, &directory)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "delete_directory",
+                                &format!("delete directory task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
+            ClientCommand::RestoreMindSpaceTrash {
+                session_id,
+                query_id,
+                space_id,
+                trash_id,
+            } => {
+                let valid = mindspace_id_ok(&trash_id) && trash_id.starts_with("op_");
+                let result = match mindspace_optional_space(&space_id) {
+                    Err(error) => mindspace_failed_action("restore_trash", &error),
+                    Ok(_) if !valid => mindspace_failed_action("restore_trash", "invalid trash id"),
+                    Ok(space) => {
+                        let app = self.app.clone();
+                        let session = session_id.as_str().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            app.mindspace()
+                                .restore_trash(space.as_deref(), &session, &trash_id)
+                        })
+                        .await
+                        .unwrap_or_else(|error| {
+                            mindspace_failed_action(
+                                "restore_trash",
+                                &format!("restore trash task failed: {error}"),
+                            )
+                        })
+                    }
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MindSpaceActionFinished {
+                        query_id,
+                        action: result.action.clone(),
+                        result: Box::new(result),
+                    });
+                Ok(())
+            }
             ClientCommand::UpdateMindSpaceNote {
                 session_id,
                 query_id,

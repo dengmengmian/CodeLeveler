@@ -334,6 +334,20 @@ fn build_directories(service: &MindSpaceService, nodes: &[Node]) -> Vec<UiMindSp
         dirs.insert(name.clone());
         counts.entry(name).or_insert(0);
     }
+    if let Ok(found) = service.vault().list_directories() {
+        for path in found {
+            let segments: Vec<&str> = path.split('/').collect();
+            let mut current = String::new();
+            for segment in segments {
+                if !current.is_empty() {
+                    current.push('/');
+                }
+                current.push_str(segment);
+                dirs.insert(current.clone());
+                counts.entry(current.clone()).or_insert(0);
+            }
+        }
+    }
     for node in nodes {
         if let Some((parent, _)) = node.path.rsplit_once('/') {
             let segments: Vec<&str> = parent.split('/').collect();

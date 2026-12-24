@@ -540,6 +540,126 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_mindspace_id(revision_id)
             && valid_mindspace_hash(expected_content_hash)
             && valid_mindspace_id(expected_revision_id) => {}
+        ClientCommand::CreateMindSpaceDirectory {
+            query_id,
+            space_id,
+            parent,
+            name,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_directory(parent)
+            && !name.trim().is_empty()
+            && name.len() <= 128
+            && !name.chars().any(|character| {
+                character.is_control() || character == '/' || character == '\\'
+            }) => {}
+        ClientCommand::RenameMindSpaceNode {
+            query_id,
+            space_id,
+            node_id,
+            new_name,
+            expected_content_hash,
+            expected_revision_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(node_id)
+            && !new_name.trim().is_empty()
+            && new_name.len() <= 256
+            && !new_name.chars().any(|character| {
+                character.is_control() || character == '/' || character == '\\'
+            })
+            && expected_content_hash
+                .as_deref()
+                .is_none_or(valid_mindspace_hash)
+            && expected_revision_id
+                .as_deref()
+                .is_none_or(valid_mindspace_id) => {}
+        ClientCommand::MoveMindSpaceNode {
+            query_id,
+            space_id,
+            node_id,
+            target_directory,
+            expected_content_hash,
+            expected_revision_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(node_id)
+            && !target_directory.trim().is_empty()
+            && target_directory.len() <= 512
+            && !target_directory.chars().any(char::is_control)
+            && expected_content_hash
+                .as_deref()
+                .is_none_or(valid_mindspace_hash)
+            && expected_revision_id
+                .as_deref()
+                .is_none_or(valid_mindspace_id) => {}
+        ClientCommand::RenameMindSpaceDirectory {
+            query_id,
+            space_id,
+            directory,
+            new_name,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && !directory.trim().is_empty()
+            && directory.len() <= 512
+            && !directory.chars().any(char::is_control)
+            && !new_name.trim().is_empty()
+            && new_name.len() <= 128
+            && !new_name.chars().any(|character| {
+                character.is_control() || character == '/' || character == '\\'
+            }) => {}
+        ClientCommand::MoveMindSpaceDirectory {
+            query_id,
+            space_id,
+            directory,
+            target_parent,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && !directory.trim().is_empty()
+            && directory.len() <= 512
+            && !directory.chars().any(char::is_control)
+            && !target_parent.trim().is_empty()
+            && target_parent.len() <= 512
+            && !target_parent.chars().any(char::is_control) => {}
+        ClientCommand::DeleteMindSpaceNode {
+            query_id,
+            space_id,
+            node_id,
+            expected_content_hash,
+            expected_revision_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && valid_mindspace_id(node_id)
+            && expected_content_hash
+                .as_deref()
+                .is_none_or(valid_mindspace_hash)
+            && expected_revision_id
+                .as_deref()
+                .is_none_or(valid_mindspace_id) => {}
+        ClientCommand::DeleteMindSpaceDirectory {
+            query_id,
+            space_id,
+            directory,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && !directory.trim().is_empty()
+            && directory.len() <= 512
+            && !directory.chars().any(char::is_control) => {}
+        ClientCommand::RestoreMindSpaceTrash {
+            query_id,
+            space_id,
+            trash_id,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_mindspace_space(space_id)
+            && leveler_mindspace::ids::validate_id("op", trash_id).is_ok() => {}
         ClientCommand::SetMindSpaceAutoCommit {
             query_id, space_id, ..
         } if valid_desktop_query_id(query_id) && valid_mindspace_space(space_id) => {}

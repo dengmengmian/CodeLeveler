@@ -3312,6 +3312,376 @@
       }
     },
     {
+      "description": "Create an empty directory under an existing relative Vault directory. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
+      "type": "object",
+      "required": [
+        "name",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "create_mind_space_directory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Rename a note file, syncing its H1 and `mkp_title` in the same write. The inspected base hash/revision are required for CAS refusal.",
+      "type": "object",
+      "required": [
+        "new_name",
+        "node_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "rename_mind_space_node"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Move a note file to another relative Vault directory at an exact base.",
+      "type": "object",
+      "required": [
+        "node_id",
+        "session_id",
+        "target_directory",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_directory": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "move_mind_space_node"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Rename a Vault directory and migrate directory-qualified links.",
+      "type": "object",
+      "required": [
+        "directory",
+        "new_name",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "new_name": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "rename_mind_space_directory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Move a Vault directory under another existing directory and migrate links.",
+      "type": "object",
+      "required": [
+        "directory",
+        "session_id",
+        "target_parent",
+        "type"
+      ],
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_parent": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "move_mind_space_directory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Move a note file into the Vault-local trash (recoverable, not Forget).",
+      "type": "object",
+      "required": [
+        "node_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "expected_content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "delete_mind_space_node"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Move a Vault directory into the Vault-local trash.",
+      "type": "object",
+      "required": [
+        "directory",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "delete_mind_space_directory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Restore a trashed note or directory by its opaque trash id.",
+      "type": "object",
+      "required": [
+        "session_id",
+        "trash_id",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "space_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trash_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "restore_mind_space_trash"
+          ]
+        }
+      }
+    },
+    {
       "description": "Restore an earlier revision as a new revert revision at an exact base. Answered by [`crate::RuntimeEvent::MindSpaceActionFinished`].",
       "type": "object",
       "required": [

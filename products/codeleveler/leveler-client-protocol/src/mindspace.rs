@@ -1056,7 +1056,9 @@ pub struct UiMindSpaceMigrationResult {
 pub struct UiMindSpaceActionResult {
     /// `create_note`, `update_note`, `restore_revision`, `remember_note`,
     /// `proposal_decision`, `proposal_commit`, `issue_action`,
-    /// `issue_reassess`, `auto_commit_setting`, `migrate_layout`.
+    /// `issue_reassess`, `auto_commit_setting`, `migrate_layout`,
+    /// `create_directory`, `rename_node`, `move_node`, `rename_directory`,
+    /// `move_directory`, `delete_node`, `delete_directory`, `restore_trash`.
     pub action: String,
     /// `applied`, `unchanged`, `conflicted`, `accepted`, `rejected`,
     /// `already_applied`, or `failed`.
@@ -1113,6 +1115,10 @@ pub struct UiMindSpaceActionResult {
     pub deduplicated: Option<bool>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub affected_paths: Vec<String>,
+    #[serde(default)]
+    pub trash_id: Option<String>,
     #[serde(default)]
     pub proposal_ids: Vec<String>,
     #[serde(default)]

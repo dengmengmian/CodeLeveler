@@ -343,6 +343,55 @@ impl Vault {
         Ok(RemoveOutcome::Removed)
     }
 
+    /// Bounded listing of real Vault directories for navigation. Hidden and
+    /// ignored directories (including `.mindspace` trash and `.obsidian`) are
+    /// never returned. Directory names are browsing paths, not node identity.
+    pub fn list_directories(&self) -> MindSpaceResult<Vec<String>> {
+        let root = self.canonical_root()?;
+        let mut directories = Vec::new();
+        let mut stack: Vec<(PathBuf, String)> = vec![(root.clone(), String::new())];
+        let mut visited = 0usize;
+        while let Some((directory, relative)) = stack.pop() {
+            if visited > 2000 || directories.len() >= 400 {
+                break;
+            }
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > 2000 || directories.len() >= 400 {
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || self.ignore_dirs.iter().any(|ignored| ignored == &name)
+                {
+                    continue;
+                }
+                let metadata = match std::fs::symlink_metadata(entry.path()) {
+                    Ok(metadata) => metadata,
+                    Err(_) => continue,
+                };
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    continue;
+                }
+                let next_relative = if relative.is_empty() {
+                    name
+                } else {
+                    format!("{relative}/{name}")
+                };
+                if next_relative.len() > 512 || next_relative.split('/').count() > 8 {
+                    continue;
+                }
+                directories.push(next_relative.clone());
+                stack.push((entry.path(), next_relative));
+            }
+        }
+        directories.sort();
+        Ok(directories)
+    }
+
     /// Bounded, deterministic scan of every Markdown file in the Vault.
     pub fn scan_markdown(&self) -> MindSpaceResult<ScanReport> {
         let root = self.canonical_root()?;
