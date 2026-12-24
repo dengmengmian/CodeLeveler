@@ -23,3 +23,21 @@ await build({
   logLevel: 'info',
 });
 console.log(`Built ${path.relative(root, outfile)}`);
+
+const markdownOutfile = path.join(root, 'src/vendor/markdown-deps.mjs');
+await build({
+  absWorkingDir: root,
+  entryPoints: [path.join(root, 'scripts/markdown-deps-entry.mjs')],
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: ['chrome124'],
+  outfile: markdownOutfile,
+  sourcemap: false,
+  legalComments: 'inline',
+  banner: {
+    js: '/*! MindSpace Markdown dependencies bundle. yaml is Copyright (c) Eemeli Aro and contributors (ISC). highlight.js is Copyright (c) 2006-2025 Josh Goebel and contributors (BSD-3-Clause). Full notices and license texts: THIRD_PARTY_NOTICES.md. */',
+  },
+  logLevel: 'info',
+});
+console.log(`Built ${path.relative(root, markdownOutfile)}`);

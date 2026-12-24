@@ -1,24 +1,24 @@
-// Owned Editor Adapter around CodeMirror 6. Workspace code talks only to this
-// interface (mount/unmount/document/selection/editing/read-only/theme/dirty and
-// view-only frontmatter folding); EditorView, EditorState, decorations and
-// transactions stay inside this module.
+// Owned Editor Adapter around CodeMirror 6. Workspace and note views talk only
+// to this interface; EditorView, EditorState, decorations and transactions stay
+// inside this module. Body mode hides the managed frontmatter and the leading
+// H1 (both are represented by the Properties panel and inline title) and
+// renders non-active lines as view-only Live Preview decorations.
 import {
   EditorState, EditorSelection, Compartment, EditorView, keymap, drawSelection,
   dropCursor, highlightActiveLine, history, historyKeymap, defaultKeymap, indentWithTab,
   markdown, markdownLanguage, markdownKeymap, syntaxHighlighting, HighlightStyle, bracketMatching,
-  tags, searchKeymap, highlightSelectionMatches, search, StateEffect, StateField,
-  Decoration, WidgetType,
+  tags, highlightSelectionMatches, StateEffect, StateField, Decoration, WidgetType,
 } from '../vendor/codemirror6.mjs';
 import {
-  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, parseFrontmatter, summarizeFrontmatter,
+  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, parseFrontmatter, summarizeFrontmatter,
 } from './frontmatter.mjs';
 
 const highlightStyle = HighlightStyle.define([
-  { tag: [tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: 'var(--text-primary)', fontWeight: '650' },
-  { tag: tags.strong, color: 'var(--text-primary)', fontWeight: '650' },
+  { tag: [tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], color: 'var(--text-primary)', fontWeight: '680' },
+  { tag: tags.strong, color: 'var(--text-primary)', fontWeight: '680' },
   { tag: tags.emphasis, fontStyle: 'italic' },
   { tag: tags.strikethrough, textDecoration: 'line-through', color: 'var(--text-tertiary)' },
-  { tag: [tags.link, tags.url], color: 'var(--text-link)', textDecoration: 'underline' },
+  { tag: [tags.link, tags.url], color: 'var(--text-link)' },
   { tag: tags.monospace, color: 'var(--text-link)' },
   { tag: tags.quote, color: 'var(--text-secondary)' },
   { tag: [tags.list, tags.contentSeparator, tags.processingInstruction, tags.meta, tags.punctuation], color: 'var(--text-tertiary)' },
@@ -31,25 +31,23 @@ const highlightStyle = HighlightStyle.define([
 
 const editorTheme = EditorView.theme({
   '&': {
-    height: '100%', color: 'var(--text-primary)', backgroundColor: 'transparent',
-    fontSize: 'var(--ms-editor-font-size, 13.5px)',
+    color: 'var(--text-primary)', backgroundColor: 'transparent',
+    fontSize: 'var(--ms-editor-font-size, 15px)',
   },
   '.cm-scroller': {
-    fontFamily: 'var(--font-code)', lineHeight: '1.85', overflow: 'auto',
+    fontFamily: 'var(--font-text)', lineHeight: '1.78', overflow: 'visible',
     padding: '0', overscrollBehavior: 'contain',
   },
-  '.cm-content': { padding: '8px 0 32px', caretColor: 'var(--text-primary)', minHeight: '420px' },
+  '.cm-content': { padding: '4px 0 96px', caretColor: 'var(--text-primary)', minHeight: '42vh' },
   '.cm-line': { padding: '0' },
   '&.cm-focused': { outline: 'none' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--text-primary)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--text-primary)', borderLeftWidth: '1.7px' },
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'color-mix(in srgb, var(--accent) 26%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--accent) 24%, transparent)',
   },
   '.cm-activeLine': { backgroundColor: 'transparent' },
-  '.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--accent) 16%, transparent)' },
-  '.cm-matchingBracket': { backgroundColor: 'color-mix(in srgb, var(--accent) 18%, transparent)', outline: 'none' },
-  '.cm-searchMatch': { backgroundColor: 'color-mix(in srgb, var(--warning) 26%, transparent)' },
-  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in srgb, var(--accent) 30%, transparent)' },
+  '.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--accent) 13%, transparent)' },
+  '.cm-matchingBracket': { backgroundColor: 'color-mix(in srgb, var(--accent) 16%, transparent)', outline: 'none' },
   '.cm-panels': {
     backgroundColor: 'var(--bg-module)', color: 'var(--text-primary)',
     borderColor: 'var(--border-l2)',
@@ -59,11 +57,10 @@ const editorTheme = EditorView.theme({
     backgroundColor: 'var(--bg-base)', color: 'var(--text-primary)',
     border: '1px solid var(--border-l3)', borderRadius: '6px',
   },
-  '.cm-tooltip': { backgroundColor: 'var(--bg-layer-2)', borderColor: 'var(--border-l3)', borderRadius: '8px' },
 });
 
 function clampOffset(doc, value) {
-  const length = typeof doc === 'string' ? doc.length : doc.length;
+  const length = doc.length;
   const number = Number(value);
   if (!Number.isFinite(number)) return length;
   return Math.max(0, Math.min(length, Math.floor(number)));
@@ -76,77 +73,25 @@ function summaryKey(summary) {
   ]);
 }
 
-class FrontmatterSummaryWidget extends WidgetType {
-  constructor({ summary, collapsed, onToggle }) {
-    super();
-    this.summary = summary;
-    this.collapsed = collapsed;
-    this.onToggle = onToggle;
-    this.key = summaryKey(summary);
+class HiddenRangeWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-hidden-range';
+    return span;
   }
+  ignoreEvent() { return true; }
+}
 
-  eq(other) {
-    return other instanceof FrontmatterSummaryWidget && other.key === this.key && other.collapsed === this.collapsed;
+class BulletWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-lp-bullet';
+    span.textContent = '•';
+    return span;
   }
-
-  toDOM(view) {
-    const document = view.dom.ownerDocument;
-    const root = document.createElement('div');
-    root.className = 'ms-frontmatter-widget';
-    root.dataset.frontmatterSummary = 'true';
-    root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', '属性摘要');
-    const head = document.createElement('div');
-    head.className = 'ms-frontmatter-head';
-    const title = document.createElement('span');
-    title.className = 'ms-frontmatter-title';
-    title.textContent = '属性摘要';
-    const counts = document.createElement('span');
-    counts.className = 'ms-frontmatter-counts';
-    counts.textContent = `Frontmatter · ${this.summary.text}`;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ms-frontmatter-toggle';
-    button.textContent = this.collapsed ? '展开属性' : '收起属性';
-    button.setAttribute('aria-expanded', String(!this.collapsed));
-    button.title = this.collapsed
-      ? '在编辑器中显示原始 YAML Frontmatter'
-      : '折叠 Frontmatter，保留正文编辑';
-    button.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.onToggle?.();
-    });
-    head.append(title, counts, button);
-    root.append(head);
-    if (this.summary.chips?.length) {
-      const chips = document.createElement('div');
-      chips.className = 'ms-frontmatter-chips';
-      for (const chip of this.summary.chips) {
-        const item = document.createElement('span');
-        item.className = `ms-frontmatter-chip${chip.managed ? ' ms-frontmatter-chip-managed' : ' ms-frontmatter-chip-custom'}`;
-        item.dataset.fieldKey = chip.key;
-        item.dataset.fieldManaged = String(Boolean(chip.managed));
-        const label = document.createElement('span');
-        label.className = 'ms-frontmatter-chip-label';
-        label.textContent = `${chip.label}:`;
-        const value = document.createElement('span');
-        value.className = 'ms-frontmatter-chip-value';
-        value.textContent = ` ${chip.value || '空'}`;
-        item.title = `${chip.key}: ${chip.value || '空'}`;
-        item.append(label, value);
-        chips.append(item);
-      }
-      if (this.summary.hiddenCustomCount > 0) {
-        const more = document.createElement('span');
-        more.className = 'ms-frontmatter-chip ms-frontmatter-chip-more';
-        more.textContent = `+${this.summary.hiddenCustomCount} 自定义字段`;
-        chips.append(more);
-      }
-      root.append(chips);
-    }
-    return root;
-  }
+  ignoreEvent() { return true; }
 }
 
 class FrontmatterWarningWidget extends WidgetType {
@@ -155,11 +100,9 @@ class FrontmatterWarningWidget extends WidgetType {
     this.error = error;
     this.errorMessage = errorMessage;
   }
-
   eq(other) {
     return other instanceof FrontmatterWarningWidget && other.error === this.error && other.errorMessage === this.errorMessage;
   }
-
   toDOM(view) {
     const document = view.dom.ownerDocument;
     const root = document.createElement('div');
@@ -186,15 +129,8 @@ class FrontmatterWarningWidget extends WidgetType {
   }
 }
 
-/**
- * @param {{
- *   onDocChange?:(text:string)=>void,
- *   onSelectionChange?:(selection:{anchor:number,head:number,from:number,to:number})=>void,
- *   onFrontmatterStateChange?:(state:object)=>void,
- * }} [options]
- */
 export function createMarkdownEditorAdapter({
-  onDocChange, onSelectionChange, onFrontmatterStateChange,
+  onDocChange, onSelectionChange, onFrontmatterStateChange, onSaveRequest,
 } = {}) {
   /** @type {EditorView|null} */
   let view = null;
@@ -202,66 +138,230 @@ export function createMarkdownEditorAdapter({
   let readOnly = true;
   let theme = 'light';
   let frontmatterView = FRONTMATTER_VIEW_BODY;
-  let frontmatterExpanded = false;
   let lastFrontmatterSignature = '';
+  let bypassGuard = false;
   const readOnlyCompartment = new Compartment();
   const themeCompartment = new Compartment();
   const refreshFrontmatterEffect = StateEffect.define();
 
-  function buildFrontmatterState(doc) {
-    const info = parseFrontmatter(doc);
-    const summary = summarizeFrontmatter(info);
-    let deco = Decoration.none;
-    if (info.hasFrontmatter) {
-      if (!info.valid) {
-        const widget = new FrontmatterWarningWidget({ error: info.error, errorMessage: info.errorMessage });
-        deco = Decoration.set([Decoration.widget({ widget, block: true, side: -1 }).range(0)]);
-      } else if (frontmatterView === FRONTMATTER_VIEW_BODY) {
-        const widget = new FrontmatterSummaryWidget({
-          summary,
-          collapsed: !frontmatterExpanded,
-          onToggle: () => setFrontmatterExpanded(!frontmatterExpanded),
-        });
-        if (!frontmatterExpanded) {
-          deco = Decoration.set([Decoration.replace({ widget, block: true }).range(0, info.bodyStart)]);
-        } else {
-          deco = Decoration.set([Decoration.widget({ widget, block: true, side: -1 }).range(0)]);
-        }
-      }
-    }
-    return { deco, info, summary };
+  function protectedRanges(text) {
+    const fm = parseFrontmatter(text);
+    const ranges = [];
+    if (fm.hasFrontmatter && fm.valid) ranges.push({ from: 0, to: fm.bodyStart, kind: 'frontmatter' });
+    const h1 = headingLineAfter(text, fm.bodyStart);
+    if (h1 && h1.fullEnd > h1.start) ranges.push({ from: h1.start, to: h1.fullEnd, kind: 'title' });
+    return { ranges, fm, h1 };
   }
 
-  const frontmatterField = StateField.define({
-    create(state) {
-      return buildFrontmatterState(state.doc.toString());
-    },
-    update(value, tr) {
-      let next = value;
-      for (const effect of tr.effects) {
-        if (effect.is(refreshFrontmatterEffect)) {
-          next = buildFrontmatterState(tr.state.doc.toString());
-        }
+  function buildDecorations(state) {
+    const doc = state.doc;
+    const text = doc.toString();
+    const { ranges: hidden, fm, h1 } = protectedRanges(text);
+    if (frontmatterView !== FRONTMATTER_VIEW_BODY) return Decoration.none;
+    if (fm.hasFrontmatter && !fm.valid) return Decoration.none;
+    const decorations = [];
+    if (fm.hasFrontmatter && fm.bodyStart > 0) {
+      decorations.push(Decoration.replace({ widget: new HiddenRangeWidget(), block: true }).range(0, fm.bodyStart));
+    }
+    if (h1 && h1.fullEnd > h1.start) {
+      decorations.push(Decoration.replace({ widget: new HiddenRangeWidget(), block: true }).range(h1.start, h1.fullEnd));
+    }
+    const visibleStart = Math.max(...hidden.map(range => range.to), 0);
+    const main = state.selection.main;
+    const activeFromLine = doc.lineAt(main.from).number;
+    const activeToLine = doc.lineAt(main.to).number;
+    const isActiveLine = line => line.number >= activeFromLine && line.number <= activeToLine;
+    const lines = [];
+    for (let number = 1; number <= doc.lines; number += 1) {
+      const line = doc.line(number);
+      if (line.to <= visibleStart && visibleStart > 0) continue;
+      if (hidden.some(range => line.from < range.to && line.to > range.from)) continue;
+      if (line.from < visibleStart) continue;
+      lines.push(line);
+    }
+    let inCode = false;
+    for (const line of lines) {
+      const raw = line.text;
+      if (/^\s*(```|~~~)/.test(raw)) {
+        inCode = !inCode;
+        decorations.push(Decoration.line({ class: 'cm-lp-code-fence' }).range(line.from));
+        continue;
       }
-      if (tr.docChanged) next = buildFrontmatterState(tr.state.doc.toString());
-      return next;
+      if (inCode) {
+        decorations.push(Decoration.line({ class: 'cm-lp-code' }).range(line.from));
+        continue;
+      }
+      const active = isActiveLine(line);
+      const heading = /^(#{1,6})\s+/.exec(raw);
+      if (heading) {
+        const level = heading[1].length;
+        decorations.push(Decoration.line({ class: `cm-lp-h${level}` }).range(line.from));
+        if (!active) {
+          decorations.push(Decoration.replace({}).range(line.from, line.from + heading[0].length));
+          inlineDecorations(decorations, doc, line, line.from + heading[0].length, line.to);
+        }
+        continue;
+      }
+      const quote = /^(\s*>\s?)+/.exec(raw);
+      if (quote) {
+        decorations.push(Decoration.line({ class: 'cm-lp-quote' }).range(line.from));
+        if (!active) {
+          decorations.push(Decoration.replace({}).range(line.from, line.from + quote[0].length));
+          inlineDecorations(decorations, doc, line, line.from + quote[0].length, line.to);
+        }
+        continue;
+      }
+      const list = /^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/.exec(raw);
+      if (list) {
+        const isTask = Boolean(list[3]);
+        decorations.push(Decoration.line({ class: isTask ? 'cm-lp-task-line' : 'cm-lp-list-line' }).range(line.from));
+        const markerStart = line.from + list[1].length;
+        const markerEnd = line.from + list[0].length;
+        if (!active && !isTask && !/\d/.test(list[2])) {
+          decorations.push(Decoration.replace({ widget: new BulletWidget() }).range(markerStart, markerEnd));
+        } else {
+          decorations.push(Decoration.mark({ class: isTask ? 'cm-lp-task-marker' : 'cm-lp-list-marker' }).range(line.from, markerEnd));
+        }
+        if (!active) inlineDecorations(decorations, doc, line, line.from + list[0].length, line.to);
+        continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) {
+        decorations.push(Decoration.line({ class: 'cm-lp-hr' }).range(line.from));
+        if (!active) decorations.push(Decoration.replace({}).range(line.from, line.to));
+        continue;
+      }
+      if (!active) inlineDecorations(decorations, doc, line, line.from, line.to);
+    }
+    return Decoration.set(decorations, true);
+  }
+
+  function inlineDecorations(out, doc, line, from, to) {
+    if (to <= from) return;
+    const text = doc.sliceString(from, to);
+    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_|\[\[[^\[\]\n]{1,240}\]\]|!\[[^\]\n]*\]\([^)\n]*\)|\[[^\]\n]+\]\([^)\n]+\))/g;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const raw = match[0];
+      const abs = from + match.index;
+      const end = abs + raw.length;
+      if (raw.startsWith('![')) continue;
+      if (raw.startsWith('`')) {
+        out.push(Decoration.replace({}).range(abs, abs + 1), Decoration.replace({}).range(end - 1, end));
+        if (end - 1 > abs + 1) out.push(Decoration.mark({ class: 'cm-lp-inline-code' }).range(abs + 1, end - 1));
+        continue;
+      }
+      if (raw.startsWith('**')) {
+        out.push(Decoration.replace({}).range(abs, abs + 2), Decoration.replace({}).range(end - 2, end));
+        if (end - 2 > abs + 2) out.push(Decoration.mark({ class: 'cm-lp-strong' }).range(abs + 2, end - 2));
+        continue;
+      }
+      if (raw.startsWith('~~')) {
+        out.push(Decoration.replace({}).range(abs, abs + 2), Decoration.replace({}).range(end - 2, end));
+        if (end - 2 > abs + 2) out.push(Decoration.mark({ class: 'cm-lp-strike' }).range(abs + 2, end - 2));
+        continue;
+      }
+      if (raw.startsWith('[[')) {
+        const inner = raw.slice(2, -2);
+        const pipe = inner.indexOf('|');
+        if (pipe >= 0) {
+          const target = inner.slice(0, pipe).trim();
+          const aliasStart = abs + 2 + pipe + 1;
+          out.push(Decoration.replace({}).range(abs, aliasStart), Decoration.replace({}).range(end - 2, end));
+          if (end - 2 > aliasStart) out.push(Decoration.mark({ class: 'cm-lp-wikilink', attributes: { 'data-wikilink': target, title: `打开 ${target} · ⌥ 单击编辑` } }).range(aliasStart, end - 2));
+        } else {
+          out.push(Decoration.replace({}).range(abs, abs + 2), Decoration.replace({}).range(end - 2, end));
+          if (end - 2 > abs + 2) out.push(Decoration.mark({ class: 'cm-lp-wikilink', attributes: { 'data-wikilink': inner.trim(), title: `打开 ${inner.trim()} · ⌥ 单击编辑` } }).range(abs + 2, end - 2));
+        }
+        continue;
+      }
+      if (raw.startsWith('[')) {
+        const close = raw.indexOf('](');
+        if (close > 1) {
+          const linkTextEnd = abs + close;
+          out.push(Decoration.replace({}).range(abs, abs + 1), Decoration.replace({}).range(linkTextEnd, end));
+          const href = raw.slice(close + 2, -1).trim();
+          out.push(Decoration.mark({ class: 'cm-lp-link', attributes: { 'data-href': href, title: `打开链接 · ⌥ 单击编辑` } }).range(abs + 1, linkTextEnd));
+        }
+        continue;
+      }
+      const delim = raw[0];
+      out.push(Decoration.replace({}).range(abs, abs + 1), Decoration.replace({}).range(end - 1, end));
+      if (end - 1 > abs + 1) out.push(Decoration.mark({ class: 'cm-lp-em' }).range(abs + 1, end - 1));
+    }
+  }
+
+  const livePreviewField = StateField.define({
+    create(state) { return buildDecorations(state); },
+    update(value, tr) {
+      const refresh = tr.effects.some(effect => effect.is(refreshFrontmatterEffect));
+      if (tr.docChanged || tr.selection || refresh) return buildDecorations(tr.state);
+      return value;
+    },
+    provide: field => EditorView.decorations.from(field),
+  });
+
+  function retargetSelection(tr, selection) {
+    return tr.startState.update({
+      changes: tr.changes,
+      selection,
+      effects: tr.effects,
+      annotations: tr.annotations,
+      scrollIntoView: tr.scrollIntoView,
+    });
+  }
+
+  const selectionGuard = EditorState.transactionFilter.of(tr => {
+    if (bypassGuard || frontmatterView !== FRONTMATTER_VIEW_BODY) return tr;
+    const text = tr.startState.doc.toString();
+    const { ranges } = protectedRanges(text);
+    if (!ranges.length) return tr;
+    if (tr.docChanged) {
+      let overlaps = false;
+      tr.changes.iterChanges((fromA, toA) => {
+        if (ranges.some(range => fromA < range.to && toA > range.from)) overlaps = true;
+      });
+      if (overlaps) return null;
+    }
+    const main = (tr.newSelection ?? tr.startState.selection).main;
+    if (!main) return tr;
+    const visibleStart = Math.max(...ranges.map(range => range.to), 0);
+    if (main.from >= visibleStart) return tr;
+    const anchor = Math.max(main.anchor, visibleStart);
+    const head = Math.max(main.head, visibleStart);
+    const selection = EditorSelection.range(anchor, head);
+    return tr.docChanged ? retargetSelection(tr, selection) : { selection };
+  });
+
+  // Typing over a selection must collapse to a caret after the inserted text,
+  // including replacing a body selection that ends at a protected boundary.
+  const typingCollapseFilter = EditorState.transactionFilter.of(tr => {
+    if (!tr.docChanged || !tr.isUserEvent?.('input.type')) return tr;
+    const main = (tr.newSelection ?? tr.startState.selection).main;
+    if (!main || main.empty) return tr;
+    return retargetSelection(tr, EditorSelection.cursor(Math.max(main.from, main.to)));
+  });
+
+  const frontmatterField = StateField.define({
+    create(state) { return buildFrontmatterMeta(state.doc.toString()); },
+    update(value, tr) {
+      if (tr.docChanged || tr.effects.some(effect => effect.is(refreshFrontmatterEffect))) {
+        return buildFrontmatterMeta(tr.state.doc.toString());
+      }
+      return value;
     },
     provide: field => EditorView.decorations.from(field, value => value.deco),
   });
 
-  const selectionGuard = EditorState.transactionFilter.of(tr => {
-    if (!tr.selection || tr.docChanged) return tr;
-    if (frontmatterView !== FRONTMATTER_VIEW_BODY || frontmatterExpanded) return tr;
-    const value = tr.startState.field(frontmatterField, false);
-    const info = value?.info;
-    if (!info?.hasFrontmatter || !info.valid) return tr;
-    const start = Math.min(info.bodyStart, tr.startState.doc.length);
-    const range = tr.selection.main;
-    if (range.from >= start) return tr;
-    return {
-      selection: EditorSelection.range(Math.max(range.anchor, start), Math.max(range.head, start)),
-    };
-  });
+  function buildFrontmatterMeta(doc) {
+    const info = parseFrontmatter(doc);
+    const summary = summarizeFrontmatter(info);
+    let deco = Decoration.none;
+    if (info.hasFrontmatter && !info.valid) {
+      const widget = new FrontmatterWarningWidget({ error: info.error, errorMessage: info.errorMessage });
+      deco = Decoration.set([Decoration.widget({ widget, block: true, side: -1 }).range(0)]);
+    }
+    return { deco, info, summary };
+  }
 
   function frontmatterSnapshot(state) {
     const value = state.field(frontmatterField, false);
@@ -275,10 +375,11 @@ export function createMarkdownEditorAdapter({
       errorMessage: info.errorMessage,
       viewMode,
       requestedView: frontmatterView,
-      expanded: frontmatterExpanded,
       canFold: !info.hasFrontmatter || info.valid,
       bodyStart: info.bodyStart,
       end: info.end,
+      fields: info.fields,
+      yamlFields: info.yamlFields,
       summary: {
         valid: summary.valid,
         text: summary.text,
@@ -288,8 +389,8 @@ export function createMarkdownEditorAdapter({
         chips: summary.chips,
       },
       signature: JSON.stringify([
-        info.hasFrontmatter, info.valid, info.error, frontmatterView, frontmatterExpanded,
-        summaryKey(summary),
+        info.hasFrontmatter, info.valid, info.error, frontmatterView,
+        info.bodyStart, info.end, summaryKey(summary),
       ]),
     };
   }
@@ -305,36 +406,27 @@ export function createMarkdownEditorAdapter({
     return snapshot;
   }
 
-  function clampSelectionForFold(selection) {
-    if (!view || frontmatterView !== FRONTMATTER_VIEW_BODY || frontmatterExpanded) return null;
-    const { info, deco } = view.state.field(frontmatterField, false) ?? {};
-    if (!info?.hasFrontmatter || !info.valid || !deco) return null;
-    const start = Math.min(info.bodyStart, view.state.doc.length);
-    const head = view.state.selection.main.head;
-    if (head >= start) return null;
-    return EditorSelection.cursor(start);
-  }
-
-  function setFrontmatterExpanded(flag) {
-    frontmatterExpanded = Boolean(flag);
-    if (!view) return null;
-    const selection = !frontmatterExpanded ? clampSelectionForFold() : null;
-    const spec = { effects: refreshFrontmatterEffect.of(null) };
-    if (selection) spec.selection = selection;
-    view.dispatch(spec);
-    return notifyFrontmatter(true);
+  function clampSelectionForFold(selection = null) {
+    if (!view || frontmatterView !== FRONTMATTER_VIEW_BODY) return null;
+    const { info } = view.state.field(frontmatterField, false) ?? {};
+    if (!info?.hasFrontmatter || !info.valid) return null;
+    const ranges = protectedRanges(view.state.doc.toString()).ranges;
+    const start = Math.max(...ranges.map(range => range.to), 0);
+    if (!start) return null;
+    const main = selection ?? view.state.selection.main;
+    if (main.head >= start && main.anchor >= start) return null;
+    return EditorSelection.range(Math.max(main.anchor, start), Math.max(main.head, start));
   }
 
   const updateListener = EditorView.updateListener.of(update => {
     if (update.docChanged) onDocChange?.(update.state.doc.toString());
-    if (update.selectionSet && update.selection) {
+    if (update.selectionSet) {
       const range = update.state.selection.main;
       onSelectionChange?.({ anchor: range.anchor, head: range.head, from: range.from, to: range.to });
     }
     const frontmatterEffect = update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshFrontmatterEffect)));
     if (update.docChanged || frontmatterEffect) {
       const value = update.state.field(frontmatterField, false);
-      // Invalid YAML must stay visible as full source; never fold it away.
       if (value?.info?.hasFrontmatter && !value.info.valid) frontmatterView = FRONTMATTER_VIEW_SOURCE;
       notifyFrontmatter();
     }
@@ -351,14 +443,16 @@ export function createMarkdownEditorAdapter({
       EditorState.tabSize.of(2),
       EditorState.lineSeparator.of('\n'),
       markdown({ base: markdownLanguage }),
-      search({ top: true }),
       syntaxHighlighting(highlightStyle),
       editorTheme,
       keymap.of([
+        { key: 'Mod-s', run: () => { onSaveRequest?.(); return true; } },
+        { key: 'Mod-b', run: view => { formatSelection('bold'); return true; } },
+        { key: 'Mod-i', run: view => { formatSelection('italic'); return true; } },
+        { key: 'Mod-k', run: view => { formatSelection('wikilink'); return true; } },
         ...markdownKeymap,
         ...defaultKeymap,
         ...historyKeymap,
-        ...searchKeymap,
         indentWithTab,
       ]),
       EditorView.lineWrapping,
@@ -370,16 +464,120 @@ export function createMarkdownEditorAdapter({
       }),
       readOnlyCompartment.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
       themeCompartment.of(EditorView.contentAttributes.of({ 'data-editor-theme': theme })),
+      livePreviewField,
       frontmatterField,
       selectionGuard,
+      typingCollapseFilter,
       updateListener,
     ];
   }
 
+  function replaceSelectionWith(text, selectFrom = 0, selectTo = selectFrom) {
+    if (!view || readOnly) return false;
+    const main = view.state.selection.main;
+    const insert = String(text ?? '');
+    view.dispatch({
+      changes: { from: main.from, to: main.to, insert },
+      selection: EditorSelection.range(main.from + selectFrom, main.from + selectTo),
+      userEvent: 'input',
+      scrollIntoView: true,
+    });
+    view.focus();
+    return true;
+  }
+
+  function formatSelection(kind) {
+    if (!view || readOnly) return false;
+    const main = view.state.selection.main;
+    const selected = view.state.doc.sliceString(main.from, main.to);
+    const wrap = (prefix, suffix = prefix, placeholder = '') => {
+      if (selected) replaceSelectionWith(`${prefix}${selected}${suffix}`, prefix.length, prefix.length + selected.length);
+      else {
+        const text = `${prefix}${placeholder}${suffix}`;
+        replaceSelectionWith(text, prefix.length, prefix.length + placeholder.length);
+      }
+    };
+    const prefixLine = marker => {
+      const range = view.state.selection.main;
+      const line = view.state.doc.lineAt(range.from);
+      const lineText = view.state.doc.sliceString(line.from, line.to);
+      const already = lineText.startsWith(marker);
+      const change = already ? { from: line.from, to: line.from + marker.length, insert: '' } : { from: line.from, to: line.from, insert: marker };
+      const delta = already ? -marker.length : marker.length;
+      view.dispatch({ changes: change, selection: EditorSelection.cursor(Math.max(line.from, range.head + delta)), userEvent: 'input' });
+      view.focus();
+      return true;
+    };
+    switch (kind) {
+      case 'bold': wrap('**', '**', '加粗文本'); break;
+      case 'italic': wrap('*', '*', '斜体文本'); break;
+      case 'strike': wrap('~~', '~~', '删除文本'); break;
+      case 'code': wrap('`', '`', 'code'); break;
+      case 'heading': prefixLine('## '); break;
+      case 'quote': prefixLine('> '); break;
+      case 'bullet': prefixLine('- '); break;
+      case 'ordered': prefixLine('1. '); break;
+      case 'task': prefixLine('- [ ] '); break;
+      case 'link': {
+        if (selected) replaceSelectionWith(`[${selected}](https://)`, selected.length + 3, selected.length + 11);
+        else replaceSelectionWith('[链接文字](https://)', 1, 5);
+        break;
+      }
+      case 'wikilink': {
+        if (selected) replaceSelectionWith(`[[${selected}]]`, 2, selected.length + 2);
+        else replaceSelectionWith('[[笔记名]]', 2, 5);
+        break;
+      }
+      case 'codeblock': {
+        const body = selected || '代码';
+        replaceSelectionWith(`\n\`\`\`\n${body}\n\`\`\`\n`, 5, 5 + body.length);
+        break;
+      }
+      default: return false;
+    }
+    return true;
+  }
+
+  function dispatchDocument(next, { selection = null, preserveHistory = true } = {}) {
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (next === current) return;
+    let prefix = 0;
+    let suffix = 0;
+    const maxCommon = Math.min(current.length, next.length);
+    while (prefix < maxCommon && current.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix += 1;
+    while (suffix < maxCommon - prefix
+      && current.charCodeAt(current.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix += 1;
+    const from = prefix;
+    const to = current.length - suffix;
+    const insert = next.slice(prefix, next.length - suffix);
+    const lengthDelta = insert.length - (to - from);
+    let mapped = selection;
+    if (!mapped) {
+      const main = view.state.selection.main;
+      const mapPoint = point => {
+        if (point <= from) return point;
+        if (point >= to) return Math.min(next.length, point + lengthDelta);
+        return Math.min(next.length, from + insert.length);
+      };
+      mapped = { anchor: mapPoint(main.anchor), head: mapPoint(main.head) };
+    }
+    const spec = {
+      changes: { from, to, insert },
+      selection: EditorSelection.range(
+        Math.max(0, Math.min(next.length, mapped.anchor)),
+        Math.max(0, Math.min(next.length, mapped.head)),
+      ),
+      userEvent: 'input',
+    };
+    if (!preserveHistory) spec.annotations = [];
+    bypassGuard = true;
+    try { view.dispatch(spec); } finally { bypassGuard = false; }
+  }
+
   return {
-    /** @param {HTMLElement} host */
     mount(host, {
-      doc = '', selection = null, readOnly: ro = true, theme: nextTheme = 'light',
+      doc = '', selection = null, readOnly: ro = false, theme: nextTheme = 'light',
       frontmatterView: initialView = FRONTMATTER_VIEW_BODY,
     } = {}) {
       this.unmount();
@@ -389,12 +587,12 @@ export function createMarkdownEditorAdapter({
       const initialInfo = parseFrontmatter(initialDocument);
       frontmatterView = initialView === FRONTMATTER_VIEW_SOURCE ? FRONTMATTER_VIEW_SOURCE : FRONTMATTER_VIEW_BODY;
       if (initialInfo.hasFrontmatter && !initialInfo.valid) frontmatterView = FRONTMATTER_VIEW_SOURCE;
-      frontmatterExpanded = false;
       lastFrontmatterSignature = '';
       let anchor = selection ? clampOffset(initialDocument, selection.anchor) : 0;
       let head = selection ? clampOffset(initialDocument, selection.head) : 0;
-      if (initialInfo.hasFrontmatter && initialInfo.valid && frontmatterView === FRONTMATTER_VIEW_BODY) {
-        const start = Math.min(initialInfo.bodyStart, initialDocument.length);
+      if (frontmatterView === FRONTMATTER_VIEW_BODY) {
+        const ranges = protectedRanges(initialDocument).ranges;
+        const start = Math.max(...ranges.map(range => range.to), 0);
         if (anchor < start) anchor = start;
         if (head < start) head = start;
       }
@@ -419,54 +617,83 @@ export function createMarkdownEditorAdapter({
     },
     destroy() { this.unmount(); },
     get mounted() { return Boolean(view); },
-    setDocument(doc, { selection = null } = {}) {
+    setDocument(doc, { selection = null, preserveHistory = true } = {}) {
       if (!view) return;
       const text = String(doc ?? '');
       initialDocument = text;
       const info = parseFrontmatter(text);
       if (info.hasFrontmatter && !info.valid) frontmatterView = FRONTMATTER_VIEW_SOURCE;
-      const start = info.hasFrontmatter && info.valid && frontmatterView === FRONTMATTER_VIEW_BODY && !frontmatterExpanded
-        ? Math.min(info.bodyStart, text.length) : 0;
-      let anchor = selection ? clampOffset(text, selection.anchor) : Math.min(view.state.selection.main.head, text.length);
-      let head = selection ? clampOffset(text, selection.head) : anchor;
-      anchor = Math.max(anchor, start);
-      head = Math.max(head, start);
-      const changes = { from: 0, to: view.state.doc.length, insert: text };
-      view.dispatch({ changes, selection: EditorSelection.range(anchor, head) });
-      initialDocument = text;
+      let target = selection;
+      if (!target && frontmatterView === FRONTMATTER_VIEW_BODY) {
+        const ranges = protectedRanges(text).ranges;
+        const start = Math.max(...ranges.map(range => range.to), 0);
+        const main = view.state.selection.main;
+        target = { anchor: Math.max(Math.min(main.anchor, text.length), start), head: Math.max(Math.min(main.head, text.length), start) };
+      }
+      dispatchDocument(text, { selection: target, preserveHistory });
       notifyFrontmatter(true);
+    },
+    /** Apply a programmatic edit (title/properties) without tripping the fold guard. */
+    applyDocument(next, options = {}) {
+      dispatchDocument(String(next ?? ''), { selection: options.selection ?? null, preserveHistory: options.preserveHistory !== false });
     },
     getDocument() { return view ? view.state.doc.toString() : ''; },
     focus() { view?.focus(); },
+    focusBody() {
+      if (!view) return;
+      const ranges = protectedRanges(view.state.doc.toString()).ranges;
+      const start = Math.max(...ranges.map(range => range.to), 0);
+      view.dispatch({ selection: EditorSelection.cursor(Math.min(start, view.state.doc.length)) });
+      view.focus();
+    },
     setSelection(selection) {
       if (!view || !selection) return;
       const length = view.state.doc.length;
-      view.dispatch({
-        selection: EditorSelection.range(clampOffset(length, selection.anchor), clampOffset(length, selection.head)),
-      });
+      let anchor = clampOffset(view.state.doc.toString(), selection.anchor);
+      let head = clampOffset(view.state.doc.toString(), selection.head);
+      if (frontmatterView === FRONTMATTER_VIEW_BODY) {
+        const ranges = protectedRanges(view.state.doc.toString()).ranges;
+        const start = Math.max(...ranges.map(range => range.to), 0);
+        anchor = Math.max(anchor, start);
+        head = Math.max(head, start);
+      }
+      view.dispatch({ selection: EditorSelection.range(anchor, head) });
     },
     getSelection() {
       if (!view) return null;
       const range = view.state.selection.main;
       return { anchor: range.anchor, head: range.head, from: range.from, to: range.to };
     },
+    getSelectionRect() {
+      if (!view) return null;
+      const main = view.state.selection.main;
+      if (main.empty) return null;
+      try {
+        const from = view.coordsAtPos(main.from);
+        const to = view.coordsAtPos(main.to);
+        if (!from || !to) return null;
+        return { left: Math.min(from.left, to.left), right: Math.max(from.right, to.right), top: Math.min(from.top, to.top), bottom: Math.max(from.bottom, to.bottom) };
+      } catch { return null; }
+    },
     insertText(text) {
       if (!view || readOnly) return false;
+      const insert = String(text ?? '');
       const range = view.state.selection.main;
-      view.dispatch(view.state.replaceSelection(String(text ?? '')), { scrollIntoView: true, userEvent: 'input' });
-      view.dispatch({ selection: { anchor: range.from + String(text ?? '').length } });
+      view.dispatch(view.state.replaceSelection(insert), { scrollIntoView: true, userEvent: 'input' });
+      view.dispatch({ selection: EditorSelection.cursor(range.from + insert.length) });
       view.focus();
       return true;
     },
     replaceRange(from, to, text) {
       if (!view || readOnly) return false;
       const length = view.state.doc.length;
-      const start = clampOffset(length, from);
-      const end = clampOffset(length, to);
+      const start = clampOffset(view.state.doc.toString(), from);
+      const end = clampOffset(view.state.doc.toString(), to);
       if (start > end) return false;
+      const insert = String(text ?? '');
       view.dispatch({
-        changes: { from: start, to: end, insert: String(text ?? '') },
-        selection: EditorSelection.cursor(start + String(text ?? '').length),
+        changes: { from: start, to: end, insert },
+        selection: EditorSelection.cursor(start + insert.length),
         scrollIntoView: true,
         userEvent: 'input',
       });
@@ -493,68 +720,56 @@ export function createMarkdownEditorAdapter({
       const line = view.state.doc.lineAt(range.from);
       const existing = view.state.doc.sliceString(line.from, line.to);
       const already = existing.startsWith(prefix);
-      const change = already
-        ? { from: line.from, to: line.from + prefix.length, insert: '' }
-        : { from: line.from, to: line.from, insert: prefix };
+      const change = already ? { from: line.from, to: line.from + prefix.length, insert: '' } : { from: line.from, to: line.from, insert: prefix };
       const delta = already ? -prefix.length : prefix.length;
-      view.dispatch({
-        changes: change,
-        selection: EditorSelection.cursor(Math.max(line.from, range.head + delta)),
-        userEvent: 'input',
-      });
+      view.dispatch({ changes: change, selection: EditorSelection.cursor(Math.max(line.from, range.head + delta)), userEvent: 'input' });
       view.focus();
       return true;
     },
+    format(kind) { return formatSelection(kind); },
     setReadOnly(flag) {
       readOnly = Boolean(flag);
       if (!view) return;
-      view.dispatch({
-        effects: readOnlyCompartment.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-      });
+      view.dispatch({ effects: readOnlyCompartment.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]) });
       if (readOnly) view.contentDOM.setAttribute('aria-readonly', 'true');
       else view.contentDOM.removeAttribute('aria-readonly');
     },
     setTheme(nextTheme) {
       theme = nextTheme === 'dark' ? 'dark' : 'light';
       if (!view) return;
-      view.dispatch({
-        effects: themeCompartment.reconfigure(EditorView.contentAttributes.of({ 'data-editor-theme': theme })),
-      });
+      view.dispatch({ effects: themeCompartment.reconfigure(EditorView.contentAttributes.of({ 'data-editor-theme': theme })) });
     },
     getDirtyState() {
       return { dirty: Boolean(view) && view.state.doc.toString() !== initialDocument };
     },
-    /** View-only switch between body-first editing and full Markdown source. */
     setFrontmatterView(mode) {
       const next = mode === FRONTMATTER_VIEW_SOURCE ? FRONTMATTER_VIEW_SOURCE : FRONTMATTER_VIEW_BODY;
-      if (!view) {
-        frontmatterView = next;
-        return null;
-      }
+      if (!view) { frontmatterView = next; return null; }
       const value = view.state.field(frontmatterField, false);
       if (next === FRONTMATTER_VIEW_BODY && value?.info?.hasFrontmatter && !value.info.valid) {
         frontmatterView = FRONTMATTER_VIEW_SOURCE;
         return frontmatterSnapshot(view.state);
       }
-      if (next === FRONTMATTER_VIEW_BODY && frontmatterView !== FRONTMATTER_VIEW_BODY) {
-        frontmatterExpanded = false;
-      }
       frontmatterView = next;
-      const selection = next === FRONTMATTER_VIEW_BODY && !frontmatterExpanded ? clampSelectionForFold() : null;
+      const selection = next === FRONTMATTER_VIEW_BODY ? clampSelectionForFold() : null;
       const spec = { effects: refreshFrontmatterEffect.of(null) };
       if (selection) spec.selection = selection;
       view.dispatch(spec);
       return notifyFrontmatter(true);
     },
-    setFrontmatterExpanded,
-    getFrontmatterState() {
-      return view ? frontmatterSnapshot(view.state) : null;
-    },
-    /** Move the given document offset into view when the document supports it. */
+    getFrontmatterState() { return view ? frontmatterSnapshot(view.state) : null; },
     revealOffset(offset) {
       if (!view) return;
-      const position = clampOffset(view.state.doc.length, offset);
+      const position = clampOffset(view.state.doc.toString(), offset);
       view.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'center' }) });
+    },
+    selectOffset(offset, end = offset) {
+      if (!view) return;
+      const length = view.state.doc.length;
+      const from = Math.max(0, Math.min(length, offset));
+      const to = Math.max(from, Math.min(length, end));
+      view.dispatch({ selection: EditorSelection.range(from, to), effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+      view.focus();
     },
   };
 }

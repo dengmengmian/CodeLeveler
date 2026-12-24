@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   reconnect: () => invoke('desktop:mindspace-reconnect'),
   chooseAsset: () => invoke('desktop:mindspace-window-asset'),
   openExternal: url => invoke('desktop:mindspace-open-external', String(url ?? '')),
+  copyText: text => invoke('desktop:mindspace-copy-text', String(text ?? '')),
   openMainWindow: options => invoke('desktop:mindspace-open-main', { settings: options?.settings === true }),
   onEvent: callback => subscribe('desktop:event', callback),
   onSession: callback => subscribe('desktop:mindspace-session-changed', callback),

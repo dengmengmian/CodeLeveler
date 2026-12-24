@@ -78,3 +78,20 @@ Node.js raster use; it is not imported by the MindSpace browser reader.
 
 `marked` (MIT), `@xterm/xterm` and `@xterm/addon-fit` (MIT) remain as declared
 in the repository and are not modified by MindSpace UI V1.
+
+
+## MindSpace UI V1.2 Markdown dependencies
+
+Bundled by `scripts/build-vendor.mjs` into `src/vendor/markdown-deps.mjs` from
+the exact versions pinned in `package.json` / `package-lock.json`. No CDN or
+network access is required.
+
+| Package | Version | License | Copyright |
+| --- | --- | --- | --- |
+| yaml | 2.8.2 | ISC | Eemeli Aro and contributors |
+| highlight.js | 11.11.1 | BSD-3-Clause | Josh Goebel and contributors |
+
+The complete license texts are present in `node_modules/yaml/LICENSE` and
+`node_modules/highlight.js/LICENSE` at install time. The yaml package exposes a
+browser ESM build (see its `browser` field); highlight.js is imported through
+`highlight.js/lib/common` to keep the bundled language subset bounded.

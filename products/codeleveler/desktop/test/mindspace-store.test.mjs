@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDirectoryTree, buildLocalGraph, createTab, defaultWorkspacePersisted, filterGraph,
-  layoutGraph, loadPersisted, parseVisualPageSelection, parseWikilinks, sanitizePersisted,
+  loadPersisted, parseVisualPageSelection, parseWikilinks, sanitizePersisted,
   mindSpaceInactiveView, proposalKindLabel, proposalRiskLabel, reviewActionLabel, savePersisted, sortDirectories,
   stripMarkdownFrontmatter, tabKeyFor,
 } from '../src/mindspace/store.mjs';
@@ -176,37 +176,6 @@ test('graph filters distinguish semantic relations, wikilink navigation and sour
   const filteredNodes = filterGraph(full, { nodeType: 'note' });
   assert.deepEqual(filteredNodes.nodes.map(node => node.node_id), ['n1']);
   assert.deepEqual(filteredNodes.edges, []);
-});
-
-test('graph layout is deterministic, bounded and centred for local graphs', () => {
-  const nodes = [
-    { node_id: 'focus', title: '焦点', node_type: 'note' },
-    { node_id: 'a', title: 'A', node_type: 'note' },
-    { node_id: 'b', title: 'B', node_type: 'knowledge' },
-    { node_id: 'source:s', title: '来源', node_type: 'source' },
-  ];
-  const edges = [
-    { from_node_id: 'focus', to_node_id: 'a' },
-    { from_node_id: 'focus', to_node_id: 'b' },
-    { from_node_id: 'focus', to_node_id: 'source:s' },
-  ];
-  const first = layoutGraph(nodes, edges, { width: 800, height: 500 });
-  const second = layoutGraph(nodes, edges, { width: 800, height: 500 });
-  assert.deepEqual([...first.entries()], [...second.entries()]);
-  for (const node of nodes) {
-    const pos = first.get(node.node_id);
-    assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
-    assert.ok(pos.x >= 0 && pos.x <= 800 && pos.y >= 0 && pos.y <= 500);
-  }
-  const placed = [...first.values()];
-  for (let i = 0; i < placed.length; i += 1) {
-    for (let j = i + 1; j < placed.length; j += 1) {
-      assert.ok(Math.abs(placed[i].x - placed[j].x) >= 158 || Math.abs(placed[i].y - placed[j].y) >= 62);
-    }
-  }
-  const local = layoutGraph(nodes, edges, { width: 800, height: 500, focusId: 'focus', local: true });
-  assert.deepEqual(local.get('focus'), { x: 400, y: 250 });
-  assert.notDeepEqual(local.get('a'), local.get('focus'));
 });
 
 test('visual analysis page selection rejects malformed input', () => {

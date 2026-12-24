@@ -171,9 +171,10 @@ export function describeActionResult(label, result = {}) {
   const status = clean(result.status);
   const detail = actionDetail(result);
   if (result.ok) {
-    const tone = status === 'conflicted' ? 'warning' : 'success';
+    const tone = status === 'conflicted' || status === 'consent_required' ? 'warning' : 'success';
     let message;
-    if (status === 'accepted') message = `${title}已提交，结果将异步返回。`;
+    if (status === 'consent_required') message = `${title}：等待你的明确授权，确认前不会发送外部请求。`;
+    else if (status === 'accepted') message = `${title}已提交，结果将异步返回。`;
     else if (status === 'unchanged') message = `${title}：内容未变化`;
     else if (status === 'already_applied') message = `${title}：此前已应用`;
     else if (status === 'deduplicated') message = `${title}：资料已存在，原件已验证`;
