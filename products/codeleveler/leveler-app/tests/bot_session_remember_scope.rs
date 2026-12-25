@@ -212,8 +212,7 @@ async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_writ
     .await;
     std::fs::write(
         home.join("config.toml"),
-        format!(
-            r#"
+        r#"
 lang = "en"
 
 [assist]
@@ -229,7 +228,6 @@ auto_dream = false
 recall_limit = 5
 recall_max_bytes = 4096
 "#,
-        ),
     )
     .unwrap();
     std::fs::create_dir_all(home.join("configs/providers")).unwrap();

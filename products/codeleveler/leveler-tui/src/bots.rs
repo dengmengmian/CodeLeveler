@@ -882,9 +882,7 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     };
     if form.submitting {
         if key.code == KeyCode::Esc {
-            if let Some(form) = state.bots.form.as_mut() {
-                form.submitting = false;
-            }
+            form.submitting = false;
         }
         return Vec::new();
     }
@@ -925,10 +923,10 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             let focus = form.focus;
-            if let Some(field) = form.fields.get_mut(focus) {
-                if field.value.chars().count() < 512 {
-                    field.value.push(c);
-                }
+            if let Some(field) = form.fields.get_mut(focus)
+                && field.value.chars().count() < 512
+            {
+                field.value.push(c);
             }
             Vec::new()
         }
@@ -1133,14 +1131,14 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
         tr(state, "Version", "版本"),
         bot.config_version
     )));
+    let lifecycle = format!(
+        "{} / {}",
+        bot.lifecycle.as_str(),
+        runtime_state_label(bot.runtime_state)
+    );
     lines.push(Line::from(format!(
-        "{}: {}",
-        tr(state, "Lifecycle / Runtime", "生命周期 / 运行状态"),
-        format!(
-            "{} / {}",
-            bot.lifecycle.as_str(),
-            runtime_state_label(bot.runtime_state)
-        )
+        "{}: {lifecycle}",
+        tr(state, "Lifecycle / Runtime", "生命周期 / 运行状态")
     )));
     if !bot.accessible_here {
         lines.push(Line::from(Span::styled(

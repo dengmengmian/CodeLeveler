@@ -593,8 +593,7 @@ mod imp {
                     other => {
                         return Err(unwrap_bot(other)
                             .err()
-                            .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response"))
-                            .into());
+                            .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response")));
                     }
                 };
                 crate::run_cmds::launch_tui_session(
@@ -623,8 +622,7 @@ mod imp {
                     other => {
                         return Err(unwrap_bot(other)
                             .err()
-                            .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response"))
-                            .into());
+                            .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response")));
                     }
                 };
                 crate::run_cmds::launch_tui_session(

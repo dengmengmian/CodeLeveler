@@ -1142,12 +1142,10 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                 } else {
                     "y confirm delete · n/Esc cancel".to_owned()
                 }
+            } else if state.locale == crate::i18n::Locale::Zh {
+                "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回".to_owned()
             } else {
-                if state.locale == crate::i18n::Locale::Zh {
-                    "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回".to_owned()
-                } else {
-                    "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back".to_owned()
-                }
+                "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back".to_owned()
             }
         }
         Screen::Output => t.output_screen_hint.to_string(),
