@@ -213,6 +213,20 @@ pub struct ToolPolicy {
     /// profile or the turn flags above — those are inputs to resolution,
     /// not something a running tool may re-read.
     resolved: Option<ResolvedExecutionPolicy>,
+    /// Host-fixed write root for a bounded product execution (for example a
+    /// persistent Bot's workspace). It is an instance boundary: neither Full
+    /// mode nor an exact-call approval may lift it.
+    hard_write_root: Option<Arc<std::path::PathBuf>>,
+    /// Host-fixed command read horizon. `None` keeps the product's ordinary
+    /// broad-read contract; a set scope is OS-enforced and never lifted by an
+    /// approval.
+    read_confinement: Option<leveler_execution::ReadScope>,
+    /// Explicit tool allowlist for a bounded execution. `None` = unrestricted.
+    allowed_tools: Option<Arc<Vec<String>>>,
+    /// Explicit MCP server allowlist. `None` = unrestricted; `Some(empty)` = no MCP.
+    allowed_mcp_servers: Option<Arc<Vec<String>>>,
+    /// Explicit Skill allowlist. `None` = unrestricted; `Some(empty)` = no Skills.
+    allowed_skills: Option<Arc<Vec<String>>>,
     /// Extra env var names scrubbed from `command` children (the
     /// configured providers' `api_key_env` names).
     pub deny_env: Arc<Vec<String>>,
@@ -281,10 +295,79 @@ impl ToolPolicy {
     /// The single Full-mode execution path. An admitted call uses frozen
     /// authority, so a later profile switch cannot widen or narrow that call.
     pub fn unrestricted_execution(&self) -> bool {
+        if self.hard_write_root.is_some() {
+            return false;
+        }
         self.resolved.as_ref().map_or_else(
             || self.mode() == PermissionProfile::FullAccess,
             ResolvedExecutionPolicy::unrestricted_execution,
         )
+    }
+
+    /// Whether a host-fixed execution boundary is in force. Such a boundary
+    /// keeps its write root, tool surface and read horizon even when the
+    /// session is Full or a call was approved.
+    pub fn has_hard_write_root(&self) -> bool {
+        self.hard_write_root.is_some()
+    }
+
+    /// Host-fixed write root, when one is installed.
+    pub fn hard_write_root(&self) -> Option<&std::path::Path> {
+        self.hard_write_root
+            .as_deref()
+            .map(std::path::PathBuf::as_path)
+    }
+
+    /// Host-fixed command read horizon, when confined.
+    pub fn read_confinement(&self) -> Option<&leveler_execution::ReadScope> {
+        self.read_confinement.as_ref()
+    }
+
+    /// Explicit allowed tools, when bounded.
+    pub fn allowed_tools(&self) -> Option<&[String]> {
+        self.allowed_tools.as_deref().map(Vec::as_slice)
+    }
+
+    /// Explicit allowed MCP servers, when bounded.
+    pub fn allowed_mcp_servers(&self) -> Option<&[String]> {
+        self.allowed_mcp_servers.as_deref().map(Vec::as_slice)
+    }
+
+    /// Explicit allowed Skills, when bounded.
+    pub fn allowed_skills(&self) -> Option<&[String]> {
+        self.allowed_skills.as_deref().map(Vec::as_slice)
+    }
+
+    /// Refusal for a tool outside a bounded execution's allowlist. `None` means
+    /// the tool is permitted to reach normal admission; an explicit approval
+    /// cannot override an instance allowlist because this runs before policy
+    /// resolution.
+    pub fn tool_access_denied(&self, name: &str) -> Option<String> {
+        if let Some(servers) = &self.allowed_mcp_servers
+            && let Some(server) = name
+                .strip_prefix("mcp__")
+                .and_then(|rest| rest.split("__").next())
+            && !servers.iter().any(|allowed| allowed == server)
+        {
+            return Some(format!(
+                "MCP server `{server}` is outside this execution's allowed MCP scope"
+            ));
+        }
+        if let Some(allowed) = &self.allowed_tools {
+            let is_mcp = name.starts_with("mcp__");
+            if is_mcp {
+                // Allowed MCP itself is governed by `allowed_mcp_servers`.
+                if self.allowed_mcp_servers.is_some() {
+                    return None;
+                }
+            }
+            if !allowed.iter().any(|item| item == name) {
+                return Some(format!(
+                    "tool `{name}` is outside this execution's allowed tool scope"
+                ));
+            }
+        }
+        None
     }
 
     /// Whether the OS backend may skip its confinement wrapper entirely.
@@ -292,7 +375,7 @@ impl ToolPolicy {
     /// Only the Full profile does. An exact-call approval runs sandboxed with
     /// the write fence lifted and the frozen network boundary in force.
     pub fn full_execution(&self) -> bool {
-        if self.role_read_only {
+        if self.role_read_only || self.hard_write_root.is_some() {
             return false;
         }
         self.resolved.as_ref().map_or_else(
@@ -397,6 +480,17 @@ impl ToolPolicy {
         // role, never create it.
         if self.role_read_only {
             return WriteScope::None;
+        }
+        // A host-fixed instance boundary outranks the profile and an exact-call
+        // approval: the work may use all authority inside this root, never
+        // outside it.
+        if let Some(root) = &self.hard_write_root {
+            if self.read_only || self.has_zero_write_authority() {
+                return WriteScope::None;
+            }
+            return WriteScope::Workspace {
+                root: root.as_ref().clone(),
+            };
         }
         // A frozen policy is the authority for this call. In particular an
         // approval does not rewrite a runtime safety exclusion: the admitted
@@ -589,6 +683,11 @@ impl ToolContext {
                 turn_unrestricted_fs: false,
                 turn_repository_git: false,
                 resolved: None,
+                hard_write_root: None,
+                read_confinement: None,
+                allowed_tools: None,
+                allowed_mcp_servers: None,
+                allowed_skills: None,
                 deny_env: Arc::new(Vec::new()),
                 max_files_per_step: 0,
                 command_write_allowlist: None,
@@ -677,6 +776,30 @@ impl ToolContext {
                     .map(|request| request.bindings.clone())
                     .unwrap_or_default(),
             ))
+    }
+
+    /// A host-fixed read horizon (for example a persistent Bot's workspace
+    /// plus its authorized MindSpace roots) applies to file-reading tools, not
+    /// only shell commands. The path is resolved through the workspace first
+    /// so a symlink is judged by its real target.
+    pub fn read_scope_denied(&self, input: &str) -> Option<String> {
+        let scope = self.policy.read_confinement()?;
+        if !scope.is_confined() {
+            return None;
+        }
+        let workspace = self.execution_workspace().ok()?;
+        let resolved = workspace.resolve_for_read(input).ok()?;
+        let allowed = scope.roots().iter().any(|root| {
+            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            resolved.starts_with(root)
+        });
+        if allowed {
+            None
+        } else {
+            Some(format!(
+                "`{input}` is outside this execution's authorized read scope"
+            ))
+        }
     }
 
     /// Preserve ownership fences except for an exact admitted filesystem write.
@@ -997,6 +1120,32 @@ impl ToolContext {
     /// attached.
     pub fn media_store(&self) -> Option<&Arc<leveler_media::MediaStore>> {
         self.execution.media_store.as_ref()
+    }
+
+    /// Install a host-fixed execution boundary for a bounded product actor.
+    /// It cannot be lifted by a permission profile or an exact-call approval.
+    pub fn with_hard_write_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.policy.hard_write_root = Some(Arc::new(root.into()));
+        self
+    }
+
+    /// Install a host-fixed command read horizon.
+    pub fn with_read_confinement(mut self, scope: leveler_execution::ReadScope) -> Self {
+        self.policy.read_confinement = Some(scope);
+        self
+    }
+
+    /// Install explicit tool, MCP and Skill allowlists for a bounded execution.
+    pub fn with_tool_allowlists(
+        mut self,
+        tools: Vec<String>,
+        mcp_servers: Vec<String>,
+        skills: Vec<String>,
+    ) -> Self {
+        self.policy.allowed_tools = Some(Arc::new(tools));
+        self.policy.allowed_mcp_servers = Some(Arc::new(mcp_servers));
+        self.policy.allowed_skills = Some(Arc::new(skills));
+        self
     }
 
     /// Attach the pre-rendered memory index for this turn's prompt.

@@ -1186,6 +1186,7 @@ fn note_disconnected(state: &mut AppState) {
     match state.active_screen {
         Screen::Mcp => crate::mcp::observe_command_failure(state, Some(&message)),
         Screen::Schedules => crate::schedules::observe_command_failure(state, Some(&message)),
+        Screen::Bots => crate::bots::observe_command_failure(state, Some(&message)),
         Screen::Settings => {
             state.settings.query = None;
             state.settings.query_started = None;

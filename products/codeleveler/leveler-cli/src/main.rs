@@ -7,6 +7,7 @@
 
 mod approver;
 mod background_cmd;
+mod bot_cmd;
 mod browser_cmd;
 mod catalog_cmd;
 mod clean_cmd;
@@ -282,6 +283,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     }
     let config_overridden = args.config_dir.is_some();
     let schedule_config_dir = args.config_dir.clone();
+    let bot_config_dir = args.config_dir.clone();
     let no_workspace = matches!(
         &args.command,
         Some(Command::Serve {
@@ -449,6 +451,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 .await
                 .map(|()| std::process::ExitCode::SUCCESS)
         }
+        Command::Bot(command) => bot_cmd::cmd_bot(layout, bot_config_dir, command).await,
         Command::Permissions(pc) => cmd_permissions(layout, pc).await,
         Command::Trust { command } => crate::trust_cmds::cmd_trust(layout, command),
         Command::Config(ConfigCommand::Show) => cmd_config_show(layout),

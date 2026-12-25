@@ -514,10 +514,7 @@ fn auto_commit_meta_key(space_id: &str) -> String {
     format!("setting.auto_commit_low_auto.{space_id}")
 }
 
-pub fn auto_commit_low_auto_enabled(
-    state: &StateStore,
-    space_id: &str,
-) -> MindSpaceResult<bool> {
+pub fn auto_commit_low_auto_enabled(state: &StateStore, space_id: &str) -> MindSpaceResult<bool> {
     Ok(state
         .get_meta(&auto_commit_meta_key(space_id))?
         .is_some_and(|value| value == "enabled"))
@@ -601,7 +598,10 @@ pub fn is_low_auto_auto_commit_eligible(
         return false;
     }
     let inbox = crate::layout::VaultSystemDir::Inbox.dir_name(layout);
-    let Some(rest) = path.strip_prefix(inbox).and_then(|rest| rest.strip_prefix('/')) else {
+    let Some(rest) = path
+        .strip_prefix(inbox)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
         return false;
     };
     !rest.is_empty()
@@ -861,9 +861,7 @@ pub fn decide_proposal(
         DecisionAction::Reject => {
             if !matches!(
                 current.state,
-                ProposalState::Pending
-                    | ProposalState::Deferred
-                    | ProposalState::Conflicted
+                ProposalState::Pending | ProposalState::Deferred | ProposalState::Conflicted
             ) {
                 return Err(MindSpaceError::Proposal(format!(
                     "cannot reject proposal in state {}",
@@ -1291,6 +1289,15 @@ fn author_for_proposal(proposal: &Proposal, principal_id: &str) -> RevisionAutho
             _ => AuthorActor::Agent,
         }
     };
+    // A decision taken by a real principal (the owner, or a Bot acting through
+    // the authorized note path) is the revision's provenance. Policy-automatic
+    // decisions have no human/Bot actor and keep the Space owner.
+    let principal_id = proposal
+        .decision
+        .as_ref()
+        .map(|decision| decision.actor_principal.as_str())
+        .filter(|principal| *principal != "policy")
+        .unwrap_or(principal_id);
     RevisionAuthor {
         principal_id: principal_id.to_owned(),
         actor,
@@ -2341,7 +2348,9 @@ fn preview_read_file(path: &Path, max_bytes: u64) -> (Option<String>, bool, Opti
     };
     let hash = hash_bytes(&bytes);
     let truncated = bytes.len() as u64 > max_bytes;
-    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX).min(bytes.len());
+    let limit = usize::try_from(max_bytes)
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
     let (text, cut) = match String::from_utf8(bytes[..limit].to_vec()) {
         Ok(text) => (text, truncated),
         Err(error) => {
@@ -2374,7 +2383,9 @@ pub fn preview_proposal(
         .and_then(|target| target.path.clone())
         .unwrap_or_default();
     if path.is_empty()
-        && let Some(Change::WriteNode { path: change_path, .. }) = first_change
+        && let Some(Change::WriteNode {
+            path: change_path, ..
+        }) = first_change
     {
         path = change_path.clone();
     }
@@ -2402,9 +2413,8 @@ pub fn preview_proposal(
         }
     };
     let current_exists = current_node.is_some() || current_file_hash.is_some();
-    let current_content_hash = current_file_hash.or_else(|| {
-        current_node.as_ref().map(|node| node.content_hash.clone())
-    });
+    let current_content_hash =
+        current_file_hash.or_else(|| current_node.as_ref().map(|node| node.content_hash.clone()));
     let current_revision_id = current_node
         .as_ref()
         .map(|node| node.current_revision_id.clone());
@@ -2480,9 +2490,7 @@ pub fn preview_proposal(
                         _ => None,
                     })
                 })
-                .or_else(|| {
-                    first_target.and_then(|target| target.base_content_hash.clone())
-                });
+                .or_else(|| first_target.and_then(|target| target.base_content_hash.clone()));
             let (base_text, base_cut) = match base_hash.as_deref() {
                 Some(hash) => match blobs.get(hash) {
                     Ok(bytes) => match String::from_utf8(bytes) {

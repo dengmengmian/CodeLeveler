@@ -1658,10 +1658,7 @@ impl Executor {
             max_output_tokens: self.max_output_tokens,
             request_shape: None,
             model_switch: self.model_switch.clone(),
-            tool_context: self
-                .tool_context
-                .clone()
-                .with_skill_references(references),
+            tool_context: self.tool_context.clone().with_skill_references(references),
             observer,
             sink,
             tools,
@@ -4420,12 +4417,11 @@ impl Drive<'_> {
         let (extra, _skill_audit, references) = self
             .executor
             .turn_control_context_inner(request, request, false, None);
-        optional.extend(extra.blocks.into_iter().filter(|segment| {
-            matches!(
-                segment.name.as_str(),
-                "selected_skills" | "skill_index"
-            )
-        }));
+        optional.extend(
+            extra.blocks.into_iter().filter(|segment| {
+                matches!(segment.name.as_str(), "selected_skills" | "skill_index")
+            }),
+        );
         for segment in optional {
             if !self
                 .control_context
@@ -11488,9 +11484,10 @@ impl AgentHarness for Drive<'_> {
                     .map(str::to_string);
                 // The retired declarative-agent selector must be refused
                 // explicitly, never silently ignored.
-                let retired_agent = call.arguments.get("agent").is_some_and(|v| {
-                    !v.is_null() && !matches!(v.as_str(), Some(""))
-                });
+                let retired_agent = call
+                    .arguments
+                    .get("agent")
+                    .is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("")));
                 let profile_arg = call
                     .arguments
                     .get("profile")

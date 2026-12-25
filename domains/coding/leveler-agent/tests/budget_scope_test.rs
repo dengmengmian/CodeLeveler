@@ -179,6 +179,7 @@ async fn fixture() -> Fixture {
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,

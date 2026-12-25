@@ -551,6 +551,10 @@ pub struct AppState {
     /// page owns no definitions, runs or grants; it only holds their last
     /// authoritative projection and the query ids it is waiting on.
     pub schedule: crate::schedules::ScheduleState,
+    /// `/bots`: persistent Bot management page state.
+    pub bots: crate::bots::BotsState,
+    /// Durable product identity attached to the open session (Bot in R1).
+    pub session_identity: Option<leveler_client_protocol::UiSessionIdentity>,
     /// `/memory`: a view over the runtime's memory API. Presentation only; the
     /// store, capture queue and tombstones stay with the runtime.
     pub memory: crate::memory::MemoryState,
@@ -1154,6 +1158,8 @@ impl AppState {
             trust: crate::trust::TrustState::default(),
             skills_page: crate::skills::SkillsState::default(),
             schedule: crate::schedules::ScheduleState::default(),
+            bots: crate::bots::BotsState::default(),
+            session_identity: None,
             memory: crate::memory::MemoryState::default(),
             mindspace: crate::mindspace::MindSpaceState::default(),
             tasks: crate::tasks::TasksState::default(),

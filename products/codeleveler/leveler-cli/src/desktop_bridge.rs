@@ -58,8 +58,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         } if !name.is_empty()
             && name.len() <= 1024
             && data_base64.len() <= (20 * 1024 * 1024_usize).div_ceil(3) * 4 => {}
-        ClientCommand::QueryContext { query_id, .. }
-            if valid_desktop_query_id(query_id) => {}
+        ClientCommand::QueryContext { query_id, .. } if valid_desktop_query_id(query_id) => {}
         // The same usage command and DTO the terminal page reads, so the two
         // surfaces cannot compute different numbers. Read-only, session-scoped,
         // and the calendar-day offset is bounded exactly as the runtime bounds
@@ -4504,6 +4503,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             Self {
                 events: std::sync::Mutex::new(events),
                 snapshot: std::sync::Mutex::new(leveler_client_protocol::UiSessionSnapshot {
+                    identity: None,
                     history: None,
                     id: leveler_client_protocol::SessionId::new("s1"),
                     execution_workspace: None,

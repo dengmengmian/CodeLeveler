@@ -151,6 +151,17 @@ impl LevelerHome {
         self.state_dir().join("schedules.db")
     }
 
+    /// Persistent Bot domain root (`bots/`): Bot store plus per-Bot SOUL files.
+    /// User-global because a Bot outlives the client or workspace that created it.
+    pub fn bots_dir(&self) -> PathBuf {
+        self.root.join("bots")
+    }
+
+    /// Persistent Bot SQLite store (`bots/bots.db`).
+    pub fn bots_database(&self) -> PathBuf {
+        self.bots_dir().join("bots.db")
+    }
+
     /// Per-user skill activation preferences (`state/skills.toml`).
     ///
     /// User-global and workspace-independent: a Skill keeps its identity across

@@ -77,6 +77,7 @@ fn open_picker(state: &mut AppState, tool: UiForeignTool) {
 
 fn snapshot(origin: Option<UiForeignOrigin>) -> leveler_client_protocol::UiSessionSnapshot {
     leveler_client_protocol::UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("requester"),
         execution_workspace: None,

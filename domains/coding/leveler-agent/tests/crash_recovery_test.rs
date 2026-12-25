@@ -206,6 +206,7 @@ async fn harness_captured(
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,

@@ -72,6 +72,9 @@ pub enum Screen {
     /// management API — list, detail, create/edit, pause, run now, history,
     /// grant and OS wakeup. The runtime owns every definition and run.
     Schedules,
+    /// `/bots`: persistent Bot management over the runtime's Bot contract.
+    /// The page owns no Bot data and never writes SOUL or the store itself.
+    Bots,
     /// `/memory`: a centered overlay over the conversation. Both scopes share
     /// one grouped list beside a bounded, read-only Markdown preview; the
     /// runtime owns the store, the capture queue and every tombstone.
@@ -508,6 +511,21 @@ pub const SLASH_DEFS: &[SlashDef] = &[
         SlashVisibility::Searchable,
         BusyPolicy::Always,
     ),
+    // Persistent Bot management and entering a Bot conversation.
+    slash(
+        "/bots",
+        &[],
+        SlashCategory::View,
+        SlashVisibility::Searchable,
+        BusyPolicy::Always,
+    ),
+    slash(
+        "/bot",
+        &[],
+        SlashCategory::View,
+        SlashVisibility::Searchable,
+        BusyPolicy::Always,
+    ),
     // Cross-session memory: a read-only view plus typed management requests.
     // Reading is safe while a turn runs; the runtime owns every memory write.
     slash(
@@ -760,6 +778,8 @@ fn slash_copy(name: &str, t: &UiText, brief: bool) -> &'static str {
         "/clean" => s.clean,
         "/trust" => s.trust,
         "/schedules" => s.schedules,
+        "/bots" => "manage persistent Bots and their Runtime sessions",
+        "/bot" => "open a Bot conversation by name or id",
         "/update" | "/upgrade" => s.update,
         "/reload" => s.reload,
         _ => "",
@@ -1290,6 +1310,8 @@ mod surface_tests {
                 "/clean",
                 "/trust",
                 "/schedules",
+                "/bots",
+                "/bot",
                 "/memory",
                 "/mindspace",
                 "/remember",
@@ -1820,6 +1842,7 @@ mod reachability_tests {
             Screen::Trust => Some("`/trust` — reducer/submit.rs"),
             Screen::Skills => Some("`/skills` — reducer/submit.rs"),
             Screen::Schedules => Some("`/schedules` — reducer/submit.rs"),
+            Screen::Bots => Some("`/bots` — reducer/submit.rs"),
             Screen::Memory => Some("`/memory` — reducer/submit.rs"),
             Screen::Context => Some("`/context` / `/usage` — screen_nav::open_stats"),
             Screen::Review => Some("clicking a review card's ↗ — reducer/mod.rs"),
@@ -1851,6 +1874,7 @@ mod reachability_tests {
             Screen::Context,
             Screen::Review,
             Screen::Schedules,
+            Screen::Bots,
             Screen::Memory,
             Screen::Clean,
             Screen::Trust,

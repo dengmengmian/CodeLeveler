@@ -249,6 +249,24 @@ impl ToolRegistry {
         subset
     }
 
+    /// Build a subset from a host-supplied admission predicate. Used by a
+    /// bounded execution surface (for example a Bot's tool/MCP allowlist) so
+    /// disallowed tools are neither advertised nor dispatchable.
+    pub fn filtered_subset(&self, keep: impl Fn(&str) -> bool) -> ToolRegistry {
+        let mut subset = self.empty_like();
+        let kept: Vec<std::sync::Arc<dyn Tool>> = self
+            .tools
+            .values()
+            .filter(|tool| keep(tool.name()))
+            .cloned()
+            .collect();
+        for tool in kept {
+            subset.register(tool);
+        }
+        self.inherit_definition_cache(&mut subset);
+        subset
+    }
+
     /// Only implementations independent of a user-selected directory.
     pub fn workspace_independent_subset(&self) -> ToolRegistry {
         let mut subset = self.empty_like();

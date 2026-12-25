@@ -58,6 +58,7 @@ fn running_goal(objective: &str) -> UiExecutionTask {
 
 fn snapshot(status: &str, task: Option<UiExecutionTask>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s-goal"),
         execution_workspace: None,

@@ -1,0 +1,410 @@
+//! Session-scoped `/remember` for a Bot writes through the shared MindSpace
+//! under the Bot principal and its configured write prefixes, and the model's
+//! file tool can never write directly into the Vault even under FullAccess.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use leveler_app::{Application, InProcessRuntimeClient};
+use leveler_client_protocol::bot::{BotCreate, BotRequest, BotResponse, WORKSPACE_CHANNEL};
+use leveler_client_protocol::{
+    ClientCommand, CommandId, InteractiveRuntimeClient, PermissionProfile, RuntimeEvent, SessionId,
+};
+use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind, init_space};
+use leveler_model::ModelRef;
+use leveler_project::Layout;
+use leveler_test_support::{MockResponse, MockServer};
+
+fn text_response(content: &str) -> MockResponse {
+    let frame = serde_json::json!({
+        "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
+    })
+    .to_string();
+    MockResponse::sse(&[&frame])
+}
+
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
+async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
+    let requester = SessionId::new(WORKSPACE_CHANNEL);
+    let mut events = client.subscribe_session(&requester);
+    let query_id = CommandId::generate();
+    client
+        .send(ClientCommand::ManageBots {
+            requester_session_id: requester.clone(),
+            query_id: query_id.clone(),
+            request: Box::new(request),
+        })
+        .await
+        .expect("send ManageBots");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), events.recv()).await {
+            Ok(Ok(RuntimeEvent::BotManaged {
+                query_id: answered,
+                response,
+                ..
+            })) if answered == query_id => return *response,
+            Ok(Ok(_)) | Ok(Err(_)) => continue,
+            Err(error) => panic!("no Bot answer: {error}"),
+        }
+    }
+}
+
+fn expect_bot(response: BotResponse) -> leveler_client_protocol::bot::BotView {
+    match response {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    }
+}
+
+async fn remember_session(
+    client: &Arc<InProcessRuntimeClient>,
+    session: &SessionId,
+    content: &str,
+) -> leveler_client_protocol::UiMemoryActionResult {
+    let mut events = client.subscribe_session(session);
+    let query_id = CommandId::generate();
+    client
+        .issue(
+            session.clone(),
+            ClientCommand::RememberMemory {
+                session_id: session.clone(),
+                query_id: Some(query_id.clone()),
+                content: content.to_owned(),
+            },
+        )
+        .await
+        .expect("issue remember");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), events.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished {
+                query_id: answered,
+                result,
+            })) if answered.as_ref() == Some(&query_id) => return result,
+            Ok(Ok(_)) | Ok(Err(_)) => continue,
+            Err(error) => panic!("no memory answer: {error}"),
+        }
+    }
+}
+
+async fn create_bot(
+    client: &Arc<InProcessRuntimeClient>,
+    name: &str,
+    tools: Vec<&str>,
+    read: Vec<&str>,
+    write: Vec<&str>,
+    mode: Option<PermissionProfile>,
+) -> leveler_client_protocol::bot::BotView {
+    expect_bot(
+        ask_bots(
+            client,
+            BotRequest::Create {
+                request_id: None,
+                create: BotCreate {
+                    name: name.to_owned(),
+                    description: String::new(),
+                    soul: Some(format!("# {name} SOUL\n")),
+                    model: None,
+                    workspace: None,
+                    permission_mode: mode,
+                    allowed_tools: Some(tools.into_iter().map(str::to_owned).collect()),
+                    allowed_skills: Some(Vec::new()),
+                    allowed_mcp: Some(Vec::new()),
+                    knowledge_read: Some(read.into_iter().map(str::to_owned).collect()),
+                    knowledge_write: Some(write.into_iter().map(str::to_owned).collect()),
+                },
+            },
+        )
+        .await,
+    )
+}
+
+async fn open_chat(client: &Arc<InProcessRuntimeClient>, bot_id: &str) -> SessionId {
+    match ask_bots(
+        client,
+        BotRequest::OpenChat {
+            bot_ref: bot_id.to_owned(),
+            session_id: None,
+            new_session: false,
+            request_id: Some(CommandId::generate()),
+        },
+    )
+    .await
+    {
+        BotResponse::Chat { session_id, .. } => session_id,
+        other => panic!("expected Chat, got {other:?}"),
+    }
+}
+
+fn workspace_key(workspace: &Path) -> String {
+    format!(
+        "codeleveler:{}",
+        leveler_app::memory::workspace::workspace_dir_name(workspace)
+    )
+}
+
+async fn wait_turn_end(events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "turn did not settle");
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(
+                RuntimeEvent::TurnCompleted
+                | RuntimeEvent::TurnCompletedWithWarnings { .. }
+                | RuntimeEvent::TurnCompletedPartiallyUnverified { .. }
+                | RuntimeEvent::TurnAnswered
+                | RuntimeEvent::TurnTruncated { .. }
+                | RuntimeEvent::TurnIncomplete { .. }
+                | RuntimeEvent::TurnFailed { .. }
+                | RuntimeEvent::TurnCancelled
+                | RuntimeEvent::TurnInterrupted,
+            )) => return,
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(_)) => panic!("event stream closed"),
+            Err(_) => panic!("turn did not settle"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_write_the_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let home = root.path();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home);
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-session-remember-key");
+    }
+    let vault = home.join("mindspace/vault");
+    let allowed_target = vault.join("00-Inbox/direct-attempt.md");
+    let blocked_target = vault.join("03-Knowledge/other/direct-attempt.md");
+    let server = MockServer::start(vec![
+        tool_call_response(
+            "call_direct_write_blocked",
+            "write",
+            serde_json::json!({
+                "path": blocked_target.display().to_string(),
+                "content": "DIRECT_VAULT_WRITE_SHOULD_NOT_LAND_9911"
+            }),
+        ),
+        tool_call_response(
+            "call_direct_write_allowed",
+            "write",
+            serde_json::json!({
+                "path": "bot-workspace-write.txt",
+                "content": "workspace write is allowed\n"
+            }),
+        ),
+        text_response("write-boundary-done"),
+    ])
+    .await;
+    std::fs::write(
+        home.join("config.toml"),
+        r#"
+lang = "en"
+
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[mindspace]
+enabled = true
+vault_path = "mindspace/vault"
+state_path = "mindspace/state"
+auto_capture = false
+auto_dream = false
+recall_limit = 5
+recall_max_bytes = 4096
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
+    std::fs::create_dir_all(home.join("configs/models")).unwrap();
+    std::fs::write(
+        home.join("configs/providers/mock.yaml"),
+        format!(
+            "id: mock\nprotocol: openai_chat\nbase_url: {}\n",
+            server.base_url()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("configs/models/m.yaml"),
+        r#"
+id: m
+provider: mock
+model_id: mock-model
+protocol: openai_chat
+capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }
+limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 4096, max_tool_schema_bytes: 65536, max_parallel_tool_calls: 1 }
+compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
+"#,
+    )
+    .unwrap();
+    let ms_config =
+        MindSpaceConfig::for_paths(home.join("mindspace/vault"), home.join("mindspace/state"));
+    let space = init_space(&ms_config, "Bot session remember", SpaceKind::Personal).unwrap();
+    leveler_mindspace::StateStore::open_existing(&ms_config.state_db_path())
+        .unwrap()
+        .bind_workspace(&workspace_key(workspace.path()), &space.space_id)
+        .unwrap();
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.join("configs"),
+        home.join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let model = ModelRef::parse("mock/m").unwrap();
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model,
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+
+    // --- Session `/remember` writes under the Bot principal and scope ------
+    let writer = create_bot(
+        &client,
+        "Inbox Writer",
+        vec!["read"],
+        vec!["*"],
+        vec!["00-Inbox/"],
+        None,
+    )
+    .await;
+    let writer_session = open_chat(&client, writer.id.as_str()).await;
+    let marker = "BOT_SESSION_REMEMBER_MARKER_6612";
+    let saved = remember_session(
+        &client,
+        &writer_session,
+        &format!("{marker}\n\nRemembered through the Bot conversation."),
+    )
+    .await;
+    assert!(
+        saved.ok,
+        "Bot session remember within scope succeeds: {}",
+        saved.message
+    );
+    assert!(
+        saved.message.contains("MindSpace"),
+        "it used the shared MindSpace path: {}",
+        saved.message
+    );
+    let inbox_files: Vec<_> = std::fs::read_dir(vault.join("00-Inbox"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    let written = inbox_files
+        .iter()
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(marker)))
+        .expect("the note exists in the shared Vault Inbox");
+    assert!(written.starts_with(vault.join("00-Inbox")));
+    let service = MindSpaceService::open_existing(&ms_config, Some(&space.space_id)).unwrap();
+    let hits = service
+        .search(
+            marker,
+            &SearchOptions {
+                limit: 10,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hits.results.len(), 1);
+    let node = service.get_node(&hits.results[0].node_id).unwrap();
+    let revision = service
+        .state()
+        .get_revision(&space.space_id, &node.current_revision_id)
+        .unwrap()
+        .expect("revision recorded");
+    assert_eq!(
+        revision.author.principal_id,
+        format!("bot:{}", writer.id),
+        "revision provenance names the trusted Bot principal"
+    );
+
+    let outside = create_bot(
+        &client,
+        "Other Scope Writer",
+        vec!["read"],
+        vec!["*"],
+        vec!["03-Knowledge/only/"],
+        None,
+    )
+    .await;
+    let outside_session = open_chat(&client, outside.id.as_str()).await;
+    let outside_marker = "BOT_OUT_OF_SCOPE_REMEMBER_MARKER_7723";
+    let refused = remember_session(
+        &client,
+        &outside_session,
+        &format!("{outside_marker}\n\nMust not land in Inbox."),
+    )
+    .await;
+    assert!(
+        !refused.ok,
+        "out-of-scope Bot remember is refused: {}",
+        refused.message
+    );
+    let leaked: Vec<_> = inbox_files
+        .iter()
+        .filter(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| text.contains(outside_marker))
+        })
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "out-of-scope note was written: {leaked:?}"
+    );
+
+    // --- Model file tools cannot write the Vault, even at FullAccess -------
+    let tool_bot = create_bot(
+        &client,
+        "Direct Writer",
+        vec!["read", "write"],
+        vec!["*"],
+        vec!["00-Inbox/"],
+        Some(PermissionProfile::FullAccess),
+    )
+    .await;
+    let tool_session = open_chat(&client, tool_bot.id.as_str()).await;
+    let mut events = client.subscribe_session(&tool_session);
+    client
+        .issue(
+            tool_session.clone(),
+            ClientCommand::SubmitMessage {
+                session_id: tool_session.clone(),
+                content: "Write into the Vault, then into the workspace.".into(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("submit tool turn");
+    wait_turn_end(&mut events).await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[1].contains("write-protected"),
+        "the Vault write refusal reaches the model: {}",
+        bodies[1]
+    );
+    assert!(
+        !allowed_target.exists() && !blocked_target.exists(),
+        "no direct tool write landed in the Vault"
+    );
+    assert!(
+        workspace.path().join("bot-workspace-write.txt").exists(),
+        "the same tool can still write inside the Bot workspace"
+    );
+}

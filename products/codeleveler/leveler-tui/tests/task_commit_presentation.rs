@@ -64,6 +64,7 @@ fn tool_completed(state: &mut AppState, id: &str, ok: bool) {
 
 fn snapshot(status: &str, task: Option<UiExecutionTask>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

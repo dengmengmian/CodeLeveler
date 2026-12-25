@@ -36,6 +36,7 @@ fn opened(theme: Theme) -> AppState {
     );
     s.size = (W, H);
     let snap = UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

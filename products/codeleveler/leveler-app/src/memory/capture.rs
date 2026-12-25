@@ -91,6 +91,18 @@ impl crate::Application {
     /// changes the turn's outcome: a memory failure is logged and exposed as
     /// activity, because the user's work already succeeded.
     pub(crate) async fn memory_after_turn(&self, session_id: &SessionId, model: &ModelRef) {
+        // A persistent Bot has no private automatic memory lane: shared
+        // knowledge is read and contributed explicitly under its principal,
+        // and an idle Bot must not trigger background capture/Dream model
+        // calls. A dangling Bot identity fails closed here as elsewhere.
+        match self.session_bot_record(session_id).await {
+            Ok(Some(_)) => return,
+            Err(error) => {
+                tracing::warn!(%error, "Bot session identity is unreadable; memory capture skipped");
+                return;
+            }
+            Ok(None) => {}
+        }
         if self.mindspace.enabled() {
             let route = self.mindspace.route(Some(session_id.as_str()));
             if route.backend == crate::mindspace::KnowledgeBackend::MindSpace {

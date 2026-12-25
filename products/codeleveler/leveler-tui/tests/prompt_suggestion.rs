@@ -26,6 +26,7 @@ const NEXT_STEP: &str = "查看 demo-order-01 的里程碑进度";
 
 fn snapshot() -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

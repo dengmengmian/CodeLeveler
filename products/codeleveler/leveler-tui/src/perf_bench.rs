@@ -54,6 +54,7 @@ fn opened() -> AppState {
     );
     state.size = (WIDTH as u16, HEIGHT);
     let snap = UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("perf"),
         execution_workspace: None,

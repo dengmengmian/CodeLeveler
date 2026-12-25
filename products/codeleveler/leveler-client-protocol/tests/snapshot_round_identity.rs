@@ -8,7 +8,7 @@
 
 use leveler_client_protocol::{
     PermissionContract, PermissionProfile, RuntimeEvent, SessionId, ToolCallId, UiActiveToolCall,
-    UiSessionSnapshot,
+    UiSessionIdentity, UiSessionSnapshot,
 };
 
 /// The pre-`model_step` shape, exactly as an old runtime wrote it.
@@ -82,6 +82,11 @@ fn an_explicit_null_round_decodes_as_unknown() {
 #[test]
 fn a_session_snapshot_carries_the_rounds_of_its_running_calls() {
     let snapshot = UiSessionSnapshot {
+        identity: Some(UiSessionIdentity {
+            kind: "bot".into(),
+            id: "bot_snapshot".into(),
+            name: "Snapshot Bot".into(),
+        }),
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,
@@ -128,8 +133,24 @@ fn a_session_snapshot_carries_the_rounds_of_its_running_calls() {
     };
 
     let wire = serde_json::to_value(&snapshot).unwrap();
-    let back: UiSessionSnapshot = serde_json::from_value(wire).unwrap();
+    let back: UiSessionSnapshot = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(back, snapshot);
+    assert_eq!(
+        wire.get("identity")
+            .and_then(|value| value.get("id"))
+            .and_then(|id| id.as_str()),
+        Some("bot_snapshot"),
+        "a Bot identity rides the snapshot wire"
+    );
+    let mut anonymous = snapshot.clone();
+    anonymous.identity = None;
+    let anonymous_wire = serde_json::to_value(&anonymous).unwrap();
+    assert!(
+        anonymous_wire.get("identity").is_none(),
+        "an ordinary Chat snapshot never invents an identity key"
+    );
+    let anonymous_back: UiSessionSnapshot = serde_json::from_value(anonymous_wire).unwrap();
+    assert_eq!(anonymous_back.identity, None);
     assert_eq!(
         back.active_tools
             .iter()

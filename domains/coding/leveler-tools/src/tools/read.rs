@@ -186,6 +186,9 @@ impl Tool for ReadTool {
         if let Some(reason) = context.skill_content_read_denied(&input.path) {
             return Ok(ToolOutput::error(reason));
         }
+        if let Some(reason) = context.read_scope_denied(&input.path) {
+            return Ok(ToolOutput::error(reason));
+        }
         // The handle is opened under the workspace's confinement decision, so
         // a path swapped after resolution cannot redirect the read: a review
         // seat reads the object it was authorised to read, not a path.

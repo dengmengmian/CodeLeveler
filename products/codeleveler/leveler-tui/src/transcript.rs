@@ -3175,7 +3175,7 @@ impl TranscriptState {
         }
     }
 
-        fn sub_agent_mut(&mut self, id: &str) -> Option<&mut SubAgentBlock> {
+    fn sub_agent_mut(&mut self, id: &str) -> Option<&mut SubAgentBlock> {
         self.bump();
         self.items.iter_mut().rev().find_map(|item| match item {
             TranscriptItem::SubAgent(b) if b.id == id => Some(b),

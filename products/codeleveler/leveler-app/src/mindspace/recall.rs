@@ -311,12 +311,17 @@ fn recall_assets_with_fallback(
 
 /// Render a bounded recall brief for the turn prompt. `max_bytes` bounds the
 /// entire returned string, including framing and source references.
-pub(crate) fn render_recall_brief(
+/// Render a bounded recall brief with explicit control over document-asset
+/// recall. A principal restricted to a subset of note paths skips asset recall:
+/// extracted document text has no path-scoped authorization boundary and must
+/// not become a side channel around the note ACL.
+pub(crate) fn render_recall_brief_with_assets(
     service: &MindSpaceService,
     session_id: &str,
     query: &str,
     limit: usize,
     max_bytes: usize,
+    include_assets: bool,
 ) -> Result<Option<Arc<str>>, String> {
     if limit == 0 || max_bytes < 256 || query.trim().is_empty() {
         return Ok(None);
@@ -324,7 +329,7 @@ pub(crate) fn render_recall_brief(
     let per_item = (max_bytes / 2).clamp(256, 1200);
     let budget = max_bytes.saturating_sub(256);
     let result = recall_with_fallback(service, query, limit, per_item, budget)?;
-    let asset_hits = if limit == 0 {
+    let asset_hits = if limit == 0 || !include_assets {
         Vec::new()
     } else {
         recall_assets_with_fallback(service, query, limit.min(4), per_item)

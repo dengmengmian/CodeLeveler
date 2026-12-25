@@ -997,7 +997,10 @@ impl MindSpaceRuntime {
     }
 }
 
-fn user_outcome_action(action: &str, outcome: UserNoteOutcome) -> UiMindSpaceActionResult {
+pub(crate) fn user_outcome_action(
+    action: &str,
+    outcome: UserNoteOutcome,
+) -> UiMindSpaceActionResult {
     let ok = !outcome.is_conflicted();
     let message = match outcome.status.as_str() {
         "applied" => match action {
@@ -1211,7 +1214,7 @@ pub(crate) fn issue_reassessment_result(
     }
 }
 
-fn remember_title_and_filename(
+pub(crate) fn remember_title_and_filename(
     body: &str,
     language: Language,
     now_rfc3339: &str,

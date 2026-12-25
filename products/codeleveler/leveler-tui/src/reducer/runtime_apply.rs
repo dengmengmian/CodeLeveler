@@ -1370,6 +1370,13 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             );
             crate::schedules::apply_response(state, &query_id, *response);
         }
+        RuntimeEvent::BotManaged {
+            requester_session_id,
+            query_id,
+            response,
+        } => {
+            crate::bots::apply_response(state, &requester_session_id, &query_id, *response);
+        }
         // The terminal's `/skills` page reads the registry directly; it sends
         // neither query, so an answer here belongs to another client.
         RuntimeEvent::SkillsLoaded { .. } | RuntimeEvent::SkillLoaded { .. } => {}
@@ -3120,6 +3127,7 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     }
     state.snapshot_version = Some(session.last_sequence.unwrap_or(0));
     state.session_id = session.id.clone();
+    state.session_identity = session.identity.clone();
     state.repository = session.repository.clone();
     state.branch = session.branch.clone();
     state.goal = session.goal.clone();

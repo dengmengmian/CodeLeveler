@@ -368,6 +368,14 @@ pub enum RuntimeEvent {
         query_id: crate::CommandId,
         settings: Box<crate::settings::UiSettingsSnapshot>,
     },
+    /// The answer to [`crate::ClientCommand::ManageBots`]. Domain failures
+    /// are carried inside the response; only a transport failure leaves no
+    /// answer.
+    BotManaged {
+        requester_session_id: crate::SessionId,
+        query_id: crate::CommandId,
+        response: Box<crate::bot::BotResponse>,
+    },
     /// The runtime finished booting and is ready for commands.
     RuntimeReady,
     /// The build this client's stream is connected to, observed when the
@@ -1682,6 +1690,7 @@ mod tests {
 
     fn session_snapshot() -> UiSessionSnapshot {
         UiSessionSnapshot {
+            identity: None,
             history: None,
             id: SessionId::new("sess-1"),
             execution_workspace: None,

@@ -55,6 +55,8 @@ pub const RESERVED_SLASH_NAMES: &[&str] = &[
     "clean",
     "trust",
     "schedules",
+    "bots",
+    "bot",
     "memory",
     "mindspace",
     "remember",

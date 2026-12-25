@@ -199,6 +199,10 @@ pub enum Command {
     #[command(subcommand)]
     Schedule(ScheduleCommand),
 
+    /// Manage persistent Bots and their Runtime sessions.
+    #[command(subcommand, alias = "bots")]
+    Bot(BotCommand),
+
     /// Manage durable permission rules (`.leveler/permissions.yaml`).
     #[command(subcommand)]
     Permissions(PermissionsCommand),
@@ -3326,4 +3330,193 @@ mod browser_profile_command_tests {
         ]);
         assert!(legacy.is_ok(), "{legacy:?}");
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotCommand {
+    /// List persistent Bots and their current Runtime state.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a persistent Bot. Omitted options receive safe defaults.
+    Create {
+        /// Display name (not the persistent identity).
+        name: String,
+        /// Responsibility summary.
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Read initial SOUL.md content from a file.
+        #[arg(long, value_name = "PATH")]
+        soul_file: Option<PathBuf>,
+        /// Explicit model reference; omitted follows the configured default.
+        #[arg(long)]
+        model: Option<String>,
+        /// Workspace directory; defaults to the current repository.
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        /// Permission ceiling for this Bot (default request-approval).
+        #[arg(long, value_enum)]
+        mode: Option<RunMode>,
+        /// Capability tool name (repeatable). Omitted uses the core tool set.
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+        /// Allowed Skill name (repeatable). Omitted grants no Skills.
+        #[arg(long = "skill", value_name = "NAME")]
+        skills: Vec<String>,
+        /// Allowed MCP server name (repeatable). Omitted grants no MCP.
+        #[arg(long = "mcp", value_name = "NAME")]
+        mcp: Vec<String>,
+        /// MindSpace read prefix, relative to the Vault (repeatable). Default `*`.
+        #[arg(long = "knowledge-read", value_name = "PREFIX")]
+        knowledge_read: Vec<String>,
+        /// MindSpace write prefix, relative to the Vault (repeatable). Default none.
+        #[arg(long = "knowledge-write", value_name = "PREFIX")]
+        knowledge_write: Vec<String>,
+        /// Grant no MindSpace read access.
+        #[arg(long)]
+        no_knowledge: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Bot by id or exact name.
+    Show {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace a Bot's configuration under its observed version.
+    Update {
+        bot: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Clear the explicit model (follow the configured default).
+        #[arg(long = "clear-model")]
+        clear_model: bool,
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        mode: Option<RunMode>,
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+        #[arg(long = "clear-tools")]
+        clear_tools: bool,
+        #[arg(long = "skill", value_name = "NAME")]
+        skills: Vec<String>,
+        #[arg(long = "clear-skills")]
+        clear_skills: bool,
+        #[arg(long = "mcp", value_name = "NAME")]
+        mcp: Vec<String>,
+        #[arg(long = "clear-mcp")]
+        clear_mcp: bool,
+        #[arg(long = "knowledge-read", value_name = "PREFIX")]
+        knowledge_read: Vec<String>,
+        #[arg(long = "clear-knowledge-read")]
+        clear_knowledge_read: bool,
+        #[arg(long = "knowledge-write", value_name = "PREFIX")]
+        knowledge_write: Vec<String>,
+        #[arg(long = "clear-knowledge-write")]
+        clear_knowledge_write: bool,
+        /// Required observed config version for optimistic concurrency.
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect or replace a Bot's SOUL.md identity authority.
+    Soul {
+        #[command(subcommand)]
+        command: BotSoulCommand,
+    },
+    /// Open the Bot conversation in the interactive TUI (Home by default).
+    Chat {
+        bot: String,
+        /// Create a fresh independent Bot session.
+        #[arg(long)]
+        new: bool,
+        /// Open a specific existing Bot session.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
+    /// Open a specific Bot session in the interactive TUI.
+    Open {
+        bot: String,
+        #[arg(long, value_name = "ID")]
+        session: String,
+    },
+    /// List a Bot's linked Runtime sessions (newest first).
+    Sessions {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Block new execution requests for a Bot. A running turn continues unless --cancel.
+    Pause {
+        bot: String,
+        /// Explicitly cancel active Bot turns as part of pausing.
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume a paused or archived Bot.
+    Resume {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Archive a Bot as preserved history (no running or pending work allowed).
+    Archive {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a Bot record and its SOUL, preserving all session history and shared knowledge.
+    Delete {
+        bot: String,
+        /// Confirm the destructive Bot record deletion.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show pending and recently settled approvals/questions for a Bot.
+    Pending {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Contribute a note to the shared MindSpace under the Bot's principal and write scope.
+    Remember {
+        bot: String,
+        content: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotSoulCommand {
+    /// Print the authoritative SOUL.md.
+    Show {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace SOUL.md from a file under the observed config version.
+    Set {
+        bot: String,
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long = "expected-sha256")]
+        expected_sha256: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }

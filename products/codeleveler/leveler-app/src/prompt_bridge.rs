@@ -12,6 +12,7 @@ use leveler_coding_grants::{Capability, GrantBinding, ResourceIdentity};
 use leveler_core::{ApprovalId, ClarificationId, SessionId, TurnId};
 use leveler_execution::{ApprovalDecision, ApprovalOutcome, ApprovalRequest, Approver, RiskLevel};
 
+use leveler_client_protocol::bot::{BotInteractionKind, BotInteractionState};
 use leveler_client_protocol::{
     ClientError, CommandSource, RuntimeEvent, UiApprovalRequest, UiClarificationQuestion,
     UiClarificationRequest,
@@ -68,6 +69,29 @@ impl PendingBinding {
     }
 }
 
+/// Host-owned durable projection for Bot sessions' pending interactions.
+///
+/// Recording is observability, not authority: the Runtime's live waiter still
+/// decides. A failure to record is logged by the implementation and never
+/// fabricates an approval or rejection.
+pub(crate) trait InteractionRecorder: Send + Sync {
+    fn record_pending(
+        &self,
+        session_id: &SessionId,
+        kind: BotInteractionKind,
+        request_id: &str,
+        tool: Option<&str>,
+        summary: &str,
+    );
+    fn record_resolved(
+        &self,
+        session_id: &SessionId,
+        kind: BotInteractionKind,
+        request_id: &str,
+        state: BotInteractionState,
+    );
+}
+
 pub(crate) struct PendingApproval {
     pub(crate) binding: PendingBinding,
     pub(crate) request: UiApprovalRequest,
@@ -102,11 +126,15 @@ enum PendingWaiterGuard {
         pending: PendingApprovals,
         events: crate::event_bridge::RuntimeEventSender,
         id: ApprovalId,
+        session_id: SessionId,
+        recorder: Option<Arc<dyn InteractionRecorder>>,
     },
     Clarification {
         pending: PendingClarifications,
         events: crate::event_bridge::RuntimeEventSender,
         id: ClarificationId,
+        session_id: SessionId,
+        recorder: Option<Arc<dyn InteractionRecorder>>,
     },
 }
 impl Drop for PendingWaiterGuard {
@@ -116,16 +144,36 @@ impl Drop for PendingWaiterGuard {
                 pending,
                 events,
                 id,
+                session_id,
+                recorder,
             } => {
                 pending.lock().unwrap().remove(id);
+                if let Some(recorder) = recorder {
+                    recorder.record_resolved(
+                        session_id,
+                        BotInteractionKind::Approval,
+                        id.as_str(),
+                        BotInteractionState::Cancelled,
+                    );
+                }
                 let _ = events.send(RuntimeEvent::ApprovalResolved { id: id.clone() });
             }
             Self::Clarification {
                 pending,
                 events,
                 id,
+                session_id,
+                recorder,
             } => {
                 pending.lock().unwrap().remove(id);
+                if let Some(recorder) = recorder {
+                    recorder.record_resolved(
+                        session_id,
+                        BotInteractionKind::Clarification,
+                        id.as_str(),
+                        BotInteractionState::Cancelled,
+                    );
+                }
                 let _ = events.send(RuntimeEvent::ClarificationResolved { id: id.clone() });
             }
         }
@@ -317,6 +365,8 @@ pub(crate) struct ChannelClarifier {
     /// the safe default) when the turn is cancelled instead of hanging forever.
     pub(crate) cancel: CancellationToken,
     pub(crate) session_id: SessionId,
+    /// Durable Bot interaction projection; `None` for ordinary Chat.
+    pub(crate) recorder: Option<Arc<dyn InteractionRecorder>>,
 }
 
 /// Build the UI shape of a clarification from its durable fields.
@@ -386,10 +436,21 @@ impl Clarifier for ChannelClarifier {
                 reply: tx,
             },
         );
+        if let Some(recorder) = &self.recorder {
+            recorder.record_pending(
+                &self.session_id,
+                BotInteractionKind::Clarification,
+                request.id.as_str(),
+                Some(request.tool.as_str()),
+                &ui.question,
+            );
+        }
         let _waiter = PendingWaiterGuard::Clarification {
             pending: self.pending.clone(),
             events: self.events.clone(),
             id: request.id.clone(),
+            session_id: self.session_id.clone(),
+            recorder: self.recorder.clone(),
         };
         // A delivery failure means no client is attached right now — not that
         // the user declined to answer. The request is already durable, the
@@ -402,7 +463,7 @@ impl Clarifier for ChannelClarifier {
         // disconnects, daemon restarts and long silences are gaps in the
         // realtime channel; they never settle the request.
         let mut rx = rx;
-        tokio::select! {
+        let outcome = tokio::select! {
             answer = &mut rx => match answer {
                 // An empty reply with no pictures is the user's explicit
                 // skip (Esc / empty submit). Pictures alone are a real answer.
@@ -413,7 +474,23 @@ impl Clarifier for ChannelClarifier {
                 Err(_) => ClarifyOutcome::Unattended,
             },
             _ = self.cancel.cancelled() => ClarifyOutcome::Cancelled,
+        };
+        if let Some(recorder) = &self.recorder {
+            let state = match &outcome {
+                ClarifyOutcome::Answered(_) => BotInteractionState::Answered,
+                ClarifyOutcome::Skipped => BotInteractionState::Skipped,
+                ClarifyOutcome::Cancelled
+                | ClarifyOutcome::Unattended
+                | ClarifyOutcome::TimedOut => BotInteractionState::Cancelled,
+            };
+            recorder.record_resolved(
+                &self.session_id,
+                BotInteractionKind::Clarification,
+                request.id.as_str(),
+                state,
+            );
         }
+        outcome
     }
 }
 
@@ -425,6 +502,12 @@ pub(crate) struct ChannelApprover {
     /// Deny) when the turn is cancelled instead of hanging the blocking thread.
     pub(crate) cancel: CancellationToken,
     pub(crate) session_id: SessionId,
+    /// Durable Bot interaction projection; `None` for ordinary Chat.
+    pub(crate) recorder: Option<Arc<dyn InteractionRecorder>>,
+    /// A Bot approval remains parked while no client is attached: a person can
+    /// reconnect and answer the same live request. Ordinary Chat keeps the
+    /// existing no-receiver safe-deny policy.
+    pub(crate) wait_without_clients: bool,
 }
 
 #[async_trait]
@@ -440,7 +523,13 @@ impl Approver for ChannelApprover {
     }
 
     async fn decide_or_supersede(&self, request: &ApprovalRequest) -> ApprovalOutcome {
-        let ui = ui_approval_request(request);
+        let mut ui = ui_approval_request(request);
+        if self.recorder.is_some() {
+            // A Bot's tool approval is human-only consent for this exact
+            // action: only a trusted local interactive surface may answer,
+            // and only Once or Deny can widen nothing for later calls.
+            ui.requires_human_consent = true;
+        }
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(
             request.id.clone(),
@@ -450,17 +539,37 @@ impl Approver for ChannelApprover {
                 reply: tx,
             },
         );
+        if let Some(recorder) = &self.recorder {
+            recorder.record_pending(
+                &self.session_id,
+                BotInteractionKind::Approval,
+                request.id.as_str(),
+                Some(request.tool.as_str()),
+                &ui.summary,
+            );
+        }
         let _waiter = PendingWaiterGuard::Approval {
             pending: self.pending.clone(),
             events: self.events.clone(),
             id: request.id.clone(),
+            session_id: self.session_id.clone(),
+            recorder: self.recorder.clone(),
         };
         if self
             .events
             .send(RuntimeEvent::ApprovalRequested { request: ui })
             .is_err()
+            && !self.wait_without_clients
         {
             self.pending.lock().unwrap().remove(&request.id);
+            if let Some(recorder) = &self.recorder {
+                recorder.record_resolved(
+                    &self.session_id,
+                    BotInteractionKind::Approval,
+                    request.id.as_str(),
+                    BotInteractionState::Denied,
+                );
+            }
             return ApprovalOutcome::Decided(ApprovalDecision::Deny);
         }
         // If the turn is cancelled, or the UI that could answer is gone,
@@ -471,16 +580,36 @@ impl Approver for ChannelApprover {
                 reply = &mut rx => break reply.unwrap_or(PendingReply::Decided(ApprovalDecision::Deny)),
                 _ = self.cancel.cancelled() => break PendingReply::Decided(ApprovalDecision::Deny),
                 _ = tokio::time::sleep(control_liveness_tick()) => {
-                    if self.events.receiver_count() == 0 {
+                    if !self.wait_without_clients && self.events.receiver_count() == 0 {
                         break PendingReply::Decided(ApprovalDecision::Deny);
                     }
                 }
             }
         };
-        match reply {
-            PendingReply::Decided(decision) => ApprovalOutcome::Decided(decision),
-            PendingReply::Superseded => ApprovalOutcome::Superseded,
+        let (outcome, state) = match reply {
+            PendingReply::Decided(decision) => {
+                let state = match decision {
+                    ApprovalDecision::ApproveOnce
+                    | ApprovalDecision::ApproveSession
+                    | ApprovalDecision::ApproveProject
+                    | ApprovalDecision::ApproveAlways => BotInteractionState::Approved,
+                    ApprovalDecision::Deny => BotInteractionState::Denied,
+                };
+                (ApprovalOutcome::Decided(decision), state)
+            }
+            PendingReply::Superseded => {
+                (ApprovalOutcome::Superseded, BotInteractionState::Cancelled)
+            }
+        };
+        if let Some(recorder) = &self.recorder {
+            recorder.record_resolved(
+                &self.session_id,
+                BotInteractionKind::Approval,
+                request.id.as_str(),
+                state,
+            );
         }
+        outcome
     }
 }
 
@@ -1086,6 +1215,8 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
+            wait_without_clients: false,
         };
 
         let decision = tokio::time::timeout(
@@ -1111,6 +1242,7 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
         };
         let request = ClarificationRequest {
             id: ClarificationId::new("clarification-disconnect"),
@@ -1164,6 +1296,8 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
+            wait_without_clients: false,
         };
         let request = approval_request();
         let id = request.id.clone();
@@ -1200,6 +1334,8 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
+            wait_without_clients: false,
         };
         let decide = tokio::spawn(async move { approver.decide(&approval_request()).await });
         let _ = receiver.recv().await;
@@ -1225,6 +1361,7 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
         };
         let request = ClarificationRequest {
             id: ClarificationId::new("clarification-watched"),
@@ -1273,6 +1410,7 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
         };
         let request = ClarificationRequest {
             id: ClarificationId::new("clarification-abandoned"),
@@ -1328,6 +1466,7 @@ mod tests {
             pending: pending.clone(),
             cancel: CancellationToken::new(),
             session_id: SessionId::new("session-a"),
+            recorder: None,
         };
         let request = ClarificationRequest {
             id: ClarificationId::new("clarification-restart"),
@@ -1454,6 +1593,7 @@ mod tests {
                 pending: pending.clone(),
                 cancel: CancellationToken::new(),
                 session_id: SessionId::new("session-a"),
+                recorder: None,
             };
             let request = ClarificationRequest {
                 id: ClarificationId::new("clarification-answered"),
@@ -1517,12 +1657,8 @@ mod tests {
             assert!(refused.contains("trusted local interactive"), "{refused}");
         }
         for decision in [ApprovalDecision::ApproveOnce, ApprovalDecision::Deny] {
-            approval_decision_allowed(
-                &request,
-                decision,
-                CommandSource::TrustedLocalInteractive,
-            )
-            .unwrap();
+            approval_decision_allowed(&request, decision, CommandSource::TrustedLocalInteractive)
+                .unwrap();
         }
         for decision in [
             ApprovalDecision::ApproveSession,
@@ -1597,7 +1733,10 @@ mod tests {
             CommandSource::RemoteService,
         )
         .unwrap_err();
-        assert!(refused.to_string().contains("trusted local interactive"), "{refused}");
+        assert!(
+            refused.to_string().contains("trusted local interactive"),
+            "{refused}"
+        );
         assert!(pending.lock().unwrap().contains_key(&request.id));
         resolve_approval_for_session_from(
             &pending,

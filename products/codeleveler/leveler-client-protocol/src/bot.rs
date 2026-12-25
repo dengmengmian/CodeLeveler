@@ -1,0 +1,454 @@
+//! Persistent Bot domain contract shared by CLI, TUI, Desktop and the runtime.
+//!
+//! A Bot is a durable product identity above the single Agent Runtime: it owns
+//! configuration, SOUL, lifecycle and its association with ordinary Runtime
+//! sessions. It never owns a second agent loop, transcript, memory engine or
+//! permission authority. Every operation here is a typed command to the host;
+//! clients never open the Bot store themselves.
+
+use serde::{Deserialize, Serialize};
+
+use leveler_core::{CommandId, SessionId};
+use leveler_model::ModelRef;
+
+use crate::PermissionProfile;
+
+/// Trusted-local event stream used by clients that manage Bots outside a
+/// chat session (CLI, long-lived subscription helpers).
+pub const WORKSPACE_CHANNEL: &str = "bot:workspace";
+
+pub const BOT_NAME_MAX_CHARS: usize = 80;
+pub const BOT_DESCRIPTION_MAX_CHARS: usize = 2000;
+pub const BOT_SOUL_MAX_BYTES: usize = 64 * 1024;
+pub const BOT_MCP_NAME_MAX_CHARS: usize = 80;
+pub const BOT_TOOL_NAME_MAX_CHARS: usize = 80;
+pub const BOT_KNOWLEDGE_PREFIX_MAX_CHARS: usize = 256;
+pub const BOT_KNOWLEDGE_PREFIX_MAX_ITEMS: usize = 32;
+pub const BOT_SESSION_PAGE_MAX: usize = 200;
+
+/// Stable persistent Bot identity. Never derived from a mutable display name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct BotId(String);
+
+impl BotId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn generate() -> Self {
+        Self(format!("bot_{}", leveler_core::ids::new_uuid_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl std::fmt::Display for BotId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for BotId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for BotId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotLifecycle {
+    /// Accepts new sessions and turns.
+    Active,
+    /// Existing work may finish, but new execution requests are refused until resumed.
+    Paused,
+    /// Kept as history; new sessions and turns are refused.
+    Archived,
+}
+
+impl BotLifecycle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "paused" => Some(Self::Paused),
+            "archived" => Some(Self::Archived),
+            _ => None,
+        }
+    }
+}
+
+/// Host-observed runtime state of a Bot or one of its sessions.
+///
+/// Derived from real Runtime facts (active turn ownership, pending live
+/// interaction requests, durable recovery state); never from UI optimism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotRuntimeState {
+    #[default]
+    Idle,
+    Running,
+    NeedsUser,
+    Unknown,
+}
+
+/// Effective Bot configuration. All fields except credentials: secrets stay in
+/// the existing Secret Broker / Credential authority and are referenced by the
+/// existing provider/model configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotConfig {
+    /// Explicit model for new Bot sessions; `None` follows the configured default.
+    #[serde(default)]
+    pub model: Option<ModelRef>,
+    /// Existing workspace directory this Bot works in.
+    pub workspace: String,
+    /// Maximum permission tier for Bot sessions. Default: RequestApproval.
+    pub permission_mode: PermissionProfile,
+    /// Allowlisted capability tools. Harness lifecycle controls are separate
+    /// and always present. An empty list grants no capability tool.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Allowlisted Skill names. Empty grants no Skill discovery or load.
+    #[serde(default)]
+    pub allowed_skills: Vec<String>,
+    /// Allowlisted MCP server names. Empty grants no MCP tool.
+    #[serde(default)]
+    pub allowed_mcp: Vec<String>,
+    /// MindSpace relative path prefixes this Bot may read. `"*"` means all
+    /// user knowledge; empty means none.
+    #[serde(default)]
+    pub knowledge_read: Vec<String>,
+    /// MindSpace relative path prefixes this Bot may contribute to. Empty means
+    /// read-only knowledge access.
+    #[serde(default)]
+    pub knowledge_write: Vec<String>,
+}
+
+/// Request to create a Bot. Omitted optional fields receive safe host defaults
+/// (RequestApproval permission, current workspace, core coding tools, no
+/// skills/MCP, shared MindSpace read-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotCreate {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Initial SOUL content. `None` writes the host-provided starter template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_mcp: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_read: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_write: Option<Vec<String>>,
+}
+
+/// Complete configuration replacement under an expected config version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotUpdate {
+    pub name: String,
+    pub description: String,
+    pub config: BotConfig,
+}
+
+/// How a Bot relates to one Runtime session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotSessionView {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub goal: String,
+    /// Durable session status as reported by the Runtime store.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    pub runtime_state: BotRuntimeState,
+    pub pending_count: u32,
+    pub updated_at: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotInteractionKind {
+    Approval,
+    Clarification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotInteractionState {
+    /// A live Runtime waiter currently owns the request.
+    Pending,
+    /// The Runtime no longer holds the request (for example after a restart).
+    /// It is not approved and cannot be approved from this record; a fresh
+    /// Runtime request is required to reconfirm the action.
+    Invalidated,
+    Approved,
+    Denied,
+    Answered,
+    Skipped,
+    Cancelled,
+}
+
+impl BotInteractionState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Invalidated => "invalidated",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Answered => "answered",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "invalidated" => Some(Self::Invalidated),
+            "approved" => Some(Self::Approved),
+            "denied" => Some(Self::Denied),
+            "answered" => Some(Self::Answered),
+            "skipped" => Some(Self::Skipped),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+}
+
+/// Durable view of one Runtime approval/clarification associated with a Bot
+/// session. Final authority stays with the Runtime; this row only records what
+/// the user may need to see after a disconnect or restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotInteractionView {
+    pub interaction_id: String,
+    pub bot_id: BotId,
+    pub session_id: SessionId,
+    pub kind: BotInteractionKind,
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    pub summary: String,
+    pub state: BotInteractionState,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+/// Host-side projection of one persistent Bot and its related Runtime facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotView {
+    pub id: BotId,
+    pub name: String,
+    pub description: String,
+    pub lifecycle: BotLifecycle,
+    pub config: BotConfig,
+    pub config_version: u64,
+    pub soul: String,
+    /// Present when the authoritative SOUL file failed its committed hash /
+    /// integrity check. The Bot is not runnable in that state; the projection
+    /// still lets the owner see and repair it through the explicit CAS API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_error: Option<String>,
+    pub soul_version: u64,
+    pub soul_sha256: String,
+    /// Whether the runtime answering this query owns the Bot's workspace and
+    /// can create/open sessions for it.
+    pub accessible_here: bool,
+    pub runtime_state: BotRuntimeState,
+    #[serde(default)]
+    pub sessions: Vec<BotSessionView>,
+    #[serde(default)]
+    pub pending: Vec<BotInteractionView>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotCandidate {
+    pub id: BotId,
+    pub name: String,
+    pub lifecycle: BotLifecycle,
+    pub workspace: String,
+}
+
+/// Result of a Bot-initiated MindSpace note contribution through the existing
+/// user note / commit authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotMemoryResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BotRequest {
+    List,
+    Get {
+        bot_ref: String,
+    },
+    Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        create: BotCreate,
+    },
+    Update {
+        bot_ref: String,
+        expected_version: u64,
+        update: BotUpdate,
+    },
+    SetSoul {
+        bot_ref: String,
+        expected_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_soul_sha256: Option<String>,
+        soul: String,
+    },
+    Pause {
+        bot_ref: String,
+        #[serde(default)]
+        cancel_active: bool,
+    },
+    Resume {
+        bot_ref: String,
+    },
+    Archive {
+        bot_ref: String,
+    },
+    Delete {
+        bot_ref: String,
+    },
+    /// Open the Bot's default Home conversation when `session_id` is absent,
+    /// or create a fresh independent session when `new_session` is true.
+    OpenChat {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+        #[serde(default)]
+        new_session: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+    },
+    /// Contribute one note through the shared MindSpace proposal/commit path
+    /// under the Bot's trusted principal and configured write scope.
+    Remember {
+        bot_ref: String,
+        content: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BotResponse {
+    List {
+        bots: Vec<BotView>,
+    },
+    Bot {
+        bot: Box<BotView>,
+    },
+    Chat {
+        bot_id: BotId,
+        session_id: SessionId,
+        created: bool,
+        bot: Box<BotView>,
+    },
+    Deleted {
+        bot_id: BotId,
+    },
+    Memory {
+        bot_id: BotId,
+        result: BotMemoryResult,
+    },
+    Error {
+        /// Stable error category for client decisions (`invalid`, `conflict`,
+        /// `not_found`, `ambiguous`, `wrong_workspace`, `blocked`).
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        candidates: Vec<BotCandidate>,
+    },
+}
+
+impl BotResponse {
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            current_version: None,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+/// Typed identity attached to a Runtime session snapshot. `kind` is an
+/// extension point; R1 emits only `"bot"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiSessionIdentity {
+    pub kind: String,
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}

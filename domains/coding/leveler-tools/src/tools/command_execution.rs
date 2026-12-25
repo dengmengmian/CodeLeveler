@@ -829,7 +829,9 @@ impl CommandExecution {
         // may not read other workspaces or the user's credential stores. The
         // OS backend enforces the allowlist; `Unrestricted` keeps the ordinary
         // agent's broad-read contract.
-        if context.policy.role_read_only {
+        if let Some(scope) = context.policy.read_confinement() {
+            request.read_scope = scope.clone();
+        } else if context.policy.role_read_only {
             request.read_scope = leveler_execution::ReadScope::confined([root.clone()]);
         }
         // A role-capped command cannot write: no snapshot is owed, and taking

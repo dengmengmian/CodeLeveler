@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod bot_host;
 mod idle_eviction;
 #[cfg(target_os = "macos")]
 mod recordings;
@@ -864,6 +865,10 @@ pub struct InProcessRuntimeClient {
     btw: BtwThreads,
     /// Per-session ownership and cancellation of active main turns.
     active: Arc<ActiveTurns>,
+    /// Sessions this host has resolved as Bot-owned (SessionId → BotId).
+    /// Used to keep Bot auto-approval disabled and to attach interaction
+    /// persistence without a second database read on synchronous paths.
+    bot_sessions: Arc<Mutex<HashMap<SessionId, leveler_client_protocol::BotId>>>,
     /// Set when the runtime owner begins an explicit shutdown (Quit);
     /// reported in health and never bypasses ownership fencing.
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
@@ -2504,6 +2509,7 @@ impl InProcessRuntimeClient {
             live_views: Arc::new(crate::live_view::LiveViews::default()),
             btw: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(ActiveTurns::with_retiring(shutting_down.clone())),
+            bot_sessions: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: shutting_down.clone(),
             retiring_reason: Arc::new(std::sync::Mutex::new(None)),
             process_shutdown: None,
@@ -2903,8 +2909,11 @@ impl InProcessRuntimeClient {
         }
         let (sender, _) = broadcast::channel(2048);
         // The knowledge window has no chat, replay view or global chat broadcast.
-        let knowledge =
-            session_id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL;
+        let knowledge = matches!(
+            session_id.as_str(),
+            leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+                | leveler_client_protocol::bot::WORKSPACE_CHANNEL
+        );
         let events = if knowledge {
             crate::event_bridge::RuntimeEventSender::from(sender)
         } else {
@@ -3221,7 +3230,16 @@ impl InProcessRuntimeClient {
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))?
             .ok_or_else(|| ClientError::SessionNotFound(session_id.clone()))?;
-        let config = self.config_from_settings(session_id, &settings)?;
+        let mut config = self.config_from_settings(session_id, &settings)?;
+        if let Ok(Some(identity)) = SessionRepository::new(&db).identity(session_id).await
+            && identity.kind == "bot"
+        {
+            self.bot_sessions.lock().unwrap().insert(
+                session_id.clone(),
+                leveler_client_protocol::BotId::new(identity.id.clone()),
+            );
+            config.approval_policy = ApprovalPolicy::Interactive;
+        }
         Ok(install_persisted_config(
             &self.session_runtime,
             session_id,
@@ -3520,12 +3538,24 @@ impl InProcessRuntimeClient {
                 }
                 SessionEdit::Model(model.to_string())
             }
-            ClientCommand::SetPermissionProfile { mode, contract, .. } => SessionEdit::Permission {
-                mode: execution_mode(*mode).as_str().to_string(),
-                // Changing the tier alone keeps the stored contract; only an
-                // explicit Some(V2) adopts V2 in the same write.
-                contract: contract.map(contract_code),
-            },
+            ClientCommand::SetPermissionProfile { mode, contract, .. } => {
+                if let Ok(Some(bot)) = self.app.session_bot_record(session_id).await
+                    && crate::bot::policy::mode_rank(*mode)
+                        > crate::bot::policy::mode_rank(bot.config.permission_mode)
+                {
+                    return Err(ClientError::Runtime(format!(
+                        "Bot {} policy caps this session at {}; a session cannot widen its Bot's permission ceiling",
+                        bot.name,
+                        bot.config.permission_mode.as_str()
+                    )));
+                }
+                SessionEdit::Permission {
+                    mode: execution_mode(*mode).as_str().to_string(),
+                    // Changing the tier alone keeps the stored contract; only an
+                    // explicit Some(V2) adopts V2 in the same write.
+                    contract: contract.map(contract_code),
+                }
+            }
             ClientCommand::SetThinkingLevel { level, .. } => {
                 SessionEdit::Thinking(level.map(|level| level.as_str().to_string()))
             }
@@ -3630,10 +3660,16 @@ impl InProcessRuntimeClient {
         }
         if matches!(command, ClientCommand::SetPermissionProfile { .. }) {
             let config = self.runtime_config(session_id).await?;
+            let mode = match self.app.session_bot_record(session_id).await {
+                Ok(Some(bot)) => {
+                    crate::bot::policy::clamp_runtime_mode(config.mode, bot.config.permission_mode)
+                }
+                _ => config.mode,
+            };
             self.app.set_live_permission_state(
                 session_id.as_str(),
                 config.permission_contract,
-                config.mode,
+                mode,
             );
             supersede_pending_approvals(&self.pending, session_id);
         }
@@ -6271,6 +6307,7 @@ impl InProcessRuntimeClient {
             pending: self.pending_clarify.clone(),
             cancel,
             session_id: session_id.clone(),
+            recorder: self.bot_interaction_recorder(session_id),
         })
     }
 
@@ -6720,6 +6757,20 @@ impl InProcessRuntimeClient {
     }
 
     fn approver(&self, session_id: &SessionId, cancel: CancellationToken) -> Arc<dyn Approver> {
+        // A Bot approval never auto-approves, even when the daemon was started
+        // with --auto-approve: the Bot's default is RequestApproval and human
+        // consent cannot be delegated to a host flag. It also stays parked
+        // while no client is attached, so the user can reconnect and answer.
+        if let Some(recorder) = self.bot_interaction_recorder(session_id) {
+            return Arc::new(ChannelApprover {
+                events: self.events_for(session_id),
+                pending: self.pending.clone(),
+                cancel,
+                session_id: session_id.clone(),
+                recorder: Some(recorder),
+                wait_without_clients: true,
+            });
+        }
         let session_policy = self
             .session_runtime
             .lock()
@@ -6734,8 +6785,21 @@ impl InProcessRuntimeClient {
                 pending: self.pending.clone(),
                 cancel,
                 session_id: session_id.clone(),
+                recorder: None,
+                wait_without_clients: false,
             })
         }
+    }
+
+    fn bot_interaction_recorder(
+        &self,
+        session_id: &SessionId,
+    ) -> Option<Arc<dyn crate::prompt_bridge::InteractionRecorder>> {
+        let bot_id = self.bot_sessions.lock().ok()?.get(session_id).cloned()?;
+        let store = self.app.bot_store().ok()?;
+        Some(Arc::new(
+            crate::bot::service::StoreInteractionRecorder::new(store, bot_id),
+        ))
     }
 
     fn definition_trust_authorizer(
@@ -7624,6 +7688,9 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
+        if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
+            return Err(ClientError::Runtime(reason));
+        }
         // A promoted append is already the user's instruction for this turn.
         // Re-parsing it as `/goal` or a continuation would turn the text they
         // typed into a control command a second time.
@@ -7778,6 +7845,9 @@ impl InProcessRuntimeClient {
         content: String,
         origin: Option<&CommandId>,
     ) -> Result<(), ClientError> {
+        if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
+            return Err(ClientError::Runtime(reason));
+        }
         let content = self
             .prepare_secrets(&session_id, &content, &[], false)?
             .text;
@@ -9544,6 +9614,9 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
+        if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
+            return Err(ClientError::Runtime(reason));
+        }
         let prepared = self.prepare_secrets(
             &session_id,
             &content,
@@ -9904,6 +9977,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     });
                 Ok(())
             }
+            ClientCommand::ManageBots {
+                requester_session_id,
+                query_id,
+                request,
+            } => {
+                self.handle_manage_bots(requester_session_id, query_id, *request)
+                    .await
+            }
             ClientCommand::QuerySettings {
                 requester_session_id,
                 query_id,
@@ -10163,6 +10244,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestPromptSuggestion { session_id } => {
+                // Auxiliary assists are ordinary-chat affordances. A Bot
+                // session must stay idle without automatic model requests, and
+                // its turn context belongs to the Bot identity, not an
+                // unlabelled assist call.
+                if self
+                    .app
+                    .session_identity_ref(&session_id)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
+                {
+                    return Ok(());
+                }
                 spawn_auxiliary_assist(
                     self.app.clone(),
                     self.active.clone(),
@@ -10175,6 +10269,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestAwaySummary { session_id } => {
+                if self
+                    .app
+                    .session_identity_ref(&session_id)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
+                {
+                    return Ok(());
+                }
                 spawn_auxiliary_assist(
                     self.app.clone(),
                     self.active.clone(),
@@ -10496,6 +10599,20 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             ClientCommand::NewSessionFor {
                 requester_session_id,
             } => {
+                // A Bot session is a durable identity association, not a
+                // disposable chat shell. Creating an ordinary sibling under it
+                // would silently drop Bot constraints and identity.
+                if let Ok(Some(identity)) =
+                    self.app.session_identity_ref(&requester_session_id).await
+                    && identity.kind == crate::bot::service::BOT_IDENTITY_KIND
+                {
+                    self.notify_error(
+                        &requester_session_id,
+                        "Bot 会话不能通过 /new 变成普通会话；请从 /bots 新建该 Bot 的对话"
+                            .to_owned(),
+                    );
+                    return Ok(());
+                }
                 // Start fresh WITHOUT destroying anything: the caller's
                 // session keeps its transcript and checkpoints and stays in
                 // the session list, so `/clear` is a reversible move (reopen
@@ -10693,6 +10810,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::ForkSession { session_id } => {
+                if let Ok(Some(identity)) = self.app.session_identity_ref(&session_id).await
+                    && identity.kind == crate::bot::service::BOT_IDENTITY_KIND
+                {
+                    self.notify_error(
+                        &session_id,
+                        "Bot 会话不支持分叉为普通会话；请从 /bots 新建该 Bot 的对话".to_owned(),
+                    );
+                    return Ok(());
+                }
                 // Copy record + transcript into a fresh session; the original
                 // stays untouched so an alternative direction can be explored.
                 let forked: Result<SessionId, anyhow::Error> = async {
@@ -11214,15 +11340,121 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         .ensure_for_write(session_id.as_str(), false)
                         .await
                 };
+                let bot_membership = self.app.session_bot_record(&session_id).await;
+                let bot_lane = !matches!(bot_membership, Ok(None));
+                if bot_lane && !matches!(target, Ok(true)) {
+                    let message = match (&bot_membership, &target) {
+                        (Ok(Some(_)), Ok(false)) => "Bot knowledge contributions require the shared MindSpace backend; MindSpace is disabled, so nothing was saved".to_owned(),
+                        (Ok(Some(_)), Err(error)) => format!(
+                            "Bot knowledge contributions require the shared MindSpace backend; MindSpace is unavailable ({error}), so nothing was saved"
+                        ),
+                        (Err(error), _) => error.to_string(),
+                        (Ok(None), _) | (Ok(Some(_)), Ok(true)) => unreachable!(),
+                    };
+                    let failed = mindspace_failed_action("remember_note", &message);
+                    let memory_result = UiMemoryActionResult {
+                        action: "remember".to_owned(),
+                        ok: false,
+                        message: message.clone(),
+                    };
+                    let _ =
+                        self.events_for(&session_id)
+                            .send(RuntimeEvent::MindSpaceActionFinished {
+                                query_id: query_id.clone(),
+                                action: failed.action.clone(),
+                                result: Box::new(failed),
+                            });
+                    let _ = self
+                        .events_for(&session_id)
+                        .send(RuntimeEvent::MemoryActionFinished {
+                            query_id,
+                            result: memory_result,
+                        });
+                    return Ok(());
+                }
                 if !matches!(target, Ok(false)) {
+                    let bot_principal = match self.app.session_bot_record(&session_id).await {
+                        Ok(Some(record)) => {
+                            if record.lifecycle
+                                != leveler_client_protocol::bot::BotLifecycle::Active
+                            {
+                                Some(Err(mindspace_failed_action(
+                                    "remember_note",
+                                    &format!(
+                                        "Bot {} is {}; resume it before contributing knowledge",
+                                        record.name,
+                                        record.lifecycle.as_str()
+                                    ),
+                                )))
+                            } else {
+                                let verification = (|| -> Result<String, String> {
+                                    if let Ok(store) = self.app.bot_store() {
+                                        store
+                                            .read_soul(&record)
+                                            .map_err(|error| error.to_string())?;
+                                    }
+                                    self.app.bot_workspace_matches(&record)?;
+                                    self.app.sync_bot_mindspace_policy(&record).map_err(|error| {
+                                        format!(
+                                            "knowledge access policy cannot be verified: {error}"
+                                        )
+                                    })?;
+                                    Ok(crate::bot::policy::BotRuntimeContext::principal_id(&record))
+                                })();
+                                match verification {
+                                    Ok(principal) => Some(Ok(principal)),
+                                    Err(error) => {
+                                        Some(Err(mindspace_failed_action("remember_note", &error)))
+                                    }
+                                }
+                            }
+                        }
+                        Ok(None) => None,
+                        Err(error) => Some(Err(mindspace_failed_action(
+                            "remember_note",
+                            &error.to_string(),
+                        ))),
+                    };
+                    let bot_principal = match bot_principal {
+                        Some(Ok(principal)) => Some(principal),
+                        Some(Err(failed)) => {
+                            let memory_result = UiMemoryActionResult {
+                                action: "remember".to_owned(),
+                                ok: false,
+                                message: failed.message.clone(),
+                            };
+                            let _ = self.events_for(&session_id).send(
+                                RuntimeEvent::MindSpaceActionFinished {
+                                    query_id: query_id.clone(),
+                                    action: failed.action.clone(),
+                                    result: Box::new(failed),
+                                },
+                            );
+                            let _ = self.events_for(&session_id).send(
+                                RuntimeEvent::MemoryActionFinished {
+                                    query_id,
+                                    result: memory_result,
+                                },
+                            );
+                            return Ok(());
+                        }
+                        None => None,
+                    };
                     let mindspace_result = match target {
                         Err(error) => mindspace_failed_action("remember_note", &error),
                         Ok(_) => {
                             let app = self.app.clone();
                             let task_session = session_id.clone();
-                            tokio::task::spawn_blocking(move || {
-                                app.mindspace()
-                                    .remember_active(Some(task_session.as_str()), &content)
+                            let principal = bot_principal;
+                            tokio::task::spawn_blocking(move || match principal {
+                                Some(principal) => app.mindspace().remember_active_as(
+                                    &principal,
+                                    Some(task_session.as_str()),
+                                    &content,
+                                ),
+                                None => app
+                                    .mindspace()
+                                    .remember_active(Some(task_session.as_str()), &content),
                             })
                             .await
                             .unwrap_or_else(|error| {
@@ -14241,9 +14473,31 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             .map_err(|e| ClientError::Runtime(e.to_string()))?
             .ok_or_else(|| ClientError::SessionNotFound(session_id.clone()))?;
         phases.settings_ms = settings_started.elapsed().as_millis() as u64;
-        let config = self.config_from_settings(session_id, &settings)?;
+        let mut config = self.config_from_settings(session_id, &settings)?;
         let last_sequence = settings.sequence;
         let record = settings.session;
+        let identity = self
+            .app
+            .session_identity_view(session_id)
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        if identity
+            .as_ref()
+            .is_some_and(|identity| identity.kind == "bot")
+        {
+            if let Some(identity) = &identity {
+                self.bot_sessions.lock().unwrap().insert(
+                    session_id.clone(),
+                    leveler_client_protocol::BotId::new(identity.id.clone()),
+                );
+            }
+            if let Ok(Some(bot)) = self.app.session_bot_record(session_id).await {
+                // The display reflects the effective ceiling; a running turn
+                // keeps the mode it started with until its next decision.
+                config.mode =
+                    crate::bot::policy::clamp_runtime_mode(config.mode, bot.config.permission_mode);
+            }
+        }
 
         // The journal is read BEFORE the transcript. The two are one fact at
         // the moment an input is delivered: the transcript append and the
@@ -14590,6 +14844,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         };
 
         Ok(UiSessionSnapshot {
+            identity,
             history,
             id: session_id.clone(),
             execution_workspace,
@@ -15335,7 +15590,6 @@ impl InProcessRuntimeClient {
         }
     }
 }
-
 
 #[async_trait]
 impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
@@ -16560,7 +16814,11 @@ async fn compact_conversation(
         }
     };
     let model = config.model;
-    let mode = config.mode;
+    let mut mode = config.mode;
+    if let Ok(Some(bot)) = app.session_bot_record(session_id).await {
+        mode = crate::bot::policy::clamp_runtime_mode(mode, bot.config.permission_mode);
+    }
+    let identity = app.session_identity_view(session_id).await.ok().flatten();
     let permission_contract = protocol_contract(config.permission_contract);
     let thinking_level = config.thinking;
     let last_sequence = settings.sequence;
@@ -16653,6 +16911,7 @@ async fn compact_conversation(
         let foreign_origin = project_foreign_origin(&db, session_id).await;
         let _ = events.send(RuntimeEvent::SessionOpened {
             session: UiSessionSnapshot {
+                identity,
                 history: None,
                 id: session_id.clone(),
                 execution_workspace: None,
@@ -18878,10 +19137,7 @@ mod approval_source_tests {
         );
         let app = Arc::new(Application::assemble(layout).unwrap());
         let model = ModelRef::new("unused", "m");
-        let session = app
-            .create_session(&model, "approval source")
-            .await
-            .unwrap();
+        let session = app.create_session(&model, "approval source").await.unwrap();
         let runtime = InProcessRuntimeClient::new(app, model, PermissionProfile::Assisted, false);
         let (reply, mut answer) = oneshot::channel();
         let request = leveler_client_protocol::UiApprovalRequest {

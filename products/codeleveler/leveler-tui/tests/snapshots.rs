@@ -18,6 +18,7 @@ use leveler_tui::theme::Theme;
 
 fn session_snapshot(collaboration: Option<String>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

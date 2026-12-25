@@ -1249,6 +1249,59 @@ fn report_host_recovery(recovery: &leveler_execution::execution_host::HostRecove
     }
 }
 
+/// Launch the interactive TUI against an already-connected local runtime and
+/// an explicit session. Shared by `leveler bot chat/open` after Bot session
+/// creation/validation, so the client still talks only through the protocol.
+#[cfg(any(unix, windows))]
+pub(crate) async fn launch_tui_session(
+    layout: &Layout,
+    client: Arc<LocalSocketRuntimeClient>,
+    session_id: leveler_core::SessionId,
+    model_notice: Option<String>,
+) -> anyhow::Result<std::process::ExitCode> {
+    let snapshot = client
+        .snapshot(&session_id)
+        .await
+        .map_err(|error| anyhow::anyhow!("cannot open session {session_id}: {error}"))?;
+    let context_window = snapshot
+        .model
+        .as_ref()
+        .and_then(|model| {
+            leveler_app::GlobalConfig::load()
+                .ok()
+                .and_then(|global| global.context_window_for(&model.to_string()))
+        })
+        .unwrap_or(0);
+    let global = leveler_app::GlobalConfig::load()?;
+    let boot = leveler_tui::Boot {
+        session_id,
+        user: std::env::var("USER").unwrap_or_else(|_| "there".to_string()),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        show_welcome: false,
+        draft_path: Some(layout.state_dir.join("draft.txt")),
+        history_path: Some(layout.state_dir.join("input_history.json")),
+        context_window,
+        locale: leveler_tui::Locale::resolve(global.lang.as_deref()),
+        untrusted_config: crate::trust_cmds::untrusted_config_display(layout.require_workspace()?),
+        thinking: None,
+        model_notice,
+    };
+    let client: Arc<dyn InteractiveRuntimeClient> = client;
+    let exit = leveler_tui::run(
+        client,
+        Some(make_url_opener()),
+        Some(crate::clean_cmd::clean_host()),
+        boot,
+        // The daemon owns its work; closing this client does not stop it.
+        leveler_tui::ClientExitScope::DetachesFromRuntime,
+    )
+    .await?;
+    if exit == leveler_tui::TuiExit::Restart {
+        crate::upgrade_cmd::restart_after_update();
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 /// Open the interactive terminal UI. Reuses a healthy per-repository daemon
 /// when possible and otherwise starts the runtime inside the TUI process.
 #[allow(clippy::too_many_arguments)]

@@ -121,6 +121,28 @@ pub struct SessionRecord {
     pub model_pinned: bool,
 }
 
+/// Durable association between a session and one owning product identity.
+///
+/// The identity row itself lives in its domain store; this is the generic
+/// reference Runtime code uses to resolve who a session belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionIdentity {
+    /// Domain namespace (`bot` in R1).
+    pub kind: String,
+    /// Stable identity inside that namespace.
+    pub id: String,
+}
+
+/// One session row together with its archived flag, used by identity-scoped
+/// listings where archived history must remain visible to its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedSessionRecord {
+    /// The authoritative session row.
+    pub session: SessionRecord,
+    /// Whether the session is archived (kept as history, hidden from default lists).
+    pub archived: bool,
+}
+
 /// The raw text row as stored; decoded into a typed [`SessionRecord`].
 #[derive(sqlx::FromRow)]
 pub(crate) struct SessionRow {
@@ -135,6 +157,40 @@ pub(crate) struct SessionRow {
     updated_at: String,
     collaboration: String,
     work_profile: String,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct SessionLinkedRow {
+    id: String,
+    repository: Option<String>,
+    goal: String,
+    title: Option<String>,
+    status: String,
+    model: Option<String>,
+    state: String,
+    created_at: String,
+    updated_at: String,
+    collaboration: String,
+    work_profile: String,
+    archived: bool,
+}
+
+impl From<SessionLinkedRow> for SessionRow {
+    fn from(row: SessionLinkedRow) -> Self {
+        Self {
+            id: row.id,
+            repository: row.repository,
+            goal: row.goal,
+            title: row.title,
+            status: row.status,
+            model: row.model,
+            state: row.state,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            collaboration: row.collaboration,
+            work_profile: row.work_profile,
+        }
+    }
 }
 
 impl SessionRow {
@@ -167,6 +223,146 @@ impl<'a> SessionRepository<'a> {
     /// Borrow `db` for the lifetime of this repository handle.
     pub fn new(db: &'a Database) -> Self {
         Self { db }
+    }
+
+    /// Attach a product identity reference to an existing session.
+    ///
+    /// Repeating the same association is idempotent. Replacing an existing
+    /// identity with a different one is refused: a session must never be
+    /// silently re-owned by another Bot (explicit ownership transfer is not a
+    /// supported operation in R1).
+    pub async fn set_identity(
+        &self,
+        session_id: &SessionId,
+        identity: &SessionIdentity,
+        now: leveler_core::Timestamp,
+    ) -> Result<bool, StorageError> {
+        let existing: Option<(String, String)> = sqlx::query_as(
+            "SELECT kind, identity_id FROM session_identities WHERE session_id = ?1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(self.db.pool())
+        .await?;
+        if let Some((kind, id)) = existing {
+            if kind == identity.kind && id == identity.id {
+                return Ok(false);
+            }
+            return Err(StorageError::InvalidData(format!(
+                "session {session_id} already belongs to {kind}:{id}; ownership cannot be reassigned"
+            )));
+        }
+        sqlx::query(
+            "INSERT INTO session_identities(session_id, kind, identity_id, created_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO NOTHING",
+        )
+        .bind(session_id.as_str())
+        .bind(&identity.kind)
+        .bind(&identity.id)
+        .bind(now.to_rfc3339())
+        .execute(self.db.pool())
+        .await?;
+        Ok(true)
+    }
+
+    /// Read the identity reference attached to `session_id`, if any.
+    pub async fn identity(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Option<SessionIdentity>, StorageError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT kind, identity_id FROM session_identities WHERE session_id = ?1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(self.db.pool())
+        .await?;
+        Ok(row.map(|(kind, id)| SessionIdentity { kind, id }))
+    }
+
+    /// Remove the identity reference without deleting the session or its
+    /// transcript. Returns whether a row existed.
+    pub async fn clear_identity(&self, session_id: &SessionId) -> Result<bool, StorageError> {
+        let result = sqlx::query("DELETE FROM session_identities WHERE session_id = ?1")
+            .bind(session_id.as_str())
+            .execute(self.db.pool())
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Remove every reference to `identity` so deleting the owning product
+    /// identity leaves its conversations as ordinary preserved history.
+    pub async fn clear_identities_for(
+        &self,
+        identity: &SessionIdentity,
+    ) -> Result<u64, StorageError> {
+        let result =
+            sqlx::query("DELETE FROM session_identities WHERE kind = ?1 AND identity_id = ?2")
+                .bind(&identity.kind)
+                .bind(&identity.id)
+                .execute(self.db.pool())
+                .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// List every session attached to `identity`, newest first, including
+    /// archived history (the caller projects the flag).
+    pub async fn list_by_identity(
+        &self,
+        identity: &SessionIdentity,
+        limit: usize,
+    ) -> Result<Vec<LinkedSessionRecord>, StorageError> {
+        let rows = sqlx::query_as::<_, SessionLinkedRow>(
+            "SELECT s.id, s.repository, s.goal, s.title, s.status, s.model, s.state, \
+                    s.created_at, s.updated_at, s.collaboration, s.work_profile, \
+                    (s.archived_at IS NOT NULL) AS archived \
+             FROM sessions s JOIN session_identities i ON i.session_id = s.id \
+             WHERE i.kind = ?1 AND i.identity_id = ?2 \
+             ORDER BY s.updated_at DESC, s.created_at DESC LIMIT ?3",
+        )
+        .bind(&identity.kind)
+        .bind(&identity.id)
+        .bind(limit.min(i64::MAX as usize) as i64)
+        .fetch_all(self.db.pool())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let archived = row.archived;
+                Ok(LinkedSessionRecord {
+                    session: SessionRow::from(row).decode()?,
+                    archived,
+                })
+            })
+            .collect()
+    }
+
+    /// Every session linked to an identity, with no page cap. Lifecycle and
+    /// deletion safety checks must see the whole association, not only the
+    /// newest UI page.
+    pub async fn list_all_by_identity(
+        &self,
+        identity: &SessionIdentity,
+    ) -> Result<Vec<LinkedSessionRecord>, StorageError> {
+        let rows = sqlx::query_as::<_, SessionLinkedRow>(
+            "SELECT s.id, s.repository, s.goal, s.title, s.status, s.model, s.state, \
+                    s.created_at, s.updated_at, s.collaboration, s.work_profile, \
+                    (s.archived_at IS NOT NULL) AS archived \
+             FROM sessions s JOIN session_identities i ON i.session_id = s.id \
+             WHERE i.kind = ?1 AND i.identity_id = ?2 \
+             ORDER BY s.updated_at DESC, s.created_at DESC",
+        )
+        .bind(&identity.kind)
+        .bind(&identity.id)
+        .fetch_all(self.db.pool())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let archived = row.archived;
+                Ok(LinkedSessionRecord {
+                    session: SessionRow::from(row).decode()?,
+                    archived,
+                })
+            })
+            .collect()
     }
 
     /// Insert a new session.

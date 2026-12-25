@@ -195,6 +195,7 @@ async fn harness_with_runtime(
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: anchor,
             browser_scope_cleanup: None,
             tool_discovery: None,

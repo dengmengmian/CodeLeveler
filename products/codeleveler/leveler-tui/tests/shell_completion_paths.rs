@@ -26,6 +26,7 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
 
 fn snapshot(repository: &std::path::Path) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

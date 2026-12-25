@@ -29,6 +29,7 @@ const CMD: &str = r#"{"cmd":"sleep 60"}"#;
 
 fn idle_snapshot() -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

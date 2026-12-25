@@ -190,6 +190,7 @@ fn input_recovery_session_switch_from_btw_clears_main_undo() {
         &mut s,
         Action::Runtime(RuntimeEvent::SessionOpened {
             session: UiSessionSnapshot {
+                identity: None,
                 history: None,
                 id: SessionId::new("new-session"),
                 execution_workspace: None,
@@ -424,6 +425,7 @@ fn pending_edit_preserves_attachment_only_draft() {
 
 fn snapshot(status: &str) -> leveler_client_protocol::UiSessionSnapshot {
     leveler_client_protocol::UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("input-recovery"),
         execution_workspace: None,

@@ -41,6 +41,7 @@ fn state() -> AppState {
 
 fn snapshot(calls: Vec<UiInterruptedToolCall>, last_sequence: Option<i64>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

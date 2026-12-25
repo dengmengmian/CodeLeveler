@@ -21,6 +21,7 @@ use leveler_tui::theme::Theme;
 
 fn snapshot(calls: Vec<UiInterruptedToolCall>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

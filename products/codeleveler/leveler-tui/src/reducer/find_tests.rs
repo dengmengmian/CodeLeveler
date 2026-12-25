@@ -121,6 +121,7 @@ fn push_turn(s: &mut AppState, text: &str, status: Option<TurnEndStatus>, secs: 
 
 fn snapshot(session: &str) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new(session),
         execution_workspace: None,
