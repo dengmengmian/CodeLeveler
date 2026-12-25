@@ -64,6 +64,10 @@ function emptyGraphState() {
     details: new Map(),
     detailQueries: new Map(),
     detailErrors: new Map(),
+    neighborSummaries: new Map(),
+    neighborQueries: new Set(),
+    localExtraEdges: new Map(),
+    wikilinkResolved: new Map(),
     selectedNodeId: null,
     selectedEdgeId: null,
     view: { x: 0, y: 0, zoom: 1 },
@@ -1990,7 +1994,8 @@ export function createMindspaceWorkspace(ctx) {
   // ----------------------------------------------------------------- graph
   function ensureGraphLoaded() {
     if (state.status && !statusReadable()) return;
-    if (!state.graph.query) refreshGraph();
+    if (state.graph.query || state.graph.graph || state.graph.error) return;
+    refreshGraph();
   }
 
   function refreshGraph() {
@@ -2043,7 +2048,10 @@ export function createMindspaceWorkspace(ctx) {
 
   function ensureGraphDetail(nodeId) {
     if (!nodeId) return;
-    if (state.graph.details.has(nodeId) || state.graph.detailQueries.has(nodeId)) return;
+    if (state.graph.details.has(nodeId) || state.graph.detailQueries.has(nodeId)) {
+      if (state.graph.details.has(nodeId)) prefetchLocalGraphNeighbors(nodeId);
+      return;
+    }
     if (nodeId.startsWith('source:')) return;
     state.graph.detailErrors.delete(nodeId);
     const query = sendQuery(withSpace({
@@ -2055,6 +2063,7 @@ export function createMindspaceWorkspace(ctx) {
       } else {
         state.graph.details.set(nodeId, data.node);
         state.graph.detailErrors.delete(nodeId);
+        prefetchLocalGraphNeighbors(nodeId);
       }
       // Global node detail only feeds the Inspector; only the local graph's
       // focus node changes the canvas. Rebuilding the view on every detail
@@ -2068,6 +2077,120 @@ export function createMindspaceWorkspace(ctx) {
       paintAll();
     });
     if (query) state.graph.detailQueries.set(nodeId, query);
+  }
+
+  function localGraphBase(focusId, base = state.graph.graph) {
+    const source = base ?? { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
+    const summaries = state.graph.neighborSummaries;
+    const extra = focusId ? state.graph.localExtraEdges.get(focusId) : null;
+    if (!summaries?.size && !extra?.size) return source;
+    const nodes = [...(source.nodes ?? [])];
+    const known = new Set(nodes.map(node => node.node_id));
+    for (const node of summaries.values()) {
+      if (!known.has(node.node_id)) { known.add(node.node_id); nodes.push(node); }
+    }
+    const edges = [...(source.edges ?? [])];
+    if (extra?.size) {
+      const edgeIds = new Set(edges.map(edge => edge.edge_id));
+      for (const edge of extra.values()) {
+        if (!edgeIds.has(edge.edge_id)) { edgeIds.add(edge.edge_id); edges.push(edge); }
+      }
+    }
+    return { ...source, nodes, edges };
+  }
+
+  function refreshLocalGraphIfActive(focusId) {
+    const activeFocus = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
+    if (state.activeKey === 'graph' && state.graph.scope === 'local' && focusId === activeFocus) {
+      bumpView('graph');
+      paintAll();
+    }
+  }
+
+  function fetchGraphNeighborSummary(focusId, nodeId) {
+    if (!nodeId || nodeId.startsWith('source:')) return;
+    const baseIds = new Set((state.graph.graph?.nodes ?? []).map(node => node.node_id));
+    if (baseIds.has(nodeId) || state.graph.neighborSummaries.has(nodeId) || state.graph.neighborQueries.has(nodeId)) return;
+    state.graph.neighborQueries.add(nodeId);
+    sendQuery(withSpace({
+      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: 1,
+    }), data => {
+      state.graph.neighborQueries.delete(nodeId);
+      if (!data.error && data.node?.node) {
+        state.graph.neighborSummaries.set(nodeId, data.node.node);
+        refreshLocalGraphIfActive(focusId);
+      }
+    }, () => {
+      state.graph.neighborQueries.delete(nodeId);
+    }, 12000);
+  }
+
+  function addLocalWikilinkEdge(focusId, targetNode) {
+    if (!focusId || !targetNode?.node_id || targetNode.node_id === focusId) return;
+    let edges = state.graph.localExtraEdges.get(focusId);
+    if (!edges) { edges = new Map(); state.graph.localExtraEdges.set(focusId, edges); }
+    const edgeId = `wl:${focusId}:${targetNode.node_id}`;
+    if (edges.has(edgeId)) return;
+    edges.set(edgeId, {
+      edge_id: edgeId, kind: 'wikilink', relation_id: null,
+      from_node_id: focusId, to_node_id: targetNode.node_id,
+      relation_type: null, status: null, dangling: false, sources: [],
+    });
+  }
+
+  function prefetchLocalGraphNeighbors(focusId) {
+    if (!focusId) return;
+    const detail = state.graph.details.get(focusId);
+    if (!detail) return;
+    const baseNodes = state.graph.graph?.nodes ?? [];
+    const known = new Map(baseNodes.map(node => [node.node_id, node]));
+    for (const node of state.graph.neighborSummaries.values()) known.set(node.node_id, node);
+    const inBase = id => baseNodes.some(node => node.node_id === id);
+    for (const relation of detail.relations ?? []) {
+      const otherId = relation.from_node_id === focusId ? relation.to_node_id : relation.from_node_id;
+      if (!otherId || otherId === focusId || inBase(otherId)) continue;
+      fetchGraphNeighborSummary(focusId, otherId);
+    }
+    const titleMatch = target => {
+      const clean = String(target ?? '').trim();
+      if (!clean) return null;
+      for (const node of baseNodes) {
+        const stem = String(node.path ?? '').replace(/\.md$/i, '');
+        if (node.title === clean || stem === clean || stem.endsWith(`/${clean}`) || stem.split('/').pop() === clean) return node;
+      }
+      for (const node of state.graph.neighborSummaries.values()) {
+        const stem = String(node.path ?? '').replace(/\.md$/i, '');
+        if (node.title === clean || stem === clean || stem.endsWith(`/${clean}`) || stem.split('/').pop() === clean) return node;
+      }
+      return null;
+    };
+    for (const rawTarget of [...new Set(detail.wikilinks ?? [])].slice(0, 24)) {
+      const target = String(rawTarget ?? '').trim();
+      if (!target) continue;
+      const existing = titleMatch(target);
+      if (existing) { addLocalWikilinkEdge(focusId, existing); continue; }
+      if (state.graph.wikilinkResolved.has(target)) {
+        const resolvedId = state.graph.wikilinkResolved.get(target);
+        if (resolvedId) {
+          addLocalWikilinkEdge(focusId, known.get(resolvedId) ?? state.graph.neighborSummaries.get(resolvedId) ?? { node_id: resolvedId });
+          if (!inBase(resolvedId)) fetchGraphNeighborSummary(focusId, resolvedId);
+        }
+        continue;
+      }
+      state.graph.wikilinkResolved.set(target, null);
+      searchGraphNodes(target, 5).then(result => {
+        const match = (result?.items ?? []).find(hit => {
+          const stem = String(hit.path ?? '').replace(/\.md$/i, '');
+          return hit.title === target || stem === target || stem.endsWith(`/${target}`) || stem.split('/').pop() === target;
+        }) ?? null;
+        state.graph.wikilinkResolved.set(target, match?.node_id ?? null);
+        if (!match?.node_id || match.node_id === focusId) return;
+        addLocalWikilinkEdge(focusId, known.get(match.node_id) ?? state.graph.neighborSummaries.get(match.node_id) ?? { node_id: match.node_id });
+        if (!inBase(match.node_id)) fetchGraphNeighborSummary(focusId, match.node_id);
+        refreshLocalGraphIfActive(focusId);
+      }).catch(() => {});
+    }
+    if (detail.wikilinks?.length) refreshLocalGraphIfActive(focusId);
   }
 
   function graphDetailInfo(nodeId) {
@@ -2099,7 +2222,7 @@ export function createMindspaceWorkspace(ctx) {
     const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
     if (!focusId) return { base, nodes: [], edges: [], focusId: null };
     const detail = state.graph.details.get(focusId) ?? null;
-    const local = buildLocalGraph(base, focusId, detail, assetId => {
+    const local = buildLocalGraph(localGraphBase(focusId, base), focusId, detail, assetId => {
       for (const asset of state.explorer.assets ?? []) if (asset.asset_id === assetId) return asset;
       for (const asset of Object.values(state.assets)) if (asset.detail?.asset?.asset_id === assetId) return asset.detail.asset;
       return null;
@@ -2129,6 +2252,20 @@ export function createMindspaceWorkspace(ctx) {
     state.graph.selectedNodeId = null;
     state.graph.selectedEdgeId = null;
     paintInspector();
+  }
+
+  function searchGraphNodes(query, limit = 30) {
+    const text = String(query ?? '').trim();
+    if (!text) return Promise.resolve({ items: [], error: null });
+    return new Promise(resolve => {
+      sendQuery(withSpace({
+        type: 'search_mind_space', query: text, limit: Math.max(1, Math.min(100, Number(limit) || 30)), offset: 0,
+      }), data => {
+        resolve({ items: data.page?.items ?? [], error: data.error || (!data.page ? '搜索不可用' : null) });
+      }, error => {
+        resolve({ items: [], error: error || '搜索失败（结果未知）' });
+      });
+    });
   }
 
   function openGraphNode(nodeId) {
@@ -2178,10 +2315,9 @@ export function createMindspaceWorkspace(ctx) {
 
   function setGraphFilter(patch) {
     const next = { ...state.graph.filters, ...patch };
-    if (patch.category && patch.category !== 'semantic' && patch.category !== 'all') next.relationType = 'all';
-    if (patch.relationType && patch.relationType !== 'all') next.category = 'semantic';
+    if (patch.category && patch.category !== 'semantic') next.relationType = 'all';
+    if (patch.relationType && patch.relationType !== 'all' && patch.category == null) next.category = 'semantic';
     state.graph.filters = next;
-    bumpView('graph');
     persist();
     paintAll();
   }
@@ -5832,6 +5968,7 @@ export function createMindspaceWorkspace(ctx) {
     ensureGraphDetail,
     reloadGraph,
     reloadGraphDetail,
+    searchGraphNodes,
     graphDetailInfo,
     setReviewMode,
     setProposalFilter,

@@ -1,50 +1,40 @@
-// MindSpace Graph UX V2: Dual-mode interactive knowledge graph.
-// Mode 1 ("sphere"): 3D rotatable celestial globe (Xinsu style) with depth
-//   cueing, density-adaptive sizing, inertia, and front-hemisphere labels.
-// Mode 2 ("force"): Obsidian-style 2D force-directed network with configurable
-//   forces, zoom-to-cursor, pan, node dragging, and text fade threshold.
-// Both modes share MKP typed relation provenance, edge dedup, 1..3-hop local
-// graph, right-click context menu, custom color groups, and edge detail card.
+// MindSpace Graph UX V2: Obsidian-style force-directed knowledge graph.
+//
+// The graph is an interaction surface over the authoritative bounded graph
+// projection: nodes keep stable ids, edges keep their provenance (wikilink,
+// MKP relation, source) and direction. Layout and camera preferences are UI
+// state only; Markdown and MKP frontmatter are never written here.
 import { el, iconNode } from '../ui.mjs';
 import {
-  buildLocalGraph, edgeCategory, filterGraph, nodeTypeLabel, relationTypeLabel,
-  uniqueNodeTypes, uniqueRelationTypes,
+  buildLocalGraph, edgeCategory, filterGraph, formatCount, nodeTypeLabel,
+  relationTypeLabel, shortId, uniqueNodeTypes, uniqueRelationTypes,
 } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const SETTINGS_KEY = 'codeleveler.mindspace.graph.settings.v5';
-const DEPTH_BANDS = 5;
-const FOV = 3.25;
+const SETTINGS_KEY = 'codeleveler.mindspace.graph.settings.v6';
+const MAX_POSITION_CACHE = 12;
+const PLACEMENT_LIMITS = { padding: 48, maxFitSmall: 1.15, maxFitLarge: 1.0 };
 
-// Muted mineral palette balanced for both Light and Dark Graphite themes.
 const FOLDER_COLORS = {
-  '00-Inbox': '#5b82b3',
-  '01-Projects': '#5b9a7d',
-  '02-Areas': '#7b78b8',
-  '03-Knowledge': '#4c7aa8',
-  '04-Resources': '#c06c7c',
-  '05-Navigation': '#5a94a0',
-  '90-Templates': '#8d96a6',
+  '00-Inbox': '#6b8fb8',
+  '01-Projects': '#5e9b83',
+  '02-Areas': '#8a82c2',
+  '03-Knowledge': '#5c8bb5',
+  '04-Resources': '#c47b88',
+  '05-Navigation': '#6aa0aa',
+  '90-Templates': '#8f98a8',
 };
-const EXTRA_FOLDER_PALETTE = ['#548999', '#7d77b6', '#5684b5', '#bd6f81', '#5f997e', '#8680a6'];
+const EXTRA_FOLDER_PALETTE = ['#638ea1', '#827db8', '#5e8bb7', '#bd7486', '#689b84', '#8580aa'];
 const SEMANTIC_COLORS = {
-  supports: '#519172',
-  contradicts: '#c7636b',
-  depends_on: '#4b7bb0',
-  supersedes: '#816fb3',
-  derived_from: '#5a94a0',
+  supports: '#4f9a78',
+  contradicts: '#c5656b',
+  depends_on: '#547eb3',
+  supersedes: '#8a73ba',
+  derived_from: '#5b99a3',
 };
-const GROUP_SWATCHES = ['#4c7aa8', '#5b9a7d', '#c06c7c', '#7b78b8', '#5a94a0', '#b88256'];
-
-function folderColor(folder) {
-  if (!folder) return '#718096';
-  if (FOLDER_COLORS[folder]) return FOLDER_COLORS[folder];
-  let hash = 0;
-  for (let i = 0; i < folder.length; i += 1) hash = (hash * 31 + folder.charCodeAt(i)) >>> 0;
-  return EXTRA_FOLDER_PALETTE[hash % EXTRA_FOLDER_PALETTE.length];
-}
+const GROUP_SWATCHES = ['#5c8bb5', '#5e9b83', '#c47b88', '#8a82c2', '#6aa0aa', '#b98359'];
 
 function svgNode(tag, attributes = {}) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -64,7 +54,7 @@ function hash01(text) {
   return ((hash >>> 0) % 10000) / 10000;
 }
 
-function truncate(text, max = 16) {
+function truncate(text, max = 18) {
   const value = String(text ?? '');
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
@@ -74,77 +64,22 @@ function estimateLabelWidth(text, fontSize = 11) {
   for (let i = 0; i < text.length; i += 1) {
     units += text.charCodeAt(i) > 255 ? 1.02 : 0.58;
   }
-  return Math.max(26, units * fontSize + 8);
+  return Math.max(24, units * fontSize + 8);
 }
 
-// --- 3x3 orthonormal trackball rotation helpers ---
-function matIdentity() { return [1, 0, 0, 0, 1, 0, 0, 0, 1]; }
-
-function matMul(a, b) {
-  return [
-    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
-    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
-    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
-    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
-    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
-    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
-    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
-    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
-    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
-  ];
+function clampNumber(value, fallback, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(min, Math.min(max, number));
 }
 
-function matRotAxis(ax, ay, az, angle) {
-  const len = Math.hypot(ax, ay, az);
-  if (len < 1e-6 || Math.abs(angle) < 1e-7) return matIdentity();
-  const x = ax / len; const y = ay / len; const z = az / len;
-  const c = Math.cos(angle); const s = Math.sin(angle); const t = 1 - c;
-  return [
-    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
-    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
-    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
-  ];
+function folderColor(folder) {
+  if (!folder) return null;
+  if (FOLDER_COLORS[folder]) return FOLDER_COLORS[folder];
+  let hash = 0;
+  for (let i = 0; i < folder.length; i += 1) hash = (hash * 31 + folder.charCodeAt(i)) >>> 0;
+  return EXTRA_FOLDER_PALETTE[hash % EXTRA_FOLDER_PALETTE.length];
 }
-
-function matOrthonormalize(m) {
-  const r0 = Math.hypot(m[0], m[1], m[2]) || 1;
-  const x0 = m[0] / r0; const x1 = m[1] / r0; const x2 = m[2] / r0;
-  const dot = x0 * m[3] + x1 * m[4] + x2 * m[5];
-  let y0 = m[3] - dot * x0; let y1 = m[4] - dot * x1; let y2 = m[5] - dot * x2;
-  const r1 = Math.hypot(y0, y1, y2) || 1;
-  y0 /= r1; y1 /= r1; y2 /= r1;
-  return [x0, x1, x2, y0, y1, y2, x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0];
-}
-
-function initialRotation() {
-  return matMul(matRotAxis(1, 0, 0, 0.22), matRotAxis(0, 1, 0, -0.34));
-}
-
-function rotatePoint(m, x, y, z) {
-  return {
-    x: m[0] * x + m[1] * y + m[2] * z,
-    y: m[3] * x + m[4] * y + m[5] * z,
-    z: m[6] * x + m[7] * y + m[8] * z,
-  };
-}
-
-function fibonacciPoint(index, total) {
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  const y = 1 - ((index + 0.5) / Math.max(1, total)) * 2;
-  const r = Math.sqrt(Math.max(0, 1 - y * y));
-  const theta = golden * index;
-  return { x: Math.cos(theta) * r, y, z: Math.sin(theta) * r };
-}
-
-const GREAT_CIRCLES = (() => {
-  const steps = 64;
-  const ring = fn => Array.from({ length: steps + 1 }, (_, i) => fn((i / steps) * Math.PI * 2));
-  return [
-    ring(a => ({ x: Math.cos(a), y: 0, z: Math.sin(a) })),
-    ring(a => ({ x: Math.cos(a), y: Math.sin(a), z: 0 })),
-    ring(a => ({ x: 0, y: Math.sin(a), z: Math.cos(a) })),
-  ];
-})();
 
 function sanitizeColorGroups(raw) {
   if (!Array.isArray(raw)) return [];
@@ -163,8 +98,7 @@ function sanitizeColorGroups(raw) {
 
 function defaultGraphSettings() {
   return {
-    layoutMode: 'sphere', // 'sphere' | 'force'
-    localDepth: 1, // 1 | 2 | 3
+    localDepth: 1,
     hiddenKinds: [],
     hiddenNodeTypes: [],
     showOrphans: true,
@@ -173,12 +107,10 @@ function defaultGraphSettings() {
     colorGroups: [],
     showLabels: 'auto', // 'auto' | 'hover' | 'always' | 'none'
     showArrows: false,
-    showShell: true,
-    autoRotate: true,
     nodeSize: 1.0,
     linkThickness: 1.0,
+    textFadeThreshold: 1.55,
     labelDensity: 1.0,
-    textFadeThreshold: 0.95,
     centerForce: 0.028,
     repelForce: 540,
     linkForce: 0.08,
@@ -187,39 +119,62 @@ function defaultGraphSettings() {
   };
 }
 
-function loadSettings() {
+function normalizeSettings(raw) {
   const d = defaultGraphSettings();
+  const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    localDepth: [1, 2, 3].includes(Number(p.localDepth)) ? Number(p.localDepth) : d.localDepth,
+    hiddenKinds: Array.isArray(p.hiddenKinds)
+      ? [...new Set(p.hiddenKinds.filter(value => ['relation', 'wikilink', 'source'].includes(value)))]
+      : [],
+    hiddenNodeTypes: Array.isArray(p.hiddenNodeTypes)
+      ? [...new Set(p.hiddenNodeTypes.filter(value => typeof value === 'string'))]
+      : [],
+    showOrphans: p.showOrphans == null ? d.showOrphans : Boolean(p.showOrphans),
+    showDangling: p.showDangling == null ? d.showDangling : Boolean(p.showDangling),
+    colorByFolder: p.colorByFolder == null ? d.colorByFolder : Boolean(p.colorByFolder),
+    colorGroups: sanitizeColorGroups(p.colorGroups),
+    showLabels: ['auto', 'hover', 'always', 'none'].includes(p.showLabels) ? p.showLabels : d.showLabels,
+    showArrows: Boolean(p.showArrows),
+    nodeSize: clampNumber(p.nodeSize, d.nodeSize, 0.6, 2.0),
+    linkThickness: clampNumber(p.linkThickness, d.linkThickness, 0.4, 2.5),
+    textFadeThreshold: clampNumber(p.textFadeThreshold, d.textFadeThreshold, 0.8, 2.4),
+    labelDensity: clampNumber(p.labelDensity, d.labelDensity, 0.4, 2.0),
+    centerForce: clampNumber(p.centerForce, d.centerForce, 0.004, 0.12),
+    repelForce: clampNumber(p.repelForce, d.repelForce, 120, 1200),
+    linkForce: clampNumber(p.linkForce, d.linkForce, 0.02, 0.24),
+    linkDistance: clampNumber(p.linkDistance, d.linkDistance, 40, 220),
+    reduceMotion: p.reduceMotion == null ? null : Boolean(p.reduceMotion),
+  };
+}
+
+function loadSettings() {
   try {
-    const p = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
-    if (!p || typeof p !== 'object') return d;
-    return {
-      layoutMode: p.layoutMode === 'force' ? 'force' : 'sphere',
-      localDepth: [1, 2, 3].includes(Number(p.localDepth)) ? Number(p.localDepth) : 1,
-      hiddenKinds: Array.isArray(p.hiddenKinds) ? p.hiddenKinds.filter(v => typeof v === 'string') : [],
-      hiddenNodeTypes: Array.isArray(p.hiddenNodeTypes) ? p.hiddenNodeTypes.filter(v => typeof v === 'string') : [],
-      showOrphans: p.showOrphans == null ? true : Boolean(p.showOrphans),
-      showDangling: p.showDangling == null ? true : Boolean(p.showDangling),
-      colorByFolder: p.colorByFolder == null ? true : Boolean(p.colorByFolder),
-      colorGroups: sanitizeColorGroups(p.colorGroups),
-      showLabels: ['auto', 'hover', 'always', 'none'].includes(p.showLabels) ? p.showLabels : 'auto',
-      showArrows: Boolean(p.showArrows),
-      showShell: p.showShell == null ? true : Boolean(p.showShell),
-      autoRotate: p.autoRotate == null ? true : Boolean(p.autoRotate),
-      nodeSize: Math.max(0.6, Math.min(2.0, Number(p.nodeSize) || d.nodeSize)),
-      linkThickness: Math.max(0.5, Math.min(2.5, Number(p.linkThickness) || d.linkThickness)),
-      labelDensity: Math.max(0.4, Math.min(2.0, Number(p.labelDensity) || d.labelDensity)),
-      textFadeThreshold: Math.max(0.35, Math.min(2.2, Number(p.textFadeThreshold) || d.textFadeThreshold)),
-      centerForce: Math.max(0.004, Math.min(0.14, Number(p.centerForce) || d.centerForce)),
-      repelForce: Math.max(120, Math.min(1200, Number(p.repelForce) || d.repelForce)),
-      linkForce: Math.max(0.02, Math.min(0.24, Number(p.linkForce) || d.linkForce)),
-      linkDistance: Math.max(40, Math.min(220, Number(p.linkDistance) || d.linkDistance)),
-      reduceMotion: p.reduceMotion == null ? null : Boolean(p.reduceMotion),
-    };
-  } catch { return d; }
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    return normalizeSettings(parsed);
+  } catch {
+    return defaultGraphSettings();
+  }
 }
 
 function storeSettings(settings) {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* not persisted */ }
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* optional persistence */ }
+}
+
+// Survives graph-view remounts in one renderer session so tab switches keep
+// a stable layout. Keyed by space/scope/focus and bounded to avoid growth.
+const POSITION_CACHE = new Map();
+function cachePositions(key, graphNodes) {
+  if (!key) return;
+  const snapshot = new Map();
+  for (const item of graphNodes.values()) {
+    if (Number.isFinite(item.x2) && Number.isFinite(item.y2)) snapshot.set(item.id, { x: item.x2, y: item.y2 });
+  }
+  POSITION_CACHE.delete(key);
+  POSITION_CACHE.set(key, snapshot);
+  while (POSITION_CACHE.size > MAX_POSITION_CACHE) {
+    POSITION_CACHE.delete(POSITION_CACHE.keys().next().value);
+  }
 }
 
 function matchColorGroup(node, groups) {
@@ -227,33 +182,32 @@ function matchColorGroup(node, groups) {
   const titleStr = String(node.title || '').toLowerCase();
   const typeStr = String(node.node_type || '').toLowerCase();
   for (const grp of groups) {
-    const q = grp.query.trim().toLowerCase();
-    if (!q) continue;
-    if (grp.matchType === 'path' && pathStr.includes(q)) return grp;
-    if (grp.matchType === 'type' && (typeStr === q || nodeTypeLabel(node.node_type).toLowerCase().includes(q))) return grp;
-    if (grp.matchType === 'title' && titleStr.includes(q)) return grp;
+    const query = grp.query.trim().toLowerCase();
+    if (!query) continue;
+    if (grp.matchType === 'path' && pathStr.includes(query)) return grp;
+    if (grp.matchType === 'type' && (typeStr === query || nodeTypeLabel(node.node_type).toLowerCase().includes(query))) return grp;
+    if (grp.matchType === 'title' && titleStr.includes(query)) return grp;
   }
   return null;
 }
 
 export function renderGraphView(ws, host) {
   const state = ws.state.graph;
-  state.settings = state.settings ?? loadSettings();
+  state.settings = normalizeSettings(state.settings ?? loadSettings());
   const settings = state.settings;
+
   const root = el('div', 'ms-graph-view');
+  root.dataset.mode = 'force';
+  root.dataset.labels = settings.showLabels;
+  root.dataset.arrows = settings.showArrows ? 'true' : 'false';
   host.append(root);
 
   let destroyed = false;
   let stage = null;
   let svg = null;
-  let backdropCircle = null;
-  let rimCircle = null;
-  let wireBackLayer = null;
-  let wireFrontLayer = null;
-  let wireElements = [];
+  let camera = null;
   let edgesLayer = null;
   let nodesLayer = null;
-  let depthBands = [];
   let labelsLayer = null;
   let tooltip = null;
   let contextMenu = null;
@@ -261,13 +215,15 @@ export function renderGraphView(ws, host) {
   let noticeToast = null;
   let settingsPanel = null;
   let settingsButton = null;
-  let rotateButton = null;
   let legendHost = null;
+  let searchWrap = null;
+  let searchInput = null;
+  let searchResults = null;
   let observer = null;
   let raf = 0;
-  let frameCount = 0;
-  let searchDebounce = 0;
   let toastTimer = 0;
+  let searchDebounce = 0;
+  let globalSearchDebounce = 0;
 
   let nodeElements = new Map();
   let labelElements = new Map();
@@ -277,28 +233,21 @@ export function renderGraphView(ws, host) {
   let currentFull = { nodes: [], edges: [] };
   let currentView = { nodes: [], edges: [], dedupedCount: 0 };
 
-  let selectedNodeId = state.selectedNodeId;
-  let selectedEdgeId = state.selectedEdgeId;
+  let selectedNodeId = state.selectedNodeId ?? null;
+  let selectedEdgeId = state.selectedEdgeId ?? null;
   let hoveredId = null;
   let searchQuery = '';
+  let searchSeq = 0;
+  let externalSearch = { query: '', loading: false, error: null, items: [] };
   let stageSize = { width: 960, height: 580 };
 
-  // 3D sphere camera state
-  let rotMat = initialRotation();
-  let sphereZoom = 1;
-  let velX = 0;
-  let velY = 0;
-  let focusAnim = null;
-
-  // 2D Obsidian force-directed camera & simulation state
   let panX = 0;
   let panY = 0;
   let forceZoom = 1;
-  let simAlpha = 0;
-  let simSteps = 0;
-
+  let physicsAlpha = 0;
+  let physicsSteps = 0;
   let dragState = null;
-  let lastClick = null;
+  let cacheKey = '';
 
   const systemReducedMotion = typeof window !== 'undefined' && window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -308,26 +257,62 @@ export function renderGraphView(ws, host) {
     return settings.reduceMotion == null ? systemReducedMotion : Boolean(settings.reduceMotion);
   }
 
-  function isSphereMode() { return settings.layoutMode !== 'force'; }
-
-  function shouldAutoRotate() {
-    if (!isSphereMode() || !settings.autoRotate || reducedMotion()) return false;
-    if (dragState || hoveredId || selectedNodeId || selectedEdgeId || focusAnim || searchQuery.trim()) return false;
-    return currentView.nodes.length > 0;
+  function assetLookup(assetId) {
+    for (const asset of ws.state.explorer?.assets ?? []) if (asset.asset_id === assetId) return asset;
+    for (const asset of Object.values(ws.state.assets ?? {})) {
+      if (asset?.detail?.asset?.asset_id === assetId) return asset.detail.asset;
+    }
+    return null;
   }
 
-  function assetLookup(assetId) {
-    const list = ws.state.assetsList ?? [];
-    return list.find(asset => asset.asset_id === assetId) ?? null;
+  function stubNode(nodeId) {
+    return {
+      node_id: nodeId,
+      title: `未解析目标 ${shortId(nodeId)}`,
+      path: '',
+      node_type: 'unknown',
+      status: 'unknown',
+      trust: 'unknown',
+      stub: true,
+    };
   }
 
   function fullGraphData() {
     const base = state.graph ?? { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
-    if (state.scope !== 'local') return { full: { nodes: base.nodes ?? [], edges: base.edges ?? [] }, base };
+    if (state.scope !== 'local') {
+      const nodes = (base.nodes ?? []).slice();
+      const edges = (base.edges ?? []).slice();
+      if (settings.showDangling) {
+        const known = new Set(nodes.map(node => node.node_id));
+        for (const edge of edges) {
+          if (!edge.dangling || !edge.to_node_id || known.has(edge.to_node_id)) continue;
+          if (!known.has(edge.from_node_id)) continue;
+          nodes.push(stubNode(edge.to_node_id));
+          known.add(edge.to_node_id);
+        }
+      }
+      return { full: { nodes, edges }, base, focusId: null };
+    }
     const focusId = state.focusId || state.selectedNodeId || ws.state.lastNoteId || null;
     if (!focusId) return { full: { nodes: [], edges: [] }, base, focusId: null, detail: null };
     const detail = state.details?.get?.(focusId) ?? state.details?.[focusId] ?? null;
-    const local = buildLocalGraph(base, focusId, detail, assetLookup, settings.localDepth);
+    const neighborSummaries = state.neighborSummaries;
+    const extraEdges = state.localExtraEdges?.get?.(focusId);
+    let localBase = base;
+    if (neighborSummaries?.size || extraEdges?.size) {
+      const nodes = [...(base.nodes ?? [])];
+      const known = new Set(nodes.map(node => node.node_id));
+      for (const node of neighborSummaries?.values?.() ?? []) {
+        if (!known.has(node.node_id)) { known.add(node.node_id); nodes.push(node); }
+      }
+      const edges = [...(base.edges ?? [])];
+      const edgeIds = new Set(edges.map(edge => edge.edge_id));
+      for (const edge of extraEdges?.values?.() ?? []) {
+        if (!edgeIds.has(edge.edge_id)) { edgeIds.add(edge.edge_id); edges.push(edge); }
+      }
+      localBase = { ...base, nodes, edges };
+    }
+    const local = buildLocalGraph(localBase, focusId, detail, assetLookup, settings.localDepth);
     return { full: local, base, focusId, detail };
   }
 
@@ -338,6 +323,7 @@ export function renderGraphView(ws, host) {
     const ids = new Set(nodes.map(node => node.node_id));
     const edges = view.edges.filter(edge => {
       if (!ids.has(edge.from_node_id) || !ids.has(edge.to_node_id)) return false;
+      if (!settings.showDangling && edge.dangling) return false;
       return !hiddenKinds.has(edge.kind ?? 'wikilink');
     });
     if (!settings.showOrphans && state.scope !== 'local') {
@@ -345,76 +331,10 @@ export function renderGraphView(ws, host) {
       for (const edge of edges) { connected.add(edge.from_node_id); connected.add(edge.to_node_id); }
       nodes = nodes.filter(node => connected.has(node.node_id) || node.node_id === selectedNodeId);
     }
+    const referenced = new Set();
+    for (const edge of edges) { referenced.add(edge.from_node_id); referenced.add(edge.to_node_id); }
+    nodes = nodes.filter(node => !node.stub || referenced.has(node.node_id));
     return { nodes, edges, dedupedCount: view.dedupedCount ?? 0 };
-  }
-
-  function stopLoop() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-  }
-
-  function destroyStage() {
-    stopLoop();
-    if (searchDebounce) clearTimeout(searchDebounce);
-    if (toastTimer) clearTimeout(toastTimer);
-    observer?.disconnect();
-    observer = null;
-    dragState = null;
-    focusAnim = null;
-    hoveredId = null;
-    nodeElements = new Map();
-    labelElements = new Map();
-    edgeElements = new Map();
-    graphNodes = new Map();
-    wireElements = [];
-    depthBands = [];
-  }
-
-  function showMiniNotice(text) {
-    if (!noticeToast) return;
-    noticeToast.textContent = text;
-    noticeToast.hidden = false;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { if (noticeToast) noticeToast.hidden = true; }, 1900);
-  }
-
-  function hideContextMenu() {
-    if (contextMenu) contextMenu.hidden = true;
-  }
-
-  function measureStage() {
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    stageSize = {
-      width: Math.max(360, Math.round(rect.width || stage.clientWidth || 960)),
-      height: Math.max(300, Math.round(rect.height || stage.clientHeight || 580)),
-    };
-    svg?.setAttribute('viewBox', `0 0 ${stageSize.width} ${stageSize.height}`);
-  }
-
-  function spherePixelRadius() {
-    return Math.min(stageSize.width, stageSize.height) * 0.41 * sphereZoom;
-  }
-
-  function densityScaleFor(totalNodes) {
-    if (totalNodes <= 24) return 1;
-    return Math.max(0.56, Math.pow(24 / totalNodes, 0.23));
-  }
-
-  function baseRadiusFor(degree, totalNodes) {
-    const scale = densityScaleFor(totalNodes);
-    const base = isSphereMode()
-      ? (5.0 + Math.min(4.4, Math.sqrt(degree) * 1.35)) * scale
-      : (4.2 + Math.min(5.2, Math.sqrt(degree) * 1.5)) * scale;
-    return Math.max(2.6, base * (settings.nodeSize || 1));
-  }
-
-  function resolveNodeColor(node) {
-    const custom = matchColorGroup(node, settings.colorGroups);
-    if (custom) return custom.color;
-    if (!settings.colorByFolder) return null;
-    const folder = (node.path || '').split('/')[0] || '';
-    return folder ? folderColor(folder) : null;
   }
 
   function computeDegree(edges) {
@@ -435,19 +355,46 @@ export function renderGraphView(ws, host) {
     return set;
   }
 
-  function seedNodes(focusId) {
+  function densityScaleFor(totalNodes) {
+    if (totalNodes <= 120) return 1;
+    return Math.max(0.72, Math.pow(90 / totalNodes, 0.16));
+  }
+
+  function baseRadiusFor(degree, totalNodes) {
+    const scale = densityScaleFor(totalNodes);
+    const base = 2.9 + Math.min(3.8, Math.sqrt(Math.max(0, degree)) * 0.78);
+    return Math.max(2.1, base * scale * (settings.nodeSize || 1));
+  }
+
+  function resolveNodeColor(node) {
+    if (node.stub) return null;
+    const custom = matchColorGroup(node, settings.colorGroups);
+    if (custom) return custom.color;
+    if (!settings.colorByFolder) return null;
+    const folder = (node.path || '').split('/')[0] || '';
+    return folderColor(folder);
+  }
+
+  // ------------------------------------------------------------------ layout
+
+  function stopPhysicsLoop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  }
+
+  function seedNodes(focusId, { resetLayout = false } = {}) {
     graphNodes = new Map();
     const degree = computeDegree(visibleEdges);
     const total = currentView.nodes.length;
-    if (!total) return;
+    if (!total) return { hadNew: false };
+    if (resetLayout) POSITION_CACHE.delete(cacheKey);
+    const cached = POSITION_CACHE.get(cacheKey) ?? new Map();
 
-    const folders = [...new Set(currentView.nodes.map(n => (n.path || '').split('/')[0] || ''))].sort();
-    const folderAnchor3D = new Map();
-    const folderAngle2D = new Map();
-    for (let i = 0; i < folders.length; i += 1) {
-      folderAnchor3D.set(folders[i], fibonacciPoint(i, Math.max(1, folders.length)));
-      folderAngle2D.set(folders[i], (i / Math.max(1, folders.length)) * Math.PI * 2);
-    }
+    const folders = [...new Set(currentView.nodes.map(node => (node.path || '').split('/')[0] || ''))].sort();
+    const folderAngle = new Map();
+    folders.forEach((folder, index) => {
+      folderAngle.set(folder, (index / Math.max(1, folders.length)) * Math.PI * 2);
+    });
 
     const ordered = [...currentView.nodes].sort((a, b) => {
       const fa = (a.path || '').split('/')[0] || '';
@@ -460,432 +407,426 @@ export function renderGraphView(ws, host) {
     });
 
     const isLocal = state.scope === 'local' && Boolean(focusId);
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    const spread2D = Math.max(180, Math.sqrt(total) * 34);
+    const spread = Math.max(170, Math.sqrt(total) * 82);
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     let neighborIdx = 0;
     const neighborCount = Math.max(1, ordered.length - 1);
+    let hadNew = false;
 
     for (let i = 0; i < ordered.length; i += 1) {
       const node = ordered[i];
       const deg = degree.get(node.node_id) ?? 0;
       const folder = (node.path || '').split('/')[0] || '';
-      const shellR = deg > 0
-        ? 0.90 + 0.10 * hash01(`${node.node_id}:shell`)
-        : 0.85 + 0.13 * hash01(`${node.node_id}:shell`);
-
-      // Deterministic 3D sphere seed
-      let x3; let y3; let z3;
-      if (isLocal && node.node_id === focusId) {
-        x3 = 0; y3 = 0; z3 = 1;
-      } else if (isLocal) {
-        const angle = (neighborIdx / neighborCount) * Math.PI * 2 + 0.3;
-        const hopRing = node.hop === 3 ? 1.15 : node.hop === 2 ? 0.82 : 0.5;
-        x3 = Math.sin(hopRing) * Math.cos(angle);
-        y3 = Math.sin(hopRing) * Math.sin(angle);
-        z3 = Math.cos(hopRing);
+      const saved = cached.get(node.node_id);
+      let x2;
+      let y2;
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        x2 = saved.x;
+        y2 = saved.y;
       } else {
-        const fib = fibonacciPoint(i, total);
-        const anchor = folderAnchor3D.get(folder) || fib;
-        const blend = folders.length > 1 ? 0.34 : 0;
-        x3 = fib.x * (1 - blend) + anchor.x * blend + (hash01(`${node.node_id}:x`) - 0.5) * 0.16;
-        y3 = fib.y * (1 - blend) + anchor.y * blend + (hash01(`${node.node_id}:y`) - 0.5) * 0.16;
-        z3 = fib.z * (1 - blend) + anchor.z * blend + (hash01(`${node.node_id}:z`) - 0.5) * 0.16;
-      }
-      const len3 = Math.hypot(x3, y3, z3) || 1;
-
-      // Deterministic 2D Obsidian force seed
-      let x2; let y2;
-      if (isLocal && node.node_id === focusId) {
-        x2 = 0; y2 = 0;
-      } else if (isLocal) {
-        const angle = (neighborIdx / neighborCount) * Math.PI * 2 + 0.25;
-        const hopDist = (node.hop || 1) * settings.linkDistance * 1.15;
-        x2 = Math.cos(angle) * hopDist;
-        y2 = Math.sin(angle) * hopDist;
-      } else {
-        const frac = (i + 0.5) / total;
-        const baseAngle = (folderAngle2D.get(folder) ?? 0) + (i * golden) * 0.38;
-        const dist = deg === 0
-          ? spread2D * (0.95 + hash01(`${node.node_id}:o2`) * 0.28)
-          : spread2D * Math.sqrt(frac) * 0.88;
-        x2 = Math.cos(baseAngle) * dist;
-        y2 = Math.sin(baseAngle) * dist;
+        hadNew = true;
+        if (isLocal && node.node_id === focusId) {
+          x2 = 0; y2 = 0;
+        } else if (isLocal) {
+          const angle = (neighborIdx / neighborCount) * Math.PI * 2 + 0.35;
+          const dist = Math.max(1, node.hop || 1) * settings.linkDistance * 1.35;
+          x2 = Math.cos(angle) * dist;
+          y2 = Math.sin(angle) * dist;
+        } else if (deg === 0) {
+          const angle = (folderAngle.get(folder) ?? 0) + hash01(`${node.node_id}:iso`) * Math.PI * 2;
+          const dist = spread * (0.72 + hash01(`${node.node_id}:isod`) * 0.42);
+          x2 = Math.cos(angle) * dist;
+          y2 = Math.sin(angle) * dist;
+        } else {
+          const frac = (i + 0.5) / total;
+          const baseAngle = (folderAngle.get(folder) ?? 0) + goldenAngle * i * 0.35;
+          const jitter = (hash01(`${node.node_id}:angle`) - 0.5) * 0.9;
+          const dist = spread * (0.2 + 0.8 * Math.sqrt(frac)) * (0.86 + hash01(`${node.node_id}:dist`) * 0.28);
+          x2 = Math.cos(baseAngle + jitter) * dist;
+          y2 = Math.sin(baseAngle + jitter) * dist;
+        }
       }
       if (isLocal && node.node_id !== focusId) neighborIdx += 1;
-
       graphNodes.set(node.node_id, {
         id: node.node_id,
         node,
         folder,
         degree: deg,
         baseR: baseRadiusFor(deg, total),
-        shellR: isLocal && node.node_id === focusId ? 1.0 : shellR,
-        fixed: isLocal && node.node_id === focusId,
-        // 3D coordinates
-        x: (x3 / len3) * shellR, y: (y3 / len3) * shellR, z: (z3 / len3) * shellR,
-        fx: 0, fy: 0, fz: 0,
-        rx: 0, ry: 0, rz: 0,
-        // 2D force coordinates
-        x2, y2, vx: 0, vy: 0, fixed2D: isLocal && node.node_id === focusId,
-        // Projected screen coords
-        sx: 0, sy: 0, sr: 4, depth01: 0.8,
+        fixed2D: isLocal && node.node_id === focusId,
+        x2,
+        y2,
+        vx: 0,
+        vy: 0,
+        fx: 0,
+        fy: 0,
+        sx: 0,
+        sy: 0,
       });
     }
-
-    relaxSphere3D();
-    settleForce2D(total > 180 ? 55 : 95);
+    return { hadNew };
   }
 
-  function relaxSphere3D() {
-    const list = [...graphNodes.values()];
-    const total = list.length;
-    if (total <= 2) return;
-    const iterations = total > 240 ? 28 : 52;
-    const repulseStrength = 0.045 / Math.pow(total, 0.55);
-    const linkStrength = 0.055;
-    const desiredChord = Math.max(0.14, 0.72 / Math.pow(total, 0.34));
-    const sampleStride = total > 220 ? Math.ceil(total / 64) : 1;
-
-    for (let iter = 0; iter < iterations; iter += 1) {
-      const cool = 1 - iter / (iterations * 1.15);
-      for (const item of list) { item.fx = 0; item.fy = 0; item.fz = 0; }
-      for (let i = 0; i < total; i += 1) {
-        const a = list[i];
-        for (let j = i + 1; j < total; j += sampleStride) {
-          const b = list[j];
-          let dx = b.x - a.x; let dy = b.y - a.y; let dz = b.z - a.z;
-          let d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < 0.0004) { dx = 0.02; dy = 0.01; dz = 0.015; d2 = 0.000725; }
-          const inv = (repulseStrength * sampleStride) / (d2 + 0.022);
-          const dist = Math.sqrt(d2);
-          const ux = (dx / dist) * inv; const uy = (dy / dist) * inv; const uz = (dz / dist) * inv;
-          if (!a.fixed) { a.fx -= ux; a.fy -= uy; a.fz -= uz; }
-          if (!b.fixed) { b.fx += ux; b.fy += uy; b.fz += uz; }
-        }
-      }
-      for (const edge of visibleEdges) {
-        const a = graphNodes.get(edge.from_node_id);
-        const b = graphNodes.get(edge.to_node_id);
-        if (!a || !b) continue;
-        const dx = b.x - a.x; const dy = b.y - a.y; const dz = b.z - a.z;
-        const dist = Math.hypot(dx, dy, dz) || 0.001;
-        const pull = (dist - desiredChord) * linkStrength;
-        const ux = (dx / dist) * pull; const uy = (dy / dist) * pull; const uz = (dz / dist) * pull;
-        if (!a.fixed) { a.fx += ux; a.fy += uy; a.fz += uz; }
-        if (!b.fixed) { b.fx -= ux; b.fy -= uy; b.fz -= uz; }
-      }
-      for (const item of list) {
-        if (item.fixed) continue;
-        const step = Math.hypot(item.fx, item.fy, item.fz);
-        const cap = 0.14 * cool;
-        const scale = step > cap ? cap / step : cool;
-        item.x += item.fx * scale; item.y += item.fy * scale; item.z += item.fz * scale;
-        const len = Math.hypot(item.x, item.y, item.z) || 1;
-        item.x = (item.x / len) * item.shellR;
-        item.y = (item.y / len) * item.shellR;
-        item.z = (item.z / len) * item.shellR;
-      }
-    }
-  }
-
-  // Obsidian-style 2D force-directed physics step (bounded & NaN-safe).
-  function stepForce2D(alpha) {
+  // Deterministic, bounded, NaN-safe Obsidian-like force physics. Cooling stops
+  // the simulation; no perpetual animation keeps the layout alive.
+  function stepPhysics(alpha) {
     const list = [...graphNodes.values()];
     const total = list.length;
     if (total <= 1) return 0;
-    const density = densityScaleFor(total);
-    const charge = settings.repelForce * (0.48 + 0.52 * density);
-    const desiredDist = settings.linkDistance * (0.58 + 0.42 * density);
-    const linkK = settings.linkForce;
-    const centerK = settings.centerForce;
-    const pad = total <= 30 ? 28 : Math.max(11, Math.round(26 * density));
-    const stride = total > 240 ? Math.ceil(total / 80) : 1;
-
+    for (const item of list) { item.fx = 0; item.fy = 0; }
+    const repelScale = settings.repelForce * 0.08 * alpha;
     for (let i = 0; i < total; i += 1) {
       const a = list[i];
-      for (let j = i + 1; j < total; j += stride) {
+      for (let j = i + 1; j < total; j += 1) {
         const b = list[j];
-        let dx = b.x2 - a.x2; let dy = b.y2 - a.y2;
+        let dx = b.x2 - a.x2;
+        let dy = b.y2 - a.y2;
         let d2 = dx * dx + dy * dy;
-        if (d2 < 1) { dx = 1.2; dy = 0.7; d2 = 1.93; }
+        if (d2 < 0.01) {
+          dx = 0.3 + ((i * 7 + j * 3) % 11) * 0.05;
+          dy = 0.2 + ((i * 5 + j * 7) % 9) * 0.05;
+          d2 = dx * dx + dy * dy;
+        }
         const dist = Math.sqrt(d2);
-        const ux = dx / dist; const uy = dy / dist;
-        const rep = Math.min(24, (charge * stride * alpha) / Math.max(d2, 90));
-        if (!a.fixed2D) { a.vx -= ux * rep; a.vy -= uy * rep; }
-        if (!b.fixed2D) { b.vx += ux * rep; b.vy += uy * rep; }
-        const minDist = a.baseR + b.baseR + pad;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const rep = repelScale / Math.max(d2 / 100, 1);
+        a.fx -= ux * rep; a.fy -= uy * rep;
+        b.fx += ux * rep; b.fy += uy * rep;
+        const minDist = a.baseR + b.baseR + 14;
         if (dist < minDist) {
-          const push = (minDist - dist) * 0.24;
-          if (!a.fixed2D) { a.vx -= ux * push; a.vy -= uy * push; }
-          if (!b.fixed2D) { b.vx += ux * push; b.vy += uy * push; }
+          const push = (minDist - dist) * 0.5 * alpha;
+          a.fx -= ux * push; a.fy -= uy * push;
+          b.fx += ux * push; b.fy += uy * push;
         }
       }
     }
-
+    const linkK = settings.linkForce * 0.35;
+    const linkDist = settings.linkDistance;
+    const seenPairs = new Set();
     for (const edge of visibleEdges) {
+      const pairKey = edge.from_node_id < edge.to_node_id
+        ? `${edge.from_node_id}|${edge.to_node_id}`
+        : `${edge.to_node_id}|${edge.from_node_id}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
       const a = graphNodes.get(edge.from_node_id);
       const b = graphNodes.get(edge.to_node_id);
       if (!a || !b) continue;
-      const dx = b.x2 - a.x2; const dy = b.y2 - a.y2;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      const target = desiredDist + a.baseR + b.baseR;
-      const force = Math.max(-18, Math.min(18, (dist - target) * linkK * alpha));
-      const ux = dx / dist; const uy = dy / dist;
-      if (!a.fixed2D) { a.vx += ux * force; a.vy += uy * force; }
-      if (!b.fixed2D) { b.vx -= ux * force; b.vy -= uy * force; }
+      const dx = b.x2 - a.x2;
+      const dy = b.y2 - a.y2;
+      const dist = Math.hypot(dx, dy) || 1;
+      const force = (dist - linkDist) * linkK * alpha;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      a.fx += ux * force; a.fy += uy * force;
+      b.fx -= ux * force; b.fy -= uy * force;
     }
-
+    const centerK = settings.centerForce * 0.05 * alpha;
     let maxSpeed = 0;
     for (const item of list) {
-      if (item.fixed2D) { item.vx = 0; item.vy = 0; continue; }
-      const pull = centerK * (item.degree === 0 ? 0.55 : 1 + Math.min(1.2, Math.sqrt(item.degree) * 0.2));
-      item.vx -= item.x2 * pull * alpha;
-      item.vy -= item.y2 * pull * alpha;
-      item.vx = Math.max(-42, Math.min(42, item.vx * 0.74));
-      item.vy = Math.max(-42, Math.min(42, item.vy * 0.74));
-      if (Number.isFinite(item.vx) && Number.isFinite(item.vy)) {
-        item.x2 += item.vx;
-        item.y2 += item.vy;
-        maxSpeed = Math.max(maxSpeed, Math.hypot(item.vx, item.vy));
+      if (item.fixed2D) {
+        item.vx = 0; item.vy = 0;
+        continue;
       }
+      const centerFactor = item.degree === 0 ? 6 : 1;
+      const vx = (item.vx + item.fx - item.x2 * centerK * centerFactor) * 0.72;
+      const vy = (item.vy + item.fy - item.y2 * centerK * centerFactor) * 0.72;
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+        item.vx = 0; item.vy = 0;
+        continue;
+      }
+      let speed = Math.hypot(vx, vy);
+      if (speed > 22) {
+        item.vx = (vx / speed) * 22;
+        item.vy = (vy / speed) * 22;
+        speed = 22;
+      } else {
+        item.vx = vx;
+        item.vy = vy;
+      }
+      item.x2 += item.vx;
+      item.y2 += item.vy;
+      if (!Number.isFinite(item.x2) || !Number.isFinite(item.y2)) {
+        item.x2 = hash01(`${item.id}:fallbackx`) * 200 - 100;
+        item.y2 = hash01(`${item.id}:fallbacky`) * 200 - 100;
+        item.vx = 0; item.vy = 0;
+        speed = 0;
+      }
+      maxSpeed = Math.max(maxSpeed, speed);
     }
     return maxSpeed;
   }
 
-  function settleForce2D(iterations = 90) {
-    for (let step = 0; step < iterations; step += 1) {
-      const alpha = Math.max(0.06, 1 - step / iterations);
-      const speed = stepForce2D(alpha);
-      if (step > 25 && speed < 0.2) break;
+  function settlePhysics(iterations = 180) {
+    let maxSpeed = 0;
+    for (let i = 0; i < iterations; i += 1) {
+      const alpha = Math.max(0.05, 1 - i / iterations);
+      maxSpeed = stepPhysics(alpha);
+      if (i > 40 && maxSpeed < 0.06) break;
     }
-    simAlpha = 0;
-    simSteps = 0;
+    physicsAlpha = 0;
+    physicsSteps = 0;
+    return maxSpeed;
+  }
+
+  function ensurePhysicsLoop() {
+    if (destroyed || raf) return;
+    raf = requestAnimationFrame(stepPhysicsAnimation);
+  }
+
+  function stepPhysicsAnimation() {
+    raf = 0;
+    if (destroyed || !stage) return;
+    if (physicsAlpha <= 0.04) {
+      physicsAlpha = 0;
+      cachePositions(cacheKey, graphNodes);
+      render();
+      return;
+    }
+    const speed = stepPhysics(physicsAlpha);
+    physicsAlpha *= 0.94;
+    physicsSteps += 1;
+    render();
+    if (physicsAlpha > 0.045 && speed > 0.06 && physicsSteps < 160) {
+      raf = requestAnimationFrame(stepPhysicsAnimation);
+    } else {
+      physicsAlpha = 0;
+      cachePositions(cacheKey, graphNodes);
+      render();
+    }
+  }
+
+  function reheatPhysics(alpha = 0.55) {
+    if (reducedMotion() || graphNodes.size > 180) {
+      settlePhysics(graphNodes.size > 180 ? 70 : 120);
+      cachePositions(cacheKey, graphNodes);
+      render();
+      return;
+    }
+    physicsAlpha = Math.max(physicsAlpha, alpha);
+    physicsSteps = 0;
+    ensurePhysicsLoop();
+  }
+
+  function measureStage() {
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    stageSize = {
+      width: Math.max(320, Math.round(rect.width || stage.clientWidth || 960)),
+      height: Math.max(260, Math.round(rect.height || stage.clientHeight || 580)),
+    };
+    svg?.setAttribute('viewBox', `0 0 ${stageSize.width} ${stageSize.height}`);
   }
 
   function fitForce2D() {
     measureStage();
-    if (!graphNodes.size) { panX = stageSize.width / 2; panY = stageSize.height / 2; forceZoom = 1; return; }
+    if (!graphNodes.size) {
+      panX = stageSize.width / 2;
+      panY = stageSize.height / 2;
+      forceZoom = 1;
+      return;
+    }
     let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
     for (const item of graphNodes.values()) {
-      minX = Math.min(minX, item.x2 - item.baseR - 32);
-      maxX = Math.max(maxX, item.x2 + item.baseR + 32);
-      minY = Math.min(minY, item.y2 - item.baseR - 28);
-      maxY = Math.max(maxY, item.y2 + item.baseR + 32);
+      const pad = Math.max(18, item.baseR + 16);
+      minX = Math.min(minX, item.x2 - pad);
+      maxX = Math.max(maxX, item.x2 + pad);
+      minY = Math.min(minY, item.y2 - pad);
+      maxY = Math.max(maxY, item.y2 + pad);
     }
-    const pad = 48;
+    const pad = graphNodes.size <= 12 ? 64 : 44;
     const w = Math.max(120, maxX - minX);
     const h = Math.max(120, maxY - minY);
-    const maxFit = graphNodes.size <= 24 ? 1.35 : 1.05;
-    forceZoom = Math.max(0.28, Math.min(maxFit, Math.min((stageSize.width - pad * 2) / w, (stageSize.height - pad * 2) / h)));
+    const maxFit = graphNodes.size <= 24 ? PLACEMENT_LIMITS.maxFitSmall : PLACEMENT_LIMITS.maxFitLarge;
+    const fit = Math.min((stageSize.width - pad * 2) / w, (stageSize.height - pad * 2) / h);
+    forceZoom = Math.max(0.28, Math.min(maxFit, Number.isFinite(fit) ? fit : 1));
     panX = stageSize.width / 2 - ((minX + maxX) / 2) * forceZoom;
     panY = stageSize.height / 2 - ((minY + maxY) / 2) * forceZoom;
   }
 
-  function reheatForce2D(alpha = 0.55) {
-    if (isSphereMode()) return;
-    if (reducedMotion() || currentView.nodes.length > 180) {
-      settleForce2D(currentView.nodes.length > 180 ? 35 : 65);
-      projectAndRender();
-      return;
-    }
-    simAlpha = Math.max(simAlpha, alpha);
-    simSteps = 0;
-    ensureLoop();
+  function zoomBy(factor, anchorX = stageSize.width / 2, anchorY = stageSize.height / 2) {
+    const oldZoom = forceZoom;
+    const nextZoom = Math.max(0.25, Math.min(3.5, oldZoom * factor));
+    const worldX = (anchorX - panX) / oldZoom;
+    const worldY = (anchorY - panY) / oldZoom;
+    forceZoom = nextZoom;
+    panX = anchorX - worldX * nextZoom;
+    panY = anchorY - worldY * nextZoom;
+    render();
   }
 
-  function buildWirePaths(cx, cy, spherePx) {
-    const show = isSphereMode() && settings.showShell && currentView.nodes.length > 0;
-    const densityFade = currentView.nodes.length > 140 ? 0.26 : currentView.nodes.length > 60 ? 0.58 : 1;
-    if (backdropCircle) {
-      backdropCircle.style.display = show ? '' : 'none';
-      const rimR = spherePx * (FOV / (FOV - 0.15));
-      backdropCircle.setAttribute('cx', cx.toFixed(1));
-      backdropCircle.setAttribute('cy', cy.toFixed(1));
-      backdropCircle.setAttribute('r', (rimR * 1.03).toFixed(1));
-    }
-    if (rimCircle) {
-      rimCircle.style.display = show ? '' : 'none';
-      const rimR = spherePx * (FOV / (FOV - 0.12));
-      rimCircle.setAttribute('cx', cx.toFixed(1));
-      rimCircle.setAttribute('cy', cy.toFixed(1));
-      rimCircle.setAttribute('r', rimR.toFixed(1));
-      rimCircle.style.opacity = String((0.18 * densityFade).toFixed(3));
-    }
-    for (let i = 0; i < GREAT_CIRCLES.length; i += 1) {
-      const pair = wireElements[i];
-      if (!pair) continue;
-      if (!show) { pair.back.style.display = 'none'; pair.front.style.display = 'none'; continue; }
-      pair.back.style.display = ''; pair.front.style.display = '';
-      pair.back.style.opacity = String((0.06 * densityFade).toFixed(3));
-      pair.front.style.opacity = String((0.13 * densityFade).toFixed(3));
-      const pts = GREAT_CIRCLES[i];
-      let dBack = ''; let dFront = ''; let prevFront = null;
-      for (let j = 0; j < pts.length; j += 1) {
-        const p = rotatePoint(rotMat, pts[j].x, pts[j].y, pts[j].z);
-        const persp = FOV / (FOV - p.z);
-        const sx = cx + p.x * spherePx * persp;
-        const sy = cy + p.y * spherePx * persp;
-        const isFront = p.z >= 0;
-        const cmd = `${prevFront === isFront ? 'L' : 'M'}${sx.toFixed(1)} ${sy.toFixed(1)}`;
-        if (isFront) dFront += cmd; else dBack += cmd;
-        prevFront = isFront;
-      }
-      pair.back.setAttribute('d', dBack);
-      pair.front.setAttribute('d', dFront);
-    }
+  function resetView() {
+    fitForce2D();
+    render();
   }
 
-  function activeFilterSets() {
-    const query = searchQuery.trim().toLowerCase();
+  // ------------------------------------------------------------------ render
+
+  function hideContextMenu() {
+    if (contextMenu) contextMenu.hidden = true;
+  }
+
+  function hideSearchResults() {
+    if (searchResults) searchResults.hidden = true;
+  }
+
+  function hideTooltip() {
+    if (tooltip) tooltip.hidden = true;
+  }
+
+  function showMiniNotice(text) {
+    if (!noticeToast) return;
+    noticeToast.textContent = text;
+    noticeToast.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { if (noticeToast) noticeToast.hidden = true; }, 1900);
+  }
+
+  function matchSetFor(query) {
     const matched = new Set();
-    if (query) {
-      for (const node of currentView.nodes) {
-        if (`${node.title || ''} ${node.path || ''}`.toLowerCase().includes(query)) matched.add(node.node_id);
-      }
+    const needle = String(query ?? '').trim().toLowerCase();
+    if (!needle) return matched;
+    for (const node of currentView.nodes) {
+      if (`${node.title || ''} ${node.path || ''}`.toLowerCase().includes(needle)) matched.add(node.node_id);
     }
+    return matched;
+  }
+
+  function updateCamera() {
+    if (!camera) return;
+    camera.setAttribute('transform', `translate(${panX.toFixed(2)} ${panY.toFixed(2)}) scale(${forceZoom.toFixed(4)})`);
+    for (const item of graphNodes.values()) {
+      item.sx = panX + item.x2 * forceZoom;
+      item.sy = panY + item.y2 * forceZoom;
+    }
+  }
+
+  function render() {
+    if (!svg || !nodesLayer || destroyed) return;
+    updateCamera();
+    const query = searchQuery.trim().toLowerCase();
+    const matched = matchSetFor(query);
     const hoverNeighbors = hoveredId ? neighborsOf(hoveredId) : new Set();
     const selectNeighbors = selectedNodeId ? neighborsOf(selectedNodeId) : new Set();
-    return { query, matched, hoverNeighbors, selectNeighbors };
+    const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
+
+    renderEdges({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, selectedEdgeId });
+    renderNodes({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, focusId });
+    renderLabels({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, focusId });
+    renderEdgeCard();
+    root.dataset.settled = physicsAlpha > 0.05 ? 'false' : 'true';
+    root.dataset.zoom = forceZoom.toFixed(2);
+    root.dataset.totalIndexed = String(state.graph?.total_nodes ?? currentFull.nodes.length);
+    root.dataset.returnedNodes = String(state.graph?.nodes?.length ?? currentFull.nodes.length);
+    const realRendered = currentView.nodes.filter(node => !node.stub).length;
+    root.dataset.renderedNodes = String(realRendered);
+    root.dataset.renderedStubs = String(currentView.nodes.length - realRendered);
+    root.dataset.renderedEdges = String(currentView.edges.length);
   }
 
-  function projectAndRender() {
-    if (!svg || !nodesLayer) return;
-    const sphereMode = isSphereMode();
-    const cx = stageSize.width / 2;
-    const cy = stageSize.height / 2;
-    const spherePx = spherePixelRadius();
-    const zoomSizeFactor = Math.pow(sphereMode ? sphereZoom : forceZoom, 0.35);
-
-    if (stage) {
-      stage.classList.toggle('ms-graph-stage-sphere', sphereMode);
-      stage.classList.toggle('ms-graph-stage-force', !sphereMode);
-      stage.dataset.zoom = (sphereMode ? sphereZoom : forceZoom).toFixed(2);
-      stage.dataset.mode = settings.layoutMode;
-    }
-    buildWirePaths(cx, cy, spherePx);
-
-    const { query, matched, hoverNeighbors, selectNeighbors } = activeFilterSets();
-    const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
-    const hasHighlight = Boolean(hoveredId || query);
-
-    // 1. Project nodes (3D sphere OR 2D force-directed).
-    for (const item of graphNodes.values()) {
-      if (sphereMode) {
-        const p = rotatePoint(rotMat, item.x, item.y, item.z);
-        const persp = FOV / (FOV - p.z);
-        item.rx = p.x; item.ry = p.y; item.rz = p.z;
-        item.sx = cx + p.x * spherePx * persp;
-        item.sy = cy + p.y * spherePx * persp;
-        item.depth01 = Math.max(0, Math.min(1, (p.z + 1) * 0.5));
-        item.sr = Math.max(2.1, item.baseR * (0.68 + 0.46 * item.depth01) * zoomSizeFactor);
-      } else {
-        item.rx = 0; item.ry = 0; item.rz = 1;
-        item.sx = panX + item.x2 * forceZoom;
-        item.sy = panY + item.y2 * forceZoom;
-        item.depth01 = 1;
-        item.sr = Math.max(2.6, item.baseR * Math.max(0.75, Math.min(1.5, zoomSizeFactor)));
-      }
-    }
-
-    // 2. Render edges with semantic distinction & direction arrows.
-    const baseEdgeW = (settings.linkThickness || 1) * (currentView.nodes.length > 100 ? 0.72 : 0.9);
-    const showGlobalArrows = Boolean(settings.showArrows);
+  function renderEdges({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, selectedEdgeId: selectedEdge }) {
+    const highlightId = hover || selected;
+    const hasQuery = Boolean(query);
+    const baseWidth = (settings.linkThickness || 1) * (currentView.nodes.length > 120 ? 0.85 : 1);
     for (const entry of edgeElements.values()) {
-      const from = graphNodes.get(entry.edge.from_node_id);
-      const to = graphNodes.get(entry.edge.to_node_id);
+      const edge = entry.edge;
+      const from = graphNodes.get(edge.from_node_id);
+      const to = graphNodes.get(edge.to_node_id);
       if (!from || !to) continue;
-      const zMid = sphereMode ? (from.depth01 + to.depth01) * 0.5 : 0.85;
-      const isHoverEdge = Boolean(hoveredId) && (entry.edge.from_node_id === hoveredId || entry.edge.to_node_id === hoveredId);
-      const isSelEdge = Boolean(selectedNodeId) && (entry.edge.from_node_id === selectedNodeId || entry.edge.to_node_id === selectedNodeId);
-      const isPickedEdge = entry.edge.edge_id === selectedEdgeId;
-      const isActive = isHoverEdge || isSelEdge || isPickedEdge;
-      const isDim = hasHighlight && !isHoverEdge && !(query && matched.has(entry.edge.from_node_id) && matched.has(entry.edge.to_node_id));
-
-      // Shorten endpoint to stop cleanly at target circle edge when arrows are visible.
-      const dx = to.sx - from.sx; const dy = to.sy - from.sy;
+      const dx = to.x2 - from.x2;
+      const dy = to.y2 - from.y2;
       const dist = Math.hypot(dx, dy) || 1;
-      const needsArrow = showGlobalArrows || (isActive && entry.edge.kind === 'relation');
-      const padEnd = needsArrow ? to.sr + 3.5 : 0;
-      const x2 = dist > padEnd + 4 ? to.sx - (dx / dist) * padEnd : to.sx;
-      const y2 = dist > padEnd + 4 ? to.sy - (dy / dist) * padEnd : to.sy;
-
-      entry.line.setAttribute('x1', from.sx.toFixed(1));
-      entry.line.setAttribute('y1', from.sy.toFixed(1));
-      entry.line.setAttribute('x2', x2.toFixed(1));
-      entry.line.setAttribute('y2', y2.toFixed(1));
-      entry.line.classList.toggle('active', isActive);
-      entry.line.classList.toggle('selected', isPickedEdge);
-      entry.line.classList.toggle('ms-dim', isDim);
-
-      const category = edgeCategory(entry.edge);
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const offset = entry.offset;
+      let x1 = from.x2 + nx * offset;
+      let y1 = from.y2 + ny * offset;
+      let x2 = to.x2 + nx * offset;
+      let y2 = to.y2 + ny * offset;
+      const isHoverEdge = Boolean(hover) && (edge.from_node_id === hover || edge.to_node_id === hover);
+      const isSelEdge = Boolean(selected) && (edge.from_node_id === selected || edge.to_node_id === selected);
+      const isPickedEdge = edge.edge_id === selectedEdge;
+      const isActive = isHoverEdge || isSelEdge || isPickedEdge;
+      const queryEdge = hasQuery && matched.has(edge.from_node_id) && matched.has(edge.to_node_id);
+      const isDim = (highlightId && !isActive) || (hasQuery && !queryEdge && !isActive);
+      const needsArrow = Boolean(settings.showArrows) || (isActive && edge.kind === 'relation') || isPickedEdge;
+      if (needsArrow) {
+        const padEnd = to.baseR + 2.5;
+        if (dist > padEnd + 6) {
+          x2 -= (dx / dist) * padEnd;
+          y2 -= (dy / dist) * padEnd;
+        }
+      }
+      entry.line.setAttribute('x1', x1.toFixed(2));
+      entry.line.setAttribute('y1', y1.toFixed(2));
+      entry.line.setAttribute('x2', x2.toFixed(2));
+      entry.line.setAttribute('y2', y2.toFixed(2));
+      if (entry.hit) {
+        entry.hit.setAttribute('x1', x1.toFixed(2));
+        entry.hit.setAttribute('y1', y1.toFixed(2));
+        entry.hit.setAttribute('x2', x2.toFixed(2));
+        entry.hit.setAttribute('y2', y2.toFixed(2));
+      }
+      const category = edgeCategory(edge);
       if (needsArrow) {
         entry.line.setAttribute('marker-end', `url(#ms-arrow-${category === 'semantic' ? 'semantic' : category === 'source' ? 'source' : 'wikilink'})`);
       } else {
         entry.line.removeAttribute('marker-end');
       }
+      entry.line.classList.toggle('active', isActive);
+      entry.line.classList.toggle('selected', isPickedEdge);
+      entry.line.classList.toggle('ms-dim', isDim);
+      entry.line.classList.toggle('ms-gedge-match', queryEdge && !isDim);
 
-      const semColor = entry.edge.kind === 'relation' ? SEMANTIC_COLORS[entry.edge.relation_type] : null;
-      if (semColor && isActive) entry.line.style.stroke = semColor;
+      const semanticColor = edge.kind === 'relation' ? SEMANTIC_COLORS[edge.relation_type] : null;
+      if (semanticColor && isActive) entry.line.style.stroke = semanticColor;
+      else if (semanticColor && queryEdge) entry.line.style.stroke = semanticColor;
       else entry.line.style.removeProperty('stroke');
 
       let opacity;
-      if (isPickedEdge) opacity = 0.96;
+      if (isPickedEdge) opacity = 0.92;
       else if (isActive) opacity = 0.78;
-      else if (isDim) opacity = 0.04;
-      else if (sphereMode) opacity = 0.055 + 0.24 * Math.pow(zMid, 1.4);
-      else opacity = entry.edge.kind === 'relation' ? 0.36 : 0.22;
+      else if (isDim) opacity = 0.05;
+      else if (queryEdge) opacity = 0.48;
+      else opacity = edge.kind === 'relation' ? 0.32 : edge.kind === 'source' ? 0.26 : 0.18;
       entry.line.style.strokeOpacity = opacity.toFixed(3);
-      entry.line.style.strokeWidth = `${(isPickedEdge ? baseEdgeW * 2.1 : isActive ? baseEdgeW * 1.55 : baseEdgeW * (sphereMode ? 0.72 + 0.4 * zMid : 0.95)).toFixed(2)}px`;
-
-      if (entry.label) {
-        entry.label.setAttribute('x', ((from.sx + to.sx) * 0.5).toFixed(1));
-        entry.label.setAttribute('y', ((from.sy + to.sy) * 0.5 - 5).toFixed(1));
-        entry.label.style.opacity = isActive ? '0.92' : '0';
-      }
+      entry.line.style.strokeWidth = `${(isPickedEdge ? baseWidth * 2 : isActive ? baseWidth * 1.5 : baseWidth).toFixed(2)}px`;
     }
+  }
 
-    // 3. Render nodes across 5 depth bands (zero DOM thrashing).
+  function renderNodes({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, focusId }) {
+    const hasQuery = Boolean(query);
     for (const [id, entry] of nodeElements) {
       const item = graphNodes.get(id);
       if (!item) continue;
-      const isHover = id === hoveredId;
+      const isHover = id === hover;
       const isNeighbor = hoverNeighbors.has(id);
-      const isSelected = id === selectedNodeId;
+      const isSelected = id === selected;
       const isSelNeighbor = selectNeighbors.has(id);
       const isFocus = id === focusId;
       const isMatch = matched.has(id);
-      const isDim = (Boolean(hoveredId) && !isHover && !isNeighbor && !isSelected)
-        || (Boolean(query) && !isMatch && !isHover && !isSelected);
-
-      const band = isHover || isSelected
-        ? DEPTH_BANDS - 1
-        : sphereMode
-          ? Math.max(0, Math.min(DEPTH_BANDS - 1, Math.floor(item.depth01 * DEPTH_BANDS)))
-          : (isNeighbor || isFocus ? 3 : 2);
-      if (entry.band !== band && depthBands[band]) {
-        depthBands[band].append(entry.group);
-        entry.band = band;
-      }
-
-      const r = isHover ? item.sr * 1.28 : isSelected ? item.sr * 1.2 : item.sr;
-      entry.group.setAttribute('transform', `translate(${item.sx.toFixed(1)} ${item.sy.toFixed(1)})`);
-      entry.circle.setAttribute('r', r.toFixed(2));
-      entry.halo.setAttribute('r', (r + 3.4).toFixed(2));
-
-      let alpha;
-      if (isHover || isSelected || isMatch) alpha = 1;
-      else if (isNeighbor || isSelNeighbor || isFocus) alpha = sphereMode ? Math.max(0.75, 0.3 + 0.7 * item.depth01) : 0.96;
-      else if (isDim) alpha = sphereMode ? 0.08 + 0.08 * item.depth01 : 0.14;
-      else alpha = sphereMode ? 0.18 + 0.80 * Math.pow(item.depth01, 1.25) : 0.92;
-      entry.group.style.opacity = alpha.toFixed(3);
-
+      const isDim = (Boolean(hover) && !isHover && !isNeighbor && !isSelected)
+        || (hasQuery && !isMatch && !isHover && !isSelected);
+      const scale = isHover ? 1.28 : isSelected ? 1.16 : isFocus ? 1.12 : 1;
+      const radius = Math.max(2, item.baseR * scale);
+      entry.group.setAttribute('transform', `translate(${item.x2.toFixed(2)} ${item.y2.toFixed(2)})`);
+      entry.circle.setAttribute('r', radius.toFixed(2));
+      entry.halo.setAttribute('r', (radius + 4).toFixed(2));
+      entry.hit.setAttribute('r', (radius + 9).toFixed(2));
+      const highlight = isHover || isSelected || isMatch || isFocus;
+      let opacity;
+      if (highlight) opacity = 1;
+      else if (isNeighbor || isSelNeighbor) opacity = 0.94;
+      else if (isDim) opacity = 0.16;
+      else opacity = 0.9;
+      entry.group.style.opacity = opacity.toFixed(3);
       entry.group.classList.toggle('ms-hovered', isHover);
-      entry.group.classList.toggle('ms-neighbor', isNeighbor);
+      entry.group.classList.toggle('ms-neighbor', isNeighbor || isSelNeighbor);
       entry.group.classList.toggle('selected', isSelected);
       entry.group.classList.toggle('ms-focus', isFocus);
       entry.group.classList.toggle('ms-match', isMatch);
       entry.group.classList.toggle('ms-dim', isDim);
-
       const color = resolveNodeColor(item.node);
       if (color) {
         entry.group.classList.add('ms-colored');
@@ -895,41 +836,36 @@ export function renderGraphView(ws, host) {
         entry.group.style.removeProperty('--folder-color');
       }
     }
-
-    // 4. Collision-free selective labels (adaptive for both 3D sphere and 2D force).
-    updateSelectiveLabels({ query, matched, hoverNeighbors, selectNeighbors, focusId });
   }
 
-  function updateSelectiveLabels({ query, matched, hoverNeighbors, selectNeighbors, focusId }) {
+  function renderLabels({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, focusId }) {
     if (!labelsLayer) return;
-    if (settings.showLabels === 'none') {
+    const mode = settings.showLabels || 'auto';
+    if (mode === 'none') {
       for (const entry of labelElements.values()) entry.text.style.display = 'none';
+      root.dataset.visibleLabels = '0';
       return;
     }
-
-    const sphereMode = isSphereMode();
-    const total = currentView.nodes.length;
     const placedBoxes = [];
     const shown = new Map();
-
-    const tryPlace = (id, opacity, emphasis, checkOverlap) => {
+    const tryPlace = (id, opacity, emphasis, checkOverlap = true) => {
       if (shown.has(id)) return false;
       const item = graphNodes.get(id);
       const entry = labelElements.get(id);
       if (!item || !entry) return false;
-      if (item.sx < -40 || item.sx > stageSize.width + 40 || item.sy < -20 || item.sy > stageSize.height + 20) return false;
-      const text = emphasis ? truncate(item.node.title, 20) : entry.shortTitle;
+      const screenRadius = Math.max(2, item.baseR * forceZoom);
+      if (item.sx < -60 || item.sx > stageSize.width + 60 || item.sy < -30 || item.sy > stageSize.height + 30) return false;
+      const text = truncate(item.node.title || item.node.node_id, emphasis ? 24 : 18);
       const fontSize = emphasis ? 12 : 11;
-      const w = estimateLabelWidth(text, fontSize);
-      const h = fontSize + 5;
+      const width = estimateLabelWidth(text, fontSize);
+      const height = fontSize + 4;
       const lx = item.sx;
-      const ly = item.sy + item.sr + 13;
-      const padX = emphasis ? 6 : 16;
-      const padY = emphasis ? 4 : 11;
-      const box = { x1: lx - w * 0.5 - padX, x2: lx + w * 0.5 + padX, y1: ly - h - padY * 0.5, y2: ly + padY * 0.5 };
+      let ly = item.sy + screenRadius + 13;
+      if (ly > stageSize.height - 6) ly = item.sy - screenRadius - 7;
+      const box = { x1: lx - width * 0.5, x2: lx + width * 0.5, y1: ly - fontSize, y2: ly + 3 };
       if (checkOverlap) {
         for (const other of placedBoxes) {
-          if (box.x1 < other.x2 && box.x2 > other.x1 && box.y1 < other.y2 && box.y2 > other.y1) return false;
+          if (box.x1 < other.x2 + 6 && box.x2 > other.x1 - 6 && box.y1 < other.y2 + 3 && box.y2 > other.y1 - 3) return false;
         }
       }
       placedBoxes.push(box);
@@ -937,76 +873,47 @@ export function renderGraphView(ws, host) {
       return true;
     };
 
-    // Priority 1: hovered, selected, local focus, and search matches.
-    if (hoveredId) tryPlace(hoveredId, 1, true, false);
-    if (selectedNodeId) tryPlace(selectedNodeId, 1, true, false);
-    if (focusId) tryPlace(focusId, 1, true, false);
+    // Focus states always win: hovered, selected, local centre, search hits.
+    if (hover) tryPlace(hover, 1, true, false);
+    if (selected) tryPlace(selected, 1, true, true);
+    if (focusId) tryPlace(focusId, 1, true, true);
     if (query) {
       const matches = [...matched]
         .map(id => graphNodes.get(id))
         .filter(Boolean)
-        .sort((a, b) => b.rz - a.rz || b.degree - a.degree);
-      for (const item of matches.slice(0, 12)) tryPlace(item.id, 1, true, true);
+        .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+      for (const item of matches.slice(0, 10)) tryPlace(item.id, 1, true, true);
     }
 
-    // Priority 2: direct neighbors of hovered or selected node (collision-checked).
-    const activeNeighbors = hoveredId ? hoverNeighbors : (selectedNodeId ? selectNeighbors : null);
-    if (activeNeighbors && activeNeighbors.size) {
-      const list = [...activeNeighbors]
+    const neighborSet = hover ? hoverNeighbors : (selected ? selectNeighbors : null);
+    if (neighborSet && neighborSet.size) {
+      const neighbors = [...neighborSet]
         .map(id => graphNodes.get(id))
         .filter(Boolean)
-        .sort((a, b) => b.rz - a.rz || b.degree - a.degree);
-      let count = 0;
-      for (const item of list) {
-        if (count >= 6) break;
-        if (tryPlace(item.id, 0.92, false, true)) count += 1;
+        .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+      let placed = 0;
+      for (const item of neighbors) {
+        if (placed >= 6) break;
+        if (tryPlace(item.id, 0.92, false, true)) placed += 1;
       }
     }
 
-    // Priority 3: ambient labels (front hubs in sphere mode; zoom-thresholded collision-free in force mode).
-    if (!query && !hoveredId && (settings.showLabels === 'auto' || settings.showLabels === 'always')) {
-      const isAll = settings.showLabels === 'always';
-      if (sphereMode) {
-        let baseCap;
-        if (isAll) baseCap = Math.min(80, total);
-        else if (total <= 10) baseCap = 4;
-        else if (total <= 25) baseCap = 6;
-        else if (total <= 60) baseCap = 10;
-        else if (total <= 140) baseCap = 14;
-        else baseCap = 18;
-        const zoomBoost = sphereZoom > 1.2 ? Math.round((sphereZoom - 1.15) * 6) : 0;
-        const cap = isAll ? baseCap : Math.max(3, Math.min(26, Math.round((baseCap + zoomBoost) * (settings.labelDensity || 1))));
-        const minZ = isAll ? -0.15 : 0.22;
-        const candidates = [...graphNodes.values()]
-          .filter(item => item.rz > minZ)
-          .sort((a, b) => (b.degree * 2.4 + b.rz * 1.9) - (a.degree * 2.4 + a.rz * 1.9));
-        let placed = 0;
-        for (const item of candidates) {
-          if (placed >= cap) break;
-          const fade = isAll
-            ? Math.max(0.28, Math.min(0.95, (item.rz + 0.2) / 0.7))
-            : Math.max(0, Math.min(0.92, (item.rz - minZ) / 0.36));
-          if (fade <= 0.04) continue;
-          if (tryPlace(item.id, fade, false, !isAll)) placed += 1;
-        }
-      } else {
-        // Obsidian-style zoom fade threshold + strict collision detection in 2D force mode.
-        const threshold = settings.textFadeThreshold || 0.95;
-        const zoomFade = isAll
-          ? 0.92
-          : Math.max(0, Math.min(0.94, (forceZoom - threshold * 0.55) / Math.max(0.28, threshold * 0.65)));
-        const baseCap = isAll
-          ? Math.min(90, total)
-          : Math.round((total <= 25 ? 7 : total <= 80 ? 12 : 18) * (0.45 + 1.1 * zoomFade) * (settings.labelDensity || 1));
-        const candidates = [...graphNodes.values()].sort((a, b) => b.degree - a.degree);
-        let placed = 0;
-        for (const item of candidates) {
-          if (placed >= baseCap) break;
-          // At overview zoom below threshold, still let top hubs show softly if well-spaced.
-          const op = isAll ? 0.92 : (placed < 5 && total <= 30 ? Math.max(0.75, zoomFade) : zoomFade);
-          if (op <= 0.06) continue;
-          if (tryPlace(item.id, op, false, true)) placed += 1;
-        }
+    const isAll = mode === 'always';
+    const threshold = settings.textFadeThreshold || 1.55;
+    const showAmbient = isAll || (mode === 'auto' && forceZoom >= threshold && !query);
+    if (showAmbient) {
+      const zoomFade = isAll
+        ? 0.92
+        : Math.max(0.18, Math.min(0.94, (forceZoom - threshold + 0.35) / Math.max(0.35, threshold * 0.8)));
+      const density = settings.labelDensity || 1;
+      const cap = isAll
+        ? Math.max(1, Math.round(graphNodes.size * Math.min(1, density)))
+        : Math.max(2, Math.round((graphNodes.size <= 30 ? 10 : graphNodes.size <= 100 ? 16 : 24) * density));
+      const candidates = [...graphNodes.values()].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+      let placed = 0;
+      for (const item of candidates) {
+        if (placed >= cap) break;
+        if (tryPlace(item.id, zoomFade, false, true)) placed += 1;
       }
     }
 
@@ -1023,126 +930,327 @@ export function renderGraphView(ws, host) {
         entry.currentText = spec.text;
       }
     }
+    root.dataset.visibleLabels = String(shown.size);
   }
 
-  function focusNodeInView(nodeId) {
-    const item = graphNodes.get(nodeId);
-    if (!item) return;
-    if (isSphereMode()) {
-      if (reducedMotion()) return;
-      const p = rotatePoint(rotMat, item.x, item.y, item.z);
-      const len = Math.hypot(p.x, p.y, p.z) || 1;
-      const ux = p.x / len; const uy = p.y / len; const uz = p.z / len;
-      if (uz > 0.86) return;
-      let ax = uy; let ay = -ux;
-      if (Math.hypot(ax, ay) < 1e-4) { ax = 0; ay = 1; }
-      const angle = Math.acos(Math.max(-1, Math.min(1, uz)));
-      focusAnim = { ax, ay, az: 0, remaining: angle };
-      velX = 0; velY = 0;
-      ensureLoop();
-    } else {
-      forceZoom = Math.max(forceZoom, 1.05);
-      panX = stageSize.width / 2 - item.x2 * forceZoom;
-      panY = stageSize.height / 2 - item.y2 * forceZoom;
-      projectAndRender();
+  function renderElements() {
+    if (!edgesLayer || !nodesLayer || !labelsLayer) return;
+    edgesLayer.replaceChildren();
+    labelsLayer.replaceChildren();
+    nodesLayer.replaceChildren();
+    nodeElements = new Map();
+    labelElements = new Map();
+    edgeElements = new Map();
+
+    const nodeIds = new Set(currentView.nodes.map(node => node.node_id));
+    const nodeById = new Map(currentView.nodes.map(node => [node.node_id, node]));
+
+    // Parallel provenance edges share endpoints; offset them slightly so a
+    // wikilink and an MKP relation stay independently visible and clickable.
+    const pairGroups = new Map();
+    const validEdges = currentView.edges.filter(edge => nodeIds.has(edge.from_node_id) && nodeIds.has(edge.to_node_id));
+    for (const edge of validEdges) {
+      const key = edge.from_node_id < edge.to_node_id
+        ? `${edge.from_node_id}|${edge.to_node_id}`
+        : `${edge.to_node_id}|${edge.from_node_id}`;
+      if (!pairGroups.has(key)) pairGroups.set(key, []);
+      pairGroups.get(key).push(edge);
     }
-  }
-
-  function stepAnimation() {
-    raf = 0;
-    if (destroyed || !stage) return;
-    let moved = false;
-
-    if (isSphereMode()) {
-      if (focusAnim) {
-        const step = Math.min(focusAnim.remaining, Math.max(0.015, focusAnim.remaining * 0.2));
-        rotMat = matMul(matRotAxis(focusAnim.ax, focusAnim.ay, focusAnim.az, step), rotMat);
-        focusAnim.remaining -= step;
-        if (focusAnim.remaining < 0.004) focusAnim = null;
-        moved = true;
-      } else if (!dragState) {
-        if (Math.abs(velX) > 0.00025 || Math.abs(velY) > 0.00025) {
-          rotMat = matMul(matRotAxis(0, 1, 0, velX), rotMat);
-          rotMat = matMul(matRotAxis(1, 0, 0, velY), rotMat);
-          velX *= 0.935; velY *= 0.935;
-          moved = true;
-        } else {
-          velX = 0; velY = 0;
-          if (shouldAutoRotate()) {
-            rotMat = matMul(matRotAxis(0.14, 1, 0, 0.0022), rotMat);
-            moved = true;
-          }
-        }
-      }
-      if (moved) {
-        frameCount += 1;
-        if (frameCount % 90 === 0) rotMat = matOrthonormalize(rotMat);
-        projectAndRender();
-      }
-      if (focusAnim || Math.abs(velX) > 0.00025 || Math.abs(velY) > 0.00025 || shouldAutoRotate()) {
-        raf = requestAnimationFrame(stepAnimation);
-      }
-    } else if (simAlpha > 0.02 && simSteps < 90) {
-      const speed = stepForce2D(simAlpha);
-      simAlpha *= 0.92;
-      simSteps += 1;
-      projectAndRender();
-      if (simAlpha > 0.02 && speed > 0.22 && simSteps < 90) {
-        raf = requestAnimationFrame(stepAnimation);
-      } else {
-        simAlpha = 0;
-      }
+    const offsetByEdge = new Map();
+    for (const group of pairGroups.values()) {
+      group.forEach((edge, index) => {
+        offsetByEdge.set(edge.edge_id, (index - (group.length - 1) / 2) * 5);
+      });
     }
+
+    for (const edge of validEdges) {
+      const category = edgeCategory(edge);
+      const line = svgNode('line', {
+        class: `ms-gedge ms-gedge-${category}${edge.dangling ? ' ms-gedge-dangling' : ''}`,
+        'data-edge-id': edge.edge_id,
+      });
+      const title = svgNode('title');
+      const fromTitle = nodeById.get(edge.from_node_id)?.title ?? edge.from_node_id;
+      const toTitle = nodeById.get(edge.to_node_id)?.title ?? edge.to_node_id;
+      title.textContent = edge.kind === 'relation'
+        ? `${fromTitle} → ${toTitle} · ${relationTypeLabel(edge.relation_type)}`
+        : edge.kind === 'source'
+          ? `来源：${fromTitle} → ${toTitle}`
+          : `双链：${fromTitle} → ${toTitle}`;
+      const hit = svgNode('line', {
+        class: 'ms-gedge-hit',
+        'data-edge-id': edge.edge_id,
+      });
+      hit.addEventListener('click', event => {
+        event.stopPropagation();
+        hideContextMenu();
+        selectEdge(edge.edge_id);
+      });
+      line.append(title);
+      line.addEventListener('click', event => {
+        event.stopPropagation();
+        hideContextMenu();
+        selectEdge(edge.edge_id);
+      });
+      edgesLayer.append(hit, line);
+      edgeElements.set(edge.edge_id, { edge, line, hit, offset: offsetByEdge.get(edge.edge_id) ?? 0 });
+    }
+
+    const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
+    for (const node of currentView.nodes) {
+      const item = graphNodes.get(node.node_id);
+      if (!item) continue;
+      const group = svgNode('g', {
+        class: `ms-gnode${node.node_type === 'source' || node.virtual === 'source' ? ' ms-gnode-source' : ''}${node.stub ? ' ms-gnode-stub' : ''}${node.node_id === selectedNodeId ? ' selected' : ''}${node.node_id === focusId ? ' ms-focus' : ''}`,
+        'data-node-id': node.node_id,
+        'data-node-type': node.node_type,
+        tabindex: node.node_id === (selectedNodeId ?? graphNodes.keys().next().value) ? '0' : '-1',
+        role: 'button',
+        'aria-label': `${node.title}（${nodeTypeLabel(node.node_type)}${item.degree ? `，${item.degree} 个连接` : ''}）`,
+      });
+      const hit = svgNode('circle', { class: 'ms-gnode-hit', r: (item.baseR + 9).toFixed(2) });
+      const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.baseR + 4).toFixed(2) });
+      const circle = svgNode('circle', { class: 'ms-gnode-shape', r: item.baseR.toFixed(2) });
+      const nodeTitle = svgNode('title');
+      nodeTitle.textContent = `${node.title}${node.path ? ` · ${node.path}` : ''}`;
+      group.append(hit, halo, circle, nodeTitle);
+
+      group.addEventListener('pointerenter', event => {
+        if (dragState?.moved) return;
+        hoveredId = node.node_id;
+        fillTooltip(item);
+        positionTooltip(event);
+        render();
+      });
+      group.addEventListener('pointermove', event => {
+        if (hoveredId === node.node_id) positionTooltip(event);
+      });
+      group.addEventListener('pointerleave', () => {
+        if (hoveredId !== node.node_id) return;
+        hoveredId = null;
+        hideTooltip();
+        render();
+      });
+      group.addEventListener('pointerdown', event => startNodeDrag(event, node.node_id));
+      group.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        hideTooltip();
+        openContextMenu(node.node_id, event.clientX, event.clientY);
+      });
+      group.addEventListener('dblclick', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!node.stub) openNode(node.node_id);
+      });
+      group.addEventListener('focus', () => {
+        for (const [id, entry] of nodeElements) entry.group.setAttribute('tabindex', id === node.node_id ? '0' : '-1');
+      });
+      group.addEventListener('keydown', event => handleNodeKey(event, node));
+
+      nodesLayer.append(group);
+      nodeElements.set(node.node_id, { node, group, circle, halo, hit });
+
+      const shortTitle = truncate(node.title, 18);
+      const label = svgNode('text', { class: 'ms-glabel', 'text-anchor': 'middle', 'data-node-id': node.node_id });
+      label.textContent = shortTitle;
+      label.style.display = 'none';
+      labelsLayer.append(label);
+      labelElements.set(node.node_id, { text: label, currentText: shortTitle, shortTitle });
+    }
+    root.dataset.mode = 'force';
+    root.dataset.labels = settings.showLabels;
+    root.dataset.arrows = settings.showArrows ? 'true' : 'false';
+    render();
   }
 
-  function ensureLoop() {
-    if (destroyed || raf) return;
-    const needSphere = isSphereMode() && (focusAnim || Math.abs(velX) > 0.00025 || Math.abs(velY) > 0.00025 || shouldAutoRotate());
-    const needForce = !isSphereMode() && simAlpha > 0.02;
-    if (needSphere || needForce) raf = requestAnimationFrame(stepAnimation);
+  function fillTooltip(item) {
+    if (!tooltip) return;
+    tooltip.replaceChildren();
+    tooltip.append(el('b', undefined, item.node.title || item.id));
+    tooltip.append(el('span', undefined, `${nodeTypeLabel(item.node.node_type)}${item.degree ? ` · ${item.degree} 个连接` : ''}`));
+    if (item.node.path) tooltip.append(el('span', 'ms-graph-tooltip-path', item.node.path));
+  }
+
+  function positionTooltip(event) {
+    if (!tooltip || !hoveredId || !stage) return;
+    if ((contextMenu && !contextMenu.hidden)) return;
+    const rect = stage.getBoundingClientRect();
+    tooltip.hidden = false;
+    const left = Math.max(8, Math.min(rect.width - 240, event.clientX - rect.left + 20));
+    const relativeY = event.clientY - rect.top;
+    const above = relativeY > 96;
+    const top = Math.max(8, Math.min(rect.height - 88, above ? relativeY - 78 : relativeY + 22));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
   }
 
   function renderEdgeCard() {
     if (!edgeCard) return;
-    if (!selectedEdgeId) { edgeCard.hidden = true; return; }
-    const entry = edgeElements.get(selectedEdgeId);
+    const entry = selectedEdgeId ? edgeElements.get(selectedEdgeId) : null;
     if (!entry) { edgeCard.hidden = true; return; }
     const edge = entry.edge;
     const fromItem = graphNodes.get(edge.from_node_id);
     const toItem = graphNodes.get(edge.to_node_id);
     if (!fromItem || !toItem) { edgeCard.hidden = true; return; }
-
     edgeCard.replaceChildren();
     const head = el('div', 'ms-edge-card-head');
     const badgeText = edge.kind === 'relation'
-      ? `MKP 语义关系 · ${relationTypeLabel(edge.relation_type)}`
+      ? `MKP 关系 · ${relationTypeLabel(edge.relation_type)}`
       : edge.kind === 'source'
         ? '来源关系'
-        : '双向链接（Wikilink）';
+        : 'Wikilink 双向链接';
     const closeBtn = el('button', 'ms-tool-btn');
-    closeBtn.type = 'button'; closeBtn.setAttribute('aria-label', '关闭关系详情');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭关系详情');
     closeBtn.append(iconNode('close', { size: 13 }));
-    closeBtn.addEventListener('click', () => { setSelectedEdge(null); ws.clearGraphSelection(); });
+    closeBtn.addEventListener('click', () => {
+      selectedEdgeId = null;
+      ws.clearGraphSelection();
+      render();
+    });
     head.append(el('span', 'ms-edge-card-badge', badgeText), closeBtn);
-
     const flow = el('div', 'ms-edge-card-flow');
     const fromBtn = el('button', 'ms-edge-card-node', truncate(fromItem.node.title, 22));
     fromBtn.type = 'button';
-    fromBtn.addEventListener('click', () => { selectNode(fromItem.id); });
+    if (!fromItem.node.stub) fromBtn.addEventListener('click', () => openNode(edge.from_node_id));
+    const arrow = el('span', 'ms-edge-card-arrow', edge.kind === 'wikilink' ? '↔' : '→');
     const toBtn = el('button', 'ms-edge-card-node', truncate(toItem.node.title, 22));
     toBtn.type = 'button';
-    toBtn.addEventListener('click', () => { selectNode(toItem.id); });
-    flow.append(fromBtn, el('span', 'ms-edge-card-arrow', '→'), toBtn);
-
-    const metaParts = [];
-    if (edge.status) metaParts.push(`状态：${edge.status}`);
-    if (Array.isArray(edge.sources) && edge.sources.length) metaParts.push(`${edge.sources.length} 条来源证据`);
-    if (edge.dangling) metaParts.push('未解析目标');
-
+    if (!toItem.node.stub) toBtn.addEventListener('click', () => openNode(edge.to_node_id));
+    flow.append(fromBtn, arrow, toBtn);
     edgeCard.append(head, flow);
+    const metaParts = [];
+    if (edge.relation_id) metaParts.push(`关系 ${shortId(edge.relation_id)}`);
+    if (edge.merged_relation_ids?.length > 1) metaParts.push(`合并同类型关系 ${edge.merged_relation_ids.length} 条`);
+    if (edge.status) metaParts.push(`状态 ${edge.status}`);
+    if (edge.sources?.length) metaParts.push(`来源 ${edge.sources.map(shortId).slice(0, 3).join('、')}${edge.sources.length > 3 ? ` 等 ${edge.sources.length} 条` : ''}`);
+    if (edge.dangling) metaParts.push('未解析目标');
     if (metaParts.length) edgeCard.append(el('div', 'ms-edge-card-meta', metaParts.join(' · ')));
     edgeCard.hidden = false;
   }
+
+  // ----------------------------------------------------------------- searching
+
+  function renderSearchResults() {
+    if (!searchResults) return;
+    const query = searchQuery.trim();
+    if (!query) { searchResults.hidden = true; searchResults.replaceChildren(); return; }
+    searchResults.replaceChildren();
+    searchResults.hidden = false;
+    const stateInfo = externalSearch;
+    if (stateInfo.query !== query || stateInfo.loading) {
+      searchResults.append(el('div', 'ms-graph-search-state', '正在搜索全部笔记…'));
+      return;
+    }
+    if (stateInfo.error) {
+      searchResults.append(el('div', 'ms-graph-search-state ms-error-line', stateInfo.error));
+      return;
+    }
+    const items = stateInfo.items ?? [];
+    if (!items.length) {
+      searchResults.append(el('div', 'ms-graph-search-state', '没有匹配的笔记。'));
+      return;
+    }
+    const visibleCount = items.filter(item => graphNodes.has(item.node_id)).length;
+    searchResults.append(el('div', 'ms-graph-search-caption', `全部索引命中 ${items.length} 条 · 当前图谱可见 ${visibleCount} 条`));
+    for (const hit of items.slice(0, 20)) {
+      const visible = graphNodes.has(hit.node_id);
+      const row = el('button', 'ms-graph-search-row');
+      row.type = 'button';
+      row.dataset.nodeId = hit.node_id;
+      row.append(
+        el('span', 'ms-graph-search-title', hit.title || hit.path || shortId(hit.node_id)),
+        el('span', 'ms-graph-search-path', hit.path || ''),
+        el('span', `ms-graph-search-badge${visible ? '' : ' is-hidden'}`, visible ? '当前图谱' : '不在有界视图'),
+      );
+      row.addEventListener('click', () => activateSearchHit(hit));
+      searchResults.append(row);
+    }
+  }
+
+  function activateSearchHit(hit) {
+    if (!hit?.node_id) return;
+    hideSearchResults();
+    if (graphNodes.has(hit.node_id)) {
+      selectNode(hit.node_id);
+      focusNodeInView(hit.node_id);
+    } else if (ws.openLocalGraph) {
+      ws.openLocalGraph(hit.node_id);
+    } else {
+      showMiniNotice('该节点不在当前有界图谱视图中');
+    }
+  }
+
+  function runGlobalSearch(query) {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      externalSearch = { query: '', loading: false, error: null, items: [] };
+      renderSearchResults();
+      return;
+    }
+    const seq = ++searchSeq;
+    externalSearch = { query: trimmed, loading: true, error: null, items: [] };
+    renderSearchResults();
+    if (typeof ws.searchGraphNodes !== 'function') {
+      externalSearch = { query: trimmed, loading: false, error: null, items: [] };
+      renderSearchResults();
+      return;
+    }
+    ws.searchGraphNodes(trimmed, 30).then(result => {
+      if (destroyed || seq !== searchSeq || searchQuery.trim() !== trimmed) return;
+      externalSearch = {
+        query: trimmed,
+        loading: false,
+        error: result?.error || null,
+        items: Array.isArray(result?.items) ? result.items : [],
+      };
+      renderSearchResults();
+    }).catch(error => {
+      if (destroyed || seq !== searchSeq || searchQuery.trim() !== trimmed) return;
+      externalSearch = { query: trimmed, loading: false, error: error?.message || '搜索失败', items: [] };
+      renderSearchResults();
+    });
+  }
+
+  function focusNodeInView(nodeId) {
+    const item = graphNodes.get(nodeId);
+    if (!item) return;
+    forceZoom = Math.max(forceZoom, Math.min(1.4, Math.max(1.0, forceZoom)));
+    panX = stageSize.width / 2 - item.x2 * forceZoom;
+    panY = stageSize.height / 2 - item.y2 * forceZoom;
+    render();
+  }
+
+  // ---------------------------------------------------------------- selection
+
+  function selectNode(nodeId) {
+    selectedNodeId = nodeId;
+    selectedEdgeId = null;
+    if (ws.selectGraphNode) ws.selectGraphNode(nodeId);
+    render();
+  }
+
+  function selectEdge(edgeId) {
+    selectedEdgeId = edgeId;
+    selectedNodeId = null;
+    if (ws.selectGraphEdge) ws.selectGraphEdge(edgeId);
+    render();
+  }
+
+  function clearSelection() {
+    selectedNodeId = null;
+    selectedEdgeId = null;
+    if (ws.clearGraphSelection) ws.clearGraphSelection();
+    render();
+  }
+
+  function openNode(nodeId) {
+    if (!nodeId || !ws.openGraphNode) return;
+    ws.openGraphNode(nodeId);
+  }
+
+  // ------------------------------------------------------------------- overlays
 
   function openContextMenu(nodeId, clientX, clientY) {
     if (!contextMenu || !stage) return;
@@ -1155,19 +1263,18 @@ export function renderGraphView(ws, host) {
       btn.addEventListener('click', () => { hideContextMenu(); handler(); });
       contextMenu.append(btn);
     };
-    addAction('打开笔记', () => openNode(nodeId));
+    if (!item.node.stub) addAction('打开笔记', () => openNode(nodeId));
     addAction('查看局部关系', () => {
       if (ws.openLocalGraph) ws.openLocalGraph(nodeId);
-      else { state.focusId = nodeId; ws.setGraphScope('local'); }
+      else if (ws.setGraphScope) { state.focusId = nodeId; ws.setGraphScope('local'); }
     });
-    addAction('聚焦此节点', () => selectNode(nodeId));
-    addAction('复制双链 [[标题]]', () => {
+    addAction('聚焦此节点', () => { selectNode(nodeId); focusNodeInView(nodeId); });
+    if (!item.node.stub) addAction('复制双链 [[标题]]', () => {
       const linkText = `[[${item.node.title || nodeId}]]`;
       if (ws.copyToClipboard) ws.copyToClipboard(linkText, '双链');
       else navigator.clipboard?.writeText?.(linkText).catch(() => {});
       showMiniNotice(`已复制 ${linkText}`);
     });
-
     const rect = stage.getBoundingClientRect();
     const left = Math.max(8, Math.min(rect.width - 178, clientX - rect.left));
     const top = Math.max(8, Math.min(rect.height - 156, clientY - rect.top));
@@ -1175,6 +1282,57 @@ export function renderGraphView(ws, host) {
     contextMenu.style.top = `${top}px`;
     contextMenu.hidden = false;
   }
+
+  function handleNodeKey(event, node) {
+    const key = event.key;
+    if (key === ' ' || key === 'Spacebar') {
+      event.preventDefault();
+      event.stopPropagation();
+      selectNode(node.node_id);
+      return;
+    }
+    if (key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      selectNode(node.node_id);
+      if (!node.stub) openNode(node.node_id);
+      return;
+    }
+    if (key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      hideContextMenu();
+      clearSelection();
+      return;
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
+    event.preventDefault();
+    const current = graphNodes.get(node.node_id);
+    if (!current) return;
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+    const neighborIds = [...neighborsOf(node.node_id)];
+    const candidateIds = neighborIds.length ? neighborIds : currentView.nodes.map(item => item.node_id).filter(id => id !== node.node_id);
+    const candidates = candidateIds.map(id => ({ id, item: graphNodes.get(id) })).filter(entry => entry.item);
+    if (!candidates.length) return;
+    candidates.sort((left, right) => {
+      const score = entry => {
+        const dx = entry.item.x2 - current.x2;
+        const dy = entry.item.y2 - current.y2;
+        const along = dx * dir[0] + dy * dir[1];
+        const cross = Math.abs(dx * dir[1] - dy * dir[0]);
+        return along > 0 ? cross : 1e6 + cross - along;
+      };
+      return score(left) - score(right);
+    });
+    const next = nodeElements.get(candidates[0].id);
+    if (next) {
+      for (const [id, entry] of nodeElements) entry.group.setAttribute('tabindex', id === next.node.node_id ? '0' : '-1');
+      next.group.focus();
+      selectNode(next.node.node_id);
+    }
+  }
+
+  // ------------------------------------------------------------------ settings
 
   function renderLegend() {
     if (!legendHost) return;
@@ -1190,286 +1348,14 @@ export function renderGraphView(ws, host) {
     if (!settings.colorByFolder) return;
     const folders = [...new Set(currentView.nodes.map(node => (node.path || '').split('/')[0]).filter(Boolean))].sort();
     for (const folder of folders.slice(0, 12)) {
+      const color = folderColor(folder);
+      if (!color) continue;
       const item = el('span', 'ms-graph-legend-item');
       const dot = el('i', 'ms-graph-legend-dot');
-      dot.style.background = folderColor(folder);
+      dot.style.background = color;
       item.append(dot, el('span', undefined, folder));
       legendHost.append(item);
     }
-  }
-
-  function renderElements() {
-    if (!edgesLayer || !nodesLayer || !labelsLayer) return;
-    edgesLayer.replaceChildren();
-    labelsLayer.replaceChildren();
-    for (const band of depthBands) band.replaceChildren();
-    nodeElements = new Map();
-    labelElements = new Map();
-    edgeElements = new Map();
-
-    const nodeIds = new Set(currentView.nodes.map(node => node.node_id));
-    const nodeById = new Map(currentView.nodes.map(node => [node.node_id, node]));
-
-    for (const edge of currentView.edges) {
-      if (!nodeIds.has(edge.from_node_id) || !nodeIds.has(edge.to_node_id)) continue;
-      const category = edgeCategory(edge);
-      const line = svgNode('line', {
-        class: `ms-gedge ms-gedge-${category}${edge.dangling ? ' ms-gedge-dangling' : ''}${edge.edge_id === selectedEdgeId ? ' selected' : ''}`,
-        'data-edge-id': edge.edge_id,
-      });
-      const title = svgNode('title');
-      const fromTitle = nodeById.get(edge.from_node_id)?.title ?? edge.from_node_id;
-      const toTitle = nodeById.get(edge.to_node_id)?.title ?? edge.to_node_id;
-      title.textContent = edge.kind === 'relation'
-        ? `${fromTitle} → ${toTitle} · ${relationTypeLabel(edge.relation_type)}`
-        : edge.kind === 'source'
-          ? `来源：${fromTitle} → ${toTitle}`
-          : `双链：${fromTitle} → ${toTitle}`;
-      line.append(title);
-      line.addEventListener('click', event => { event.stopPropagation(); hideContextMenu(); selectEdge(edge.edge_id); });
-      edgesLayer.append(line);
-      let label = null;
-      if (edge.kind === 'relation' && currentView.nodes.length <= 160) {
-        label = svgNode('text', { class: 'ms-gedge-label', 'text-anchor': 'middle', 'data-edge-id': edge.edge_id });
-        label.textContent = relationTypeLabel(edge.relation_type);
-        edgesLayer.append(label);
-      }
-      edgeElements.set(edge.edge_id, { edge, line, label });
-    }
-
-    const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
-    for (const node of currentView.nodes) {
-      const item = graphNodes.get(node.node_id);
-      if (!item) continue;
-      const group = svgNode('g', {
-        class: `ms-gnode${node.node_type === 'source' ? ' ms-gnode-source' : ''}${node.stub ? ' ms-gnode-stub' : ''}${node.node_id === selectedNodeId ? ' selected' : ''}${node.node_id === focusId ? ' ms-focus' : ''}`,
-        'data-node-id': node.node_id,
-        'data-node-type': node.node_type,
-        tabindex: node.node_id === (selectedNodeId ?? currentView.nodes[0]?.node_id) ? '0' : '-1',
-        role: 'button',
-        'aria-label': `${node.title}（${nodeTypeLabel(node.node_type)}${item.degree ? `，${item.degree} 个连接` : ''}）`,
-      });
-      const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.baseR + 3.4).toFixed(2) });
-      const circle = svgNode('circle', { class: 'ms-gnode-shape', r: item.baseR.toFixed(2) });
-      const nodeTitle = svgNode('title');
-      nodeTitle.textContent = `${node.title}${node.path ? ` · ${node.path}` : ''}`;
-      group.append(halo, circle, nodeTitle);
-
-      group.addEventListener('pointerenter', event => {
-        if (dragState?.moved) return;
-        hoveredId = node.node_id;
-        projectAndRender();
-        updateTooltipPosition(event);
-      });
-      group.addEventListener('pointerleave', () => { if (hoveredId === node.node_id) clearHover(); });
-      group.addEventListener('pointermove', event => { if (hoveredId === node.node_id) updateTooltipPosition(event); });
-      group.addEventListener('contextmenu', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (tooltip) tooltip.hidden = true;
-        openContextMenu(node.node_id, event.clientX, event.clientY);
-      });
-      group.addEventListener('focus', () => {
-        for (const [id, entry] of nodeElements) entry.group.setAttribute('tabindex', id === node.node_id ? '0' : '-1');
-      });
-      group.addEventListener('keydown', event => handleNodeKey(event, node));
-
-      depthBands[2].append(group);
-      nodeElements.set(node.node_id, { node, group, circle, halo, band: 2 });
-
-      const shortTitle = truncate(node.title, 14);
-      const label = svgNode('text', { class: 'ms-glabel', 'text-anchor': 'middle', 'data-node-id': node.node_id });
-      label.textContent = shortTitle;
-      label.style.display = 'none';
-      labelsLayer.append(label);
-      labelElements.set(node.node_id, { text: label, shortTitle, currentText: shortTitle });
-    }
-
-    root.dataset.labels = settings.showLabels;
-    root.dataset.arrows = settings.showArrows ? 'true' : 'false';
-    root.dataset.mode = settings.layoutMode;
-    root.dataset.settled = 'true';
-    projectAndRender();
-    renderEdgeCard();
-    ensureLoop();
-  }
-
-  function updateTooltipPosition(event) {
-    if (!tooltip || !hoveredId || !stage || (contextMenu && !contextMenu.hidden)) return;
-    const item = graphNodes.get(hoveredId);
-    if (!item) return;
-    const rect = stage.getBoundingClientRect();
-    tooltip.replaceChildren();
-    tooltip.append(el('b', undefined, item.node.title || item.id));
-    tooltip.append(el('span', undefined, `${nodeTypeLabel(item.node.node_type)}${item.degree ? ` · ${item.degree} 个连接` : ''}`));
-    if (item.node.path) tooltip.append(el('span', 'ms-graph-tooltip-path', item.node.path));
-    tooltip.hidden = false;
-    const left = Math.max(8, Math.min(rect.width - 236, event.clientX - rect.left + 22));
-    const top = Math.max(8, Math.min(rect.height - 86, event.clientY - rect.top - 22));
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-  }
-
-  function clearHover() {
-    if (!hoveredId) return;
-    hoveredId = null;
-    if (tooltip) tooltip.hidden = true;
-    projectAndRender();
-    ensureLoop();
-  }
-
-  function setSelectedNode(nodeId) {
-    selectedNodeId = nodeId;
-    selectedEdgeId = null;
-    renderEdgeCard();
-    projectAndRender();
-    if (nodeId) focusNodeInView(nodeId);
-    else ensureLoop();
-  }
-
-  function setSelectedEdge(edgeId) {
-    selectedEdgeId = edgeId;
-    selectedNodeId = null;
-    renderEdgeCard();
-    projectAndRender();
-  }
-
-  function selectNode(nodeId) {
-    setSelectedNode(nodeId);
-    ws.selectGraphNode(nodeId);
-  }
-
-  function selectEdge(edgeId) {
-    setSelectedEdge(edgeId);
-    ws.selectGraphEdge(edgeId);
-  }
-
-  function openNode(nodeId) {
-    if (!nodeId) return;
-    ws.openGraphNode(nodeId);
-  }
-
-  function zoomBy(factor, anchorX = stageSize.width / 2, anchorY = stageSize.height / 2) {
-    if (isSphereMode()) {
-      sphereZoom = Math.max(0.55, Math.min(2.6, sphereZoom * factor));
-    } else {
-      const oldZ = forceZoom;
-      const nextZ = Math.max(0.25, Math.min(3.5, oldZ * factor));
-      const wx = (anchorX - panX) / oldZ;
-      const wy = (anchorY - panY) / oldZ;
-      forceZoom = nextZ;
-      panX = anchorX - wx * nextZ;
-      panY = anchorY - wy * nextZ;
-    }
-    projectAndRender();
-  }
-
-  function resetView() {
-    if (isSphereMode()) {
-      rotMat = state.scope === 'local' ? matIdentity() : initialRotation();
-      sphereZoom = 1; velX = 0; velY = 0; focusAnim = null;
-    } else {
-      fitForce2D();
-    }
-    projectAndRender();
-    ensureLoop();
-  }
-
-  function switchLayoutMode(mode) {
-    const next = mode === 'force' ? 'force' : 'sphere';
-    if (settings.layoutMode === next) return;
-    settings.layoutMode = next;
-    storeSettings(settings);
-    const total = graphNodes.size;
-    for (const item of graphNodes.values()) item.baseR = baseRadiusFor(item.degree, total);
-    if (next === 'force') fitForce2D();
-    else { velX = 0; velY = 0; focusAnim = null; }
-    updateModeUI();
-    projectAndRender();
-    ensureLoop();
-  }
-
-  function updateModeUI() {
-    const sphereMode = isSphereMode();
-    root.dataset.mode = settings.layoutMode;
-    for (const btn of root.querySelectorAll('[data-layout-mode]')) {
-      const active = btn.dataset.layoutMode === settings.layoutMode;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
-    }
-    if (rotateButton) rotateButton.hidden = !sphereMode;
-    updateRotateButtonState();
-    const helpPop = root.querySelector('.ms-graph-help-pop');
-    if (helpPop) {
-      helpPop.textContent = sphereMode
-        ? '拖拽 360° 旋转球体 · 滚轮缩放 · 点击选中并转向正面 · 右键菜单 · 双击或 Enter 打开 · Esc 清除'
-        : '拖空白平移 · 拖节点微调位置 · 滚轮/双指缩放 · 右键菜单 · 双击空白适配视图 · 双击节点打开';
-    }
-    updateStatsLine();
-  }
-
-  function updateRotateButtonState() {
-    if (!rotateButton) return;
-    const active = settings.autoRotate && !reducedMotion();
-    rotateButton.setAttribute('aria-pressed', String(active));
-    rotateButton.title = active ? '暂停自动旋转' : '开启自动旋转';
-    rotateButton.setAttribute('aria-label', rotateButton.title);
-    rotateButton.classList.toggle('active', active);
-  }
-
-  function containsToolbarRect(target) {
-    return Boolean(target.closest?.('.ms-graph-zoom, .ms-graph-settings, .ms-graph-toolbar, .ms-graph-help-menu, .ms-graph-context-menu, .ms-graph-edge-card'));
-  }
-
-  function handleNodeKey(event, node) {
-    const key = event.key;
-    if (key === ' ' || key === 'Spacebar') { event.preventDefault(); event.stopPropagation(); selectNode(node.node_id); return; }
-    if (key === 'Enter') { event.preventDefault(); event.stopPropagation(); selectNode(node.node_id); openNode(node.node_id); return; }
-    if (key === 'Escape') { event.preventDefault(); event.stopPropagation(); hideContextMenu(); setSelectedNode(null); ws.clearGraphSelection(); return; }
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
-    event.preventDefault();
-    const current = graphNodes.get(node.node_id);
-    if (!current) return;
-    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
-    const neighborIds = [...neighborsOf(node.node_id)];
-    const candidateIds = neighborIds.length ? neighborIds : currentView.nodes.map(i => i.node_id).filter(id => id !== node.node_id);
-    const candidates = candidateIds.map(id => ({ id, item: graphNodes.get(id) })).filter(e => e.item);
-    if (!candidates.length) return;
-    candidates.sort((left, right) => {
-      const score = entry => {
-        const dx = entry.item.sx - current.sx;
-        const dy = entry.item.sy - current.sy;
-        const along = dx * dir[0] + dy * dir[1];
-        const cross = Math.abs(dx * dir[1] - dy * dir[0]);
-        return along > 0 ? cross : 1e6 + cross - along;
-      };
-      return score(left) - score(right);
-    });
-    const next = nodeElements.get(candidates[0].id);
-    if (next) {
-      for (const [id, entry] of nodeElements) entry.group.setAttribute('tabindex', id === next.node.node_id ? '0' : '-1');
-      next.group.focus();
-      selectNode(next.node.node_id);
-    }
-  }
-
-  function updateStatsLine() {
-    const stats = root.querySelector('.ms-graph-stats');
-    if (!stats) return;
-    const { base, focusId } = fullGraphData();
-    const dedupNote = currentView.dedupedCount > 0 ? ` · 已去重 ${currentView.dedupedCount} 条` : '';
-    const modeHint = isSphereMode() ? '拖拽可 360° 旋转球体' : '拖空白平移 · 拖节点微调 · 右键节点更多操作';
-    if (state.scope === 'local') {
-      stats.textContent = focusId
-        ? `局部图谱（${settings.localDepth} 层） · ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边${dedupNote}`
-        : '局部图谱 · 请先选择一个节点';
-      return;
-    }
-    if (base.truncated) {
-      stats.textContent = `显示 ${currentView.nodes.length} / 共 ${base.total_nodes} 个节点 · ${currentView.edges.length} / 共 ${base.total_edges} 条边（已按渲染上限展示，可用搜索/筛选或局部图谱查看全部）`;
-      return;
-    }
-    stats.textContent = `${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边${dedupNote} · ${modeHint}`;
   }
 
   function buildSettingsPanel() {
@@ -1478,7 +1364,9 @@ export function renderGraphView(ws, host) {
     panel.setAttribute('aria-label', '图谱设置');
     const head = el('div', 'ms-graph-settings-head');
     const close = el('button', 'ms-tool-btn');
-    close.type = 'button'; close.setAttribute('aria-label', '关闭图谱设置'); close.append(iconNode('close', { size: 14 }));
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭图谱设置');
+    close.append(iconNode('close', { size: 14 }));
     close.addEventListener('click', () => {
       panel.hidden = true;
       settingsButton?.setAttribute('aria-expanded', 'false');
@@ -1494,17 +1382,22 @@ export function renderGraphView(ws, host) {
       return box;
     };
 
-    // Section 1: 筛选 (Filters)
+    // 1. Filters.
     const filtersSec = section('筛选', true);
     const catField = el('label', 'ms-graph-field');
     catField.append(el('span', undefined, '关系类别'));
     const catSelect = el('select', 'ms-select ms-select-small');
+    catSelect.setAttribute('aria-label', '关系类型过滤');
     for (const [id, label] of [['all', '全部关系'], ['semantic', '仅 MKP 语义关系'], ['wikilink', '仅双向链接'], ['source', '仅来源关系']]) {
-      const opt = el('option', undefined, label); opt.value = id;
-      if (state.filters.category === id) opt.selected = true;
+      const opt = el('option', undefined, label);
+      opt.value = id;
+      if (state.filters?.category === id) opt.selected = true;
       catSelect.append(opt);
     }
-    catSelect.addEventListener('change', () => ws.setGraphFilter({ category: catSelect.value }));
+    catSelect.addEventListener('change', () => {
+      ws.setGraphFilter({ category: catSelect.value });
+      rebuildGraph({ resetViewState: false });
+    });
     catField.append(catSelect);
     filtersSec.append(catField);
 
@@ -1513,14 +1406,21 @@ export function renderGraphView(ws, host) {
       const relField = el('label', 'ms-graph-field');
       relField.append(el('span', undefined, '语义细分'));
       const relSelect = el('select', 'ms-select ms-select-small');
-      const allOpt = el('option', undefined, '全部语义类型'); allOpt.value = 'all'; relSelect.append(allOpt);
+      relSelect.setAttribute('aria-label', '语义关系类型');
+      const allOpt = el('option', undefined, '全部语义类型');
+      allOpt.value = 'all';
+      relSelect.append(allOpt);
       for (const type of relationTypes) {
-        const opt = el('option', undefined, relationTypeLabel(type)); opt.value = type;
-        if (state.filters.relationType === type) opt.selected = true;
+        const opt = el('option', undefined, relationTypeLabel(type));
+        opt.value = type;
+        if (state.filters?.relationType === type) opt.selected = true;
         relSelect.append(opt);
       }
-      relSelect.disabled = state.filters.category !== 'all' && state.filters.category !== 'semantic';
-      relSelect.addEventListener('change', () => ws.setGraphFilter({ relationType: relSelect.value }));
+      relSelect.disabled = state.filters?.category !== 'all' && state.filters?.category !== 'semantic';
+      relSelect.addEventListener('change', () => {
+        ws.setGraphFilter({ relationType: relSelect.value });
+        rebuildGraph({ resetViewState: false });
+      });
       relField.append(relSelect);
       filtersSec.append(relField);
     }
@@ -1530,20 +1430,29 @@ export function renderGraphView(ws, host) {
       const ntField = el('label', 'ms-graph-field');
       ntField.append(el('span', undefined, '节点类型'));
       const ntSelect = el('select', 'ms-select ms-select-small');
-      const allOpt = el('option', undefined, '全部类型'); allOpt.value = 'all'; ntSelect.append(allOpt);
+      ntSelect.setAttribute('aria-label', '节点类型过滤');
+      const allOpt = el('option', undefined, '全部类型');
+      allOpt.value = 'all';
+      ntSelect.append(allOpt);
       for (const type of nodeTypes) {
-        const opt = el('option', undefined, nodeTypeLabel(type)); opt.value = type;
-        if (state.filters.nodeType === type) opt.selected = true;
+        const opt = el('option', undefined, nodeTypeLabel(type));
+        opt.value = type;
+        if (state.filters?.nodeType === type) opt.selected = true;
         ntSelect.append(opt);
       }
-      ntSelect.addEventListener('change', () => ws.setGraphFilter({ nodeType: ntSelect.value }));
+      ntSelect.addEventListener('change', () => {
+        ws.setGraphFilter({ nodeType: ntSelect.value });
+        rebuildGraph({ resetViewState: false });
+      });
       ntField.append(ntSelect);
       filtersSec.append(ntField);
     }
 
     for (const [kind, label] of [['relation', '显示语义关系'], ['wikilink', '显示双向链接'], ['source', '显示来源关系']]) {
       const row = el('label', 'ms-graph-check');
-      const input = el('input'); input.type = 'checkbox'; input.checked = !settings.hiddenKinds.includes(kind);
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = !settings.hiddenKinds.includes(kind);
       input.addEventListener('change', () => {
         const hidden = new Set(settings.hiddenKinds);
         if (input.checked) hidden.delete(kind); else hidden.add(kind);
@@ -1554,10 +1463,11 @@ export function renderGraphView(ws, host) {
       row.append(input, el('span', undefined, label));
       filtersSec.append(row);
     }
-
     for (const [key, label] of [['showOrphans', '显示孤立节点'], ['showDangling', '显示未解析链接']]) {
       const row = el('label', 'ms-graph-check');
-      const input = el('input'); input.type = 'checkbox'; input.checked = Boolean(settings[key]);
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = Boolean(settings[key]);
       input.addEventListener('change', () => {
         settings[key] = input.checked;
         storeSettings(settings);
@@ -1567,15 +1477,17 @@ export function renderGraphView(ws, host) {
       filtersSec.append(row);
     }
 
-    // Section 2: 颜色分组 (Color Groups)
+    // 2. Color groups.
     const colorSection = section('颜色分组', false);
     const colorRow = el('label', 'ms-graph-check');
-    const colorToggle = el('input'); colorToggle.type = 'checkbox'; colorToggle.checked = settings.colorByFolder;
+    const colorToggle = el('input');
+    colorToggle.type = 'checkbox';
+    colorToggle.checked = settings.colorByFolder;
     colorToggle.addEventListener('change', () => {
       settings.colorByFolder = colorToggle.checked;
       storeSettings(settings);
       renderLegend();
-      projectAndRender();
+      render();
     });
     colorRow.append(colorToggle, el('span', undefined, '按目录自动着色'));
     colorSection.append(colorRow);
@@ -1586,29 +1498,33 @@ export function renderGraphView(ws, host) {
       for (const grp of settings.colorGroups) {
         const row = el('div', 'ms-graph-group-row');
         const swatch = el('input', 'ms-graph-color-input');
-        swatch.type = 'color'; swatch.value = grp.color; swatch.title = '选择分组颜色';
-        swatch.addEventListener('input', () => { grp.color = swatch.value; storeSettings(settings); renderLegend(); projectAndRender(); });
-
+        swatch.type = 'color';
+        swatch.value = grp.color;
+        swatch.title = '选择分组颜色';
+        swatch.addEventListener('input', () => { grp.color = swatch.value; storeSettings(settings); renderLegend(); render(); });
         const typeSel = el('select', 'ms-select ms-select-xs');
-        for (const [v, lbl] of [['path', '目录'], ['title', '标题'], ['type', '类型']]) {
-          const opt = el('option', undefined, lbl); opt.value = v;
-          if (grp.matchType === v) opt.selected = true;
+        for (const [value, label] of [['path', '目录'], ['title', '标题'], ['type', '类型']]) {
+          const opt = el('option', undefined, label);
+          opt.value = value;
+          if (grp.matchType === value) opt.selected = true;
           typeSel.append(opt);
         }
-        typeSel.addEventListener('change', () => { grp.matchType = typeSel.value; storeSettings(settings); projectAndRender(); });
-
+        typeSel.addEventListener('change', () => { grp.matchType = typeSel.value; storeSettings(settings); renderLegend(); render(); });
         const queryInput = el('input', 'ms-input ms-input-xs');
-        queryInput.type = 'text'; queryInput.value = grp.query; queryInput.placeholder = '匹配关键词';
-        queryInput.addEventListener('input', () => { grp.query = queryInput.value; storeSettings(settings); renderLegend(); projectAndRender(); });
-
+        queryInput.type = 'text';
+        queryInput.value = grp.query;
+        queryInput.placeholder = '匹配关键词';
+        queryInput.addEventListener('input', () => { grp.query = queryInput.value; storeSettings(settings); renderLegend(); render(); });
         const delBtn = el('button', 'ms-tool-btn');
-        delBtn.type = 'button'; delBtn.title = '删除分组'; delBtn.append(iconNode('close', { size: 12 }));
+        delBtn.type = 'button';
+        delBtn.title = '删除分组';
+        delBtn.append(iconNode('close', { size: 12 }));
         delBtn.addEventListener('click', () => {
           settings.colorGroups = settings.colorGroups.filter(item => item.id !== grp.id);
           storeSettings(settings);
           renderGroupsEditor();
           renderLegend();
-          projectAndRender();
+          render();
         });
         row.append(swatch, typeSel, queryInput, delBtn);
         groupsList.append(row);
@@ -1632,18 +1548,20 @@ export function renderGraphView(ws, host) {
     legendHost = el('div', 'ms-graph-legend');
     colorSection.append(groupsList, addGrpBtn, legendHost);
 
-    // Section 3: 显示 (Display)
+    // 3. Display.
     const displaySec = section('显示', true);
     const labelField = el('label', 'ms-graph-field');
     labelField.append(el('span', undefined, '标题显示'));
     const labelSelect = el('select', 'ms-select ms-select-small');
+    labelSelect.setAttribute('aria-label', '标题显示模式');
     for (const [value, label] of [
-      ['auto', '智能精简（推荐）'],
+      ['auto', '缩放后显示（推荐）'],
       ['hover', '仅悬停 / 选中'],
       ['always', '全部显示'],
       ['none', '隐藏标题'],
     ]) {
-      const opt = el('option', undefined, label); opt.value = value;
+      const opt = el('option', undefined, label);
+      opt.value = value;
       if (settings.showLabels === value) opt.selected = true;
       labelSelect.append(opt);
     }
@@ -1651,70 +1569,74 @@ export function renderGraphView(ws, host) {
       settings.showLabels = labelSelect.value;
       root.dataset.labels = settings.showLabels;
       storeSettings(settings);
-      projectAndRender();
+      render();
     });
     labelField.append(labelSelect);
     displaySec.append(labelField);
 
-    for (const [key, label] of [
-      ['showArrows', '显示关系方向箭头'],
-      ['autoRotate', '球体微速自转'],
-      ['showShell', '显示球体经纬轮廓'],
-    ]) {
-      const row = el('label', 'ms-graph-check');
-      const input = el('input'); input.type = 'checkbox'; input.checked = Boolean(settings[key]);
-      input.addEventListener('change', () => {
-        settings[key] = input.checked;
-        if (key === 'showArrows') root.dataset.arrows = input.checked ? 'true' : 'false';
-        storeSettings(settings);
-        updateRotateButtonState();
-        projectAndRender();
-        ensureLoop();
-      });
-      row.append(input, el('span', undefined, label));
-      displaySec.append(row);
-    }
+    const arrowRow = el('label', 'ms-graph-check');
+    const arrowInput = el('input');
+    arrowInput.type = 'checkbox';
+    arrowInput.checked = Boolean(settings.showArrows);
+    arrowInput.addEventListener('change', () => {
+      settings.showArrows = arrowInput.checked;
+      root.dataset.arrows = settings.showArrows ? 'true' : 'false';
+      storeSettings(settings);
+      render();
+    });
+    arrowRow.append(arrowInput, el('span', undefined, '显示关系方向箭头'));
+    displaySec.append(arrowRow);
 
     const addSlider = (parent, key, label, min, max, step, format, onUpdate) => {
       const field = el('label', 'ms-graph-field ms-graph-range');
       const output = el('output', undefined, format(settings[key]));
       const input = el('input');
-      input.type = 'range'; input.min = String(min); input.max = String(max); input.step = String(step); input.value = String(settings[key]);
+      input.type = 'range';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(settings[key]);
       input.setAttribute('aria-label', label);
       input.addEventListener('input', () => {
-        settings[key] = Number(input.value);
+        settings[key] = clampNumber(input.value, defaultGraphSettings()[key], min, max);
         output.textContent = format(settings[key]);
         storeSettings(settings);
         onUpdate();
+      });
+      input.addEventListener('change', () => {
+        // Re-normalize after the drag ends so persisted values stay in range.
+        settings[key] = clampNumber(settings[key], defaultGraphSettings()[key], min, max);
+        input.value = String(settings[key]);
       });
       field.append(el('span', undefined, label), input, output);
       parent.append(field);
     };
 
-    addSlider(displaySec, 'labelDensity', '标题疏密度', 0.4, 2.0, 0.1, v => `${Math.round(v * 100)}%`, () => projectAndRender());
-    addSlider(displaySec, 'textFadeThreshold', '文字淡化阈值', 0.35, 2.2, 0.05, v => v.toFixed(2), () => projectAndRender());
-    addSlider(displaySec, 'nodeSize', '节点大小', 0.6, 2.0, 0.05, v => `${Math.round(v * 100)}%`, () => {
+    addSlider(displaySec, 'nodeSize', '节点大小', 0.6, 2.0, 0.05, value => `${Math.round(value * 100)}%`, () => {
       const total = graphNodes.size;
       for (const item of graphNodes.values()) item.baseR = baseRadiusFor(item.degree, total);
-      projectAndRender();
+      render();
     });
-    addSlider(displaySec, 'linkThickness', '连线粗细', 0.5, 2.5, 0.1, v => v.toFixed(1), () => projectAndRender());
+    addSlider(displaySec, 'linkThickness', '连线粗细', 0.4, 2.5, 0.1, value => value.toFixed(1), () => render());
+    addSlider(displaySec, 'textFadeThreshold', '文字淡化阈值', 0.8, 2.4, 0.05, value => value.toFixed(2), () => render());
+    addSlider(displaySec, 'labelDensity', '标题疏密度', 0.4, 2.0, 0.1, value => `${Math.round(value * 100)}%`, () => render());
 
-    // Section 4: 布局与力学 (Forces & Layout)
+    // 4. Forces and layout.
     const forcesSec = section('布局与力学', false);
-    addSlider(forcesSec, 'centerForce', '中心力', 0.005, 0.12, 0.005, v => v.toFixed(3), () => reheatForce2D(0.45));
-    addSlider(forcesSec, 'repelForce', '斥力', 120, 1200, 20, v => String(Math.round(v)), () => reheatForce2D(0.45));
-    addSlider(forcesSec, 'linkForce', '连接力', 0.02, 0.24, 0.01, v => v.toFixed(2), () => reheatForce2D(0.45));
-    addSlider(forcesSec, 'linkDistance', '连线距离', 40, 220, 5, v => String(Math.round(v)), () => reheatForce2D(0.45));
+    addSlider(forcesSec, 'centerForce', '中心力', 0.004, 0.12, 0.004, value => value.toFixed(3), () => reheatPhysics(0.45));
+    addSlider(forcesSec, 'repelForce', '斥力', 120, 1200, 20, value => String(Math.round(value)), () => reheatPhysics(0.45));
+    addSlider(forcesSec, 'linkForce', '连接力', 0.02, 0.24, 0.01, value => value.toFixed(2), () => reheatPhysics(0.45));
+    addSlider(forcesSec, 'linkDistance', '连线距离', 40, 220, 5, value => String(Math.round(value)), () => reheatPhysics(0.45));
 
     const reduceRow = el('label', 'ms-graph-check');
-    const reduceToggle = el('input'); reduceToggle.type = 'checkbox'; reduceToggle.checked = reducedMotion();
+    const reduceToggle = el('input');
+    reduceToggle.type = 'checkbox';
+    reduceToggle.checked = reducedMotion();
     reduceToggle.addEventListener('change', () => {
       settings.reduceMotion = reduceToggle.checked;
       storeSettings(settings);
-      updateRotateButtonState();
-      if (reduceToggle.checked) stopLoop();
-      else ensureLoop();
+      if (reduceToggle.checked) stopPhysicsLoop();
+      else if (physicsAlpha > 0.05) ensurePhysicsLoop();
     });
     reduceRow.append(reduceToggle, el('span', undefined, '减少动效'));
     forcesSec.append(reduceRow);
@@ -1723,29 +1645,43 @@ export function renderGraphView(ws, host) {
     const resetViewBtn = el('button', 'button secondary small', '重置视角');
     resetViewBtn.type = 'button';
     resetViewBtn.addEventListener('click', () => resetView());
+    const relayoutBtn = el('button', 'button ghost small', '重新布局');
+    relayoutBtn.type = 'button';
+    relayoutBtn.addEventListener('click', () => {
+      POSITION_CACHE.delete(cacheKey);
+      const { hadNew } = seedNodes(state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null, { resetLayout: true });
+      if (hadNew || graphNodes.size) settlePhysics(graphNodes.size > 180 ? 80 : 160);
+      cachePositions(cacheKey, graphNodes);
+      fitForce2D();
+      render();
+    });
     const resetDefaultBtn = el('button', 'button ghost small', '恢复默认');
     resetDefaultBtn.type = 'button';
     resetDefaultBtn.addEventListener('click', () => {
+      if (ws.setGraphFilter) ws.setGraphFilter({ category: 'all', relationType: 'all', nodeType: 'all' });
       Object.assign(settings, defaultGraphSettings());
       storeSettings(settings);
+      POSITION_CACHE.delete(cacheKey);
       paintRoot();
     });
-    actions.append(resetViewBtn, resetDefaultBtn);
+    actions.append(resetViewBtn, relayoutBtn, resetDefaultBtn);
     panel.append(actions);
     return panel;
   }
 
+  // ----------------------------------------------------------------- lifecycle
+
   function rebuildGraph({ resetViewState = false } = {}) {
     if (destroyed || !stage) return;
-    stopLoop();
+    stopPhysicsLoop();
     hideContextMenu();
-    const fullBefore = fullGraphData();
-    currentFull = fullBefore.full;
-    const focusId = state.scope === 'local' ? (fullBefore.focusId || state.focusId || state.selectedNodeId || null) : null;
+    const data = fullGraphData();
+    currentFull = data.full;
+    const focusId = state.scope === 'local' ? (data.focusId || state.focusId || state.selectedNodeId || null) : null;
     const baseView = filterGraph(currentFull, {
-      category: state.filters.category,
-      relationType: state.filters.relationType,
-      nodeType: state.filters.nodeType,
+      category: state.filters?.category ?? 'all',
+      relationType: state.filters?.relationType ?? 'all',
+      nodeType: state.filters?.nodeType ?? 'all',
       focusId,
       local: state.scope === 'local',
       includeDangling: settings.showDangling,
@@ -1757,43 +1693,178 @@ export function renderGraphView(ws, host) {
     if (selectedNodeId && !visibleIds.has(selectedNodeId)) selectedNodeId = null;
     if (selectedEdgeId && !currentView.edges.some(edge => edge.edge_id === selectedEdgeId)) selectedEdgeId = null;
 
-    measureStage();
-    seedNodes(focusId);
-    if (resetViewState) {
-      rotMat = state.scope === 'local' ? matIdentity() : initialRotation();
-      sphereZoom = 1; velX = 0; velY = 0; focusAnim = null;
-      fitForce2D();
+    const spaceKey = ws.state.spaceId ?? ws.spaceField?.()?.space_id ?? '';
+    const nextCacheKey = `${spaceKey}|${state.scope || 'global'}|${focusId || ''}|${state.scope === 'local' ? settings.localDepth : ''}`;
+    if (resetViewState || cacheKey !== nextCacheKey) {
+      cacheKey = nextCacheKey;
     }
+    measureStage();
+    const { hadNew } = seedNodes(focusId, { resetLayout: resetViewState });
+    if (hadNew || resetViewState) {
+      settlePhysics(graphNodes.size > 180 ? 80 : 180);
+    }
+    if (resetViewState || hadNew) fitForce2D();
+    cachePositions(cacheKey, graphNodes);
     renderElements();
     renderLegend();
     updateStatsLine();
+    updateEmptyState();
+  }
 
+  function updateEmptyState() {
+    if (!stage) return;
     let empty = stage.querySelector('.ms-graph-empty');
-    if (!empty) { empty = el('div', 'ms-graph-empty'); stage.append(empty); }
+    if (!empty) {
+      empty = el('div', 'ms-graph-empty');
+      stage.append(empty);
+    }
     empty.hidden = currentView.nodes.length > 0;
     empty.replaceChildren();
     if (!currentView.nodes.length) {
-      empty.append(el('span', undefined, state.scope === 'local' ? '当前节点还没有可显示的局部关系。' : '当前筛选条件下没有节点。'));
+      empty.append(el('span', undefined, state.scope === 'local'
+        ? '当前节点还没有可显示的局部关系。'
+        : '当前筛选条件下没有节点。'));
     }
+  }
+
+  function updateStatsLine() {
+    const stats = root.querySelector('.ms-graph-stats');
+    if (!stats) return;
+    const { base, focusId } = fullGraphData();
+    const dedupNote = currentView.dedupedCount > 0 ? ` · 合并重复 ${currentView.dedupedCount} 条` : '';
+    if (state.scope === 'local') {
+      stats.textContent = focusId
+        ? `局部图谱（${settings.localDepth} 层） · ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边${dedupNote}`
+        : '局部图谱 · 请先选择一个节点';
+      return;
+    }
+    const returned = base.nodes?.length ?? currentFull.nodes.length;
+    const totalIndexed = Number(base.total_nodes ?? returned);
+    const realRendered = currentView.nodes.filter(node => !node.stub).length;
+    const stubs = currentView.nodes.length - realRendered;
+    const stubNote = stubs > 0 ? ` · ${stubs} 个未解析目标` : '';
+    const truncated = Boolean(base.truncated) || returned < totalIndexed;
+    if (truncated) {
+      stats.textContent = `已索引 ${formatCount(totalIndexed)} 个节点 · 已返回 ${formatCount(returned)} · 当前渲染 ${formatCount(realRendered)} 个节点 / ${formatCount(currentView.edges.length)} 条边${stubNote}${dedupNote}（按渲染上限展示；可用搜索定位全部笔记，或打开局部图谱）`;
+      stats.title = '节点数超过有界渲染上限；未返回的节点仍可通过搜索或局部图谱访问。';
+      return;
+    }
+    stats.textContent = `${formatCount(realRendered)} 个节点 · ${formatCount(currentView.edges.length)} 条边${stubNote}${dedupNote} · 滚轮缩放 · 拖空白平移 · 拖节点微调 · 右键节点更多操作`;
+    stats.title = '';
+  }
+
+  function startNodeDrag(event, nodeId) {
+    if (event.button !== 0 || containsToolbarRect(event.target)) return;
+    event.stopPropagation();
+    hideContextMenu();
+    hideSearchResults();
+    const item = graphNodes.get(nodeId);
+    if (!item) return;
+    dragState = {
+      pointerId: event.pointerId,
+      nodeId,
+      mode: 'node',
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      origPanX: panX,
+      origPanY: panY,
+      moved: false,
+    };
+    stage.classList.add('ms-dragging');
+    try { svg.setPointerCapture?.(event.pointerId); } catch { /* optional */ }
+    try { event.currentTarget?.focus?.(); } catch { /* optional */ }
+  }
+
+  function containsToolbarRect(target) {
+    return Boolean(target?.closest?.('.ms-graph-zoom, .ms-graph-settings, .ms-graph-toolbar, .ms-graph-help-menu, .ms-graph-context-menu, .ms-graph-edge-card, .ms-graph-search-results'));
   }
 
   function paintRoot() {
     if (destroyed) return;
     destroyStage();
     root.replaceChildren();
+    root.dataset.mode = 'force';
     root.dataset.labels = settings.showLabels;
     root.dataset.arrows = settings.showArrows ? 'true' : 'false';
-    root.dataset.mode = settings.layoutMode;
-    stage = null; svg = null; backdropCircle = null; rimCircle = null;
-    wireBackLayer = null; wireFrontLayer = null; edgesLayer = null;
-    nodesLayer = null; labelsLayer = null; tooltip = null;
-    contextMenu = null; edgeCard = null; noticeToast = null;
-    settingsPanel = null; settingsButton = null; rotateButton = null; legendHost = null;
+    stage = null;
+    svg = null;
+    camera = null;
+    edgesLayer = null;
+    nodesLayer = null;
+    labelsLayer = null;
+    tooltip = null;
+    contextMenu = null;
+    edgeCard = null;
+    noticeToast = null;
+    settingsPanel = null;
+    settingsButton = null;
+    legendHost = null;
+    searchWrap = null;
+    searchInput = null;
+    searchResults = null;
 
-    const { full, focusId } = fullGraphData();
-    currentFull = full;
+    if (ws.statusActive && !ws.statusActive() && ws.state.status) {
+      const box = el('div', 'ms-state');
+      box.append(el('strong', undefined, '当前后端不提供知识图谱'), el('p', undefined, '启用 MindSpace 后可查看当前 Space 的全局与局部知识关系。'));
+      const go = el('button', 'button secondary small', '备份与切换');
+      go.type = 'button';
+      go.addEventListener('click', () => ws.openMaintenance('maintenance'));
+      box.append(go);
+      root.append(box);
+      return;
+    }
+    if (state.loading && !state.graph) {
+      root.append(el('div', 'ms-state ms-loading', '正在读取知识图谱…'));
+      return;
+    }
+    if (state.error) {
+      const copy = localizeRuntimeError(state.error, { context: 'graph' });
+      const box = el('div', 'ms-state ms-error');
+      box.append(el('strong', undefined, '知识图谱不可用'), el('p', undefined, copy.message));
+      appendTechnicalDetail(box, copy.detail);
+      const retry = el('button', 'button secondary small', '重试');
+      retry.type = 'button';
+      retry.addEventListener('click', () => ws.reloadGraph());
+      box.append(retry);
+      root.append(box);
+      return;
+    }
+    const initialData = fullGraphData();
+    currentFull = initialData.full;
+    if (state.scope === 'local') {
+      const focusId = initialData.focusId;
+      if (!focusId) {
+        const empty = el('div', 'ms-state');
+        empty.append(el('p', undefined, '选择一个节点查看局部关系'));
+        const globalBtn = el('button', 'button secondary small', '查看全局图谱');
+        globalBtn.type = 'button';
+        globalBtn.addEventListener('click', () => ws.setGraphScope('global'));
+        empty.append(globalBtn);
+        root.append(empty);
+        return;
+      }
+      const info = ws.graphDetailInfo ? ws.graphDetailInfo(focusId) : { detail: state.details?.get?.(focusId) ?? null, error: null, loading: false };
+      if (!info.detail && info.error) {
+        const copy = localizeRuntimeError(info.error, { context: 'graph' });
+        const box = el('div', 'ms-state ms-error');
+        box.append(el('strong', undefined, '无法读取当前知识'), el('p', undefined, copy.message));
+        appendTechnicalDetail(box, copy.detail);
+        const retry = el('button', 'button secondary small', '重试');
+        retry.type = 'button';
+        retry.addEventListener('click', () => ws.reloadGraphDetail(focusId));
+        box.append(retry);
+        root.append(box);
+        return;
+      }
+      if (!info.detail && !state.loading) {
+        if (!info.loading && ws.ensureGraphDetail) ws.ensureGraphDetail(focusId);
+        root.append(el('div', 'ms-state ms-loading', '正在读取当前知识的关系与来源…'));
+        return;
+      }
+    }
 
-    // Clean, low-noise primary toolbar (Graph UX V2 §8)
     const toolbar = el('div', 'ms-graph-toolbar');
     const scope = el('div', 'ms-segmented');
     scope.setAttribute('role', 'tablist');
@@ -1826,6 +1897,7 @@ export function renderGraphView(ws, host) {
             sibling.classList.toggle('active', on);
             sibling.setAttribute('aria-selected', String(on));
           }
+          POSITION_CACHE.delete(cacheKey);
           rebuildGraph({ resetViewState: true });
         });
         depthSeg.append(btn);
@@ -1836,112 +1908,85 @@ export function renderGraphView(ws, host) {
       toolbar.append(depthSeg, backGlobal);
     }
 
-    const modeSeg = el('div', 'ms-segmented ms-graph-mode');
-    modeSeg.setAttribute('role', 'tablist');
-    modeSeg.setAttribute('aria-label', '图谱布局模式');
-    for (const [id, label] of [['sphere', '三维球体'], ['force', '力导向网络']]) {
-      const btn = el('button', settings.layoutMode === id ? 'active' : '', label);
-      btn.type = 'button';
-      btn.dataset.layoutMode = id;
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(settings.layoutMode === id));
-      btn.addEventListener('click', () => switchLayoutMode(id));
-      modeSeg.append(btn);
-    }
-    toolbar.append(modeSeg);
-
-    const searchWrap = el('label', 'ms-graph-search');
+    searchWrap = el('div', 'ms-graph-search');
     searchWrap.append(iconNode('search', { size: 13 }));
-    const searchInput = el('input', 'ms-input ms-input-small');
+    searchInput = el('input', 'ms-input ms-input-small');
     searchInput.type = 'search';
     searchInput.placeholder = '搜索节点';
     searchInput.setAttribute('aria-label', '搜索图谱节点');
     searchInput.value = searchQuery;
+    searchWrap.append(searchInput);
+    searchResults = el('div', 'ms-graph-search-results');
+    searchResults.hidden = true;
+    searchWrap.append(searchResults);
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value;
+      const trimmed = searchQuery.trim();
       if (searchDebounce) clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(() => { projectAndRender(); ensureLoop(); }, 70);
+      searchDebounce = setTimeout(() => {
+        if (destroyed) return;
+        render();
+      }, 70);
+      if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
+      if (!trimmed) {
+        searchSeq += 1;
+        externalSearch = { query: '', loading: false, error: null, items: [] };
+        renderSearchResults();
+      } else {
+        renderSearchResults();
+        globalSearchDebounce = setTimeout(() => { if (!destroyed) runGlobalSearch(trimmed); }, 220);
+      }
     });
     searchInput.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        searchQuery = '';
+        searchInput.value = '';
+        searchSeq += 1;
+        externalSearch = { query: '', loading: false, error: null, items: [] };
+        hideSearchResults();
+        render();
+        return;
+      }
       if (event.key !== 'Enter') return;
       event.preventDefault();
       const needle = searchQuery.trim().toLowerCase();
       if (!needle) return;
-      const first = currentView.nodes.find(node => `${node.title || ''} ${node.path || ''}`.toLowerCase().includes(needle));
-      if (first) {
-        selectNode(first.node_id);
-        const entry = nodeElements.get(first.node_id);
-        if (entry) {
-          for (const [id, item] of nodeElements) item.group.setAttribute('tabindex', id === first.node_id ? '0' : '-1');
-          entry.group.focus();
-        }
-      } else {
-        showMiniNotice('未找到匹配的节点');
+      const localMatch = currentView.nodes.find(node => `${node.title || ''} ${node.path || ''}`.toLowerCase().includes(needle));
+      if (localMatch) {
+        activateSearchHit({ node_id: localMatch.node_id });
+        return;
       }
+      const external = externalSearch.query === searchQuery.trim() ? externalSearch.items?.[0] : null;
+      if (external) activateSearchHit(external);
+      else showMiniNotice('未找到匹配的节点');
     });
-    searchWrap.append(searchInput);
+    toolbar.append(searchWrap);
 
     const refreshBtn = el('button', 'ms-tool-btn ms-graph-refresh-btn');
-    refreshBtn.type = 'button'; refreshBtn.title = '刷新图谱数据'; refreshBtn.setAttribute('aria-label', '刷新图谱数据');
+    refreshBtn.type = 'button';
+    refreshBtn.title = '刷新图谱数据';
+    refreshBtn.setAttribute('aria-label', '刷新图谱数据');
     refreshBtn.append(iconNode('refresh', { size: 13 }));
     refreshBtn.addEventListener('click', () => ws.reloadGraph());
+    toolbar.append(refreshBtn);
 
     const topSettingsBtn = el('button', 'ms-tool-btn ms-graph-settings-trigger');
-    topSettingsBtn.type = 'button'; topSettingsBtn.title = '图谱设置（筛选 / 分组 / 显示 / 力学）';
+    topSettingsBtn.type = 'button';
+    topSettingsBtn.title = '图谱设置（筛选 / 分组 / 显示 / 力学）';
     topSettingsBtn.setAttribute('aria-label', '图谱设置');
     topSettingsBtn.setAttribute('aria-expanded', 'false');
     topSettingsBtn.append(iconNode('sliders', { size: 14 }));
+    toolbar.append(topSettingsBtn);
 
-    toolbar.append(searchWrap, refreshBtn, topSettingsBtn);
-    toolbar.append(el('div', 'ms-graph-stats'));
+    const stats = el('div', 'ms-graph-stats');
+    toolbar.append(stats);
     root.append(toolbar);
 
-    if (ws.statusActive && !ws.statusActive() && ws.state.status) {
-      const box = el('div', 'ms-state');
-      box.append(el('strong', undefined, '当前后端不提供知识图谱'), el('p', undefined, '启用 MindSpace 后可查看当前 Space 的全局与局部知识关系。'));
-      const go = el('button', 'button secondary small', '备份与切换');
-      go.type = 'button'; go.addEventListener('click', () => ws.openMaintenance('maintenance'));
-      box.append(go); root.append(box); return;
-    }
-    if (state.loading && !state.graph) { root.append(el('div', 'ms-state ms-loading', '正在读取知识图谱…')); return; }
-    if (state.error) {
-      const copy = localizeRuntimeError(state.error, { context: 'graph' });
-      const box = el('div', 'ms-state ms-error');
-      box.append(el('strong', undefined, '知识图谱不可用'), el('p', undefined, copy.message));
-      appendTechnicalDetail(box, copy.detail);
-      const retry = el('button', 'button secondary small', '重试');
-      retry.type = 'button'; retry.addEventListener('click', () => ws.reloadGraph());
-      box.append(retry); root.append(box); return;
-    }
-    if (state.scope === 'local') {
-      if (!focusId) {
-        const empty = el('div', 'ms-state');
-        empty.append(el('p', undefined, '选择一个节点查看局部关系'));
-        const global = el('button', 'button secondary small', '查看全局图谱');
-        global.type = 'button'; global.addEventListener('click', () => ws.setGraphScope('global'));
-        empty.append(global); root.append(empty); return;
-      }
-      const info = ws.graphDetailInfo ? ws.graphDetailInfo(focusId) : { detail: state.details?.get?.(focusId) ?? null, error: null, loading: false };
-      if (!info.detail && info.error) {
-        const copy = localizeRuntimeError(info.error, { context: 'graph' });
-        const box = el('div', 'ms-state ms-error');
-        box.append(el('strong', undefined, '无法读取当前知识'), el('p', undefined, copy.message));
-        appendTechnicalDetail(box, copy.detail);
-        const retry = el('button', 'button secondary small', '重试');
-        retry.type = 'button'; retry.addEventListener('click', () => ws.reloadGraphDetail(focusId));
-        box.append(retry); root.append(box); return;
-      }
-      if (!info.detail && !state.loading) {
-        if (!info.loading) ws.ensureGraphDetail(focusId);
-        root.append(el('div', 'ms-state ms-loading', '正在读取当前知识的关系与来源…'));
-        return;
-      }
-    }
-
-    stage = el('div', `ms-graph-stage ${isSphereMode() ? 'ms-graph-stage-sphere' : 'ms-graph-stage-force'}`);
+    stage = el('div', 'ms-graph-stage ms-graph-stage-force');
     stage.tabIndex = 0;
     stage.setAttribute('role', 'application');
-    stage.setAttribute('aria-label', '知识图谱画布；支持三维球体与力导向网络双模式');
+    stage.setAttribute('aria-label', '知识图谱画布：力导向布局；悬停聚焦邻居，点击节点打开笔记，滚轮缩放，拖空白平移，拖节点调整位置');
 
     svg = svgNode('svg', { class: 'ms-graph-svg' });
     const defs = svgNode('defs');
@@ -1956,56 +2001,41 @@ export function renderGraphView(ws, host) {
       marker.append(svgNode('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: color }));
       defs.append(marker);
     }
-    const sphereGrad = svgNode('radialGradient', { id: 'ms-sphere-body-grad', cx: '36%', cy: '30%', r: '70%' });
-    sphereGrad.append(
-      svgNode('stop', { offset: '0%', 'stop-color': 'var(--text-primary)', 'stop-opacity': '0.025' }),
-      svgNode('stop', { offset: '62%', 'stop-color': 'var(--text-tertiary)', 'stop-opacity': '0.045' }),
-      svgNode('stop', { offset: '92%', 'stop-color': 'var(--text-tertiary)', 'stop-opacity': '0.08' }),
-      svgNode('stop', { offset: '100%', 'stop-color': 'var(--text-tertiary)', 'stop-opacity': '0.00' }),
-    );
-    defs.append(sphereGrad);
     svg.append(defs);
-
-    backdropCircle = svgNode('circle', { class: 'ms-sphere-body', cx: '480', cy: '290', r: '220' });
-    rimCircle = svgNode('circle', { class: 'ms-sphere-rim', cx: '480', cy: '290', r: '220' });
-    wireBackLayer = svgNode('g', { class: 'ms-sphere-wire-back' });
+    camera = svgNode('g', { class: 'ms-graph-camera' });
     edgesLayer = svgNode('g', { class: 'ms-edges' });
-    wireFrontLayer = svgNode('g', { class: 'ms-sphere-wire-front' });
     nodesLayer = svgNode('g', { class: 'ms-nodes' });
     labelsLayer = svgNode('g', { class: 'ms-labels' });
-
-    wireElements = GREAT_CIRCLES.map(() => {
-      const back = svgNode('path', { class: 'ms-sphere-ring-back' });
-      const front = svgNode('path', { class: 'ms-sphere-ring-front' });
-      wireBackLayer.append(back); wireFrontLayer.append(front);
-      return { back, front };
-    });
-
-    depthBands = [];
-    for (let b = 0; b < DEPTH_BANDS; b += 1) {
-      const band = svgNode('g', { class: `ms-depth-band ms-depth-band-${b}` });
-      nodesLayer.append(band);
-      depthBands.push(band);
-    }
-
-    svg.append(backdropCircle, rimCircle, wireBackLayer, edgesLayer, wireFrontLayer, nodesLayer, labelsLayer);
+    camera.append(edgesLayer, nodesLayer);
+    svg.append(camera, labelsLayer);
     stage.append(svg);
 
-    tooltip = el('div', 'ms-graph-tooltip'); tooltip.hidden = true;
-    contextMenu = el('div', 'ms-graph-context-menu'); contextMenu.hidden = true; contextMenu.setAttribute('role', 'menu');
-    edgeCard = el('div', 'ms-graph-edge-card'); edgeCard.hidden = true;
-    noticeToast = el('div', 'ms-graph-notice'); noticeToast.hidden = true;
+    tooltip = el('div', 'ms-graph-tooltip');
+    tooltip.hidden = true;
+    contextMenu = el('div', 'ms-graph-context-menu');
+    contextMenu.hidden = true;
+    contextMenu.setAttribute('role', 'menu');
+    edgeCard = el('div', 'ms-graph-edge-card');
+    edgeCard.hidden = true;
+    noticeToast = el('div', 'ms-graph-notice');
+    noticeToast.hidden = true;
     stage.append(tooltip, contextMenu, edgeCard, noticeToast);
 
     const helpMenu = el('details', 'ms-graph-help-menu');
     const helpSummary = el('summary', 'ms-tool-btn ms-graph-help-btn');
-    helpSummary.title = '图谱操作帮助'; helpSummary.setAttribute('aria-label', '图谱操作帮助'); helpSummary.textContent = '?';
-    helpMenu.append(helpSummary, el('div', 'ms-graph-help-pop', ''));
+    helpSummary.title = '图谱操作帮助';
+    helpSummary.setAttribute('aria-label', '图谱操作帮助');
+    helpSummary.textContent = '?';
+    const helpPop = el('div', 'ms-graph-help-pop',
+      '悬停聚焦邻居 · 点击节点打开笔记 · 右键更多操作 · 滚轮/双指缩放 · 拖空白平移 · 拖节点微调 · 双击空白适配视图 · Esc 清除选择 · +/− 缩放 · 0 适配视图');
+    helpMenu.append(helpSummary, helpPop);
 
     const zoomBox = el('div', 'ms-graph-zoom');
     const zoomButton = (label, title, handler) => {
       const btn = el('button', undefined, label);
-      btn.type = 'button'; btn.title = title; btn.setAttribute('aria-label', title);
+      btn.type = 'button';
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
       btn.addEventListener('click', handler);
       zoomBox.append(btn);
       return btn;
@@ -2013,17 +2043,6 @@ export function renderGraphView(ws, host) {
     zoomButton('+', '放大', () => zoomBy(1.18));
     zoomButton('−', '缩小', () => zoomBy(1 / 1.18));
     zoomButton('⌖', '重置 / 适配视图', () => resetView());
-
-    rotateButton = el('button', undefined);
-    rotateButton.type = 'button';
-    rotateButton.append(iconNode('globe', { size: 14 }));
-    rotateButton.addEventListener('click', () => {
-      settings.autoRotate = !settings.autoRotate;
-      storeSettings(settings);
-      updateRotateButtonState();
-      ensureLoop();
-    });
-    zoomBox.append(rotateButton);
 
     const footer = el('div', 'ms-graph-footer');
     footer.append(helpMenu, zoomBox);
@@ -2038,34 +2057,41 @@ export function renderGraphView(ws, host) {
       topSettingsBtn.setAttribute('aria-expanded', String(!settingsPanel.hidden));
     });
 
-    // Unified wheel/trackpad zoom (cursor-centered in 2D force mode, smooth in 3D sphere mode)
+    root.addEventListener('pointerdown', event => {
+      if (contextMenu && !contextMenu.hidden && !contextMenu.contains(event.target)) hideContextMenu();
+      if (searchResults && !searchResults.hidden && !searchWrap?.contains(event.target)) hideSearchResults();
+    }, true);
+
     svg.addEventListener('wheel', event => {
       if (containsToolbarRect(event.target)) return;
       event.preventDefault();
       hideContextMenu();
       const rect = svg.getBoundingClientRect();
-      const scaleStep = event.ctrlKey ? 0.008 : 0.0015;
-      zoomBy(Math.exp(-event.deltaY * scaleStep), event.clientX - rect.left, event.clientY - rect.top);
+      const step = event.ctrlKey ? 0.008 : 0.0015;
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      zoomBy(Math.exp(-delta * step), event.clientX - rect.left, event.clientY - rect.top);
     }, { passive: false });
 
     svg.addEventListener('pointerdown', event => {
       if (event.button !== 0 || containsToolbarRect(event.target)) return;
+      if (event.target.closest?.('.ms-gedge, .ms-gedge-hit')) return;
       hideContextMenu();
-      const nodeEl = event.target.closest?.('.ms-gnode');
-      focusAnim = null;
-      velX = 0; velY = 0;
+      hideSearchResults();
+      hideTooltip();
       dragState = {
         pointerId: event.pointerId,
-        nodeId: nodeEl?.dataset?.nodeId || null,
-        mode: isSphereMode() ? 'sphere' : (nodeEl ? 'node2d' : 'pan2d'),
-        startX: event.clientX, startY: event.clientY,
-        lastX: event.clientX, lastY: event.clientY,
-        origPanX: panX, origPanY: panY,
+        nodeId: null,
+        mode: 'pan',
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        origPanX: panX,
+        origPanY: panY,
         moved: false,
       };
       stage.classList.add('ms-dragging');
       try { svg.setPointerCapture?.(event.pointerId); } catch { /* optional */ }
-      if (nodeEl) nodeEl.focus();
     });
 
     svg.addEventListener('pointermove', event => {
@@ -2075,24 +2101,17 @@ export function renderGraphView(ws, host) {
       dragState.lastX = event.clientX;
       dragState.lastY = event.clientY;
       if (Math.abs(event.clientX - dragState.startX) + Math.abs(event.clientY - dragState.startY) > 4) {
-        dragState.moved = true;
-        if (tooltip) tooltip.hidden = true;
+        if (!dragState.moved) {
+          dragState.moved = true;
+          hideTooltip();
+        }
       }
       if (!dragState.moved) return;
-
-      if (dragState.mode === 'sphere') {
-        const sens = 1.65 / Math.max(180, spherePixelRadius());
-        const ax = dx * sens; const ay = -dy * sens;
-        rotMat = matMul(matRotAxis(0, 1, 0, ax), rotMat);
-        rotMat = matMul(matRotAxis(1, 0, 0, ay), rotMat);
-        velX = velX * 0.45 + ax * 0.55;
-        velY = velY * 0.45 + ay * 0.55;
-        projectAndRender();
-      } else if (dragState.mode === 'pan2d') {
+      if (dragState.mode === 'pan') {
         panX = dragState.origPanX + (event.clientX - dragState.startX);
         panY = dragState.origPanY + (event.clientY - dragState.startY);
-        projectAndRender();
-      } else if (dragState.mode === 'node2d' && dragState.nodeId) {
+        render();
+      } else if (dragState.mode === 'node' && dragState.nodeId) {
         const item = graphNodes.get(dragState.nodeId);
         if (!item) return;
         const rect = svg.getBoundingClientRect();
@@ -2100,7 +2119,7 @@ export function renderGraphView(ws, host) {
         item.y2 = (event.clientY - rect.top - panY) / forceZoom;
         item.vx = 0; item.vy = 0;
         item.fixed2D = true;
-        projectAndRender();
+        render();
       }
     });
 
@@ -2110,55 +2129,69 @@ export function renderGraphView(ws, host) {
       dragState = null;
       stage?.classList.remove('ms-dragging');
       try { svg.releasePointerCapture?.(event.pointerId); } catch { /* released */ }
-
-      if (drag.mode === 'node2d' && drag.nodeId) {
+      if (drag.mode === 'node' && drag.nodeId) {
         const item = graphNodes.get(drag.nodeId);
         const isFocus = state.scope === 'local' && drag.nodeId === (state.focusId || state.selectedNodeId);
-        if (item && !isFocus) item.fixed2D = false;
-        if (drag.moved) { reheatForce2D(0.24); return; }
-      }
-      if (drag.moved) {
-        if (drag.mode === 'sphere' && !reducedMotion()) ensureLoop();
-        return;
-      }
-      if (drag.nodeId) {
-        const now = performance.now();
-        if (lastClick && lastClick.id === drag.nodeId && now - lastClick.time < 420) {
-          lastClick = null;
-          openNode(drag.nodeId);
-        } else {
-          lastClick = { id: drag.nodeId, time: now };
+        if (drag.moved) {
+          if (item && !isFocus) item.fixed2D = false;
+          cachePositions(cacheKey, graphNodes);
+          reheatPhysics(0.24);
+          return;
+        }
+        if (item) {
           selectNode(drag.nodeId);
+          if (!item.node.stub) openNode(drag.nodeId);
         }
         return;
       }
-      setSelectedNode(null);
-      ws.clearGraphSelection();
+      if (drag.mode === 'pan') {
+        if (drag.moved) return;
+        hideContextMenu();
+        hideSearchResults();
+        if (selectedNodeId || selectedEdgeId) clearSelection();
+      }
     };
     svg.addEventListener('pointerup', endPointer);
     svg.addEventListener('pointercancel', endPointer);
 
     svg.addEventListener('dblclick', event => {
       const nodeEl = event.target.closest?.('.ms-gnode');
-      if (nodeEl) { event.preventDefault(); openNode(nodeEl.dataset.nodeId); return; }
-      if (!isSphereMode() && !containsToolbarRect(event.target)) {
+      if (nodeEl) {
+        event.preventDefault();
+        const item = graphNodes.get(nodeEl.dataset.nodeId);
+        if (item && !item.node.stub) openNode(nodeEl.dataset.nodeId);
+        return;
+      }
+      if (!containsToolbarRect(event.target)) {
         event.preventDefault();
         fitForce2D();
-        projectAndRender();
+        render();
       }
     });
 
     stage.addEventListener('keydown', event => {
+      if (event.target?.closest?.('input, select, textarea, [role="menu"]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         hideContextMenu();
-        setSelectedNode(null);
-        ws.clearGraphSelection();
+        hideSearchResults();
+        if (searchQuery) {
+          searchQuery = '';
+          if (searchInput) searchInput.value = '';
+          searchSeq += 1;
+          externalSearch = { query: '', loading: false, error: null, items: [] };
+          render();
+        } else if (selectedNodeId || selectedEdgeId) {
+          clearSelection();
+        }
+        return;
       }
+      if (event.key === '+' || event.key === '=') { event.preventDefault(); zoomBy(1.18); return; }
+      if (event.key === '-' || event.key === '_') { event.preventDefault(); zoomBy(1 / 1.18); return; }
+      if (event.key === '0') { event.preventDefault(); resetView(); }
     });
 
     rebuildGraph({ resetViewState: true });
-    updateModeUI();
 
     observer = new ResizeObserver(entries => {
       if (destroyed || !stage) return;
@@ -2166,10 +2199,26 @@ export function renderGraphView(ws, host) {
       if (!box) return;
       if (Math.abs(box.width - stageSize.width) < 12 && Math.abs(box.height - stageSize.height) < 12) return;
       measureStage();
-      if (!isSphereMode()) fitForce2D();
-      projectAndRender();
+      fitForce2D();
+      render();
     });
     observer.observe(stage);
+  }
+
+  function destroyStage() {
+    stopPhysicsLoop();
+    if (searchDebounce) clearTimeout(searchDebounce);
+    if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
+    if (toastTimer) clearTimeout(toastTimer);
+    observer?.disconnect();
+    observer = null;
+    dragState = null;
+    hoveredId = null;
+    nodeElements = new Map();
+    labelElements = new Map();
+    edgeElements = new Map();
+    graphNodes = new Map();
+    visibleEdges = [];
   }
 
   paintRoot();
@@ -2177,6 +2226,6 @@ export function renderGraphView(ws, host) {
   return {
     destroy() { destroyed = true; destroyStage(); },
     refresh() { paintRoot(); },
-    openFind() { root.querySelector('.ms-graph-search input')?.focus(); },
+    openFind() { searchInput?.focus(); },
   };
 }

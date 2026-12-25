@@ -457,9 +457,11 @@ export function uniqueNodeTypes(nodes) {
 }
 
 /** Deduplicate same-provenance edges and drop invalid/self-loop edges without
- * merging distinct relation types or collapsing opposite directions. */
+ * merging distinct relation types or collapsing opposite directions. Repeated
+ * relation edges of the same type keep every relation_id and source for the
+ * relation detail card instead of silently dropping provenance. */
 export function dedupeGraphEdges(edges) {
-  const seen = new Set();
+  const seen = new Map();
   const clean = [];
   let deduped = 0;
   for (const edge of edges ?? []) {
@@ -468,9 +470,29 @@ export function dedupeGraphEdges(edges) {
     const kind = edge.kind || 'wikilink';
     const relType = kind === 'relation' ? (edge.relation_type || '') : '';
     const key = `${edge.from_node_id}|${edge.to_node_id}|${kind}|${relType}`;
-    if (seen.has(key)) { deduped += 1; continue; }
-    seen.add(key);
-    clean.push(edge);
+    const existing = seen.get(key);
+    if (existing) {
+      deduped += 1;
+      if (kind === 'relation' && edge.relation_id) {
+        const ids = new Set(existing.merged_relation_ids ?? (existing.relation_id ? [existing.relation_id] : []));
+        ids.add(edge.relation_id);
+        existing.merged_relation_ids = [...ids];
+      }
+      if (Array.isArray(edge.sources) && edge.sources.length) {
+        existing.sources = [...new Set([...(existing.sources ?? []), ...edge.sources])];
+      }
+      if (!existing.relation_id && edge.relation_id) existing.relation_id = edge.relation_id;
+      if (!existing.relation_type && edge.relation_type) existing.relation_type = edge.relation_type;
+      if (!existing.status && edge.status) existing.status = edge.status;
+      continue;
+    }
+    const copy = {
+      ...edge,
+      sources: Array.isArray(edge.sources) ? [...edge.sources] : [],
+    };
+    if (kind === 'relation' && edge.relation_id) copy.merged_relation_ids = [edge.relation_id];
+    seen.set(key, copy);
+    clean.push(copy);
   }
   return { edges: clean, deduped };
 }

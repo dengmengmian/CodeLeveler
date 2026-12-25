@@ -273,6 +273,22 @@ test('dedupeGraphEdges removes self-loops and same-provenance duplicates while p
   assert.equal(nodeTypeLabel('asset'), '资料');
 });
 
+test('dedupeGraphEdges merges same-type relation provenance without collapsing distinct types or directions', () => {
+  const { edges, deduped } = dedupeGraphEdges([
+    { edge_id: 'r1', relation_id: 'rel_a', from_node_id: 'a', to_node_id: 'b', kind: 'relation', relation_type: 'supports', sources: ['src_1'] },
+    { edge_id: 'r2', relation_id: 'rel_b', from_node_id: 'a', to_node_id: 'b', kind: 'relation', relation_type: 'supports', sources: ['src_2'] },
+    { edge_id: 'r3', relation_id: 'rel_c', from_node_id: 'b', to_node_id: 'a', kind: 'relation', relation_type: 'supports', sources: [] },
+    { edge_id: 'r4', relation_id: 'rel_d', from_node_id: 'a', to_node_id: 'b', kind: 'relation', relation_type: 'contradicts', sources: [] },
+    { edge_id: 'w1', from_node_id: 'a', to_node_id: 'b', kind: 'wikilink' },
+  ]);
+  assert.equal(deduped, 1);
+  assert.deepEqual(edges.map(edge => edge.edge_id), ['r1', 'r3', 'r4', 'w1']);
+  assert.deepEqual(edges[0].merged_relation_ids, ['rel_a', 'rel_b']);
+  assert.deepEqual(edges[0].sources, ['src_1', 'src_2']);
+  assert.deepEqual(edges[1].merged_relation_ids, ['rel_c']);
+  assert.deepEqual(edges[2].merged_relation_ids, ['rel_d']);
+});
+
 test('buildLocalGraph traverses depth 1, 2, and 3 without duplicate nodes', () => {
   const base = {
     nodes: ['n0', 'n1', 'n2', 'n3', 'n4'].map(id => ({ node_id: id, title: id, node_type: 'note' })),

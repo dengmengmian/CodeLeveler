@@ -855,12 +855,62 @@ pub(crate) fn graph(
         .state()
         .list_nodes(&space_id, false)
         .map_err(|error| error.to_string())?;
-    let total_nodes = all_nodes.len() as u64;
-    let mut sorted: Vec<&Node> = all_nodes
+    let index =
+        leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
+            .map_err(|error| error.to_string())?;
+    let wikilinks = index
+        .resolved_wikilink_pairs(&space_id, max_edges.saturating_mul(8).min(8192))
+        .map_err(|error| error.to_string())?;
+    let relations = service
+        .state()
+        .list_relations(&space_id)
+        .map_err(|error| error.to_string())?;
+
+    // Compute degree over valid edges so bounded selection keeps connected
+    // structure instead of an arbitrary alphabetical slice of paths.
+    let active_nodes: BTreeMap<&str, &Node> = all_nodes
         .iter()
         .filter(|node| node.status != NodeStatus::Deleted)
+        .map(|node| (node.node_id.as_str(), node))
         .collect();
-    sorted.sort_by(|left, right| left.path.cmp(&right.path));
+    let total_nodes = active_nodes.len() as u64;
+    let mut degree: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut total_edges = 0u64;
+    for relation in &relations {
+        if relation.status == leveler_mindspace::model::RelationStatus::Deleted
+            || relation.from_node_id == relation.to_node_id
+        {
+            continue;
+        }
+        if !active_nodes.contains_key(relation.from_node_id.as_str()) {
+            continue;
+        }
+        total_edges += 1;
+        if active_nodes.contains_key(relation.to_node_id.as_str()) {
+            *degree.entry(relation.from_node_id.as_str()).or_insert(0) += 1;
+            *degree.entry(relation.to_node_id.as_str()).or_insert(0) += 1;
+        }
+    }
+    for (from, to) in &wikilinks {
+        if from == to {
+            continue;
+        }
+        if !active_nodes.contains_key(from.as_str()) || !active_nodes.contains_key(to.as_str()) {
+            continue;
+        }
+        total_edges += 1;
+        *degree.entry(from.as_str()).or_insert(0) += 1;
+        *degree.entry(to.as_str()).or_insert(0) += 1;
+    }
+
+    let mut sorted: Vec<&Node> = active_nodes.values().copied().collect();
+    sorted.sort_by(|left, right| {
+        let dl = degree.get(left.node_id.as_str()).copied().unwrap_or(0);
+        let dr = degree.get(right.node_id.as_str()).copied().unwrap_or(0);
+        dr.cmp(&dl)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.node_id.cmp(&right.node_id))
+    });
     let truncated_nodes = sorted.len() > max_nodes;
     let selected: Vec<&Node> = sorted.into_iter().take(max_nodes).collect();
     let included: BTreeSet<&str> = selected.iter().map(|node| node.node_id.as_str()).collect();
@@ -877,21 +927,21 @@ pub(crate) fn graph(
             revision_id: node.current_revision_id.clone(),
         })
         .collect();
-    let relations = service
-        .state()
-        .list_relations(&space_id)
-        .map_err(|error| error.to_string())?;
     let mut candidate_edges: Vec<UiMindSpaceGraphEdge> = Vec::new();
-    let mut total_edges = 0u64;
     for relation in relations {
-        if relation.status == leveler_mindspace::model::RelationStatus::Deleted {
+        if relation.status == leveler_mindspace::model::RelationStatus::Deleted
+            || relation.from_node_id == relation.to_node_id
+        {
             continue;
         }
         if !included.contains(relation.from_node_id.as_str()) {
             continue;
         }
-        let dangling = !included.contains(relation.to_node_id.as_str());
-        total_edges += 1;
+        let target_exists = active_nodes.contains_key(relation.to_node_id.as_str());
+        let dangling = !target_exists;
+        if !dangling && !included.contains(relation.to_node_id.as_str()) {
+            continue;
+        }
         candidate_edges.push(UiMindSpaceGraphEdge {
             edge_id: format!("rel:{}", relation.relation_id),
             kind: "relation".to_owned(),
@@ -904,17 +954,13 @@ pub(crate) fn graph(
             sources: relation.sources.clone(),
         });
     }
-    let index =
-        leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
-            .map_err(|error| error.to_string())?;
-    let wikilinks = index
-        .resolved_wikilink_pairs(&space_id, (max_edges * 4).min(4096))
-        .map_err(|error| error.to_string())?;
     for (from, to) in wikilinks {
+        if from == to {
+            continue;
+        }
         if !included.contains(from.as_str()) || !included.contains(to.as_str()) {
             continue;
         }
-        total_edges += 1;
         candidate_edges.push(UiMindSpaceGraphEdge {
             edge_id: format!("wl:{from}:{to}"),
             kind: "wikilink".to_owned(),
@@ -2226,4 +2272,105 @@ pub(crate) fn action_failed_error(
     let mut result = action_failed(action, error.to_string());
     result.error_code = Some(error.code().to_owned());
     result
+}
+
+#[cfg(test)]
+mod graph_projection_tests {
+    use super::graph;
+    use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
+    use std::fs;
+
+    fn note(content: &str) -> String {
+        format!("---\nmkp_version: 1\nmkp_type: note\nmkp_status: active\n---\n{content}")
+    }
+
+    #[test]
+    fn graph_selection_is_degree_ordered_and_edges_keep_provenance_without_false_dangling() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let state = dir.path().join("state");
+        let mut config = MindSpaceConfig::for_paths(vault, state);
+        config.enabled = true;
+        let space = init_space(&config, "Graph", SpaceKind::Personal).unwrap();
+        let home = config.vault_path.join("Home.md");
+        if home.exists() {
+            fs::remove_file(home).unwrap();
+        }
+        fs::create_dir_all(config.vault_path.join("03-Knowledge")).unwrap();
+        fs::write(
+            config.vault_path.join("03-Knowledge/Alpha.md"),
+            note("# Alpha\n\n[[Beta]]\n"),
+        )
+        .unwrap();
+        fs::write(
+            config.vault_path.join("03-Knowledge/Beta.md"),
+            note("# Beta\n\n"),
+        )
+        .unwrap();
+        fs::write(
+            config.vault_path.join("03-Knowledge/Gamma.md"),
+            note("# Gamma\n\n"),
+        )
+        .unwrap();
+        let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+        service.reconcile().unwrap();
+        let nodes = service.state().list_nodes(&space.space_id, false).unwrap();
+        let alpha = nodes.iter().find(|node| node.title == "Alpha").unwrap();
+        let beta = nodes.iter().find(|node| node.title == "Beta").unwrap();
+        let alpha_path = config.vault_path.join(&alpha.path);
+        let original = fs::read_to_string(&alpha_path).unwrap();
+        let relations = format!(
+            "mkp_relations:\n  - id: rel_0123456789abcdefghjkmnpqra\n    type: supports\n    target: {}\n    status: active\n  - id: rel_0123456789abcdefghjkmnpqrb\n    type: supports\n    target: {}\n    status: active\n  - id: rel_0123456789abcdefghjkmnpqrc\n    type: depends_on\n    target: {}\n    status: active\n  - id: rel_0123456789abcdefghjkmnpqrd\n    type: supports\n    target: {}\n    status: active\n  - id: rel_0123456789abcdefghjkmnpqre\n    type: supports\n    target: nd_0123456789abcdefghjkmnpqrs\n    status: active\n",
+            beta.node_id, beta.node_id, beta.node_id, alpha.node_id
+        );
+        let updated = original.replacen("\n---\n", &format!("\n{relations}---\n"), 1);
+        fs::write(&alpha_path, updated).unwrap();
+        service.reconcile().unwrap();
+
+        let graph = graph(&service, 2, 10).unwrap();
+        assert_eq!(graph.total_nodes, 3);
+        assert!(graph.truncated);
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.nodes[0].title, "Alpha");
+        assert_eq!(graph.nodes[1].title, "Beta");
+        assert_eq!(graph.total_edges, 5);
+        let relations: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "relation")
+            .collect();
+        assert!(
+            relations
+                .iter()
+                .all(|edge| edge.from_node_id != edge.to_node_id)
+        );
+        assert_eq!(
+            relations
+                .iter()
+                .filter(|edge| edge.relation_type.as_deref() == Some("supports")
+                    && edge.to_node_id == beta.node_id
+                    && !edge.dangling)
+                .count(),
+            2,
+            "both same-type relation ids remain visible in the projection"
+        );
+        assert_eq!(
+            relations
+                .iter()
+                .filter(|edge| edge.relation_type.as_deref() == Some("depends_on"))
+                .count(),
+            1
+        );
+        let dangling: Vec<_> = relations.iter().filter(|edge| edge.dangling).collect();
+        assert_eq!(dangling.len(), 1);
+        assert_eq!(dangling[0].to_node_id, "nd_0123456789abcdefghjkmnpqrs");
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == "wikilink")
+                .count(),
+            1
+        );
+    }
 }
