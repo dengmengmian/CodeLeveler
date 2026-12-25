@@ -306,6 +306,18 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         "{:?}",
         tampered_view.soul_error
     );
+    let (code, message, _) = expect_error(
+        ask_bots(
+            &client,
+            BotRequest::Remember {
+                bot_ref: created_a.id.to_string(),
+                content: "tampered contribution must not enter shared knowledge".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("SOUL"), "{message}");
     // Restore the verified bytes (the explicit CAS repair path).
     std::fs::write(&soul_path, &soul_updated.soul).unwrap();
 

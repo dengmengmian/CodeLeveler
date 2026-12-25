@@ -349,6 +349,9 @@ impl InProcessRuntimeClient {
                     )));
                 }
                 self.require_accessible(&record, "contribute knowledge")?;
+                // Contributions act as the persistent identity, so their
+                // authority file must pass its integrity check first.
+                store.read_soul(&record)?;
                 let principal = BotRuntimeContext::principal_id(&record);
                 self.app
                     .sync_bot_mindspace_policy(&record)
@@ -973,7 +976,7 @@ fn resolve_bot(store: &BotStore, bot_ref: &str) -> Result<BotRecord, BotError> {
                 .collect();
             Err(BotError::Ambiguous {
                 message: format!(
-                    "multiple Bots are named `{reference}`; use a Bot id to choose one: {}",
+                    "multiple Bots named `{reference}`; choose by id: {}",
                     matches
                         .iter()
                         .map(|record| record.id.to_string())

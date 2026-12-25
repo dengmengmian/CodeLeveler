@@ -415,6 +415,10 @@ pub fn apply_response(
             candidates,
             ..
         } => {
+            // The notice is one physical row: keep the host's compact message
+            // (which already names candidate ids for ambiguity). The full
+            // candidate table stays on the page and for CLI/JSON callers.
+            let notice = message.clone();
             let mut text = message;
             for candidate in candidates {
                 text.push_str(&format!(
@@ -437,10 +441,10 @@ pub fn apply_response(
                 form.submitting = false;
                 form.error = Some(text.clone());
             }
-            state.bots.error = Some(text.clone());
+            state.bots.error = Some(text);
             state.notification = Some(Notification {
                 level: leveler_client_protocol::NotificationLevel::Warning,
-                message: text,
+                message: notice,
             });
         }
     }

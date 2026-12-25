@@ -234,7 +234,7 @@ fn slash_bot_reports_ambiguous_names_with_candidates_and_never_picks_one() {
         query,
         BotResponse::Error {
             code: "ambiguous".into(),
-            message: "multiple Bots are named `Shared Name`".into(),
+            message: "multiple Bots named `Shared Name`; choose by id: bot_one, bot_two".into(),
             current_version: None,
             candidates: vec![
                 leveler_client_protocol::bot::BotCandidate {
