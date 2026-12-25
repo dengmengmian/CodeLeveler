@@ -388,6 +388,7 @@ async fn harness_with(responses: Vec<ModelResponse>, wait_for_background: bool) 
         },
         factory: ExecutorFactory {
             session_brief: None,
+            session_reminder: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,

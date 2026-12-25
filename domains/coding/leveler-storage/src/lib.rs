@@ -117,8 +117,8 @@ pub use session_media_repo::SessionMediaRepository;
 pub use session_recap_repo::{SessionRecapRecord, SessionRecapRepository};
 #[cfg(feature = "coding")]
 pub use session_repo::{
-    LinkedSessionRecord, SessionEdit, SessionEditResult, SessionIdentity, SessionRecord,
-    SessionRepository, SessionSettingsSnapshot,
+    LinkedSessionRecord, SessionAutomaticBehavior, SessionEdit, SessionEditResult, SessionIdentity,
+    SessionRecord, SessionRepository, SessionSettingsSnapshot,
 };
 #[cfg(feature = "coding")]
 pub use session_store::{MemorySessionStore, SessionCapabilityStore, SessionStore};

@@ -184,6 +184,7 @@ fn engine_on(db: &Database, dir: &Path, responses: Vec<ModelResponse>) -> Coding
         },
         factory: ExecutorFactory {
             session_brief: None,
+            session_reminder: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,

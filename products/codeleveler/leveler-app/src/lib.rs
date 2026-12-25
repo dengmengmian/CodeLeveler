@@ -2133,6 +2133,19 @@ impl Application {
         Ok(db)
     }
 
+    /// The generic automatic post-turn behavior policy a session was created
+    /// with. Absent rows read as enabled so ordinary sessions keep existing
+    /// assists and memory capture.
+    pub(crate) async fn session_automatic_behavior(
+        &self,
+        session_id: &leveler_core::SessionId,
+    ) -> Result<leveler_storage::SessionAutomaticBehavior, AppError> {
+        let db = self.open_database().await?;
+        Ok(SessionRepository::new(&db)
+            .automatic_behavior(session_id)
+            .await?)
+    }
+
     /// Reclaim old text artifacts after checking the source's durable records.
     /// The grace window also protects new references made during this scan.
     pub async fn sweep_tool_artifacts(&self) {
@@ -3442,6 +3455,13 @@ impl Application {
                 },
                 session_brief: bot_context.as_ref().map(|bot| {
                     crate::bot::policy::identity_brief(
+                        &bot.record,
+                        bot.record.soul_version,
+                        &bot.soul,
+                    )
+                }),
+                session_reminder: bot_context.as_ref().map(|bot| {
+                    crate::bot::policy::identity_reminder(
                         &bot.record,
                         bot.record.soul_version,
                         &bot.soul,

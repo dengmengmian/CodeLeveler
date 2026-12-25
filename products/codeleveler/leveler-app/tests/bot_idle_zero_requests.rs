@@ -52,8 +52,8 @@ async fn idle_bot_management_and_waiting_make_zero_provider_requests() {
 lang = "en"
 
 [assist]
-prompt_suggestions = false
-away_summary = false
+prompt_suggestions = true
+away_summary = true
 
 [mindspace]
 enabled = false

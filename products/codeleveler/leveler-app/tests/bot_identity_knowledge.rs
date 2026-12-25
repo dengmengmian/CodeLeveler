@@ -456,6 +456,10 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         !ordinary_body.contains("BOT IDENTITY BRIEF"),
         "Chat must not inherit Bot identity"
     );
+    assert!(
+        !ordinary_body.contains("CURRENT IDENTITY REMINDER"),
+        "Chat must not inherit the Bot request reminder"
+    );
     assert!(!ordinary_body.contains("Contributor SOUL"));
 
     // Bot B: identity + shared recall + bounded tools.
@@ -469,6 +473,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert_eq!(bodies.len(), 2);
     let bot_b_body = &bodies[1];
     assert!(bot_b_body.contains("BOT IDENTITY BRIEF"));
+    assert!(bot_b_body.contains("CURRENT IDENTITY REMINDER"));
+    assert!(bot_b_body.contains("current SOUL version is 1"));
     assert!(bot_b_body.contains("Authorized Reader"));
     assert!(bot_b_body.contains("# Reader SOUL"));
     assert!(
@@ -544,6 +550,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert_eq!(bodies.len(), 5);
     let bot_b_second = &bodies[4];
     assert!(bot_b_second.contains("Reader SOUL v2"));
+    assert!(bot_b_second.contains("current SOUL version is 2"));
+    assert!(bot_b_second.contains("Current SOUL heading: # Reader SOUL v2"));
     assert!(
         !bot_b_second.contains("# Reader SOUL\n"),
         "old SOUL is replaced"

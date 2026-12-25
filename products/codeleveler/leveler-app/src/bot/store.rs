@@ -61,6 +61,16 @@ pub struct StoredInteraction {
     pub resolved_at: Option<String>,
 }
 
+/// Result of atomically claiming a Bot command identity before it has side
+/// effects. A pending row is the durable intent of an in-flight or crashed
+/// command; only the same action, actor and payload may resume it.
+#[derive(Debug, Clone)]
+pub enum BotCommandClaim {
+    Fresh,
+    Pending,
+    Completed(Value),
+}
+
 /// Cheaply cloneable handle over the process Bot store.
 #[derive(Clone)]
 pub struct BotStore {
@@ -149,6 +159,41 @@ fn ensure_regular_or_missing(path: &Path, label: &str) -> Result<(), BotError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(BotError::internal(format!("{label}: {error}"))),
     }
+}
+
+fn ensure_bot_command_columns(conn: &Connection) -> Result<(), BotError> {
+    let mut columns = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(bot_commands)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in rows {
+            columns.push(name?);
+        }
+    }
+    let has = |name: &str| columns.iter().any(|column| column == name);
+    if !has("request_fingerprint") {
+        conn.execute(
+            "ALTER TABLE bot_commands ADD COLUMN request_fingerprint TEXT",
+            [],
+        )?;
+    }
+    if !has("actor") {
+        conn.execute("ALTER TABLE bot_commands ADD COLUMN actor TEXT", [])?;
+    }
+    if !has("state") {
+        conn.execute(
+            "ALTER TABLE bot_commands ADD COLUMN state TEXT NOT NULL DEFAULT 'completed'",
+            [],
+        )?;
+    }
+    if !has("updated_at") {
+        conn.execute("ALTER TABLE bot_commands ADD COLUMN updated_at TEXT", [])?;
+        conn.execute(
+            "UPDATE bot_commands SET updated_at = created_at WHERE updated_at IS NULL",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn ensure_bot_dir(root: &Path, id: &str) -> Result<PathBuf, BotError> {
@@ -498,8 +543,12 @@ impl BotStore {
                 request_id TEXT PRIMARY KEY NOT NULL,
                 bot_id TEXT,
                 action TEXT NOT NULL,
+                request_fingerprint TEXT,
+                actor TEXT,
+                state TEXT NOT NULL DEFAULT 'completed',
                 result_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS bot_audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -510,6 +559,7 @@ impl BotStore {
                 at TEXT NOT NULL
              );",
         )?;
+        ensure_bot_command_columns(&conn)?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
@@ -677,17 +727,29 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    pub fn create(
+    /// Create a Bot and, when a command identity is supplied, commit its
+    /// receipt in the same transaction. A replay with the same action, actor
+    /// and payload returns the original Bot (`created = false`); a conflicting
+    /// payload is refused before any row or file survives.
+    pub fn create_with_receipt(
         &self,
         name: &str,
         description: &str,
         mut config: BotConfig,
         soul: Option<&str>,
         actor: &str,
-    ) -> Result<BotRecord, BotError> {
+        receipt: Option<(&str, &str)>,
+    ) -> Result<(BotRecord, bool), BotError> {
         let name = validate_name(name)?;
         let description = validate_description(description)?;
         config = validate_config(config)?;
+        if let Some((request_id, fingerprint)) = receipt
+            && (request_id.trim().is_empty() || fingerprint.trim().is_empty())
+        {
+            return Err(BotError::invalid(
+                "command identity and fingerprint must not be empty",
+            ));
+        }
         let soul_text = match soul {
             Some(raw) => validate_soul(raw)?,
             None => default_soul(&name, &description),
@@ -700,13 +762,55 @@ impl BotStore {
             atomic_write_private(&dir.join(SOUL_FILE), soul_text.as_bytes())?;
             Ok(())
         };
-        let insert = || -> Result<(), BotError> {
+        let insert = || -> Result<Option<BotId>, BotError> {
             let mut conn = self
                 .inner
                 .conn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some((request_id, fingerprint)) = receipt {
+                let existing: Option<(String, Option<String>, Option<String>, String, String)> = tx
+                    .query_row(
+                        "SELECT action, request_fingerprint, actor, state, result_json \
+                         FROM bot_commands WHERE request_id = ?1",
+                        params![request_id],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if let Some((action, stored_fingerprint, stored_actor, state, result_json)) =
+                    existing
+                {
+                    if action != "create"
+                        || stored_fingerprint.as_deref() != Some(fingerprint)
+                        || stored_actor.as_deref() != Some(actor)
+                        || state != "completed"
+                    {
+                        return Err(BotError::conflict(
+                            format!(
+                                "command id {request_id} is already bound to a different Bot operation or payload"
+                            ),
+                            None,
+                        ));
+                    }
+                    let value: Value = serde_json::from_str(&result_json).map_err(|error| {
+                        BotError::internal(format!("corrupt command receipt: {error}"))
+                    })?;
+                    let bot_id = value.get("bot_id").and_then(Value::as_str).ok_or_else(|| {
+                        BotError::internal("corrupt create receipt: missing bot_id")
+                    })?;
+                    tx.commit()?;
+                    return Ok(Some(BotId::new(bot_id)));
+                }
+            }
             let config_json = serde_json::to_string(&config)
                 .map_err(|error| BotError::internal(format!("serialize Bot config: {error}")))?;
             tx.execute(
@@ -724,16 +828,48 @@ impl BotStore {
                     now
                 ],
             )?;
+            if let Some((request_id, fingerprint)) = receipt {
+                tx.execute(
+                    "INSERT INTO bot_commands(request_id, bot_id, action, request_fingerprint, \
+                     actor, state, result_json, created_at, updated_at) \
+                     VALUES (?1, ?2, 'create', ?3, ?4, 'completed', ?5, ?6, ?6)",
+                    params![
+                        request_id,
+                        id.as_str(),
+                        fingerprint,
+                        actor,
+                        serde_json::json!({"bot_id": id}).to_string(),
+                        now
+                    ],
+                )?;
+            }
             tx.commit()?;
-            Ok(())
+            Ok(None)
         };
-        if let Err(error) = write_soul().and_then(|_| insert()) {
-            // The Bot id is fresh, so this directory contains only our file.
-            let _ = fs::remove_dir_all(&dir);
-            return Err(error);
+        let outcome = write_soul().and_then(|_| insert());
+        match outcome {
+            Ok(Some(existing_id)) => {
+                // The fresh id/directory belong to this replay and were never
+                // committed; remove only those bytes and return the original.
+                let _ = fs::remove_dir_all(&dir);
+                let record = self.get(&existing_id)?.ok_or_else(|| {
+                    BotError::not_found(format!(
+                        "Bot {existing_id} from the recorded create no longer exists"
+                    ))
+                })?;
+                Ok((record, false))
+            }
+            Ok(None) => Ok((
+                self.get(&id)?
+                    .ok_or_else(|| BotError::internal("created Bot row disappeared"))?,
+                true,
+            )),
+            Err(error) => {
+                // The Bot id is fresh, so this directory contains only our file.
+                let _ = fs::remove_dir_all(&dir);
+                Err(error)
+            }
         }
-        self.get(&id)?
-            .ok_or_else(|| BotError::internal("created Bot row disappeared"))
     }
 
     pub fn update(
@@ -1218,33 +1354,98 @@ impl BotStore {
         Ok(changed)
     }
 
-    // ---- Idempotency receipts for create/open-chat ----
+    // ---- Idempotency receipts for Bot domain commands ----
 
-    pub fn command_result(&self, request_id: &str) -> Result<Option<Value>, BotError> {
+    /// Atomically claim `request_id` for one Bot operation. A row already
+    /// completed for the same action, actor and payload is replayed; any
+    /// different binding is a conflict, never a silent overwrite or new effect.
+    pub fn begin_command(
+        &self,
+        request_id: &str,
+        actor: &str,
+        action: &str,
+        fingerprint: &str,
+    ) -> Result<BotCommandClaim, BotError> {
+        if request_id.trim().is_empty()
+            || actor.trim().is_empty()
+            || action.trim().is_empty()
+            || fingerprint.trim().is_empty()
+        {
+            return Err(BotError::invalid(
+                "command identity, actor, action and fingerprint must not be empty",
+            ));
+        }
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let raw: Option<String> = conn
+        let now = now_rfc3339();
+        let claimed = conn.execute(
+            "INSERT INTO bot_commands(request_id, bot_id, action, request_fingerprint, actor, \
+             state, result_json, created_at, updated_at) \
+             VALUES (?1, NULL, ?2, ?3, ?4, 'pending', '{}', ?5, ?5) \
+             ON CONFLICT(request_id) DO NOTHING",
+            params![request_id, action, fingerprint, actor, now],
+        )?;
+        if claimed == 1 {
+            return Ok(BotCommandClaim::Fresh);
+        }
+        let existing: Option<(String, Option<String>, Option<String>, String, String)> = conn
             .query_row(
-                "SELECT result_json FROM bot_commands WHERE request_id = ?1",
+                "SELECT action, request_fingerprint, actor, state, result_json \
+                 FROM bot_commands WHERE request_id = ?1",
                 params![request_id],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        raw.map(|text| {
-            serde_json::from_str(&text)
-                .map_err(|error| BotError::internal(format!("corrupt command receipt: {error}")))
-        })
-        .transpose()
+        let Some((stored_action, stored_fingerprint, stored_actor, state, result_json)) = existing
+        else {
+            return Err(BotError::internal(
+                "command receipt disappeared while it was being claimed",
+            ));
+        };
+        if stored_action != action
+            || stored_fingerprint.as_deref() != Some(fingerprint)
+            || stored_actor.as_deref() != Some(actor)
+        {
+            return Err(BotError::conflict(
+                format!(
+                    "command id {request_id} is already bound to a different Bot operation or payload"
+                ),
+                None,
+            ));
+        }
+        match state.as_str() {
+            "completed" => {
+                let value: Value = serde_json::from_str(&result_json).map_err(|error| {
+                    BotError::internal(format!("corrupt command receipt: {error}"))
+                })?;
+                Ok(BotCommandClaim::Completed(value))
+            }
+            "pending" => Ok(BotCommandClaim::Pending),
+            _ => Err(BotError::internal("stored Bot command state is invalid")),
+        }
     }
 
-    pub fn record_command_result(
+    /// Finish a pending Bot command. Idempotent for the same payload; a
+    /// duplicate completion by a concurrent retry is accepted only when the
+    /// receipt is already completed for the same operation.
+    pub fn complete_command(
         &self,
         request_id: &str,
         bot_id: Option<&BotId>,
+        actor: &str,
         action: &str,
+        fingerprint: &str,
         result: &Value,
     ) -> Result<(), BotError> {
         let conn = self
@@ -1252,17 +1453,90 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
-            "INSERT INTO bot_commands(request_id, bot_id, action, result_json, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(request_id) DO NOTHING",
+        let now = now_rfc3339();
+        let updated = conn.execute(
+            "UPDATE bot_commands SET bot_id = ?2, result_json = ?3, state = 'completed', \
+             updated_at = ?4 \
+             WHERE request_id = ?1 AND action = ?5 AND request_fingerprint = ?6 \
+             AND actor = ?7 AND state = 'pending'",
             params![
                 request_id,
                 bot_id.map(BotId::as_str),
-                action,
                 result.to_string(),
-                now_rfc3339()
+                now,
+                action,
+                fingerprint,
+                actor
             ],
         )?;
-        Ok(())
+        if updated == 1 {
+            return Ok(());
+        }
+        let existing: Option<(String, Option<String>, Option<String>, String)> = conn
+            .query_row(
+                "SELECT action, request_fingerprint, actor, state FROM bot_commands \
+                 WHERE request_id = ?1",
+                params![request_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((stored_action, stored_fingerprint, stored_actor, state))
+                if stored_action == action
+                    && stored_fingerprint.as_deref() == Some(fingerprint)
+                    && stored_actor.as_deref() == Some(actor)
+                    && state == "completed" =>
+            {
+                Ok(())
+            }
+            _ => Err(BotError::conflict(
+                format!("command id {request_id} changed while it was being completed"),
+                None,
+            )),
+        }
+    }
+
+    /// Release a pending claim when the operation failed before creating any
+    /// side effect that a retry would need to recover.
+    pub fn abort_pending_command(
+        &self,
+        request_id: &str,
+        actor: &str,
+        action: &str,
+        fingerprint: &str,
+    ) -> Result<bool, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = conn.execute(
+            "DELETE FROM bot_commands WHERE request_id = ?1 AND action = ?2 \
+             AND request_fingerprint = ?3 AND actor = ?4 AND state = 'pending'",
+            params![request_id, action, fingerprint, actor],
+        )?;
+        Ok(removed > 0)
+    }
+
+    /// Remove a completed receipt when the surrounding Bot operation is rolled
+    /// back (for example a policy initialization failure after the row wrote).
+    pub fn remove_completed_command(
+        &self,
+        request_id: &str,
+        actor: &str,
+        action: &str,
+        fingerprint: &str,
+    ) -> Result<bool, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = conn.execute(
+            "DELETE FROM bot_commands WHERE request_id = ?1 AND action = ?2 \
+             AND request_fingerprint = ?3 AND actor = ?4 AND state = 'completed'",
+            params![request_id, action, fingerprint, actor],
+        )?;
+        Ok(removed > 0)
     }
 }

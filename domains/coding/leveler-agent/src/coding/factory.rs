@@ -116,6 +116,10 @@ pub struct ExecutorFactory {
     /// when this turn belongs to one). Generic: the factory does not know what
     /// produced the text, and it never grants authority.
     pub session_brief: Option<String>,
+    /// Compact host-supplied reminder for the current request, rendered after
+    /// the transcript (RequestEphemeral). Used when long history or summaries
+    /// could otherwise compete with the current identity/policy facts.
+    pub session_reminder: Option<String>,
 }
 
 impl ExecutorFactory {
@@ -195,6 +199,7 @@ impl ExecutorFactory {
         .with_delegation(self.allow_delegation)
         .with_host_input(self.allow_host_input)
         .with_agent_brief(self.session_brief.clone())
+        .with_session_reminder(self.session_reminder.clone())
         // Every profile carries only the limits explicitly selected by its caller.
         .with_step_limits(profile_step_limits(&profile));
         if let Some(anchor) = &self.context_usage_anchor {

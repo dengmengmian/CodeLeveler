@@ -121,6 +121,42 @@ pub struct SessionRecord {
     pub model_pinned: bool,
 }
 
+/// Generic per-session policy for automatic post-turn side effects.
+///
+/// A missing row means the product defaults (`true` for both directions), so
+/// ordinary sessions keep existing behavior. The host composition may persist
+/// a narrower policy when it creates a session; execution code consults this
+/// typed value instead of identifying a product identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAutomaticBehavior {
+    /// Whether idle prompt-suggestion and post-turn away-summary requests may
+    /// make auxiliary model calls for the session.
+    pub assists: bool,
+    /// Whether settled turns may enter automatic memory capture and automatic
+    /// Dream. Explicit user/Bot knowledge contributions are unaffected.
+    pub memory_capture: bool,
+}
+
+impl Default for SessionAutomaticBehavior {
+    fn default() -> Self {
+        Self {
+            assists: true,
+            memory_capture: true,
+        }
+    }
+}
+
+impl SessionAutomaticBehavior {
+    /// Suppress both automatic background behaviors while keeping explicit
+    /// knowledge contributions available.
+    pub const fn disabled() -> Self {
+        Self {
+            assists: false,
+            memory_capture: false,
+        }
+    }
+}
+
 /// Durable association between a session and one owning product identity.
 ///
 /// The identity row itself lives in its domain store; this is the generic
@@ -265,6 +301,121 @@ impl<'a> SessionRepository<'a> {
         Ok(true)
     }
 
+    /// Attach a product identity reference and store its session behavior
+    /// policy in one transaction. Repeating the same association updates the
+    /// policy idempotently; a different identity is refused.
+    pub async fn set_identity_with_automatic_behavior(
+        &self,
+        session_id: &SessionId,
+        identity: &SessionIdentity,
+        behavior: SessionAutomaticBehavior,
+        now: Timestamp,
+    ) -> Result<bool, StorageError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StorageError::from)?;
+        let existing: Option<(String, String)> = sqlx::query_as(
+            "SELECT kind, identity_id FROM session_identities WHERE session_id = ?1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let inserted = if let Some((kind, id)) = existing {
+            if kind != identity.kind || id != identity.id {
+                return Err(StorageError::InvalidData(format!(
+                    "session {session_id} already belongs to {kind}:{id}; ownership cannot be reassigned"
+                )));
+            }
+            false
+        } else {
+            sqlx::query(
+                "INSERT INTO session_identities(session_id, kind, identity_id, created_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(session_id.as_str())
+            .bind(&identity.kind)
+            .bind(&identity.id)
+            .bind(now.to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+            true
+        };
+        sqlx::query(
+            "INSERT INTO session_automatic_behaviors \
+             (session_id, automatic_assists, automatic_memory, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+             automatic_assists = excluded.automatic_assists, \
+             automatic_memory = excluded.automatic_memory, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(behavior.assists))
+        .bind(i64::from(behavior.memory_capture))
+        .bind(now.to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
+    /// Read the generic automatic-behavior policy for a session. Absence means
+    /// the product defaults, so existing ordinary sessions stay unchanged.
+    pub async fn automatic_behavior(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<SessionAutomaticBehavior, StorageError> {
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT automatic_assists, automatic_memory \
+             FROM session_automatic_behaviors WHERE session_id = ?1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(self.db.pool())
+        .await?;
+        let Some((assists, memory)) = row else {
+            return Ok(SessionAutomaticBehavior::default());
+        };
+        let flag = |value: i64, label: &str| match value {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(StorageError::InvalidData(format!(
+                "session {session_id} has invalid {label} value {value}"
+            ))),
+        };
+        Ok(SessionAutomaticBehavior {
+            assists: flag(assists, "automatic_assists")?,
+            memory_capture: flag(memory, "automatic_memory")?,
+        })
+    }
+
+    /// Replace a session's generic automatic-behavior policy.
+    pub async fn set_automatic_behavior(
+        &self,
+        session_id: &SessionId,
+        behavior: SessionAutomaticBehavior,
+        now: Timestamp,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO session_automatic_behaviors \
+             (session_id, automatic_assists, automatic_memory, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+             automatic_assists = excluded.automatic_assists, \
+             automatic_memory = excluded.automatic_memory, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(behavior.assists))
+        .bind(i64::from(behavior.memory_capture))
+        .bind(now.to_rfc3339())
+        .execute(self.db.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Read the identity reference attached to `session_id`, if any.
     pub async fn identity(
         &self,
@@ -279,28 +430,57 @@ impl<'a> SessionRepository<'a> {
         Ok(row.map(|(kind, id)| SessionIdentity { kind, id }))
     }
 
-    /// Remove the identity reference without deleting the session or its
-    /// transcript. Returns whether a row existed.
+    /// Remove the identity reference and its host-written automatic-behavior
+    /// override without deleting the session or its transcript. Returns whether
+    /// an identity row existed.
     pub async fn clear_identity(&self, session_id: &SessionId) -> Result<bool, StorageError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StorageError::from)?;
         let result = sqlx::query("DELETE FROM session_identities WHERE session_id = ?1")
             .bind(session_id.as_str())
-            .execute(self.db.pool())
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM session_automatic_behaviors WHERE session_id = ?1")
+            .bind(session_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
     /// Remove every reference to `identity` so deleting the owning product
-    /// identity leaves its conversations as ordinary preserved history.
+    /// identity leaves its conversations as ordinary preserved history. The
+    /// associated automatic-behavior overrides are removed in the same
+    /// transaction, restoring the default ordinary-session policy.
     pub async fn clear_identities_for(
         &self,
         identity: &SessionIdentity,
     ) -> Result<u64, StorageError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StorageError::from)?;
+        sqlx::query(
+            "DELETE FROM session_automatic_behaviors WHERE session_id IN \
+             (SELECT session_id FROM session_identities WHERE kind = ?1 AND identity_id = ?2)",
+        )
+        .bind(&identity.kind)
+        .bind(&identity.id)
+        .execute(&mut *tx)
+        .await?;
         let result =
             sqlx::query("DELETE FROM session_identities WHERE kind = ?1 AND identity_id = ?2")
                 .bind(&identity.kind)
                 .bind(&identity.id)
-                .execute(self.db.pool())
+                .execute(&mut *tx)
                 .await?;
+        tx.commit().await?;
         Ok(result.rows_affected())
     }
 
@@ -1938,5 +2118,79 @@ mod tests {
             .unwrap();
         let (c, w) = repo.axes(&id).await.unwrap().unwrap();
         assert_eq!((c.as_str(), w.as_str()), ("chat", "single"));
+    }
+
+    #[tokio::test]
+    async fn automatic_behavior_defaults_identity_binding_and_identity_clear_restore_policy() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let repo = SessionRepository::new(&db);
+        let record = SessionRecord::without_workspace("behavior policy", "m", leveler_core::now());
+        let id = SessionId::new(record.id.clone());
+        repo.create(&record).await.unwrap();
+        assert_eq!(
+            repo.automatic_behavior(&id).await.unwrap(),
+            SessionAutomaticBehavior::default(),
+            "missing policy row keeps the ordinary enabled defaults"
+        );
+        repo.set_automatic_behavior(
+            &id,
+            SessionAutomaticBehavior::disabled(),
+            leveler_core::now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            repo.automatic_behavior(&id).await.unwrap(),
+            SessionAutomaticBehavior::disabled()
+        );
+
+        let identity = SessionIdentity {
+            kind: "bot".into(),
+            id: "bot_behavior".into(),
+        };
+        assert!(
+            repo.set_identity_with_automatic_behavior(
+                &id,
+                &identity,
+                SessionAutomaticBehavior::disabled(),
+                leveler_core::now(),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !repo
+                .set_identity_with_automatic_behavior(
+                    &id,
+                    &identity,
+                    SessionAutomaticBehavior::disabled(),
+                    leveler_core::now(),
+                )
+                .await
+                .unwrap(),
+            "repeating the same identity/binding is idempotent"
+        );
+        let other = SessionIdentity {
+            kind: "bot".into(),
+            id: "bot_other".into(),
+        };
+        assert!(
+            repo.set_identity_with_automatic_behavior(
+                &id,
+                &other,
+                SessionAutomaticBehavior::disabled(),
+                leveler_core::now(),
+            )
+            .await
+            .is_err(),
+            "a session cannot be rebound to another identity"
+        );
+        assert_eq!(repo.clear_identities_for(&identity).await.unwrap(), 1);
+        assert!(repo.identity(&id).await.unwrap().is_none());
+        assert_eq!(
+            repo.automatic_behavior(&id).await.unwrap(),
+            SessionAutomaticBehavior::default(),
+            "clearing the owning identity restores ordinary-session defaults"
+        );
     }
 }

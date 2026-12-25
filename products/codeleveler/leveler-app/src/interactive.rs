@@ -10244,17 +10244,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestPromptSuggestion { session_id } => {
-                // Auxiliary assists are ordinary-chat affordances. A Bot
-                // session must stay idle without automatic model requests, and
-                // its turn context belongs to the Bot identity, not an
-                // unlabelled assist call.
-                if self
-                    .app
-                    .session_identity_ref(&session_id)
-                    .await
-                    .map_err(|error| ClientError::Runtime(error.to_string()))?
-                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
-                {
+                // Auxiliary assists are governed by the generic per-session
+                // behavior policy; a session (for example a persistent Bot)
+                // created without idle assists makes no automatic model call.
+                let behavior = self.app.session_automatic_behavior(&session_id).await;
+                if !matches!(&behavior, Ok(value) if value.assists) {
+                    if let Err(error) = behavior {
+                        tracing::warn!(
+                            %error,
+                            session = %session_id,
+                            "assist policy unreadable; skipping prompt suggestion"
+                        );
+                    }
                     return Ok(());
                 }
                 spawn_auxiliary_assist(
@@ -10269,13 +10270,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestAwaySummary { session_id } => {
-                if self
-                    .app
-                    .session_identity_ref(&session_id)
-                    .await
-                    .map_err(|error| ClientError::Runtime(error.to_string()))?
-                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
-                {
+                let behavior = self.app.session_automatic_behavior(&session_id).await;
+                if !matches!(&behavior, Ok(value) if value.assists) {
+                    if let Err(error) = behavior {
+                        tracing::warn!(
+                            %error,
+                            session = %session_id,
+                            "assist policy unreadable; skipping away summary"
+                        );
+                    }
                     return Ok(());
                 }
                 spawn_auxiliary_assist(
