@@ -72,10 +72,13 @@ pub struct SearchDraft {
 
 pub const DEEPSEEK_PROVIDER: &str = "deepseek";
 pub const TAVILY_PROVIDER: &str = "tavily";
+pub const KEENABLE_PROVIDER: &str = "keenable";
 pub const DEEPSEEK_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 pub const TAVILY_KEY_ENV: &str = "LEVELER_SEARCH_API_KEY";
+pub const KEENABLE_KEY_ENV: &str = "KEENABLE_API_KEY";
 pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/v1/tools";
 pub const TAVILY_BASE_URL: &str = "https://api.tavily.com";
+pub const KEENABLE_BASE_URL: &str = "https://api.keenable.ai/v1";
 
 /// Read the current section, or an empty view when it is absent.
 pub fn view(path: &Path) -> Result<SearchSettingsView, SearchConfigError> {
@@ -131,6 +134,12 @@ pub fn view(path: &Path) -> Result<SearchSettingsView, SearchConfigError> {
                 key_env: TAVILY_KEY_ENV,
                 base_url: TAVILY_BASE_URL,
             },
+            SearchProviderDefault {
+                id: KEENABLE_PROVIDER,
+                label: "Keenable",
+                key_env: KEENABLE_KEY_ENV,
+                base_url: KEENABLE_BASE_URL,
+            },
         ],
     })
 }
@@ -177,7 +186,10 @@ fn apply(doc: &mut toml_edit::DocumentMut, draft: &SearchDraft) -> Result<(), Se
         .map(str::trim)
         .filter(|provider| !provider.is_empty())
         .ok_or_else(|| SearchConfigError::Rejected("请选择搜索服务".into()))?;
-    if !matches!(provider, DEEPSEEK_PROVIDER | TAVILY_PROVIDER) {
+    if !matches!(
+        provider,
+        DEEPSEEK_PROVIDER | TAVILY_PROVIDER | KEENABLE_PROVIDER
+    ) {
         return Err(SearchConfigError::Rejected(format!(
             "不支持的搜索服务：{provider}"
         )));

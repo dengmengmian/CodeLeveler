@@ -100,7 +100,8 @@ use leveler_project::{Layout, layout::yaml_files};
 use leveler_provider::{ProviderConfig, ProviderRegistry, load_provider_config};
 use leveler_storage::{Database, ForeignSessionOriginRepository, SessionRepository};
 use leveler_tools::search::{
-    DeepSeekSearchProvider, SearchProvider, SearchProviderKind, TavilySearchProvider,
+    DeepSeekSearchProvider, KeenableSearchProvider, SearchProvider, SearchProviderKind,
+    TavilySearchProvider,
 };
 use leveler_tools::{CapabilityPacks, ToolContext, model_surface};
 use sha2::{Digest, Sha256};
@@ -3462,6 +3463,18 @@ fn resolve_search_provider(
             }) as Arc<dyn SearchProvider>
         }),
         SearchProviderKind::Tavily => TavilySearchProvider::new(
+            key,
+            settings.base_url.as_deref(),
+            settings.max_results,
+            settings.timeout,
+        )
+        .map(|provider| {
+            Arc::new(match credential_env {
+                Some(env) => provider.with_credential_env(env),
+                None => provider,
+            }) as Arc<dyn SearchProvider>
+        }),
+        SearchProviderKind::Keenable => KeenableSearchProvider::new(
             key,
             settings.base_url.as_deref(),
             settings.max_results,
