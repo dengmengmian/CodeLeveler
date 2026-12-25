@@ -198,8 +198,8 @@ export function renderGraphView(ws, host) {
       root.style.setProperty('--ms-label-opacity', '0');
       return;
     }
-    const smallGraph = currentView.nodes.length <= 60;
-    const threshold = smallGraph ? Math.min(0.45, settings.textFadeThreshold) : settings.textFadeThreshold;
+    const smallGraph = currentView.nodes.length <= 40;
+    const threshold = smallGraph ? Math.min(0.45, settings.textFadeThreshold) : Math.max(1.05, settings.textFadeThreshold * 1.6);
     const fade = Math.max(0, Math.min(1, (cameraState.zoom - threshold * 0.65) / Math.max(0.25, threshold * 0.55)));
     root.style.setProperty('--ms-label-opacity', fade.toFixed(3));
   }
@@ -229,22 +229,48 @@ export function renderGraphView(ws, host) {
     return degree;
   }
 
+  function densityScaleFor(totalNodes) {
+    if (totalNodes <= 24) return 1;
+    return Math.max(0.34, Math.pow(24 / totalNodes, 0.38));
+  }
+
+  function nodeRadiusFor(nodeDegree, totalNodes) {
+    const scale = densityScaleFor(totalNodes);
+    const base = (5.6 + Math.min(8.4, Math.sqrt(nodeDegree) * 2.3)) * scale;
+    return Math.max(2.1, base * (settings.nodeSize || 1));
+  }
+
+  function sphereRadiusFor(totalNodes) {
+    return Math.max(150, Math.sqrt(Math.max(1, totalNodes)) * 44);
+  }
+
   function seedSimulation(focusId) {
     simNodes = new Map();
     const degree = computeDegree(visibleEdges);
-    const groups = [...new Set(currentView.nodes.map(node => (node.path || '').split('/')[0] || 'other'))].sort();
-    const groupAngle = new Map(groups.map((group, index) => [group, (Math.PI * 2 * index) / Math.max(1, groups.length)]));
+    const total = currentView.nodes.length;
     const center = state.scope === 'local' ? focusId : null;
-    for (const node of currentView.nodes) {
+    const maxR = sphereRadiusFor(total);
+    const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+    const ordered = [...currentView.nodes].sort((a, b) => {
+      const da = degree.get(a.node_id) ?? 0;
+      const db = degree.get(b.node_id) ?? 0;
+      if (db !== da) return db - da;
+      return String(a.path || a.node_id).localeCompare(String(b.path || b.node_id));
+    });
+    for (let rank = 0; rank < ordered.length; rank += 1) {
+      const node = ordered[rank];
       const nodeDegree = degree.get(node.node_id) ?? 0;
-      const radius = (5.8 + Math.min(8.2, Math.sqrt(nodeDegree) * 2.4)) * (settings.nodeSize || 1);
+      const radius = nodeRadiusFor(nodeDegree, total);
       let x;
       let y;
-      if (node.node_id === center) { x = 0; y = 0; }
-      else {
-        const group = (node.path || '').split('/')[0] || 'other';
-        const angle = (groupAngle.get(group) ?? 0) + (hash01(`${node.node_id}:angle`) - 0.5) * 0.8;
-        const dist = 130 + hash01(`${node.node_id}:radius`) * 190;
+      if (node.node_id === center) {
+        x = 0; y = 0;
+      } else {
+        const frac = (rank + 0.5) / Math.max(1, total);
+        const dist = nodeDegree === 0
+          ? maxR * (0.84 + hash01(`${node.node_id}:orb`) * 0.14)
+          : maxR * Math.sqrt(frac) * 0.85;
+        const angle = rank * GOLDEN_ANGLE + (hash01(`${node.node_id}:a`) - 0.5) * 0.22;
         x = Math.cos(angle) * dist;
         y = Math.sin(angle) * dist;
       }
@@ -257,14 +283,18 @@ export function renderGraphView(ws, host) {
 
   function simulationStep(alpha) {
     const list = [...simNodes.values()];
-    if (list.length <= 1) return;
-    const charge = settings.charge;
-    const linkDistance = settings.linkDistance;
-    const gravity = settings.gravity;
-    // Repulsion and collision for bounded visible projections (<=240 nodes).
-    for (let i = 0; i < list.length; i += 1) {
+    const total = list.length;
+    if (total <= 1) return;
+    const density = densityScaleFor(total);
+    const charge = settings.charge * (0.42 + 0.58 * density);
+    const linkDistance = settings.linkDistance * (0.48 + 0.52 * density);
+    const gravity = Math.max(settings.gravity, total > 40 ? 0.042 : 0.03);
+    const sphereR = sphereRadiusFor(total);
+    const pad = total <= 24 ? 46 : Math.max(9, Math.round(46 * density));
+
+    for (let i = 0; i < total; i += 1) {
       const a = list[i];
-      for (let j = i + 1; j < list.length; j += 1) {
+      for (let j = i + 1; j < total; j += 1) {
         const b = list[j];
         let dx = b.x - a.x;
         let dy = b.y - a.y;
@@ -276,9 +306,9 @@ export function renderGraphView(ws, host) {
         const uy = dy / dist;
         if (!a.fixed) { a.vx -= ux * repulse; a.vy -= uy * repulse; }
         if (!b.fixed) { b.vx += ux * repulse; b.vy += uy * repulse; }
-        const minDist = a.r + b.r + 64;
+        const minDist = a.r + b.r + pad;
         if (dist < minDist) {
-          const push = (minDist - dist) * 0.18;
+          const push = (minDist - dist) * 0.2;
           if (!a.fixed) { a.vx -= ux * push; a.vy -= uy * push; }
           if (!b.fixed) { b.vx += ux * push; b.vy += uy * push; }
         }
@@ -292,8 +322,8 @@ export function renderGraphView(ws, host) {
       const dy = b.y - a.y;
       const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
       const kind = edge.kind || 'wikilink';
-      const desired = linkDistance + (kind === 'source' ? 16 : 0) + a.r + b.r;
-      const strength = kind === 'source' ? 0.04 : kind === 'wikilink' ? 0.05 : 0.065;
+      const desired = linkDistance + (kind === 'source' ? 14 : 0) + a.r + b.r;
+      const strength = kind === 'source' ? 0.045 : kind === 'wikilink' ? 0.055 : 0.07;
       const force = (dist - desired) * strength * alpha;
       const ux = dx / dist;
       const uy = dy / dist;
@@ -301,11 +331,22 @@ export function renderGraphView(ws, host) {
       if (!b.fixed) { b.vx -= ux * force; b.vy -= uy * force; }
     }
     for (const item of list) {
-      if (item.fixed) { item.x = 0; item.y = 0; item.vx = 0; item.vy = 0; continue; }
-      item.vx -= item.x * gravity * alpha;
-      item.vy -= item.y * gravity * alpha;
-      item.vx *= 0.77;
-      item.vy *= 0.77;
+      if (item.fixed) { item.vx = 0; item.vy = 0; continue; }
+      const hubFactor = 1 + Math.min(1.6, Math.sqrt(item.degree) * 0.35);
+      item.vx -= item.x * gravity * hubFactor * alpha;
+      item.vy -= item.y * gravity * hubFactor * alpha;
+      const rDist = Math.hypot(item.x, item.y);
+      if (rDist > sphereR) {
+        const pull = ((rDist - sphereR) / Math.max(1, rDist)) * 0.28 * alpha;
+        item.vx -= item.x * pull;
+        item.vy -= item.y * pull;
+      } else if (item.degree === 0 && rDist > 1 && rDist < sphereR * 0.74) {
+        const rimPush = ((sphereR * 0.8 - rDist) / rDist) * 0.07 * alpha;
+        item.vx += item.x * rimPush;
+        item.vy += item.y * rimPush;
+      }
+      item.vx *= 0.76;
+      item.vy *= 0.76;
       item.x += item.vx;
       item.y += item.vy;
     }
@@ -579,6 +620,8 @@ export function renderGraphView(ws, host) {
     nodeElements = new Map();
     edgeElements = new Map();
     const dense = currentView.nodes.length > 160;
+    const orb = camera?.querySelector('.ms-graph-orb-shell');
+    if (orb) orb.setAttribute('r', String(Math.round(sphereRadiusFor(currentView.nodes.length) * 1.08)));
     const nodeIds = new Set(currentView.nodes.map(node => node.node_id));
     const nodeById = new Map(currentView.nodes.map(node => [node.node_id, node]));
     const pairs = new Set(currentView.edges.map(edge => `${edge.from_node_id}->${edge.to_node_id}`));
@@ -825,7 +868,7 @@ export function renderGraphView(ws, host) {
     for (const [key, label, min, max, step, format, onUpdate] of [
       ['textFadeThreshold', '标签淡出阈值', 0.2, 2.0, 0.05, v => v.toFixed(2), () => applyPresentation()],
       ['nodeSize', '节点大小', 0.6, 2.0, 0.05, v => `${Math.round(v * 100)}%`, () => {
-        for (const item of simNodes.values()) item.r = (5.8 + Math.min(8.2, Math.sqrt(item.degree) * 2.4)) * settings.nodeSize;
+        for (const item of simNodes.values()) item.r = nodeRadiusFor(item.degree, simNodes.size);
         updatePositions();
       }],
       ['linkThickness', '连线粗细', 0.5, 3.0, 0.1, v => v.toFixed(1), () => applyPresentation()],
@@ -1174,9 +1217,17 @@ export function renderGraphView(ws, host) {
     }
     svg.append(defs);
     camera = svgNode('g', { class: 'ms-graph-camera' });
+    const orbGrad = svgNode('radialGradient', { id: 'ms-orb-grad', cx: '36%', cy: '30%', r: '68%' });
+    orbGrad.append(
+      svgNode('stop', { offset: '0%', 'stop-color': 'var(--accent)', 'stop-opacity': '0.11' }),
+      svgNode('stop', { offset: '64%', 'stop-color': 'var(--text-tertiary)', 'stop-opacity': '0.045' }),
+      svgNode('stop', { offset: '100%', 'stop-color': 'var(--text-tertiary)', 'stop-opacity': '0.00' }),
+    );
+    defs.append(orbGrad);
+    const orbBackdrop = svgNode('circle', { class: 'ms-graph-orb-shell', cx: '0', cy: '0', r: '180' });
     edgesLayer = svgNode('g', { class: 'ms-edges' });
     nodesLayer = svgNode('g', { class: 'ms-nodes' });
-    camera.append(edgesLayer, nodesLayer);
+    camera.append(orbBackdrop, edgesLayer, nodesLayer);
     svg.append(camera);
     stage.append(svg);
 
