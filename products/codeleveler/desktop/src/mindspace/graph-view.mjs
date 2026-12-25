@@ -11,11 +11,20 @@ import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const SETTINGS_KEY = 'codeleveler.mindspace.graph.settings.v2';
+const SETTINGS_KEY = 'codeleveler.mindspace.graph.settings.v3';
 const FOLDER_COLORS = {
-  '00-Inbox': '#8d9bb0', '01-Projects': '#78998c', '02-Areas': '#b29b7b',
-  '03-Knowledge': '#868db0', '04-Resources': '#b38b8b', '05-Navigation': '#989898',
+  '00-Inbox': '#6b8afd', '01-Projects': '#38a89d', '02-Areas': '#8b7cf6',
+  '03-Knowledge': '#5b8def', '04-Resources': '#d9778b', '05-Navigation': '#7c8b9e',
+  '90-Templates': '#94a3b8',
 };
+const EXTRA_FOLDER_PALETTE = ['#4f9da6', '#7c6ff6', '#5a9cf8', '#c97b93', '#5ea880', '#8d83a8'];
+function folderColor(folder) {
+  if (!folder) return '#64748b';
+  if (FOLDER_COLORS[folder]) return FOLDER_COLORS[folder];
+  let h = 0;
+  for (let i = 0; i < folder.length; i += 1) h = (h * 31 + folder.charCodeAt(i)) >>> 0;
+  return EXTRA_FOLDER_PALETTE[h % EXTRA_FOLDER_PALETTE.length];
+}
 
 function svgNode(tag, attributes = {}) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -39,21 +48,31 @@ function truncate(text, max = 22) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-function loadSettings() {
-  const defaults = {
-    hiddenKinds: [], hiddenNodeTypes: [], colorByFolder: false, showLabels: 'auto',
-    charge: 380, linkDistance: 105, gravity: 0.025, reduceMotion: null,
+function defaultGraphSettings() {
+  return {
+    hiddenKinds: [], hiddenNodeTypes: [], showOrphans: true, colorByFolder: true,
+    showLabels: 'auto', showArrows: false, textFadeThreshold: 0.65,
+    nodeSize: 1.0, linkThickness: 1.15,
+    charge: 880, linkDistance: 170, gravity: 0.018, reduceMotion: null,
   };
+}
+function loadSettings() {
+  const defaults = defaultGraphSettings();
   try {
     const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (!parsed || typeof parsed !== 'object') return defaults;
     return {
       hiddenKinds: Array.isArray(parsed.hiddenKinds) ? parsed.hiddenKinds.filter(item => typeof item === 'string') : [],
       hiddenNodeTypes: Array.isArray(parsed.hiddenNodeTypes) ? parsed.hiddenNodeTypes.filter(item => typeof item === 'string') : [],
-      colorByFolder: Boolean(parsed.colorByFolder),
+      showOrphans: parsed.showOrphans == null ? true : Boolean(parsed.showOrphans),
+      colorByFolder: parsed.colorByFolder == null ? true : Boolean(parsed.colorByFolder),
       showLabels: ['auto', 'always', 'none'].includes(parsed.showLabels) ? parsed.showLabels : 'auto',
-      charge: Math.max(80, Math.min(900, Number(parsed.charge) || defaults.charge)),
-      linkDistance: Math.max(36, Math.min(220, Number(parsed.linkDistance) || defaults.linkDistance)),
+      showArrows: Boolean(parsed.showArrows),
+      textFadeThreshold: Math.max(0.2, Math.min(2.2, Number(parsed.textFadeThreshold) || defaults.textFadeThreshold)),
+      nodeSize: Math.max(0.6, Math.min(2.0, Number(parsed.nodeSize) || defaults.nodeSize)),
+      linkThickness: Math.max(0.5, Math.min(3.0, Number(parsed.linkThickness) || defaults.linkThickness)),
+      charge: Math.max(80, Math.min(1400, Number(parsed.charge) || defaults.charge)),
+      linkDistance: Math.max(36, Math.min(240, Number(parsed.linkDistance) || defaults.linkDistance)),
       gravity: Math.max(0, Math.min(0.18, Number.isFinite(Number(parsed.gravity)) ? Number(parsed.gravity) : defaults.gravity)),
       reduceMotion: parsed.reduceMotion == null ? null : Boolean(parsed.reduceMotion),
     };
@@ -127,12 +146,17 @@ export function renderGraphView(ws, host) {
   function applyLocalSettingsFilter(view) {
     const hiddenKinds = new Set(settings.hiddenKinds);
     const hiddenNodeTypes = new Set(settings.hiddenNodeTypes);
-    const nodes = view.nodes.filter(node => !hiddenNodeTypes.has(node.node_type));
+    let nodes = view.nodes.filter(node => !hiddenNodeTypes.has(node.node_type));
     const ids = new Set(nodes.map(node => node.node_id));
     const edges = view.edges.filter(edge => {
       if (!ids.has(edge.from_node_id) || !ids.has(edge.to_node_id)) return false;
       return !hiddenKinds.has(edge.kind ?? 'wikilink');
     });
+    if (!settings.showOrphans && state.scope !== 'local') {
+      const connected = new Set();
+      for (const edge of edges) { connected.add(edge.from_node_id); connected.add(edge.to_node_id); }
+      nodes = nodes.filter(node => connected.has(node.node_id) || node.node_id === selectedNodeId);
+    }
     return { nodes, edges };
   }
 
@@ -164,11 +188,27 @@ export function renderGraphView(ws, host) {
     svg?.setAttribute('viewBox', `0 0 ${stageSize.width} ${stageSize.height}`);
   }
 
+  function updateZoomLabelFade() {
+    if (!root) return;
+    if (settings.showLabels === 'always') {
+      root.style.setProperty('--ms-label-opacity', '1');
+      return;
+    }
+    if (settings.showLabels === 'none') {
+      root.style.setProperty('--ms-label-opacity', '0');
+      return;
+    }
+    const smallGraph = currentView.nodes.length <= 60;
+    const threshold = smallGraph ? Math.min(0.45, settings.textFadeThreshold) : settings.textFadeThreshold;
+    const fade = Math.max(0, Math.min(1, (cameraState.zoom - threshold * 0.65) / Math.max(0.25, threshold * 0.55)));
+    root.style.setProperty('--ms-label-opacity', fade.toFixed(3));
+  }
   function applyCamera() {
     if (!camera) return;
     camera.setAttribute('transform', `translate(${cameraState.x.toFixed(2)} ${cameraState.y.toFixed(2)}) scale(${cameraState.zoom.toFixed(4)})`);
     state.view = { x: cameraState.x, y: cameraState.y, zoom: cameraState.zoom };
     if (stage) stage.dataset.zoom = cameraState.zoom.toFixed(2);
+    updateZoomLabelFade();
   }
 
   function neighborsOf(id) {
@@ -197,7 +237,7 @@ export function renderGraphView(ws, host) {
     const center = state.scope === 'local' ? focusId : null;
     for (const node of currentView.nodes) {
       const nodeDegree = degree.get(node.node_id) ?? 0;
-      const radius = 3.5 + Math.min(4.5, Math.sqrt(nodeDegree) * 1.2);
+      const radius = (5.8 + Math.min(8.2, Math.sqrt(nodeDegree) * 2.4)) * (settings.nodeSize || 1);
       let x;
       let y;
       if (node.node_id === center) { x = 0; y = 0; }
@@ -236,7 +276,7 @@ export function renderGraphView(ws, host) {
         const uy = dy / dist;
         if (!a.fixed) { a.vx -= ux * repulse; a.vy -= uy * repulse; }
         if (!b.fixed) { b.vx += ux * repulse; b.vy += uy * repulse; }
-        const minDist = a.r + b.r + 14;
+        const minDist = a.r + b.r + 64;
         if (dist < minDist) {
           const push = (minDist - dist) * 0.18;
           if (!a.fixed) { a.vx -= ux * push; a.vy -= uy * push; }
@@ -281,13 +321,14 @@ export function renderGraphView(ws, host) {
     }
     let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
     for (const item of simNodes.values()) {
-      minX = Math.min(minX, item.x - item.r - 26); maxX = Math.max(maxX, item.x + item.r + 26);
-      minY = Math.min(minY, item.y - item.r - 22); maxY = Math.max(maxY, item.y + item.r + 30);
+      minX = Math.min(minX, item.x - item.r - 58); maxX = Math.max(maxX, item.x + item.r + 58);
+      minY = Math.min(minY, item.y - item.r - 36); maxY = Math.max(maxY, item.y + item.r + 44);
     }
-    const padding = 42;
-    const width = Math.max(100, maxX - minX);
-    const height = Math.max(100, maxY - minY);
-    const zoom = Math.max(0.35, Math.min(1, Math.min((stageSize.width - padding * 2) / width, (stageSize.height - padding * 2) / height)));
+    const padding = 54;
+    const width = Math.max(140, maxX - minX);
+    const height = Math.max(140, maxY - minY);
+    const maxFitZoom = simNodes.size <= 16 ? 1.35 : 1.15;
+    const zoom = Math.max(0.35, Math.min(maxFitZoom, Math.min((stageSize.width - padding * 2) / width, (stageSize.height - padding * 2) / height)));
     cameraState = {
       zoom,
       x: stageSize.width / 2 - ((minX + maxX) / 2) * zoom,
@@ -303,7 +344,7 @@ export function renderGraphView(ws, host) {
       if (!item) continue;
       entry.group.setAttribute('transform', `translate(${item.x.toFixed(2)} ${item.y.toFixed(2)})`);
       entry.circle.setAttribute('r', item.r.toFixed(2));
-      entry.label.setAttribute('y', (item.r + 11.5).toFixed(2));
+      entry.label.setAttribute('y', (item.r + 13).toFixed(2));
       if (entry.halo) entry.halo.setAttribute('r', (item.r + 3.2).toFixed(2));
     }
     for (const entry of edgeElements.values()) {
@@ -325,6 +366,9 @@ export function renderGraphView(ws, host) {
   function applyPresentation() {
     if (!root) return;
     root.dataset.labels = settings.showLabels;
+    root.dataset.arrows = settings.showArrows ? 'true' : 'false';
+    root.style.setProperty('--ms-link-width', `${(settings.linkThickness || 1.15).toFixed(2)}px`);
+    updateZoomLabelFade();
     const query = searchQuery.trim().toLowerCase();
     const matched = new Set();
     if (query) {
@@ -351,7 +395,7 @@ export function renderGraphView(ws, host) {
       const folder = (entry.node.path || '').split('/')[0] || '';
       if (settings.colorByFolder && folder) {
         entry.group.classList.add('ms-colored');
-        entry.group.style.setProperty('--folder-color', FOLDER_COLORS[folder] || '#9b8fb3');
+        entry.group.style.setProperty('--folder-color', folderColor(folder));
       } else {
         entry.group.classList.remove('ms-colored');
         entry.group.style.removeProperty('--folder-color');
@@ -522,7 +566,7 @@ export function renderGraphView(ws, host) {
     for (const folder of folders.slice(0, 12)) {
       const item = el('span', 'ms-graph-legend-item');
       const dot = el('i', 'ms-graph-legend-dot');
-      dot.style.background = FOLDER_COLORS[folder] || '#9b8fb3';
+      dot.style.background = folderColor(folder);
       item.append(dot, el('span', undefined, folder));
       legendHost.append(item);
     }
@@ -596,7 +640,7 @@ export function renderGraphView(ws, host) {
       });
       const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.r + 3.2).toFixed(2) });
       const circle = svgNode('circle', { class: 'ms-gnode-shape', r: item.r.toFixed(2) });
-      const label = svgNode('text', { class: 'ms-gnode-name', x: 0, y: (item.r + 11.5).toFixed(2), 'text-anchor': 'middle' });
+      const label = svgNode('text', { class: 'ms-gnode-name', x: 0, y: (item.r + 13).toFixed(2), 'text-anchor': 'middle' });
       label.textContent = truncate(node.title, dense ? 14 : 22);
       const nodeTitle = svgNode('title');
       nodeTitle.textContent = `${node.title}${node.path ? ` · ${node.path}` : ''}`;
@@ -682,9 +726,15 @@ export function renderGraphView(ws, host) {
     });
     head.append(el('b', undefined, '图谱设置'), close);
     panel.append(head);
-    const section = title => { const box = el('section', 'ms-graph-settings-section'); box.append(el('h4', undefined, title)); panel.append(box); return box; };
+    const section = (title, open = true) => {
+      const box = el('details', 'ms-graph-settings-section');
+      box.open = open;
+      box.append(el('summary', 'ms-graph-settings-summary', title));
+      panel.append(box);
+      return box;
+    };
     const kinds = section('筛选关系类型');
-    for (const [kind, label] of [['relation', '语义关系'], ['wikilink', 'Wikilink'], ['source', '来源']]) {
+    for (const [kind, label] of [['relation', '语义关系'], ['wikilink', '双向链接'], ['source', '来源']]) {
       const row = el('label', 'ms-graph-check');
       const input = el('input');
       input.type = 'checkbox';
@@ -717,6 +767,17 @@ export function renderGraphView(ws, host) {
       row.append(input, el('span', undefined, label));
       nodeTypes.append(row);
     }
+    const orphanRow = el('label', 'ms-graph-check');
+    const orphanToggle = el('input');
+    orphanToggle.type = 'checkbox';
+    orphanToggle.checked = settings.showOrphans;
+    orphanToggle.addEventListener('change', () => {
+      settings.showOrphans = orphanToggle.checked;
+      storeSettings(settings);
+      rebuildGraph({ fit: false });
+    });
+    orphanRow.append(orphanToggle, el('span', undefined, '显示孤立节点'));
+    nodeTypes.append(orphanRow);
     const colorSection = section('颜色组');
     const colorRow = el('label', 'ms-graph-check');
     const colorToggle = el('input');
@@ -750,10 +811,43 @@ export function renderGraphView(ws, host) {
     });
     labelField.append(labelSelect);
     labelsSection.append(labelField);
+    const arrowRow = el('label', 'ms-graph-check');
+    const arrowToggle = el('input');
+    arrowToggle.type = 'checkbox';
+    arrowToggle.checked = settings.showArrows;
+    arrowToggle.addEventListener('change', () => {
+      settings.showArrows = arrowToggle.checked;
+      storeSettings(settings);
+      applyPresentation();
+    });
+    arrowRow.append(arrowToggle, el('span', undefined, '显示方向箭头'));
+    labelsSection.append(arrowRow);
+    for (const [key, label, min, max, step, format, onUpdate] of [
+      ['textFadeThreshold', '标签淡出阈值', 0.2, 2.0, 0.05, v => v.toFixed(2), () => applyPresentation()],
+      ['nodeSize', '节点大小', 0.6, 2.0, 0.05, v => `${Math.round(v * 100)}%`, () => {
+        for (const item of simNodes.values()) item.r = (5.8 + Math.min(8.2, Math.sqrt(item.degree) * 2.4)) * settings.nodeSize;
+        updatePositions();
+      }],
+      ['linkThickness', '连线粗细', 0.5, 3.0, 0.1, v => v.toFixed(1), () => applyPresentation()],
+    ]) {
+      const field = el('label', 'ms-graph-field ms-graph-range');
+      const output = el('output', undefined, format(settings[key]));
+      const input = el('input');
+      input.type = 'range'; input.min = String(min); input.max = String(max); input.step = String(step); input.value = String(settings[key]);
+      input.setAttribute('aria-label', label);
+      input.addEventListener('input', () => {
+        settings[key] = Number(input.value);
+        output.textContent = format(settings[key]);
+        storeSettings(settings);
+        onUpdate();
+      });
+      field.append(el('span', undefined, label), input, output);
+      labelsSection.append(field);
+    }
 
     const forces = section('力学');
     for (const [key, label, min, max, step, format] of [
-      ['charge', '斥力', 80, 900, 20, value => String(Math.round(value))],
+      ['charge', '斥力', 80, 1400, 20, value => String(Math.round(value))],
       ['linkDistance', '连线距离', 36, 220, 4, value => String(Math.round(value))],
       ['gravity', '中心引力', 0, 0.18, 0.005, value => value.toFixed(3)],
     ]) {
@@ -782,6 +876,19 @@ export function renderGraphView(ws, host) {
     });
     reduceRow.append(reduceToggle, el('span', undefined, '减少动效'));
     forces.append(reduceRow);
+    const forceActions = el('div', 'ms-graph-force-actions');
+    const replayBtn = el('button', 'button secondary small', '重新布局');
+    replayBtn.type = 'button';
+    replayBtn.addEventListener('click', () => { userInteracted = false; rebuildGraph({ fit: true }); });
+    const resetBtn = el('button', 'button ghost small', '恢复默认');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+      Object.assign(settings, defaultGraphSettings());
+      storeSettings(settings);
+      paintRoot();
+    });
+    forceActions.append(replayBtn, resetBtn);
+    forces.append(forceActions);
     const actions = el('div', 'ms-graph-settings-actions');
     const resetView = el('button', 'button secondary small', '重置视图');
     resetView.type = 'button';
@@ -979,7 +1086,13 @@ export function renderGraphView(ws, host) {
       }
     });
     searchWrap.append(searchInput);
-    toolbar.append(searchWrap);
+    const refreshBtn = el('button', 'ms-tool-btn ms-graph-refresh-btn');
+    refreshBtn.type = 'button';
+    refreshBtn.title = '刷新图谱数据';
+    refreshBtn.setAttribute('aria-label', '刷新图谱数据');
+    refreshBtn.append(iconNode('refresh', { size: 13 }));
+    refreshBtn.addEventListener('click', () => ws.reloadGraph());
+    toolbar.append(searchWrap, refreshBtn);
 
     const statsLine = el('div', 'ms-graph-stats');
     toolbar.append(statsLine);
@@ -1147,6 +1260,8 @@ export function renderGraphView(ws, host) {
         userInteracted = true;
         const point = screenToWorld(event.clientX, event.clientY);
         item.x = point.x; item.y = point.y; item.vx = 0; item.vy = 0;
+        item.fixed = true;
+        if (!reducedMotion() && currentView.nodes.length <= 160) reheat(0.32);
         updatePositions();
         if (hoveredId) updateTooltipPosition(event);
         return;
@@ -1165,7 +1280,11 @@ export function renderGraphView(ws, host) {
         const drag = dragging;
         dragging = null;
         try { svg.releasePointerCapture?.(event.pointerId); } catch { /* released */ }
-        if (drag.moved) { reheat(0.25); return; }
+        const draggedItem = simNodes.get(drag.nodeId);
+        if (draggedItem && !(state.scope === 'local' && drag.nodeId === (state.focusId || state.selectedNodeId))) {
+          draggedItem.fixed = false;
+        }
+        if (drag.moved) { reheat(0.3); return; }
         const now = performance.now();
         if (lastClick && lastClick.id === drag.nodeId && now - lastClick.time < 420) {
           lastClick = null;

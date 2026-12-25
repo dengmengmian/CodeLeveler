@@ -6,7 +6,7 @@ import { el, iconNode, confirmDialog } from '../ui.mjs';
 import { renderMarkdown, scrollToHeading } from '../markdown.mjs';
 import { createMarkdownEditorAdapter } from './editor-adapter.mjs';
 import {
-  displayValue, getTitle, managedMetadataSignature, parseFrontmatter, readingParts, updateFrontmatterField, updateTitle, withoutManagedMetadataLines,
+  displayValue, getTitle, managedMetadataSignature, parseFrontmatter, readingParts, updateFrontmatterField, updateFrontmatterList, updateTitle, withoutManagedMetadataLines,
 } from './frontmatter.mjs';
 import { formatTime, parseWikilinkInner } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
@@ -17,7 +17,7 @@ function noteState(ws, nodeId) {
   if (!note) {
     note = {
       detail: null, loading: false, error: null, query: null,
-      mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+      mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
       dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
       saveError: null, saveUnknown: false, saveTimer: null, pendingSave: false,
       frontmatterView: 'body', propertiesOpen: false, scrollPositions: {}, pendingReveal: null,
@@ -349,12 +349,14 @@ export function renderNoteView(ws, host, nodeId) {
     });
     toc = result?.toc ?? [];
     if (toc.length) {
-      const tocButton = el('button', 'ms-reading-tool', '目录');
+      const tocLabel = open => `${open ? '▾' : '▸'} 目录（${toc.length}）`;
+      const tocButton = el('button', 'ms-reading-tool ms-toc-pill', tocLabel(false));
       tocButton.type = 'button';
       tocButton.setAttribute('aria-expanded', 'false');
       tocButton.addEventListener('click', () => {
         tocOpen = !tocOpen;
         tocHost.hidden = !tocOpen;
+        tocButton.textContent = tocLabel(tocOpen);
         tocButton.setAttribute('aria-expanded', String(tocOpen));
       });
       for (const item of toc) {
@@ -364,6 +366,7 @@ export function renderNoteView(ws, host, nodeId) {
           scrollToHeading(body, item.id);
           tocOpen = false;
           tocHost.hidden = true;
+          tocButton.textContent = tocLabel(false);
           tocButton.setAttribute('aria-expanded', 'false');
         });
         tocHost.append(button);
@@ -371,6 +374,10 @@ export function renderNoteView(ws, host, nodeId) {
       tools.append(tocButton, tocHost);
     }
     if (tools.childElementCount) article.append(tools);
+    body.addEventListener('dblclick', event => {
+      if (event.target.closest?.('a, button, pre, code')) return;
+      ws.setNoteMode(nodeId, 'edit');
+    });
     article.append(body);
     if (note.pendingAnchor) {
       const anchor = note.pendingAnchor;
@@ -392,10 +399,14 @@ export function renderNoteView(ws, host, nodeId) {
     }
     // System `mkp_*` fields never enter the ordinary Properties panel. Only
     // fields owned by the user are projected and editable here.
-    const customFields = fm.fields.filter(field => !field.managed);
+    const customFields = fm.fields.filter(field => {
+      if (field.managed) return false;
+      if (field.key === 'title' && String(field.value ?? '').trim() === String(currentTitle ?? '').trim()) return false;
+      return true;
+    });
     if (!customFields.length) return;
     const details = el('details', 'ms-properties ms-frontmatter-widget');
-    details.open = readOnly ? true : Boolean(note.propertiesOpen);
+    details.open = Boolean(note.propertiesOpen);
     details.dataset.frontmatterState = 'valid';
     details.addEventListener('toggle', () => { note.propertiesOpen = details.open; });
     const summary = el('summary', 'ms-properties-summary');
@@ -416,14 +427,80 @@ export function renderNoteView(ws, host, nodeId) {
       const labelWrap = el('div', 'ms-property-label');
       labelWrap.append(el('span', 'ms-property-key', field.key));
       row.append(labelWrap);
+      const isStringArray = Array.isArray(field.value) && field.value.every(v => v == null || ['string', 'number', 'boolean'].includes(typeof v));
       if (readOnly) {
-        const valueText = field.multiline && typeof field.value === 'string'
-          ? (() => {
-              const lines = field.value.split('\n');
-              return lines.slice(0, 6).join('\n') + (lines.length > 6 ? '\n…' : '');
-            })()
-          : displayValue(field);
-        row.append(el('div', 'ms-property-readonly', valueText));
+        if (isStringArray) {
+          const pills = el('div', 'ms-tag-pills');
+          for (const item of field.value.filter(v => v != null && String(v).trim())) {
+            pills.append(el('span', 'ms-tag-pill', String(item)));
+          }
+          if (!pills.childElementCount) pills.append(el('span', 'ms-muted ms-small', '无'));
+          row.append(pills);
+        } else {
+          const valueText = field.multiline && typeof field.value === 'string'
+            ? (() => {
+                const lines = field.value.split('\n');
+                return lines.slice(0, 6).join('\n') + (lines.length > 6 ? '\n…' : '');
+              })()
+            : displayValue(field);
+          row.append(el('div', 'ms-property-readonly', valueText));
+        }
+        list.append(row);
+        continue;
+      }
+      if (isStringArray) {
+        const tagEditor = el('div', 'ms-tag-editor');
+        const pillsWrap = el('div', 'ms-tag-pills');
+        let currentItems = field.value.map(v => String(v ?? '').trim()).filter(Boolean);
+        const error = el('div', 'ms-property-error');
+        error.setAttribute('role', 'alert');
+        error.hidden = true;
+        const commitItems = nextItems => {
+          const current = adapter ? adapter.getDocument() : documentFor(note);
+          try {
+            const next = updateFrontmatterList(current, field.key, nextItems);
+            if (adapter) adapter.applyDocument(next, { preserveHistory: false });
+            else note.draft = next;
+            error.hidden = true;
+            currentItems = nextItems;
+            ws.noteDraftChanged(nodeId, next);
+            renderPills();
+          } catch (err) {
+            error.textContent = err?.message || '标签保存失败';
+            error.hidden = false;
+          }
+        };
+        const renderPills = () => {
+          pillsWrap.replaceChildren();
+          for (let idx = 0; idx < currentItems.length; idx += 1) {
+            const item = currentItems[idx];
+            const pill = el('span', 'ms-tag-pill ms-tag-pill-edit');
+            pill.append(el('span', undefined, item));
+            const del = el('button', 'ms-tag-remove', '×');
+            del.type = 'button';
+            del.setAttribute('aria-label', `删除 ${item}`);
+            del.addEventListener('click', () => commitItems(currentItems.filter((_, i) => i !== idx)));
+            pill.append(del);
+            pillsWrap.append(pill);
+          }
+          const addInput = el('input', 'ms-tag-add-input');
+          addInput.type = 'text';
+          addInput.placeholder = '+ 添加标签';
+          addInput.setAttribute('aria-label', `添加 ${field.key}`);
+          addInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+              event.preventDefault();
+              const val = addInput.value.trim();
+              if (!val) return;
+              if (!currentItems.includes(val)) commitItems([...currentItems, val]);
+              else addInput.value = '';
+            }
+          });
+          pillsWrap.append(addInput);
+        };
+        renderPills();
+        tagEditor.append(pillsWrap, error);
+        row.append(tagEditor);
         list.append(row);
         continue;
       }
@@ -784,6 +861,100 @@ export function renderNoteView(ws, host, nodeId) {
       event.preventDefault();
       adapter.focusEnd?.();
     });
+    if (!editingSource) {
+      const fmtBar = el('div', 'ms-format-bar');
+      fmtBar.setAttribute('role', 'toolbar');
+      fmtBar.setAttribute('aria-label', '快捷格式工具栏');
+      const addFmt = (label, title, onRun) => {
+        const b = el('button', 'ms-format-btn', label);
+        b.type = 'button';
+        b.title = title;
+        b.addEventListener('mousedown', e => e.preventDefault());
+        b.addEventListener('click', onRun);
+        fmtBar.append(b);
+      };
+      addFmt('H2', '二级标题', () => ws.formatActive('h2'));
+      addFmt('H3', '三级标题', () => ws.formatActive('h3'));
+      addFmt('B', '加粗', () => ws.formatActive('bold'));
+      addFmt('I', '斜体', () => ws.formatActive('italic'));
+      addFmt('列表', '无序列表', () => ws.formatActive('bullet'));
+      addFmt('待办', '任务列表', () => ws.formatActive('task'));
+      addFmt('代码', '代码块', () => ws.formatActive('codeblock'));
+      addFmt('引用', '引用块', () => ws.formatActive('quote'));
+      addFmt('[[ 双链', '插入双向链接（输入 [[ 可自动补全）', () => {
+        adapter?.insertText?.('[[');
+        setTimeout(updateWikilinkSuggest, 10);
+      });
+      article.append(fmtBar);
+    }
+    const suggestPop = el('div', 'ms-wikilink-suggest');
+    suggestPop.setAttribute('role', 'listbox');
+    suggestPop.hidden = true;
+    let suggestItems = [];
+    let suggestIndex = 0;
+    let suggestRange = null;
+    const closeWikilinkSuggest = () => {
+      suggestPop.hidden = true;
+      suggestItems = [];
+      suggestRange = null;
+    };
+    const pickWikilink = item => {
+      if (!adapter || !suggestRange || !item) return;
+      const target = (item.title || item.path || '').replace(/\.md$/i, '');
+      adapter.replaceRange(suggestRange.from, suggestRange.to, `[[${target}]]`);
+      closeWikilinkSuggest();
+    };
+    const renderWikilinkSuggest = () => {
+      suggestPop.replaceChildren();
+      if (!suggestItems.length) { closeWikilinkSuggest(); return; }
+      for (let i = 0; i < suggestItems.length; i += 1) {
+        const item = suggestItems[i];
+        const row = el('button', `ms-wikilink-option${i === suggestIndex ? ' active' : ''}`);
+        row.type = 'button';
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(i === suggestIndex));
+        row.append(
+          el('span', 'ms-wikilink-opt-title', item.title || item.path),
+          el('span', 'ms-wikilink-opt-path', item.path || ''),
+        );
+        row.addEventListener('mousedown', e => { e.preventDefault(); pickWikilink(item); });
+        suggestPop.append(row);
+      }
+      const coords = adapter?.getCursorCoords?.();
+      if (coords) {
+        const estH = Math.min(240, suggestItems.length * 46 + 14);
+        const placeAbove = coords.bottom + 8 + estH > window.innerHeight - 28;
+        suggestPop.style.left = `${Math.max(12, Math.min(window.innerWidth - 310, coords.left))}px`;
+        suggestPop.style.top = `${placeAbove ? Math.max(12, coords.top - estH - 6) : coords.bottom + 6}px`;
+      }
+      suggestPop.hidden = false;
+    };
+    const updateWikilinkSuggest = () => {
+      if (destroyed || editingSource || !adapter) { closeWikilinkSuggest(); return; }
+      const sel = adapter.getSelection?.();
+      if (!sel || sel.from !== sel.to) { closeWikilinkSuggest(); return; }
+      const doc = adapter.getDocument?.() ?? '';
+      const before = doc.slice(Math.max(0, sel.head - 80), sel.head);
+      const match = /\[\[([^\[\]\n\r]*)$/.exec(before);
+      if (!match) { closeWikilinkSuggest(); return; }
+      const query = match[1].trim().toLowerCase();
+      suggestRange = { from: sel.head - match[0].length, to: sel.head };
+      const all = (ws.listKnownNotes?.() ?? []).filter(n => n.node_id !== nodeId);
+      const scored = all
+        .filter(n => !query || `${n.title || ''} ${n.path || ''}`.toLowerCase().includes(query))
+        .slice(0, 8);
+      suggestItems = scored;
+      suggestIndex = 0;
+      renderWikilinkSuggest();
+    };
+    editorWrap.addEventListener('keydown', event => {
+      if (suggestPop.hidden || !suggestItems.length) return;
+      if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); suggestIndex = (suggestIndex + 1) % suggestItems.length; renderWikilinkSuggest(); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); suggestIndex = (suggestIndex - 1 + suggestItems.length) % suggestItems.length; renderWikilinkSuggest(); }
+      else if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); pickWikilink(suggestItems[suggestIndex]); }
+      else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeWikilinkSuggest(); }
+    }, true);
+    document.body.append(suggestPop);
     article.append(editorWrap);
 
     const syncFrontmatterUi = state => {
@@ -807,10 +978,12 @@ export function renderNoteView(ws, host, nodeId) {
         updateEmptyHint(text);
         ws.noteDraftChanged(nodeId, text);
         if (selectionBar && !selectionBar.hidden) setTimeout(updateSelectionBar, 0);
+        setTimeout(updateWikilinkSuggest, 0);
       },
       onSelectionChange: selection => {
         ws.noteSelectionChanged(nodeId, selection);
         updateSelectionBar();
+        setTimeout(updateWikilinkSuggest, 0);
       },
       onFrontmatterStateChange: state => syncFrontmatterUi(state),
       onSaveRequest: () => ws.saveNote(nodeId),
