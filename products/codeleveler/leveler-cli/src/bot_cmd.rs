@@ -69,15 +69,16 @@ mod imp {
             .await
             .map_err(|error| anyhow::anyhow!("cannot subscribe to the Bot stream: {error}"))?;
         let query_id = CommandId::generate();
+        // Workspace-channel management commands are raw local sends, like the
+        // MindSpace workspace commands: their requester is a virtual channel,
+        // not a session row, and their own request_id/version fields provide
+        // the durable idempotency / optimistic concurrency contract.
         client
-            .issue(
-                requester.clone(),
-                ClientCommand::ManageBots {
-                    requester_session_id: requester.clone(),
-                    query_id: query_id.clone(),
-                    request: Box::new(request),
-                },
-            )
+            .send(ClientCommand::ManageBots {
+                requester_session_id: requester.clone(),
+                query_id: query_id.clone(),
+                request: Box::new(request),
+            })
             .await
             .map_err(|error| anyhow::anyhow!("Bot command failed to reach the runtime: {error}"))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
