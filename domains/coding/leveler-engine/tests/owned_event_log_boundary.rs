@@ -36,6 +36,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "history projection: reads conversation cuts and discarded turns to bound \
          the replay; never appends",
     ),
+    (
+        "products/codeleveler/leveler-app/src/interactive/bot_host.rs",
+        1,
+        "Bot pending-interaction projection: reads durable pending clarifications \
+         after restart; never appends",
+    ),
 ];
 
 const SCANNED: &[&str] = &[
