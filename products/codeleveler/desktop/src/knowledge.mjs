@@ -4525,7 +4525,7 @@ export function createKnowledgeSpace(ctx) {
     toolbar.append(el('span', 'knowledge-field-label', '时间范围'), select, refresh);
     head.append(toolbar);
     card.append(head);
-    card.append(el('p', 'knowledge-muted', 'Agent 主任务与后台记忆（Capture / Dream / Vision）共用同一 Provider 用量账本；未配置定价的调用不显示金额。'));
+    card.append(el('p', 'knowledge-muted', '对话任务与知识空间后台整理共用同一模型用量记录；未配置单价的调用不估算费用。'));
     if (state.usageError) card.append(errorLine(state.usageError, 'maintenance'));
     if (!state.usage) {
       if (!state.usageLoading) card.append(el('p', 'knowledge-muted', '尚未读取用量账本。'));
@@ -4536,27 +4536,28 @@ export function createKnowledgeSpace(ctx) {
     if (!usage.ledger_present) {
       card.append(el('div', 'knowledge-warning', '本机尚未找到会话账本数据库；没有可展示的模型请求记录。'));
     }
+    const usageDiag = el('details', 'ms-diag-details');
+    usageDiag.append(el('summary', 'ms-diag-summary', `统计区间：${usage.since ? formatTime(usage.since) : '不限'} 至 ${usage.until ? formatTime(usage.until) : '现在'}（查看账本详情）`));
     for (const [label, value] of [
       ['统计生成时间', formatTime(usage.generated_at)],
-      ['时间范围开始', usage.since ? formatTime(usage.since) : '不限'],
-      ['时间范围结束', usage.until ? formatTime(usage.until) : '现在'],
-      ['账本是否存在', usage.ledger_present ? '是' : '否'],
+      ['本地用量账本', usage.ledger_present ? '已建立' : '尚未生成'],
     ]) {
-      card.append(kvRow(label, value));
+      usageDiag.append(kvRow(label, value));
     }
+    card.append(usageDiag);
     const total = usage.total ?? {};
     const cached = total.cached_input_tokens;
     const freshInput = cached == null
-      ? '未知（无缓存计量）'
+      ? '暂无计量'
       : formatCount(Math.max(0, Number(total.input_tokens ?? 0) - Number(cached)));
     const totals = el('div', 'knowledge-usage-total');
     for (const [label, value] of [
       ['请求次数', formatCount(total.requests)],
       ['输入 Token', formatCount(total.input_tokens)],
-      ['Fresh Input Token', freshInput],
+      ['新增输入 Token', freshInput],
       ['输出 Token', formatCount(total.output_tokens)],
       ['缓存输入 Token', cached == null ? '未知' : formatCount(cached)],
-      ['推理 Output Token', total.reasoning_tokens == null ? '未知' : formatCount(total.reasoning_tokens)],
+      ['推理输出 Token', total.reasoning_tokens == null ? '未知' : formatCount(total.reasoning_tokens)],
       ['预估费用', formatCostMicros(total.cost_usd_micros, total.priced_requests, total.requests)],
       ['失败 / 未计量请求', `${formatCount(total.failed_requests)} / ${formatCount(total.unmeasured_requests)}`],
       ['重试次数', formatCount(total.retries)],
@@ -4574,7 +4575,7 @@ export function createKnowledgeSpace(ctx) {
     }
 
     const lanes = usage.lanes ?? [];
-    card.append(el('h3', undefined, '按调用通道（Lane）'));
+    card.append(el('h3', undefined, '按功能分类'));
     if (!lanes.length) {
       card.append(el('p', 'knowledge-muted', '该时间范围内没有模型请求记录。'));
     } else {
@@ -4641,7 +4642,7 @@ export function createKnowledgeSpace(ctx) {
     refresh.addEventListener('click', () => { refreshCutover(); repaint(true); });
     head.append(refresh);
     card.append(head);
-    card.append(el('p', 'knowledge-muted', '在 Legacy Memory 与 MindSpace 之间切换只修改 [mindspace].enabled 开关；两个后端的数据均保留，可随时回滚。'));
+    card.append(el('p', 'knowledge-muted', '可在「知识空间」与「原有记忆」之间随时切换；两边数据都会保留，不会丢失。'));
     const route = state.cutoverView?.status ?? {};
     const backend = route.backend ?? status.backend;
     const switchEnabled = route.mindspace_enabled ?? status.enabled;
@@ -4650,15 +4651,22 @@ export function createKnowledgeSpace(ctx) {
       card.append(el('div', 'knowledge-warning', `当前知识后端：${CUTOVER_TARGET_LABELS[backend] ?? backend}${reason ? `（${reason}）` : ''}。启用前可先查看下方预检与阻断原因；未启用时不会写入 MindSpace。`));
     }
     for (const [label, value] of [
-      ['当前生效后端', `${CUTOVER_TARGET_LABELS[backend] ?? backend}（${backend}）`],
-      ['MindSpace 开关', switchEnabled ? '已开启' : '关闭'],
-      ['Legacy Memory 目录', route.legacy_memory_dir || '-'],
-      ['Vault 路径', route.vault_path || status.vault_path || status.active_space?.vault_path || '-'],
-      ['State 路径', route.state_path || status.state_path || '-'],
-      ['Space', route.space_id || status.selected_space_id || status.active_space_id || status.active_space?.space_id || '-'],
+      ['当前模式', backend === 'mindspace' ? '知识空间（已启用）' : (CUTOVER_TARGET_LABELS[backend] ?? backend)],
+      ['笔记与资料目录', route.vault_path || status.vault_path || status.active_space?.vault_path || '-'],
     ]) {
       card.append(kvRow(label, value));
     }
+    const maintPathsDiag = el('details', 'ms-diag-details');
+    maintPathsDiag.append(el('summary', 'ms-diag-summary', '查看底层路径与空间标识（排查问题用）'));
+    for (const [label, value] of [
+      ['知识空间开关', switchEnabled ? '已开启' : '已关闭'],
+      ['原有记忆目录', route.legacy_memory_dir || '-'],
+      ['索引状态目录', route.state_path || status.state_path || '-'],
+      ['空间 ID', route.space_id || status.selected_space_id || status.active_space_id || status.active_space?.space_id || '-'],
+    ]) {
+      maintPathsDiag.append(kvRow(label, value));
+    }
+    card.append(maintPathsDiag);
     if (state.cutoverError) card.append(errorLine(state.cutoverError, 'maintenance'));
     const view = state.cutoverView;
     if (!view && !state.cutoverLoading) {
@@ -4674,23 +4682,26 @@ export function createKnowledgeSpace(ctx) {
         el('span', 'knowledge-muted', `${CUTOVER_TARGET_LABELS[preflight.current_backend] ?? preflight.current_backend} → ${CUTOVER_TARGET_LABELS[preflight.requested_backend] ?? preflight.requested_backend}${preflight.already_in_target ? '（已在目标状态）' : ''}`),
       ));
       for (const [label, value] of [
-        ['配置文件', preflight.config_path || cutoverStatus.config_path || '-'],
-        ['配置有效', preflight.config_valid ? '是' : '否'],
-        ['MindSpace 已初始化', preflight.mindspace_initialized ? '是' : '否'],
-        ['索引状态', preflight.index_status || '-'],
-        ['State Schema', preflight.state_schema_version ?? '-'],
         ['待确认提案', formatCount(preflight.pending_proposals)],
-        ['待导入观测', formatCount(preflight.pending_observations)],
-        ['未完成 Commit Intent', `${formatCount(preflight.pending_commit_intents)}（critical ${formatCount(preflight.critical_commit_intents)}）`],
-        ['待处理 Tombstone / Adoption', `${formatCount(preflight.pending_tombstones)} / ${formatCount(preflight.pending_adoptions)}`],
-        ['进行中的视觉分析 / 资料导入', `${formatCount(preflight.visual_in_flight)} / ${formatCount(preflight.asset_imports_in_flight)}`],
-        ['活跃 Scope Lease', formatCount(preflight.active_scope_leases)],
-        ['Legacy 数据保留', `${preflight.legacy_data_preserved ? '保留' : '未知'} · 目录 ${preflight.legacy_memory_dir || '-'}（存在：${preflight.legacy_memory_present ? '是' : '否'}）`],
-        ['MindSpace 数据保留', preflight.mindspace_data_preserved ? '保留' : '未知'],
-        ['回滚路径可用', preflight.rollback_path_available ? '是' : '否'],
+        ['数据保留检查', preflight.mindspace_data_preserved && preflight.rollback_path_available ? '切换后两边数据均保留，可随时切回' : '请查看下方诊断明细'],
       ]) {
         card.append(kvRow(label, value));
       }
+      const preflightDiag = el('details', 'ms-diag-details');
+      preflightDiag.append(el('summary', 'ms-diag-summary', '查看高级预检诊断（Schema / 事务队列 / 配置文件）'));
+      for (const [label, value] of [
+        ['配置文件', preflight.config_path || cutoverStatus.config_path || '-'],
+        ['配置有效 / 已初始化', `${preflight.config_valid ? '是' : '否'} / ${preflight.mindspace_initialized ? '是' : '否'}`],
+        ['索引状态 / Schema', `${preflight.index_status || '-'} / v${preflight.state_schema_version ?? '-'}`],
+        ['待导入观测', formatCount(preflight.pending_observations)],
+        ['未完成写入事务', `${formatCount(preflight.pending_commit_intents)}（关键 ${formatCount(preflight.critical_commit_intents)}）`],
+        ['待同步删除 / 外部采纳', `${formatCount(preflight.pending_tombstones)} / ${formatCount(preflight.pending_adoptions)}`],
+        ['进行中的视觉分析 / 资料导入', `${formatCount(preflight.visual_in_flight)} / ${formatCount(preflight.asset_imports_in_flight)}`],
+        ['活跃作用域锁', formatCount(preflight.active_scope_leases)],
+      ]) {
+        preflightDiag.append(kvRow(label, value));
+      }
+      card.append(preflightDiag);
       const blockers = preflight.blockers ?? [];
       for (const blocker of blockers) recordDiagnostic('cutover-blocker', blocker);
       if (blockers.length) card.append(el('div', 'knowledge-error', `预检发现 ${blockers.length} 项阻断，请先处理配置或目标数据后重试。`));
@@ -4913,12 +4924,12 @@ export function createKnowledgeSpace(ctx) {
     for (const [label, value] of [
       ['当前后端', `${status.backend}${status.reason ? `（${status.reason}）` : ''}`],
       ['Space', `${status.active_space?.name ?? '-'}（${status.selected_space_id || status.active_space_id || '-'} · ${status.active_space?.kind ?? '-'}）`],
-      ['Vault 路径', status.vault_path || status.active_space?.vault_path || '-'],
-      ['State 路径', status.state_path || '-'],
+      ['笔记与资料目录', status.vault_path || status.active_space?.vault_path || '-'],
+      ['索引状态目录', status.state_path || '-'],
       ['Vault 布局', `${status.vault_layout || '-'}（系统目录：${(status.canonical_directories ?? []).join(', ') || '-'}）`],
       ['输出语言', `${status.output_language || '-'}（仅约束自动生成笔记的文件名与正文；系统目录固定英文）`],
-      ['Capture 自动捕获', settings.auto_capture ? '开启' : '关闭'],
-      ['Dream 自动整理', settings.auto_dream ? '开启' : '关闭'],
+      ['自动记录对话知识', settings.auto_capture ? '开启' : '关闭'],
+      ['后台自动整理', settings.auto_dream ? '开启' : '关闭'],
       ['Dream 最小待处理', String(settings.dream_min_pending ?? '-')],
       ['空闲触发秒数', String(settings.idle_secs ?? '-')],
       ['Recall 限制', `${settings.recall_limit ?? '-'} 条 / ${settings.recall_max_bytes ?? '-'} 字节`],
@@ -4932,8 +4943,8 @@ export function createKnowledgeSpace(ctx) {
 
     const policyCard = el('div', 'entry-card knowledge-card');
     policyCard.append(el('h2', undefined, '低风险自动提交策略'));
-    policyCard.append(el('p', undefined, '仅覆盖宿主已确定性批准（R2+ low_auto）、目标位于当前布局 canonical Inbox 的新建 Inbox 提案。人工知识覆盖、更新现有笔记与关系修改永远不会自动提交。默认关闭。'));
-    policyCard.append(el('p', 'knowledge-muted', `当前状态：${settings.auto_commit_low_auto ? '已开启' : '关闭（保留 R2 手动 Commit 语义）'}`));
+    policyCard.append(el('p', undefined, '开启后，仅在「收件箱」中自动落盘低风险的新建笔记建议；修改已有笔记、覆盖人工内容或调整知识关系仍必须由你手动确认。默认关闭。'));
+    policyCard.append(el('p', 'knowledge-muted', `当前状态：${settings.auto_commit_low_auto ? '已开启（仅限收件箱低风险新建）' : '已关闭（全部提案需手动确认）'}`));
     const toggle = el('button', `button ${settings.auto_commit_low_auto ? 'secondary' : 'primary'} small`, settings.auto_commit_low_auto ? '关闭低风险自动提交' : '开启低风险自动提交');
     toggle.type = 'button';
     toggle.disabled = !!state.actionPending;
@@ -4975,7 +4986,7 @@ export function createKnowledgeSpace(ctx) {
 
     // Activity / index summary
     const activityCard = el('div', 'entry-card knowledge-card');
-    activityCard.append(el('h2', undefined, 'Watcher、索引与最近错误'));
+    activityCard.append(el('h2', undefined, '文件同步与索引状态'));
     const activity = status.activity ?? {};
     const index = status.index ?? {};
     for (const [label, value] of [

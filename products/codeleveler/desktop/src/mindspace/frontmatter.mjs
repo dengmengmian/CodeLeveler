@@ -552,6 +552,32 @@ function replaceFieldValue(raw, field, token) {
   return next;
 }
 
+/** Replace one custom top-level string array field (supports both YAML block lists and flow arrays). */
+export function updateFrontmatterList(text, key, items) {
+  const raw = String(text ?? '');
+  const fm = parseFrontmatter(raw);
+  if (!fm.hasFrontmatter) throw new Error('当前笔记没有 Frontmatter');
+  if (!fm.valid) throw new Error('Frontmatter 无法解析，请先在完整源码模式修复');
+  const field = fm.fields.find(item => item.key === key);
+  if (!field) throw new Error(`字段 ${key} 不存在`);
+  if (field.managed) throw new Error('系统元数据只读，不能通过属性或源码编辑修改');
+  const cleaned = (Array.isArray(items) ? items : String(items ?? '').split(/[,，]/))
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean);
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  let replacement;
+  if (field.flowArray || cleaned.length === 0) {
+    replacement = `${field.key}: ${flowArrayToken(cleaned)}`;
+  } else {
+    const quoteItem = item => (/^[\p{L}\p{N}_][^,:#[\]{}\n\r\t]*$/u.test(item) ? item : JSON.stringify(item));
+    replacement = `${field.key}:${eol}${cleaned.map(item => `  - ${quoteItem(item)}`).join(eol)}`;
+  }
+  const next = raw.slice(0, field.lineStart) + replacement + raw.slice(field.fieldEnd);
+  const check = parseFrontmatter(next);
+  if (!check.valid) throw new Error('修改后的 Frontmatter 无法解析，已保留原内容');
+  return next;
+}
+
 /** Replace one custom top-level scalar or single-line flow array field. */
 export function updateFrontmatterField(text, key, input) {
   const raw = String(text ?? '');

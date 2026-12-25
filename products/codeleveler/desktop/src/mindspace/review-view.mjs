@@ -131,7 +131,21 @@ export function renderReviewView(ws, host) {
       list.append(box);
     }
     if (!state.proposalsLoading && !state.proposals.length && !state.proposalsError) {
-      list.append(el('div', 'ms-empty-small', `“${PROPOSAL_FILTERS.find(([id]) => id === state.filter)?.[1] ?? state.filter}”下没有提案。`));
+      const box = el('div', 'ms-empty-guide');
+      box.append(
+        el('strong', undefined, `“${PROPOSAL_FILTERS.find(([id]) => id === state.filter)?.[1] ?? state.filter}”下暂无提案`),
+        el('p', 'ms-muted ms-small', '在 CodeLeveler 主窗口与 AI 对话，或导入本地 PDF/图片资料后，AI 会将提炼出的新笔记与修订建议送到这里，由你审阅确认后再写入空间。'),
+      );
+      const btns = el('div', 'ms-row');
+      const goChat = el('button', 'button primary small', '去主窗口对话');
+      goChat.type = 'button';
+      goChat.addEventListener('click', () => ws.openMainWindow?.());
+      const goImport = el('button', 'button secondary small', '导入资料');
+      goImport.type = 'button';
+      goImport.addEventListener('click', () => ws.importAsset?.());
+      btns.append(goChat, goImport);
+      box.append(btns);
+      list.append(box);
     }
     for (const proposal of state.proposals ?? []) {
       const selected = proposal.proposal_id === state.selectedProposalId;

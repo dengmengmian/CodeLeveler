@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildDirectoryTree, buildLocalGraph, createTab, defaultWorkspacePersisted, filterGraph,
+  buildDirectoryTree, buildLocalGraph, createTab, dedupeGraphEdges, defaultWorkspacePersisted, filterGraph, nodeTypeLabel,
   loadPersisted, parseVisualPageSelection, parseWikilinks, sanitizePersisted,
   mindSpaceInactiveView, proposalKindLabel, proposalRiskLabel, reviewActionLabel, savePersisted, sortDirectories,
   stripMarkdownFrontmatter, tabKeyFor,
@@ -257,4 +257,33 @@ test('inactive MindSpace copy uses structured status fields instead of matching 
   assert.match(mindSpaceInactiveView({ backend: 'disabled', enabled: false, initialized: false }).desc, /均已关闭/);
   // Reason text alone (even when it looks English) must not pick a state.
   assert.equal(mindSpaceInactiveView({ backend: 'disabled', enabled: true, initialized: false, reason: 'legacy memory rollout is off and MindSpace is disabled' }).title, '知识空间尚未初始化');
+});
+
+test('dedupeGraphEdges removes self-loops and same-provenance duplicates while preserving distinct relations and directions', () => {
+  const { edges, deduped } = dedupeGraphEdges([
+    { edge_id: 'w1', from_node_id: 'a', to_node_id: 'b', kind: 'wikilink' },
+    { edge_id: 'w2', from_node_id: 'a', to_node_id: 'b', kind: 'wikilink' },
+    { edge_id: 'w3', from_node_id: 'b', to_node_id: 'a', kind: 'wikilink' },
+    { edge_id: 'r1', from_node_id: 'a', to_node_id: 'b', kind: 'relation', relation_type: 'supports' },
+    { edge_id: 'r2', from_node_id: 'a', to_node_id: 'b', kind: 'relation', relation_type: 'depends_on' },
+    { edge_id: 'self', from_node_id: 'a', to_node_id: 'a', kind: 'wikilink' },
+  ]);
+  assert.equal(deduped, 2);
+  assert.deepEqual(edges.map(e => e.edge_id), ['w1', 'w3', 'r1', 'r2']);
+  assert.equal(nodeTypeLabel('asset'), '资料');
+});
+
+test('buildLocalGraph traverses depth 1, 2, and 3 without duplicate nodes', () => {
+  const base = {
+    nodes: ['n0', 'n1', 'n2', 'n3', 'n4'].map(id => ({ node_id: id, title: id, node_type: 'note' })),
+    edges: [
+      { edge_id: 'e01', from_node_id: 'n0', to_node_id: 'n1', kind: 'wikilink' },
+      { edge_id: 'e12', from_node_id: 'n1', to_node_id: 'n2', kind: 'wikilink' },
+      { edge_id: 'e23', from_node_id: 'n2', to_node_id: 'n3', kind: 'relation', relation_type: 'depends_on' },
+      { edge_id: 'e34', from_node_id: 'n3', to_node_id: 'n4', kind: 'wikilink' },
+    ],
+  };
+  assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 1).nodes.map(n => n.node_id).sort(), ['n0', 'n1']);
+  assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 2).nodes.map(n => n.node_id).sort(), ['n0', 'n1', 'n2']);
+  assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 3).nodes.map(n => n.node_id).sort(), ['n0', 'n1', 'n2', 'n3']);
 });

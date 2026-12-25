@@ -45,7 +45,7 @@ function emptyExplorer() {
     assetsError: null,
     assetsQuery: null,
     assetsLoaded: false,
-    searchText: '',
+    viewTab: 'dirs', searchText: '',
     searchSeq: 0,
     noteSearch: { query: '', loading: false, error: null, hits: [] },
     assetSearch: { query: '', loading: false, error: null, hits: [] },
@@ -85,7 +85,7 @@ function emptyReviewState() {
 function emptyNoteState() {
   return {
     detail: null, loading: false, error: null, query: null,
-    mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+    mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
     dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
     saveError: null, saveErrorDetail: null, saveUnknown: false, saveTimer: null, pendingSave: false,
     recovering: false,
@@ -124,7 +124,7 @@ export function createMindspaceWorkspace(ctx) {
     graph: emptyGraphState(),
     reviews: emptyReviewState(),
     proposalsAll: { items: [], total: 0, loading: false, error: null, query: null, loaded: false },
-    maintenanceTab: 'maintenance',
+    maintenanceTab: 'storage',
     action: null, queries: new Map(),
     banner: null, connection: 'connected', connected: true,
     lastNoteId: null, lastWorkspaceKey: null,
@@ -329,7 +329,7 @@ export function createMindspaceWorkspace(ctx) {
     state.lastNoteId = null;
     state.lastWorkspaceKey = null;
     state.viewTokens = {};
-    state.maintenanceTab = 'maintenance';
+    state.maintenanceTab = 'storage';
   }
 
   // --------------------------------------------------------------- protocol
@@ -1990,7 +1990,7 @@ export function createMindspaceWorkspace(ctx) {
   // ----------------------------------------------------------------- graph
   function ensureGraphLoaded() {
     if (state.status && !statusReadable()) return;
-    if (!state.graph.graph && !state.graph.loading && !state.graph.query) refreshGraph();
+    if (!state.graph.query) refreshGraph();
   }
 
   function refreshGraph() {
@@ -2659,7 +2659,7 @@ export function createMindspaceWorkspace(ctx) {
     navigateTo(tab.key);
   }
 
-  function openNote(nodeId, { title = null, mode = 'read' } = {}) {
+  function openNote(nodeId, { title = null, mode = 'edit' } = {}) {
     if (!nodeId) return;
     const key = tabKeyFor('note', nodeId);
     let tab = findTab(key);
@@ -2966,6 +2966,15 @@ export function createMindspaceWorkspace(ctx) {
             const parts = resultDirectory.split('/').filter(Boolean);
             for (let index = 1; index <= parts.length; index += 1) {
               state.expanded.add(parts.slice(0, index).join('/'));
+            }
+          }
+          const createdDir = result.path && result.path.includes('/') ? result.path.slice(0, result.path.lastIndexOf('/')) : directory;
+          if (createdDir) {
+            const topDir = createdDir.split('/')[0];
+            if (topDir) {
+              const rec = state.explorer.dirs[topDir];
+              if (rec) rec.loaded = false;
+              loadDirectory(topDir);
             }
           }
           refreshExplorerNodes();
@@ -3825,12 +3834,25 @@ export function createMindspaceWorkspace(ctx) {
       ? (options.statePath || state.status?.suggested_state_path || state.status?.state_path)
       : state.status?.state_path;
     const vault = field('笔记与资料目录', initialVault, true);
-    const database = field('状态目录', initialState, true);
+    let database;
+    if (create && !recovery) {
+      const adv = el('details', 'ms-advanced-details');
+      adv.append(el('summary', 'ms-advanced-summary', '高级存储设置（状态与索引目录）'));
+      const advBody = el('div', 'ms-advanced-body');
+      database = field('状态目录', initialState, true);
+      const dbGroup = database.closest('.ms-field');
+      if (dbGroup) advBody.append(dbGroup);
+      advBody.append(el('p', 'ms-muted ms-small', '状态目录用于存放本地索引与历史数据库，默认已自动隔离在笔记目录之外，一般无需修改。'));
+      adv.append(advBody);
+      form.append(adv);
+    } else {
+      database = field('状态目录', initialState, true);
+    }
     const hint = recovery
       ? '将保留原目录中已有的内容并补全初始化，不会删除文件；如无法安全恢复，可改用全新的目录。'
       : create
-        ? '两个目录都需要使用新路径或空文件夹。若默认目录已被现有知识空间占用，会自动建议带序号的新空目录，不会修改原数据。状态目录保存索引和数据库，请放在笔记目录之外。'
-        : '请选择创建空间时使用的两个目录。仅有 Markdown 文件的文件夹无法直接打开。';
+        ? '笔记以标准 Markdown 保存在本地文件夹；启用后原有记忆会保留，随时可切换。'
+        : '请选择创建空间时使用的笔记目录与状态目录。';
     const actions = el('div', 'ms-modal-actions');
     const cancel = el('button', 'button secondary', '取消');
     cancel.type = 'button';
@@ -3838,9 +3860,7 @@ export function createMindspaceWorkspace(ctx) {
     const submit = el('button', 'button primary', recovery ? '恢复并启用' : create ? '创建并启用' : '打开并启用');
     submit.type = 'submit';
     actions.append(cancel, submit);
-    form.append(el('p', 'ms-muted', hint),
-      el('p', 'ms-setup-notice', create ? '启用后，桌面端和终端都会使用这个空间作为全局知识后端。原有记忆将保留，不会自动迁移。' : '打开并启用会进入正式配置并切换全局知识后端；原有数据不会被搬迁。'),
-      error, actions);
+    form.append(el('p', 'ms-muted', hint), error, actions);
     card.append(head, form);
     dialog.append(card);
     dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
@@ -3939,7 +3959,7 @@ export function createMindspaceWorkspace(ctx) {
     openMaintenance('storage');
   }
 
-  function openMaintenance(tab = 'maintenance') {
+  function openMaintenance(tab = 'storage') {
     const active = statusActive();
     const next = (!active && tab === 'settings') ? 'maintenance' : tab;
     state.maintenanceTab = next;
@@ -4056,7 +4076,28 @@ export function createMindspaceWorkspace(ctx) {
 
     const workspace = el('main', 'ms-workspace');
     const toolbar = el('header', 'ms-toolbar');
+    const tabsBar = el('div', 'ms-tabs-bar');
     const tabsHost = el('div', 'ms-tabs');
+    tabsHost.addEventListener('wheel', event => {
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && tabsHost.scrollWidth > tabsHost.clientWidth) {
+        event.preventDefault();
+        tabsHost.scrollLeft += event.deltaY;
+      }
+    }, { passive: false });
+    const tabsOverflow = el('button', 'ms-tabs-overflow');
+    tabsOverflow.type = 'button';
+    tabsOverflow.title = '查看所有已打开标签页';
+    tabsOverflow.setAttribute('aria-label', '查看所有已打开标签页');
+    tabsOverflow.append(iconNode('chevronDown', { size: 14 }));
+    tabsOverflow.addEventListener('click', event => {
+      event.stopPropagation();
+      const rect = tabsOverflow.getBoundingClientRect();
+      openContextMenuAt(Math.max(8, rect.right - 220), rect.bottom + 4, state.tabs.map(t => ({
+        label: `${t.key === state.activeKey ? '● ' : ''}${t.title}`,
+        onSelect: () => navigateTo(t.key),
+      })));
+    });
+    tabsBar.append(tabsHost, tabsOverflow);
     tabsHost.setAttribute('role', 'tablist');
     tabsHost.setAttribute('aria-label', '工作区标签页');
     tabsHost.addEventListener('keydown', event => {
@@ -4079,7 +4120,7 @@ export function createMindspaceWorkspace(ctx) {
     const contentHost = el('section', 'ms-content');
     contentHost.setAttribute('aria-label', '知识工作区内容');
     const statusbar = el('footer', 'ms-statusbar');
-    workspace.append(toolbar, tabsHost, bannerHost, contentHost, statusbar);
+    workspace.append(toolbar, tabsBar, bannerHost, contentHost, statusbar);
 
     const inspector = el('aside', 'ms-inspector');
     inspector.setAttribute('aria-label', '关联上下文');
@@ -4119,14 +4160,15 @@ export function createMindspaceWorkspace(ctx) {
       + (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0);
   }
 
-  function railButton({ iconName, label, active, badgeText, onClick, ariaCurrent }) {
+  function railButton({ iconName, label, shortLabel, active, badgeText, onClick, ariaCurrent }) {
     const button = el('button', `ms-rail-btn${active ? ' active' : ''}`);
     button.type = 'button';
     button.title = label;
     button.setAttribute('aria-label', label);
     if (active) button.setAttribute('aria-current', ariaCurrent || 'page');
     if (active) button.setAttribute('aria-pressed', 'true');
-    button.append(iconNode(iconName, { size: 19 }));
+    button.append(iconNode(iconName, { size: 18 }));
+    if (shortLabel) button.append(el('span', 'ms-rail-label', shortLabel));
     if (badgeText) {
       const badgeNode = el('span', 'ms-rail-badge', badgeText);
       button.append(badgeNode);
@@ -4145,20 +4187,20 @@ export function createMindspaceWorkspace(ctx) {
     const activeType = active?.type ?? 'home';
     const workspaceActive = ['home', 'note', 'asset'].includes(activeType);
     items.append(railButton({
-      iconName: 'message', label: '打开 CodeLeveler 主窗口',
+      iconName: 'message', label: '打开 CodeLeveler 主窗口', shortLabel: '对话',
       active: false, onClick: () => ctx.closePage?.(),
     }));
     items.append(railButton({
-      iconName: 'brain', label: 'MindSpace 工作区',
+      iconName: 'brain', label: '知识空间工作区', shortLabel: '空间',
       active: workspaceActive, onClick: () => goWorkspace(),
     }));
     if (statusReadable()) items.append(railButton({
-      iconName: 'network', label: '知识图谱 · 全局与局部关系',
+      iconName: 'network', label: '知识图谱 · 全局与局部关系', shortLabel: '图谱',
       active: activeType === 'graph', onClick: () => openGraph(state.graph.scope),
     }));
     const reviewCount = pendingReviewCount();
     if (statusReadable()) items.append(railButton({
-      iconName: 'inbox', label: reviewCount ? `待确认建议 · ${reviewCount} 项待处理` : '待确认建议',
+      iconName: 'inbox', label: reviewCount ? `待确认建议 · ${reviewCount} 项待处理` : '待确认建议', shortLabel: '审查',
       active: activeType === 'reviews',
       badgeText: reviewCount > 0 ? (reviewCount > 99 ? '99+' : String(reviewCount)) : '',
       onClick: () => openReviews(),
@@ -4167,7 +4209,7 @@ export function createMindspaceWorkspace(ctx) {
     const bottom = el('div', 'ms-rail-bottom');
     const theme = currentTheme();
     bottom.append(railButton({
-      iconName: theme === 'dark' ? 'sun' : 'moon', label: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
+      iconName: theme === 'dark' ? 'sun' : 'moon', label: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题', shortLabel: theme === 'dark' ? '浅色' : '深色',
       active: false, onClick: () => {
         ctx.toggleTheme?.();
         state.theme = currentTheme();
@@ -4176,7 +4218,7 @@ export function createMindspaceWorkspace(ctx) {
       },
     }));
     bottom.append(railButton({
-      iconName: 'settings', label: '设置与维护',
+      iconName: 'settings', label: '设置与维护', shortLabel: '设置',
       active: activeType === 'maintenance', onClick: () => openMaintenance(state.maintenanceTab),
     }));
     rail.append(bottom);
@@ -4220,9 +4262,22 @@ export function createMindspaceWorkspace(ctx) {
       host.append(picker, pickerMenu);
     } else {
       const space = spaces[0] ?? status?.active_space;
-      const name = el('div', 'ms-space-name ms-space-static', space?.name || space?.space_id || '知识空间');
-      if (space?.kind) name.title = `${space.space_id} · ${space.kind} · ${space.layout}`;
-      host.append(name);
+      const picker = el('button', 'ms-space-picker ms-space-menu-btn');
+      picker.type = 'button';
+      picker.title = '切换、创建或打开知识空间';
+      picker.setAttribute('aria-label', '切换或管理知识空间');
+      picker.append(el('span', 'ms-space-name', space?.name || space?.space_id || '知识空间'), iconNode('chevronDown', { size: 14 }));
+      picker.addEventListener('click', event => {
+        event.stopPropagation();
+        const rect = picker.getBoundingClientRect();
+        openContextMenuAt(rect.left, rect.bottom + 4, [
+          { label: '创建新知识空间…', onSelect: () => openSpaceDialog(true) },
+          { label: '打开已有知识空间…', onSelect: () => openSpaceDialog(false) },
+          { separator: true },
+          { label: '存储路径与备份设置', onSelect: () => openMaintenance('storage') },
+        ]);
+      });
+      host.append(picker);
     }
   }
 
@@ -4317,7 +4372,66 @@ export function createMindspaceWorkspace(ctx) {
     });
     const active = activeTab();
     const sectionTitle = text => el('div', 'ms-section-title', text);
-    scroll.append(sectionTitle('工作区'));
+    const viewSwitch = el('div', 'ms-explorer-tabs');
+    viewSwitch.setAttribute('role', 'tablist');
+    viewSwitch.setAttribute('aria-label', '侧栏视图');
+    const assetsCount = status.counts?.assets ?? state.explorer.assets?.length ?? 0;
+    for (const [id, label] of [['dirs', '目录'], ['assets', assetsCount ? `资料（${assetsCount}）` : '资料']]) {
+      const b = el('button', `ms-explorer-tab${state.explorer.viewTab === id ? ' active' : ''}`, label);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(state.explorer.viewTab === id));
+      b.addEventListener('click', () => {
+        if (state.explorer.viewTab === id) return;
+        state.explorer.viewTab = id;
+        if (id === 'assets' && !state.explorer.assetsLoaded && !state.explorer.assetsLoading) refreshAssets();
+        paintExplorerTree();
+      });
+      viewSwitch.append(b);
+    }
+    scroll.append(viewSwitch);
+
+    if (state.explorer.viewTab === 'assets') {
+      if (!state.explorer.assetsLoaded && !state.explorer.assetsLoading) refreshAssets();
+      if (state.explorer.assetsLoading && !state.explorer.assets.length) {
+        scroll.append(el('div', 'ms-tree-note', '正在读取资料…'));
+      } else if (state.explorer.assetsError) {
+        scroll.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(state.explorer.assetsError, { context: 'asset' }).message));
+      } else if (!state.explorer.assets.length) {
+        const empty = el('div', 'ms-explorer-empty');
+        empty.append(el('p', undefined, '暂无导入资料（PDF / 图片 / DOCX / TXT）'));
+        const imp = el('button', 'button secondary small', '导入资料');
+        imp.type = 'button';
+        imp.addEventListener('click', () => importAsset(false));
+        empty.append(imp);
+        scroll.append(empty);
+      } else {
+        for (const asset of state.explorer.assets) {
+          scroll.append(treeRow({
+            iconName: asset.asset_kind === 'image' ? 'image' : 'fileText',
+            label: asset.display_name || asset.original_filename,
+            title: asset.original_filename,
+            active: active?.key === tabKeyFor('asset', asset.asset_id),
+            onClick: () => openAsset(asset.asset_id),
+            extra: el('span', `ms-kind-badge ms-kind-${asset.asset_kind}`, asset.asset_kind === 'pdf' ? 'PDF' : asset.asset_kind === 'image' ? 'IMG' : asset.asset_kind === 'docx' ? 'DOCX' : 'TXT'),
+          }));
+        }
+      }
+      scroll.scrollTop = keepScroll;
+      paintExplorerFoot();
+      return;
+    }
+
+    const wsHeader = el('div', 'ms-section-title');
+    wsHeader.append(el('span', undefined, '工作区'));
+    const newFolderBtn = el('button', 'ms-section-action');
+    newFolderBtn.type = 'button';
+    newFolderBtn.title = '新建文件夹';
+    newFolderBtn.setAttribute('aria-label', '新建文件夹');
+    newFolderBtn.append(iconNode('plus', { size: 12 }));
+    newFolderBtn.addEventListener('click', () => newFolderDialog(noteCreationDirectory() || '00-Inbox'));
+    wsHeader.append(newFolderBtn);
+    scroll.append(wsHeader);
     if ((status.counts?.nodes ?? 0) === 0 && (status.counts?.assets ?? 0) === 0) {
       const empty = el('div', 'ms-explorer-empty');
       empty.append(el('p', undefined, '暂无笔记'));
@@ -4326,10 +4440,11 @@ export function createMindspaceWorkspace(ctx) {
     for (const dir of dirs) {
       const expanded = state.expanded.has(dir.path);
       const record = state.explorer.dirs[dir.path];
+      const cnLabel = canonicalDirectoryLabel(dir.path);
       const row = treeRow({
         iconName: expanded ? 'folderOpen' : 'folder',
-        label: dir.path,
-        title: `${canonicalDirectoryLabel(dir.path) ? `${canonicalDirectoryLabel(dir.path)} · ` : ''}${dir.path}（${dir.node_count ?? 0} 篇笔记）`,
+        label: cnLabel || dir.path,
+        title: `${cnLabel ? `${cnLabel} · ` : ''}${dir.path}（${dir.node_count ?? 0} 篇笔记）`,
         onClick: () => { state.treeSelectedPath = dir.path; toggleExpand(dir.path); },
         extra: el('span', 'ms-row-count', String(record?.loaded ? record.total : (dir.node_count ?? 0))),
         className: `ms-dir-row${state.treeSelectedPath === dir.path ? ' selected' : ''}`,
@@ -4342,7 +4457,12 @@ export function createMindspaceWorkspace(ctx) {
       if (!expanded) continue;
       const holder = el('div', 'ms-dir-children');
       scroll.append(holder);
-      if (!record || (record.loading && !record.items.length)) {
+      if (!record) {
+        loadDirectory(dir.path);
+        holder.append(el('div', 'ms-tree-note', '正在读取目录…'));
+        continue;
+      }
+      if (record.loading && !record.items.length) {
         holder.append(el('div', 'ms-tree-note', '正在读取目录…'));
         continue;
       }
@@ -4456,7 +4576,7 @@ export function createMindspaceWorkspace(ctx) {
     }
 
     const recent = status.recent_nodes ?? [];
-    if (recent.length) {
+    if (recent.length && active?.type !== 'home') {
       scroll.append(sectionTitle('最近使用'));
       for (const node of recent.slice(0, 5)) {
         const recentRow = treeRow({
@@ -4471,6 +4591,62 @@ export function createMindspaceWorkspace(ctx) {
 
     scroll.scrollTop = keepScroll;
     paintExplorerFoot();
+  }
+
+  function cleanSnippetText(raw) {
+    return String(raw ?? '')
+      .replace(/\s*\(nd_[0-9a-zA-Z]{8,}\)/g, '')
+      .replace(/\bnd_[0-9a-zA-Z]{16,}\b/g, '')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+      .replace(/\[\[([^\]]+)\]\]/g, '$1')
+      .replace(/[*_`~>]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  function appendSearchSnippet(target, rawSnippet, query) {
+    const clean = cleanSnippetText(rawSnippet);
+    if (!clean) return;
+    const q = String(query ?? '').trim();
+    const lower = clean.toLowerCase();
+    const qLower = q.toLowerCase();
+    const hitIdx = qLower ? lower.indexOf(qLower) : -1;
+    let excerpt = clean;
+    let prefix = '';
+    let suffix = '';
+    if (clean.length > 100) {
+      if (hitIdx >= 0) {
+        const start = Math.max(0, hitIdx - 32);
+        const end = Math.min(clean.length, hitIdx + q.length + 56);
+        excerpt = clean.slice(start, end);
+        if (start > 0) prefix = '…';
+        if (end < clean.length) suffix = '…';
+      } else {
+        excerpt = clean.slice(0, 96);
+        suffix = '…';
+      }
+    }
+    if (prefix) target.append(document.createTextNode(prefix));
+    if (!qLower) {
+      target.append(document.createTextNode(excerpt + suffix));
+      return;
+    }
+    let cursor = 0;
+    const exLower = excerpt.toLowerCase();
+    while (cursor < excerpt.length) {
+      const pos = exLower.indexOf(qLower, cursor);
+      if (pos < 0) {
+        target.append(document.createTextNode(excerpt.slice(cursor)));
+        break;
+      }
+      if (pos > cursor) target.append(document.createTextNode(excerpt.slice(cursor, pos)));
+      const mark = document.createElement('mark');
+      mark.className = 'ms-search-mark';
+      mark.textContent = excerpt.slice(pos, pos + q.length);
+      target.append(mark);
+      cursor = pos + q.length;
+    }
+    if (suffix) target.append(document.createTextNode(suffix));
   }
 
   function renderSearchResults(scroll, query) {
@@ -4491,7 +4667,11 @@ export function createMindspaceWorkspace(ctx) {
         const copy = el('div', 'ms-search-copy');
         copy.append(el('div', 'ms-item-title', hit.title || hit.path));
         copy.append(el('div', 'ms-item-desc', hit.path));
-        if (hit.snippet) copy.append(el('div', 'ms-search-snippet', hit.snippet));
+        if (hit.snippet) {
+          const snipEl = el('div', 'ms-search-snippet');
+          appendSearchSnippet(snipEl, hit.snippet, query);
+          copy.append(snipEl);
+        }
         row.append(copy);
         row.addEventListener('click', () => openNote(hit.node_id, { title: hit.title || hit.path }));
         noteSection.append(row);
@@ -4513,7 +4693,11 @@ export function createMindspaceWorkspace(ctx) {
         copy.append(el('div', 'ms-item-title', hit.display_name || hit.original_filename));
         const loc = assetLocationLabel({ page_number: hit.page_number, paragraph_index: hit.paragraph_index, locator: hit.locator });
         copy.append(el('div', 'ms-item-desc', `${hit.original_filename}${loc ? ` · ${loc}` : ''}`));
-        if (hit.snippet) copy.append(el('div', 'ms-search-snippet', hit.snippet));
+        if (hit.snippet) {
+          const snipEl = el('div', 'ms-search-snippet');
+          appendSearchSnippet(snipEl, hit.snippet, query);
+          copy.append(snipEl);
+        }
         row.append(copy);
         row.addEventListener('click', () => openAsset(hit.asset_id, {
           page_number: hit.page_number, paragraph_index: hit.paragraph_index, chunk_id: hit.chunk_id,
@@ -4586,15 +4770,41 @@ export function createMindspaceWorkspace(ctx) {
         modeSwitch.setAttribute('role', 'group');
         modeSwitch.setAttribute('aria-label', '笔记模式');
         const currentMode = note.mode === 'source' ? 'source' : (note.mode === 'read' ? 'read' : 'edit');
-        if (currentMode === 'read') {
-          const findButton = el('button', 'ms-tool-btn');
-          findButton.type = 'button';
-          findButton.title = '在文档中查找（⌘F）';
-          findButton.setAttribute('aria-label', '在文档中查找');
-          findButton.append(iconNode('search', { size: 15 }));
-          findButton.addEventListener('click', () => state.mounted?.controller?.openFind?.());
-          right.append(findButton);
-        }
+        const askAiWrap = el('div', 'ms-ai-menu-wrap');
+        const askAiBtn = el('button', 'button secondary small ms-ask-ai-btn');
+        askAiBtn.type = 'button';
+        askAiBtn.title = '带着当前笔记上下文切换到 CodeLeveler 主窗口向 AI 提问';
+        askAiBtn.append(iconNode('message', { size: 13 }), el('span', undefined, '问 AI'), iconNode('chevronDown', { size: 11 }));
+        askAiBtn.addEventListener('click', event => {
+          event.stopPropagation();
+          const rect = askAiBtn.getBoundingClientRect();
+          const title = note.detail?.node?.title || active.title || '当前笔记';
+          const relPath = note.detail?.node?.path || '';
+          const handoff = promptPrefix => {
+            const fullPrompt = `${promptPrefix}知识空间笔记《${title}》${relPath ? `（${relPath}）` : ''}`;
+            copyToClipboard(fullPrompt, '已复制提问指令并切换到主窗口，粘贴即可发送给 AI');
+            setTimeout(() => ctx.closePage?.(), 160);
+          };
+          openContextMenuAt(rect.left, rect.bottom + 6, [
+            { label: '让 AI 总结这篇笔记', onSelect: () => handoff('请帮我总结') },
+            { label: '提炼关键要点与待办', onSelect: () => handoff('请提炼核心要点与可执行待办：') },
+            { label: '分析与空间内其他笔记的关联', onSelect: () => handoff('请分析这篇笔记与知识空间里其他笔记的关联并提出整理建议：') },
+            { separator: true },
+            { label: '带引用去主窗口自由提问', onSelect: () => handoff('请结合这篇') },
+          ]);
+        });
+        askAiWrap.append(askAiBtn);
+        right.append(askAiWrap);
+        const findButton = el('button', 'ms-tool-btn');
+        findButton.type = 'button';
+        findButton.title = '在文档中查找（⌘F）';
+        findButton.setAttribute('aria-label', '在文档中查找');
+        findButton.append(iconNode('search', { size: 15 }));
+        findButton.addEventListener('click', () => {
+          if (currentMode === 'read') state.mounted?.controller?.openFind?.();
+          else state.editorAdapter?.openSearch?.();
+        });
+        right.append(findButton);
         for (const [mode, label, title] of [['read', '阅读', '只读渲染视图（⌘E 切换编辑）'], ['edit', '编辑', '直接编辑 Markdown（Live Preview）'], ['source', '源码', '完整 Markdown 源码（包含 Frontmatter）']]) {
           const button = el('button', `ms-mode-btn${currentMode === mode ? ' active' : ''}`, label);
           button.type = 'button';
@@ -5034,11 +5244,18 @@ export function createMindspaceWorkspace(ctx) {
     }
   }
 
+  const REVISION_REASON_CN = {
+    edit: '手动编辑', create: '创建笔记', adopt: '外部文件同步', restore: '恢复历史版本',
+    proposal_commit: 'AI 提案应用', rename: '重命名', move: '移动位置', migrate: '结构迁移',
+  };
+  const REVISION_ACTOR_CN = {
+    user: '你', external: '外部文件', agent: 'AI 助手', assistant: 'AI 助手', system: '系统', watcher: '文件监听',
+  };
   function paintNoteHistory(scroll, nodeId, detail) {
     const note = ensureNoteState(nodeId);
     const revisions = [...(detail.revisions ?? [])].reverse();
-    scroll.append(panelLabel(`Revision 历史${revisions.length ? `（${revisions.length}）` : ''}`));
-    if (!revisions.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记还没有修订历史。'));
+    scroll.append(panelLabel(`版本历史${revisions.length ? `（${revisions.length}）` : ''}`));
+    if (!revisions.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记还没有历史版本。'));
     const summary = detail.node;
     for (const revision of revisions.slice(0, 60)) {
       const current = revision.revision_id === summary.current_revision_id;
@@ -5046,10 +5263,12 @@ export function createMindspaceWorkspace(ctx) {
       const row = el('button', `ms-revision-row${selected ? ' active' : ''}`);
       row.type = 'button';
       row.dataset.revisionId = revision.revision_id;
+      row.title = `版本标识：${revision.revision_id}`;
+      const reasonText = REVISION_REASON_CN[revision.reason] || revision.reason || '更新';
+      const actorText = REVISION_ACTOR_CN[revision.author?.actor] || revision.author?.actor || '本地';
       row.append(
-        el('span', 'ms-mono ms-small', shortId(revision.revision_id)),
-        el('span', 'ms-revision-reason', revision.reason || '-'),
-        el('span', 'ms-muted ms-small', `${revision.author?.actor || '-'} · ${formatTime(revision.created_at)}`),
+        el('span', 'ms-revision-reason', reasonText),
+        el('span', 'ms-muted ms-small', `${actorText} · ${formatTime(revision.created_at)}`),
       );
       if (current) row.append(badge('当前', 'ok'));
       row.addEventListener('click', () => selectRevision(nodeId, revision.revision_id));
@@ -5232,9 +5451,11 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(panelLabel('选中节点'));
       scroll.append(el('div', 'ms-node-detail-title', node.title));
       const meta = el('div', 'ms-meta-row');
+      const NODE_STATUS_CN = { active: '生效中', archived: '已归档', draft: '草稿', pending: '待处理', deprecated: '已停用' };
+      const TRUST_CN = { user_authored: '手动编写', manual: '手动编写', ai_generated: 'AI 生成', assistant: 'AI 生成', adopted: '外部同步', external: '外部同步', verified: '已确认', inferred: 'AI 推断' };
       meta.append(badge(nodeTypeLabel(node.node_type), 'accent'));
-      if (node.status) meta.append(badge(node.status, toneForStatus(node.status)));
-      if (node.trust) meta.append(badge(`信任 ${node.trust}`, 'muted'));
+      if (node.status) meta.append(badge(NODE_STATUS_CN[node.status] || node.status, toneForStatus(node.status)));
+      if (node.trust) meta.append(badge(TRUST_CN[node.trust] || node.trust, 'muted'));
       scroll.append(meta);
       if (node.path) scroll.append(el('div', 'ms-muted ms-small ms-mono', node.path));
       const actions = el('div', 'ms-row');
@@ -5272,7 +5493,7 @@ export function createMindspaceWorkspace(ctx) {
             const other = outgoing ? relation.to_node_id : relation.from_node_id;
             scroll.append(panelButton({
               iconName: 'network', title: `${outgoing ? '→' : '←'} ${nodeTitleById(other)}`,
-              desc: `${relationTypeLabel(relation.relation_type)} · ${relation.status || 'active'}`,
+              desc: `${relationTypeLabel(relation.relation_type)} · ${relation.status === 'active' ? '生效中' : (relation.status || '生效中')}`,
               onClick: () => openNote(other, { title: nodeTitleById(other) }),
               badgeText: relationTypeLabel(relation.relation_type),
             }));
@@ -5281,7 +5502,7 @@ export function createMindspaceWorkspace(ctx) {
           scroll.append(el('div', 'ms-muted ms-small', '暂无语义关系'));
         }
         if (detail.wikilinks?.length) {
-          scroll.append(panelLabel('Wikilink'));
+          scroll.append(panelLabel('双向链接'));
           for (const target of detail.wikilinks.slice(0, 16)) {
             const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
             scroll.append(panelButton({
@@ -5562,6 +5783,14 @@ export function createMindspaceWorkspace(ctx) {
     retryVisualAnalysis,
     cancelVisual,
     createNoteFromVisual,
+    showExplorerTab: tab => {
+      state.explorer.viewTab = tab === 'assets' ? 'assets' : 'dirs';
+      if (state.explorer.viewTab === 'assets' && !state.explorer.assetsLoaded && !state.explorer.assetsLoading) refreshAssets();
+      if (state.explorerCollapsed) toggleExplorer();
+      paintExplorerTree();
+    },
+    listKnownNotes: () => [...collectKnownNodes().values()],
+    openMainWindow: () => ctx.closePage?.(),
     createNewNote,
     openNewNoteDialog,
     openNote,
