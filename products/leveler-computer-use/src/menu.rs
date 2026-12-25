@@ -136,6 +136,9 @@ mod native {
     pub(crate) fn setup() {
         install(
             "Leveler Companion",
+            Some(include_bytes!(
+                "../../../assets/brand/codeleveler-tui-mark.png"
+            )),
             Actions {
                 follow: || {
                     FOLLOWING.store(true, Ordering::Release);

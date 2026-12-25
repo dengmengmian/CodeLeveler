@@ -3,7 +3,7 @@
 use objc2::declare::ClassBuilder;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{class, msg_send, sel};
-use objc2_foundation::{MainThreadMarker, NSString};
+use objc2_foundation::{MainThreadMarker, NSSize, NSString};
 use std::sync::OnceLock;
 
 pub struct Actions {
@@ -32,7 +32,10 @@ extern "C" fn stop(_: &AnyObject, _: Sel, _: *mut AnyObject) {
     }
 }
 
-pub fn install(title: &str, actions: Actions) {
+/// Install the status item. `icon` is an encoded raster image; when present it
+/// is drawn as a template menu-bar icon and `title` becomes its accessibility
+/// label. A missing or undecodable icon falls back to showing `title` as text.
+pub fn install(title: &str, icon: Option<&[u8]>, actions: Actions) {
     if MainThreadMarker::new().is_none() || ACTIONS.set(actions).is_err() {
         return;
     }
@@ -54,7 +57,34 @@ pub fn install(title: &str, actions: Actions) {
         let _: *mut AnyObject = msg_send![item, retain];
         let button: *mut AnyObject = msg_send![item, button];
         let title = NSString::from_str(title);
-        let _: () = msg_send![button, setTitle: &*title];
+        let image: *mut AnyObject = if let Some(icon) = icon {
+            let data: *mut AnyObject = msg_send![
+                class!(NSData),
+                dataWithBytes: icon.as_ptr(),
+                length: icon.len()
+            ];
+            let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            msg_send![image, initWithData: data]
+        } else {
+            std::ptr::null_mut()
+        };
+        if image.is_null() {
+            let _: () = msg_send![button, setTitle: &*title];
+        } else {
+            // Template images follow the menu bar appearance automatically.
+            let _: () = msg_send![image, setTemplate: true];
+            let native: NSSize = msg_send![image, size];
+            let size = if native.width > 0.0 && native.height > 0.0 {
+                let scale = 18.0 / native.width.max(native.height);
+                NSSize::new(native.width * scale, native.height * scale)
+            } else {
+                NSSize::new(18.0, 18.0)
+            };
+            let _: () = msg_send![image, setSize: size];
+            let _: () = msg_send![button, setImage: image];
+            let _: () = msg_send![button, setImagePosition: 1u64];
+            let _: () = msg_send![button, setAccessibilityLabel: &*title];
+        }
         let menu: *mut AnyObject = msg_send![class!(NSMenu), new];
         let empty = NSString::from_str("");
         for (label, action) in [
