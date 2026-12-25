@@ -6093,5 +6093,33 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-toc-pill:hover { color: var(--text-primary); border-color: var(--border-l4); background: var(--hover); }
 .md-anchor-btn { min-width: 24px !important; min-height: 24px !important; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; }
 
-/* Spherical constellation backdrop */
-.ms-graph-orb-shell { fill: url(#ms-orb-grad); stroke: none; pointer-events: none; }
+/* 3D celestial sphere knowledge graph (inspired by Xinsu globe) */
+.ms-graph-stage-sphere {
+  background-image: radial-gradient(circle at 50% 48%, color-mix(in srgb, var(--text-tertiary) 4%, var(--bg-base)) 0%, var(--bg-base) 72%);
+  background-size: auto;
+}
+.ms-sphere-body { fill: url(#ms-sphere-body-grad); stroke: none; pointer-events: none; }
+.ms-sphere-rim { fill: none; stroke: var(--text-tertiary); stroke-width: .9; pointer-events: none; }
+.ms-sphere-ring-front { fill: none; stroke: var(--text-tertiary); stroke-width: .75; pointer-events: none; }
+.ms-sphere-ring-back { fill: none; stroke: var(--text-tertiary); stroke-width: .65; stroke-dasharray: 2.5 3.5; pointer-events: none; }
+.ms-graph-stage-sphere .ms-gnode-shape { stroke: color-mix(in srgb, var(--bg-base) 65%, transparent); stroke-width: .55; fill-opacity: .94; }
+.ms-graph-stage-sphere .ms-gnode.ms-colored .ms-gnode-shape { fill: var(--folder-color, #5b82b3); fill-opacity: .94; }
+.ms-graph-stage-sphere .ms-gnode:hover .ms-gnode-shape,
+.ms-graph-stage-sphere .ms-gnode.ms-hovered .ms-gnode-shape { stroke: var(--bg-base); stroke-width: 1.8; fill-opacity: 1; }
+.ms-graph-stage-sphere .ms-gnode.selected .ms-gnode-shape { stroke: var(--accent); stroke-width: 2; fill-opacity: 1; }
+.ms-graph-stage-sphere .ms-gnode.ms-dim .ms-gnode-shape { fill-opacity: .85 !important; }
+.ms-glabel {
+  fill: var(--text-primary);
+  font-family: var(--font-text);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: .01em;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--bg-base);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  user-select: none;
+}
+.ms-glabel.ms-glabel-emphasis { font-size: 12px; font-weight: 650; }
+.ms-graph-zoom button.active { background: var(--hover); color: var(--accent); }
