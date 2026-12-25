@@ -2192,3 +2192,12 @@ pub(crate) fn action_failed(action: &str, message: impl Into<String>) -> UiMindS
         ..UiMindSpaceActionResult::default()
     }
 }
+
+pub(crate) fn action_failed_error(
+    action: &str,
+    error: &leveler_mindspace::MindSpaceError,
+) -> UiMindSpaceActionResult {
+    let mut result = action_failed(action, error.to_string());
+    result.error_code = Some(error.code().to_owned());
+    result
+}

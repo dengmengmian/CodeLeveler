@@ -30,11 +30,16 @@ const MANAGED_LABELS = {
   mkp_aliases: '别名',
 };
 
-const VISIBLE_MANAGED_KEYS = new Set(['mkp_title', 'mkp_status']);
+// Every `mkp_*` field is runtime-managed metadata. Hidden from ordinary UI
+// (including source mode) and rejected by the ordinary field mutation path;
+// only protocol commands, reconcile and title sync maintain these values.
+export function isManagedField(fieldOrKey) {
+  const key = typeof fieldOrKey === 'string' ? fieldOrKey : fieldOrKey?.key;
+  return Boolean(key && key.startsWith(MANAGED_PREFIX));
+}
 
 export function isHiddenManagedField(fieldOrKey) {
-  const key = typeof fieldOrKey === 'string' ? fieldOrKey : fieldOrKey?.key;
-  return Boolean(key && key.startsWith(MANAGED_PREFIX)) && !VISIBLE_MANAGED_KEYS.has(key);
+  return isManagedField(fieldOrKey);
 }
 
 const SUMMARY_MANAGED_KEYS = [
@@ -156,7 +161,7 @@ function parseKeyLine(line) {
 }
 
 function scanTopLevelFields(raw, located) {
-  if (located.kind !== 'present') return [];
+  if (located.kind === 'none') return [];
   const yaml = located.yaml;
   const base = located.openLineEnd;
   const lines = [];
@@ -366,13 +371,22 @@ function previewForValue(field, value, lineCount = 0) {
 function parseFrontmatterBody(raw, located) {
   if (located.kind === 'none') return noFrontmatter();
   if (located.kind === 'unclosed') {
-    const fields = [];
+    const fields = scanTopLevelFields(raw, located);
+    for (const field of fields) {
+      field.value = undefined;
+      field.valuePreview = field.rawValue;
+      field.kind = 'unparsed';
+      field.editable = false;
+    }
     return {
       hasFrontmatter: true, valid: false, error: 'unclosed',
       errorMessage: 'Frontmatter 缺少结束的 --- 行。',
       start: 0, openLineEnd: located.openLineEnd, end: located.end, bodyStart: located.bodyStart,
       raw: raw.slice(0, located.bodyStart), yaml: located.yaml,
-      fields, managed: [], custom: [], yamlFields: {}, located,
+      fields,
+      managed: fields.filter(field => field.managed),
+      custom: fields.filter(field => !field.managed),
+      yamlFields: {}, located,
     };
   }
   let yamlFields = {};
@@ -539,15 +553,15 @@ function replaceFieldValue(raw, field, token) {
 }
 
 /** Replace one custom top-level scalar or single-line flow array field. */
-export function updateFrontmatterField(text, key, input, { allowManaged = false } = {}) {
+export function updateFrontmatterField(text, key, input) {
   const raw = String(text ?? '');
   const fm = parseFrontmatter(raw);
   if (!fm.hasFrontmatter) throw new Error('当前笔记没有 Frontmatter');
   if (!fm.valid) throw new Error('Frontmatter 无法解析，请先在完整源码模式修复');
   const field = fm.fields.find(item => item.key === key);
   if (!field) throw new Error(`字段 ${key} 不存在`);
-  if (field.managed && !allowManaged) throw new Error('托管字段只读，请在完整源码模式中编辑');
-  if (!field.editable && !(allowManaged && field.managed)) throw new Error('该值需要完整源码模式编辑');
+  if (field.managed) throw new Error('系统元数据只读，不能通过属性或源码编辑修改');
+  if (!field.editable) throw new Error('该值需要完整源码模式编辑');
   if (field.multiline || field.nested) throw new Error('该值需要完整源码模式编辑');
   const token = field.flowArray ? flowArrayToken(input) : quoteToken(field.style, input);
   const next = replaceFieldValue(raw, field, token);
@@ -682,4 +696,89 @@ export function summarizeFrontmatter(info) {
     hiddenCustomCount: Math.max(0, custom.length - customShown.length),
     text: `MindSpace 元数据 ${managed.length} · 自定义属性 ${custom.length}`,
   };
+}
+
+/**
+ * Compare the managed metadata contract between a saved baseline and an edited
+ * document without serializing YAML. Delimiters and every `mkp_*` field must
+ * stay intact; `mkp_title` may change value (inline/title sync) but not
+ * disappear. Used by the editor and save paths as a second line of defense.
+ */
+export function managedMetadataSignature(text, { ignoreValueKeys = [] } = {}) {
+  const raw = String(text ?? '');
+  const fm = parseFrontmatter(raw);
+  const ignore = new Set(ignoreValueKeys);
+  const managed = (fm.fields ?? []).filter(field => field.managed).map(field => [
+    field.key,
+    ignore.has(field.key) ? 'present' : raw.slice(field.lineStart, field.fieldEnd),
+  ]);
+  return JSON.stringify({
+    hasFrontmatter: fm.hasFrontmatter,
+    valid: fm.valid,
+    opening: fm.hasFrontmatter ? raw.slice(0, fm.openLineEnd) : '',
+    closing: fm.located?.kind === 'present' ? raw.slice(fm.located.closeLineStart, fm.end) : '',
+    managed,
+  });
+}
+
+export function sameManagedMetadata(before, after, options = {}) {
+  return managedMetadataSignature(before, options) === managedMetadataSignature(after, options);
+}
+
+/** Remove managed YAML lines and delimiters for safe read-only diagnostics. */
+export function withoutManagedMetadataLines(text) {
+  const raw = String(text ?? '');
+  const fm = parseFrontmatter(raw);
+  if (!fm.hasFrontmatter) return raw;
+  const hidden = [];
+  if (fm.openLineEnd > 0) hidden.push([0, fm.openLineEnd]);
+  if (fm.located?.kind === 'present') hidden.push([fm.located.closeLineStart, Math.min(raw.length, fm.bodyStart)]);
+  for (const field of fm.fields ?? []) {
+    if (field.managed) hidden.push([field.lineStart, field.lineEndWithBreak ?? field.fieldEnd]);
+  }
+  const out = [];
+  let pos = 0;
+  while (pos <= raw.length) {
+    const eol = raw.indexOf('\n', pos);
+    const stop = eol < 0 ? raw.length : eol;
+    const next = eol < 0 ? raw.length + 1 : eol + 1;
+    const lineEnd = stop + (eol < 0 ? 0 : 1);
+    const inside = hidden.some(([from, to]) => pos < to && lineEnd > from);
+    if (!inside) out.push(raw.slice(pos, eol < 0 ? stop : next));
+    if (eol < 0) break;
+    pos = next;
+  }
+  return out.join('');
+}
+
+/** 1-based line numbers of system metadata and frontmatter delimiters. */
+export function managedFrontmatterLineNumbers(text) {
+  const raw = String(text ?? '');
+  const fm = parseFrontmatter(raw);
+  const hidden = new Set();
+  if (!fm.hasFrontmatter) return hidden;
+  const lineAt = offset => raw.slice(0, Math.max(0, offset)).split('\n').length;
+  hidden.add(1);
+  if (fm.located?.kind === 'present') hidden.add(lineAt(fm.located.closeLineStart));
+  for (const field of fm.fields ?? []) {
+    if (!field.managed) continue;
+    const start = lineAt(field.lineStart);
+    const end = lineAt(Math.max(field.lineStart, field.lineEnd ?? field.fieldEnd));
+    for (let number = start; number <= end; number += 1) hidden.add(number);
+  }
+  return hidden;
+}
+
+/** Remove system metadata lines from a proposal diff for ordinary UI display. */
+export function sanitizeProposalDiffLines(lines, { baseContent = null, candidateContent = null } = {}) {
+  const baseHidden = managedFrontmatterLineNumbers(baseContent ?? '');
+  const candidateHidden = managedFrontmatterLineNumbers(candidateContent ?? '');
+  const fallbackHidden = text => /^(?:mkp_[a-z0-9_]+:|---\s*$)/.test(String(text ?? ''));
+  const hasMap = baseContent != null || candidateContent != null;
+  return (lines ?? []).filter(line => {
+    if (!line || line.kind === 'truncated') return true;
+    if (line.old_line != null && baseHidden.has(line.old_line)) return false;
+    if (line.new_line != null && candidateHidden.has(line.new_line)) return false;
+    return !(!hasMap && fallbackHidden(line.text));
+  });
 }

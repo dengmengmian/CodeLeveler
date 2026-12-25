@@ -8,16 +8,17 @@ import { el, iconButton, iconNode, toast, confirmDialog } from '../ui.mjs';
 import { renderNoteView } from './note-view.mjs';
 import { renderAssetView } from './reader-view.mjs';
 import { renderGraphView } from './graph-view.mjs';
-import { getTitle, parseFrontmatter } from './frontmatter.mjs';
+import { getTitle, parseFrontmatter, sameManagedMetadata, withoutManagedMetadataLines } from './frontmatter.mjs';
 import { renderReviewView } from './review-view.mjs';
 import { renderHomeView } from './home-view.mjs';
 import { renderMaintenanceView } from './maintenance-view.mjs';
 import { buildRelatedEntities } from './related.mjs';
 import {
-  availabilityLabel, describeActionResult, localizeRuntimeError, parseStatusNotice,
+  availabilityLabel, describeActionFailure, describeActionResult, describeSaveFailure,
+  describeTransportFailure, localizeRuntimeError, noteSaveUiState, parseStatusNotice,
   visionUnavailableCopy, visualErrorCopy,
 } from './errors.mjs';
-import { appendTechnicalDetail } from './error-view.mjs';
+import { appendTechnicalDetail, recordDiagnostic } from './error-view.mjs';
 import {
   createTab, tabKeyFor, loadPersisted, savePersisted,
   buildDirectoryTree, sortDirectories, canonicalDirectoryLabel, formatCount, formatTime,
@@ -85,7 +86,8 @@ function emptyNoteState() {
     detail: null, loading: false, error: null, query: null,
     mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
     dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
-    saveError: null, saveUnknown: false, saveTimer: null, pendingSave: false,
+    saveError: null, saveErrorDetail: null, saveUnknown: false, saveTimer: null, pendingSave: false,
+    recovering: false,
     frontmatterView: 'body', propertiesOpen: false, scrollPositions: {}, pendingReveal: null,
     revision: { id: null, detail: null, loading: false, error: null, query: null },
   };
@@ -157,8 +159,21 @@ export function createMindspaceWorkspace(ctx) {
   function bumpView(key) {
     state.viewTokens[key] = (state.viewTokens[key] ?? 0) + 1;
   }
-  function setBanner(tone, text, detail = null) {
-    state.banner = { tone, text, detail: detail || null };
+  function setBanner(tone, text, detail = null, source = null) {
+    state.banner = { tone, text, detail: detail || null, source: source || null };
+  }
+  function clearNoteBanner(source) {
+    if (source && state.banner?.source === source) state.banner = null;
+  }
+  function transportFailureText(label, info) {
+    const failure = describeTransportFailure(label, info);
+    if (failure.detail) recordDiagnostic(`transport:${label}`, failure.detail);
+    return failure.message;
+  }
+  function actionFailureText(label, result) {
+    const detail = [result?.error_code, result?.message, result?.reason].filter(Boolean).join(' · ');
+    if (detail) recordDiagnostic(`action:${label}`, detail);
+    return describeActionFailure(result, { label });
   }
   function clearBanner() {
     state.banner = null;
@@ -180,7 +195,7 @@ export function createMindspaceWorkspace(ctx) {
       graphScope: state.graph.scope,
       graphRelationType: state.graph.filters.relationType,
       drafts: Object.entries(state.notes)
-        .filter(([nodeId, note]) => note.dirty && findTab(tabKeyFor('note', nodeId)))
+        .filter(([nodeId, note]) => (note.dirty || note.conflict) && findTab(tabKeyFor('note', nodeId)))
         .slice(0, 16)
         .map(([nodeId, note]) => ({
           nodeId,
@@ -188,6 +203,13 @@ export function createMindspaceWorkspace(ctx) {
           savedContent: note.savedContent,
           baseHash: note.baseHash,
           baseRevision: note.baseRevision,
+          conflict: note.conflict ? {
+            message: note.conflict.message,
+            expectedHash: note.conflict.expectedHash ?? null,
+            actualHash: note.conflict.actualHash ?? null,
+            actualRevisionId: note.conflict.actualRevisionId ?? null,
+            serverContent: note.conflict.serverContent ?? null,
+          } : null,
         })),
     };
   }
@@ -260,6 +282,15 @@ export function createMindspaceWorkspace(ctx) {
     state.spaceId = spaceId;
     state.notes = {};
     for (const entry of saved.drafts ?? []) {
+      const conflict = entry.conflict ? {
+        message: entry.conflict.message || '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。',
+        detail: null,
+        expectedHash: entry.conflict.expectedHash ?? null,
+        actualHash: entry.conflict.actualHash ?? null,
+        actualRevisionId: entry.conflict.actualRevisionId ?? null,
+        serverContent: entry.conflict.serverContent ?? null,
+        localDraft: entry.draft,
+      } : null;
       state.notes[entry.nodeId] = {
         ...emptyNoteState(),
         mode: 'edit',
@@ -267,6 +298,8 @@ export function createMindspaceWorkspace(ctx) {
         draft: entry.draft,
         baseHash: entry.baseHash,
         baseRevision: entry.baseRevision,
+        conflict,
+        recovering: !conflict,
         dirty: true, focusEditor: true,
       };
     }
@@ -320,7 +353,7 @@ export function createMindspaceWorkspace(ctx) {
       if (state.action?.queryId !== queryId) return;
       state.action = null;
       abortPending({ outcome: 'unknown', timeout: true });
-      setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
+      if (meta?.kind !== 'note-save') setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
       refreshStatus();
       bumpActiveView();
       paintAll();
@@ -333,20 +366,9 @@ export function createMindspaceWorkspace(ctx) {
       clearTimeout(timer);
       state.action = null;
       abortPending(error);
-      const friendly = localizeRuntimeError(error, { context: 'action' });
-      let text;
-      if (error?.kind === 'not_sent') {
-        text = `操作“${label}”：连接已中断，操作未发送；请重新连接后再试。`;
-      } else if (error?.kind === 'outcome_unknown') {
-        text = `操作“${label}”未确认：${friendly.message}`;
-      } else if (error?.kind === 'closed') {
-        text = `操作“${label}”未完成：应用正在关闭。`;
-      } else if (friendly.code) {
-        text = `操作“${label}”未完成：${friendly.message}`;
-      } else {
-        text = `操作“${label}”未完成，结果尚未确认；已刷新权威状态，请确认后再操作。`;
-      }
-      setBanner('error', text, friendly.detail);
+      const failure = describeTransportFailure(label, error);
+      if (failure.detail) recordDiagnostic(`transport:${label}`, failure.detail);
+      if (meta?.kind !== 'note-save') setBanner('error', failure.message, null);
       refreshStatus();
       bumpActiveView();
       paintAll();
@@ -361,9 +383,10 @@ export function createMindspaceWorkspace(ctx) {
     state.action = null;
     const result = data.result ?? { ok: false, status: 'failed', message: '缺少结果' };
     const succeeded = result.ok !== false && ['applied', 'unchanged'].includes(result.status);
-    if (pending.meta?.kind !== 'setup' && (!pending.silent || !succeeded)) {
+    if (pending.meta?.kind !== 'setup' && pending.meta?.kind !== 'note-save' && (!pending.silent || !succeeded)) {
       const summary = describeActionResult(pending.label, result);
-      setBanner(summary.tone, summary.message, summary.detail);
+      if (summary.detail) recordDiagnostic(`action:${pending.label}`, summary.detail);
+      setBanner(summary.tone, summary.message, null);
     }
     try { pending.onResult?.(result, data); } catch (error) { console.error('mindspace action callback failed', error); }
     if (pending.meta?.kind === 'setup') {
@@ -832,6 +855,15 @@ export function createMindspaceWorkspace(ctx) {
       if (changed || (note.mode !== 'edit' && note.mode !== 'source')) bumpView(key);
     } else {
       note.externalChanged = Boolean(note.baseHash && note.baseHash !== node.node.content_hash);
+      if (note.conflict && !note.conflict.serverContent && node.content != null) {
+        note.conflict = {
+          ...note.conflict,
+          serverContent: node.content,
+          actualHash: note.conflict.actualHash || node.node.content_hash,
+          actualRevisionId: note.conflict.actualRevisionId || node.node.current_revision_id,
+        };
+      }
+      if (note.recovering && note.recovering !== 'save') note.recovering = false;
       if (!previous || changed) bumpView(key);
     }
     paintAll();
@@ -851,12 +883,8 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function noteSaveStatus(note) {
-    if (!note) return { key: 'saved', label: '', tone: 'muted' };
-    if (note.conflict) return { key: 'conflict', label: '保存冲突 · 草稿保留', tone: 'warning' };
-    if (note.saving) return { key: 'saving', label: '保存中…', tone: 'warning' };
-    if (note.saveError) return { key: note.saveUnknown ? 'unknown' : 'error', label: note.saveUnknown ? '保存结果未知' : '保存失败', tone: 'error' };
-    if (note.dirty) return { key: 'dirty', label: '未保存', tone: 'warning' };
-    return { key: 'saved', label: '已保存', tone: 'ok' };
+    if (!note) return { state: 'saved', key: 'saved', label: '', tone: 'muted', persistent: false };
+    return noteSaveUiState(note);
   }
 
   function noteDraftChanged(nodeId, text) {
@@ -864,8 +892,11 @@ export function createMindspaceWorkspace(ctx) {
     const wasDirty = note.dirty;
     note.draft = text;
     note.dirty = text !== note.savedContent;
-    note.saveError = null;
-    note.saveUnknown = false;
+    if (!note.dirty && !note.saveUnknown && !note.conflict) {
+      note.saveError = null;
+      note.saveErrorDetail = null;
+    }
+    if (note.recovering && note.recovering !== 'save') note.recovering = false;
     if (note.detail?.node) {
       const nextTitle = getTitle(text, note.detail.node.title || note.detail.node.path || '笔记');
       if (nextTitle && nextTitle !== note.detail.node.title) {
@@ -875,13 +906,13 @@ export function createMindspaceWorkspace(ctx) {
       }
     }
     if (note.dirty) {
-      if (!note.conflict) scheduleNoteSave(nodeId);
+      if (!note.conflict && !note.saveUnknown) scheduleNoteSave(nodeId);
     } else {
       clearNoteSaveTimer(note);
     }
     if (note.dirty !== wasDirty) {
       updateDirtyChrome();
-      if (note.dirty) scheduleNoteSave(nodeId);
+      if (note.dirty) { if (!note.conflict && !note.saveUnknown) scheduleNoteSave(nodeId); }
       else persist();
     } else {
       if (note.dirty) scheduleDraftPersist();
@@ -894,7 +925,7 @@ export function createMindspaceWorkspace(ctx) {
     const note = state.notes[nodeId];
     if (!note) return;
     clearNoteSaveTimer(note);
-    if (!note.dirty || note.conflict || note.saving) return;
+    if (!note.dirty || note.conflict || note.saving || note.saveUnknown || note.recovering) return;
     if (note.detail?.content_truncated) return;
     if (!note.baseHash || !note.baseRevision) return;
     note.saveTimer = setTimeout(() => {
@@ -958,12 +989,16 @@ export function createMindspaceWorkspace(ctx) {
       if (!automatic) toast('保存冲突未解决；自动保存已暂停，草稿已保留。', { tone: 'warning', holdMs: 3000 });
       return false;
     }
-    if (note.saving) {
+    if (note.saveUnknown) {
+      if (!automatic) confirmUnknownSave(nodeId);
+      return false;
+    }
+    if (note.saving || note.recovering) {
       note.pendingSave = true;
       return false;
     }
     if (detail.content_truncated) {
-      if (!automatic) toast('笔记内容超过显示上限，不能通过当前编辑区覆盖完整文件。', { tone: 'warning', holdMs: 3600 });
+      if (!automatic) toast('笔记超过编辑上限，当前只读，不会覆盖完整文件。', { tone: 'warning', holdMs: 3600 });
       return false;
     }
     if (!note.dirty) {
@@ -977,23 +1012,38 @@ export function createMindspaceWorkspace(ctx) {
     }
     const content = note.draft;
     if (content.trim() === '') {
-      note.saveError = '笔记内容不能为空。';
-      setBanner('warning', '笔记内容不能为空。');
+      note.saveError = '笔记内容不能为空。当前修改仍保留。';
+      note.saveUnknown = false;
       updateDirtyChrome();
+      if (state.activeKey === tabKeyFor('note', nodeId)) paintAll();
       return false;
     }
     if (!note.baseHash || !note.baseRevision) {
-      note.saveError = '缺少基线修订与哈希，无法安全保存；请先重新读取笔记。';
-      setBanner('error', '缺少基线修订与哈希，无法安全保存；请先重新读取笔记。');
+      note.saveError = '缺少保存基线，无法安全保存。当前修改仍保留；请重新读取笔记后再试。';
+      note.saveUnknown = false;
       updateDirtyChrome();
+      if (state.activeKey === tabKeyFor('note', nodeId)) paintAll();
       return false;
     }
+    if (note.savedContent && !sameManagedMetadata(note.savedContent, content, { ignoreValueKeys: ['mkp_title'] })) {
+      const message = '系统元数据受到保护，本次保存未执行。原文件未改动，当前修改仍保留。';
+      note.saveError = message;
+      note.saveErrorDetail = 'managed metadata guard blocked save';
+      note.saveUnknown = false;
+      recordDiagnostic('note-save', note.saveErrorDetail);
+      updateDirtyChrome();
+      if (state.activeKey === tabKeyFor('note', nodeId)) paintAll();
+      return false;
+    }
+    const hadSaveError = Boolean(note.saveError);
     note.saving = true;
     note.saveError = null;
+    note.saveErrorDetail = null;
     note.saveUnknown = false;
     note.pendingSave = false;
     updateDirtyChrome();
     const sent = content;
+    const bannerSource = `note-save:${nodeId}`;
     const ok = sendAction(withSpace({
       type: 'update_mind_space_note',
       node_id: detail.node.node_id,
@@ -1006,6 +1056,7 @@ export function createMindspaceWorkspace(ctx) {
         note.savedContent = sent;
         note.dirty = note.draft !== sent;
         note.pendingSave = false;
+        note.recovering = false;
         const nextHash = result.content_hash || note.baseHash;
         const nextRevision = result.revision_id || note.baseRevision;
         note.baseHash = nextHash;
@@ -1013,7 +1064,9 @@ export function createMindspaceWorkspace(ctx) {
         note.conflict = null;
         note.externalChanged = false;
         note.saveError = null;
+        note.saveErrorDetail = null;
         note.saveUnknown = false;
+        clearNoteBanner(bannerSource);
         if (note.detail) {
           note.detail = {
             ...note.detail,
@@ -1028,6 +1081,10 @@ export function createMindspaceWorkspace(ctx) {
         }
         persist();
         updateDirtyChrome();
+        if (hadSaveError && state.activeKey === tabKeyFor('note', nodeId)) {
+          bumpView(tabKeyFor('note', nodeId));
+          paintAll();
+        }
         if (!note.dirty && note.afterSaveClose) {
           const closeKey = note.afterSaveClose;
           note.afterSaveClose = null;
@@ -1036,26 +1093,37 @@ export function createMindspaceWorkspace(ctx) {
         }
         if (note.dirty) scheduleNoteSave(nodeId);
         if (!automatic) {
-          toast(result.status === 'unchanged' ? '内容未变化' : `已保存${result.revision_id ? ` · 修订 ${shortId(result.revision_id)}` : ''}`, { tone: 'success', holdMs: 2600 });
+          toast(result.status === 'unchanged' ? '内容未变化' : '已保存', { tone: 'success', holdMs: 2600 });
         }
-      } else if (result.status === 'conflicted') {
+      } else if (result.status === 'conflicted' || result.conflict_kind) {
         note.conflict = {
-          message: '这篇笔记在别处有更新，本次保存未覆盖任何一方。请选择保留本地草稿、重新加载服务器版本，或以服务器版本为基线保存。',
+          message: '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。',
           detail: [result.reason, result.message].filter(Boolean).join(' · ') || null,
           expectedHash: result.expected_hash || note.baseHash,
           actualHash: result.content_hash || null,
           actualRevisionId: result.actual_revision_id || null,
-          serverContent: result.current_content ?? null,
+          serverContent: result.current_content ?? result.content ?? null,
           localDraft: sent,
         };
         note.pendingSave = false;
+        note.saveError = null;
+        note.saveErrorDetail = null;
+        note.saveUnknown = false;
+        recordDiagnostic('note-save-conflict', note.conflict.detail);
         persist();
         updateDirtyChrome();
-        setBanner('warning', '保存未写入：这篇笔记已在别处更新，你的本地修改仍保留为草稿。请对比两份内容后选择如何处理。', null);
+        clearNoteBanner(bannerSource);
         bumpView(tabKeyFor('note', nodeId));
       } else {
-        note.saveError = result.message || (result.ok === false ? '运行时拒绝了保存请求' : '保存失败');
+        const failure = describeSaveFailure({
+          error_code: result.error_code,
+          message: result.message,
+          reason: result.reason,
+        });
+        note.saveError = failure.message;
+        note.saveErrorDetail = failure.detail;
         note.saveUnknown = false;
+        recordDiagnostic('note-save', failure.detail);
         persist();
         updateDirtyChrome();
         if (state.activeKey === tabKeyFor('note', nodeId)) {
@@ -1065,19 +1133,19 @@ export function createMindspaceWorkspace(ctx) {
       }
     }, info => {
       note.saving = false;
-      if (info?.timeout) {
-        note.saveError = '保存结果未知：未在限定时间内收到运行时答复。';
-        note.saveUnknown = true;
-      } else if (info?.kind === 'not_sent' || info?.outcome === 'unsent') {
-        note.saveError = '保存失败：连接已断开，操作未发送。';
-        note.saveUnknown = false;
-      } else if (info?.kind === 'outcome_unknown' || info?.outcome === 'unknown') {
-        note.saveError = '保存结果未知：连接中断，运行时未确认是否写入。';
-        note.saveUnknown = true;
-      } else {
-        note.saveError = `保存失败：${info?.message || '连接中断，结果尚未确认。'}`;
-        note.saveUnknown = !info;
-      }
+      const kind = info?.kind;
+      const outcome = info?.outcome;
+      let unknown = true;
+      if (kind === 'not_sent' || outcome === 'unsent' || kind === 'closed' || kind === 'rejected') unknown = false;
+      else if (info?.timeout || kind === 'outcome_unknown' || outcome === 'unknown') unknown = true;
+      const failure = describeSaveFailure({
+        code: info?.timeout ? 'outcome_unknown' : (kind || (outcome === 'unknown' ? 'outcome_unknown' : null)),
+        message: info?.message,
+      }, { unknown });
+      note.saveError = failure.message;
+      note.saveErrorDetail = failure.detail;
+      note.saveUnknown = failure.unknown;
+      recordDiagnostic('note-save', failure.detail);
       persist();
       updateDirtyChrome();
       if (state.activeKey === tabKeyFor('note', nodeId)) {
@@ -1090,6 +1158,92 @@ export function createMindspaceWorkspace(ctx) {
       updateDirtyChrome();
     }
     return ok;
+  }
+
+  // Unknown save outcomes must be reconciled against authoritative Runtime
+  // state before any retry. Never blindly replay update_note.
+  function confirmUnknownSave(nodeId) {
+    const note = ensureNoteState(nodeId);
+    if (!note.detail || note.saving || note.recovering) return;
+    clearNoteSaveTimer(note);
+    note.recovering = 'save';
+    updateDirtyChrome();
+    if (state.activeKey === tabKeyFor('note', nodeId)) paintAll();
+    sendQuery(withSpace({
+      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
+    }), data => {
+      note.recovering = false;
+      if (data.error || !data.node) {
+        recordDiagnostic('note-save-confirm', data.error || 'missing node');
+        note.saveError = '保存结果仍未确认。当前修改仍保留，请稍后再次确认保存状态。';
+        note.saveUnknown = true;
+        updateDirtyChrome();
+        if (state.activeKey === tabKeyFor('note', nodeId)) { bumpView(tabKeyFor('note', nodeId)); paintAll(); }
+        return;
+      }
+      const node = data.node;
+      note.detail = node;
+      if (node.content === note.draft) {
+        note.savedContent = note.draft;
+        note.baseHash = node.node.content_hash;
+        note.baseRevision = node.node.current_revision_id;
+        note.dirty = false;
+        note.saveError = null;
+        note.saveErrorDetail = null;
+        note.saveUnknown = false;
+        note.conflict = null;
+        note.externalChanged = false;
+        clearNoteBanner(`note-save:${nodeId}`);
+        persist();
+        updateDirtyChrome();
+        bumpView(tabKeyFor('note', nodeId));
+        paintAll();
+        toast('已确认保存成功。', { tone: 'success', holdMs: 2400 });
+        return;
+      }
+      const serverBaseline = note.savedContent && node.content === note.savedContent;
+      if (serverBaseline || node.node.content_hash === note.baseHash) {
+        note.baseHash = node.node.content_hash;
+        note.baseRevision = node.node.current_revision_id;
+        note.saveError = null;
+        note.saveErrorDetail = null;
+        note.saveUnknown = false;
+        note.dirty = note.draft !== note.savedContent;
+        persist();
+        updateDirtyChrome();
+        bumpView(tabKeyFor('note', nodeId));
+        paintAll();
+        toast('已确认上次保存未写入，当前修改仍保留，可重新保存。', { tone: 'info', holdMs: 3200 });
+        return;
+      }
+      note.conflict = {
+        message: '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。',
+        detail: `confirm-unknown-save hash=${node.node.content_hash} revision=${node.node.current_revision_id}`,
+        expectedHash: note.baseHash,
+        actualHash: node.node.content_hash,
+        actualRevisionId: node.node.current_revision_id,
+        serverContent: node.content,
+        localDraft: note.draft,
+      };
+      note.saveError = null;
+      note.saveErrorDetail = null;
+      note.saveUnknown = false;
+      note.externalChanged = true;
+      recordDiagnostic('note-save-confirm', note.conflict.detail);
+      persist();
+      updateDirtyChrome();
+      clearNoteBanner(`note-save:${nodeId}`);
+      bumpView(tabKeyFor('note', nodeId));
+      paintAll();
+    }, error => {
+      note.recovering = false;
+      const failure = describeTransportFailure('确认保存状态', error);
+      recordDiagnostic('note-save-confirm', failure.detail);
+      note.saveError = failure.unknown ? '保存结果尚未确认：连接中断或超时。当前修改仍保留，系统不会自动重试覆盖；请确认保存状态。' : failure.message;
+      note.saveUnknown = true;
+      updateDirtyChrome();
+      if (state.activeKey === tabKeyFor('note', nodeId)) { bumpView(tabKeyFor('note', nodeId)); paintAll(); }
+    });
   }
 
   function reloadServerNote(nodeId) {
@@ -1112,7 +1266,9 @@ export function createMindspaceWorkspace(ctx) {
     note.dirty = false;
     note.externalChanged = false;
     note.saveError = null;
+    note.saveErrorDetail = null;
     note.saveUnknown = false;
+    clearNoteBanner(`note-save:${nodeId}`);
     note.savedContent = conflict.serverContent ?? note.detail?.content ?? '';
     note.draft = note.savedContent;
     note.baseHash = conflict.actualHash || note.baseHash;
@@ -1137,7 +1293,9 @@ export function createMindspaceWorkspace(ctx) {
     if (conflict.serverContent != null) note.savedContent = conflict.serverContent;
     note.conflict = null;
     note.saveError = null;
+    note.saveErrorDetail = null;
     note.saveUnknown = false;
+    clearNoteBanner(`note-save:${nodeId}`);
     note.dirty = note.draft !== note.savedContent;
     note.externalChanged = false;
     note.mode = 'edit';
@@ -1457,7 +1615,8 @@ export function createMindspaceWorkspace(ctx) {
         toast(`未找到 Wikilink 目标“${target}”（当前索引中没有匹配笔记）。`, { tone: 'info', holdMs: 4200 });
       }
     }, error => {
-      toast(`Wikilink 跳转失败：${error || '搜索不可用'}`, { tone: 'error', holdMs: 3600 });
+      if (error) recordDiagnostic('wikilink-search', error);
+      toast('Wikilink 跳转失败：搜索暂不可用，请稍后重试。', { tone: 'error', holdMs: 3600 });
     });
   }
 
@@ -2422,7 +2581,11 @@ export function createMindspaceWorkspace(ctx) {
   function activateTabInternal(key, { push = false } = {}) {
     const tab = findTab(key);
     if (!tab) return;
+    const switchedTab = state.activeKey !== key;
     state.activeKey = key;
+    // Workspace-level banners describe the surface where the action happened;
+    // navigating away resolves the context instead of leaving stale errors.
+    if (switchedTab) state.banner = null;
     if (push) pushHistory(key);
     if (tab.type === 'note') {
       state.lastNoteId = tab.id;
@@ -2631,7 +2794,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function spaceSwitchBlocked() {
     return state.action || ctx.knowledge?.hasPendingOperation?.()
-      || Object.values(state.notes).some(note => note.dirty || note.saving || note.saveUnknown);
+      || Object.values(state.notes).some(note => note.dirty || note.saving || note.saveUnknown || note.conflict);
   }
 
   function switchSpace(spaceId) {
@@ -2903,10 +3066,10 @@ export function createMindspaceWorkspace(ctx) {
           refreshStatus();
           resolve({ path: result.path });
         } else {
-          reject(new Error(result.message || result.status || '新建文件夹失败'));
+          reject(new Error(actionFailureText('新建文件夹', result)));
         }
       }, info => {
-        reject(new Error(info?.message || '新建文件夹结果未知，系统不会自动重放'));
+        reject(new Error(transportFailureText('新建文件夹', info)));
       }, { silent: true, meta: { kind: 'file-op' } });
       if (!ok) reject(new Error('另一个操作仍在进行，请稍候。'));
     });
@@ -2988,10 +3151,10 @@ export function createMindspaceWorkspace(ctx) {
             refreshExplorerNodes();
             paintAll();
           } else {
-            api.error(result.message || result.status || '新建文件夹失败');
+            api.error(actionFailureText('新建文件夹', result));
           }
         }, info => {
-          api.error(info?.message || '新建文件夹结果未知；系统不会自动重放。');
+          api.error(transportFailureText('新建文件夹', info));
         }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
@@ -3027,13 +3190,11 @@ export function createMindspaceWorkspace(ctx) {
             if (openState?.detail) reloadNote(node.node_id);
             updateTabTitle(tabKeyFor('note', node.node_id), result.path ? String(result.path).split('/').pop().replace(/\.md$/i, '') : name);
             paintAll();
-          } else if (result.status === 'conflicted') {
-            api.error(result.reason || result.message || '文件或基线已变化，未覆盖任何一方；请刷新后再试。');
           } else {
-            api.error(result.message || result.reason || '重命名失败');
+            api.error(actionFailureText('重命名笔记', { ...result, action: 'rename_node' }));
           }
         }, info => {
-          api.error(info?.message || '重命名结果未知；请刷新确认，系统不会自动重放。');
+          api.error(transportFailureText('重命名笔记', info));
         }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
@@ -3116,13 +3277,11 @@ export function createMindspaceWorkspace(ctx) {
             refreshExplorerNodes();
             if (openState?.detail) reloadNote(node.node_id);
             paintAll();
-          } else if (result.status === 'conflicted') {
-            api.error(result.reason || result.message || '目标已存在或基线变化，未覆盖任何文件。');
           } else {
-            api.error(result.message || result.reason || '移动失败');
+            api.error(actionFailureText('移动笔记', { ...result, action: 'move_node' }));
           }
         }, info => {
-          api.error(info?.message || '移动结果未知；请刷新确认，系统不会自动重放。');
+          api.error(transportFailureText('移动笔记', info));
         }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
@@ -3181,13 +3340,11 @@ export function createMindspaceWorkspace(ctx) {
               if (note.detail?.node?.path?.startsWith(`${newPath}/`)) reloadNote(nodeId);
             }
             paintAll();
-          } else if (result.status === 'conflicted') {
-            api.error(result.reason || result.message || '目标文件夹已存在或发生冲突，未执行迁移。');
           } else {
-            api.error(result.message || result.reason || '重命名文件夹失败');
+            api.error(actionFailureText('重命名文件夹', { ...result, action: 'rename_directory' }));
           }
         }, info => {
-          api.error(info?.message || '重命名文件夹结果未知；请刷新确认，系统不会自动重放。');
+          api.error(transportFailureText('重命名文件夹', info));
         }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
@@ -3232,13 +3389,11 @@ export function createMindspaceWorkspace(ctx) {
               if (note.detail?.node?.path?.startsWith(`${newPath}/`)) reloadNote(nodeId);
             }
             paintAll();
-          } else if (result.status === 'conflicted') {
-            api.error(result.reason || result.message || '目标位置已存在或发生冲突，未执行移动。');
           } else {
-            api.error(result.message || result.reason || '移动文件夹失败');
+            api.error(actionFailureText('移动文件夹', { ...result, action: 'move_directory' }));
           }
         }, info => {
-          api.error(info?.message || '移动文件夹结果未知；请刷新确认，系统不会自动重放。');
+          api.error(transportFailureText('移动文件夹', info));
         }, { silent: true, meta: { kind: 'file-op' } });
         if (!ok) api.error('另一个操作仍在进行，请稍候。');
       },
@@ -3288,12 +3443,12 @@ export function createMindspaceWorkspace(ctx) {
           refreshExplorerNodes();
           paintAll();
           toast('已移到 Vault 回收站（不是 Forget），可在侧栏底部“恢复最近删除”找回。', { tone: 'success', holdMs: 4200 });
-        } else if (result.status === 'conflicted') {
-          setBanner('warning', `删除未执行：${result.reason || result.message || '文件或基线已变化。'}`);
+        } else {
+          setBanner('warning', actionFailureText('删除笔记', { ...result, action: 'delete_node' }), null);
           paintAll();
         }
       }, info => {
-        setBanner('warning', info?.message || '删除结果未知；请刷新确认，系统不会自动重放。');
+        setBanner('warning', transportFailureText('删除笔记', info), null);
         paintAll();
       }, { silent: true, meta: { kind: 'file-op' } });
     });
@@ -3340,12 +3495,12 @@ export function createMindspaceWorkspace(ctx) {
           refreshExplorerNodes();
           paintAll();
           toast('文件夹已移到 Vault 回收站（不是 Forget），可在侧栏底部“恢复最近删除”找回。', { tone: 'success', holdMs: 4200 });
-        } else if (result.status === 'conflicted') {
-          setBanner('warning', `删除文件夹未执行：${result.reason || result.message || '发生冲突。'}`);
+        } else {
+          setBanner('warning', actionFailureText('删除文件夹', { ...result, action: 'delete_directory' }), null);
           paintAll();
         }
       }, info => {
-        setBanner('warning', info?.message || '删除文件夹结果未知；请刷新确认，系统不会自动重放。');
+        setBanner('warning', transportFailureText('删除文件夹', info), null);
         paintAll();
       }, { silent: true, meta: { kind: 'file-op' } });
     });
@@ -3367,12 +3522,12 @@ export function createMindspaceWorkspace(ctx) {
         }
         paintAll();
         toast('已从回收站恢复。', { tone: 'success', holdMs: 2600 });
-      } else if (result.status === 'conflicted') {
-        setBanner('warning', `恢复未执行：${result.reason || result.message || '原路径已被占用。'}`);
+      } else {
+        setBanner('warning', actionFailureText('恢复最近删除', { ...result, action: 'restore_trash' }), null);
         paintAll();
       }
     }, info => {
-      setBanner('warning', info?.message || '恢复结果未知；请刷新确认，系统不会自动重放。');
+      setBanner('warning', transportFailureText('恢复最近删除', info), null);
       paintAll();
     }, { silent: true, meta: { kind: 'file-op' } });
   }
@@ -3539,7 +3694,7 @@ export function createMindspaceWorkspace(ctx) {
         } else {
           submit.disabled = false;
           submit.textContent = '创建笔记';
-          errorLine.textContent = result.message || result.status || '创建失败';
+          errorLine.textContent = actionFailureText('新建笔记', result);
           errorLine.hidden = false;
         }
       }, null, { silent: true });
@@ -3670,12 +3825,13 @@ export function createMindspaceWorkspace(ctx) {
       }, title, result => {
         if (!result.ok || !['applied', 'unchanged'].includes(result.status)) {
           const hint = create ? '创建失败，请确认两个目录均为空且可以写入。' : '打开失败，请确认笔记与资料目录和状态目录属于同一空间。';
-          if (/^[\u4e00-\u9fff]/.test(result.message)) fail(result.message);
-          else fail(hint, result.message);
+          const friendly = actionFailureText(title, result);
+          const message = `${friendly} ${hint}`;
+          fail(message, [result.error_code, result.message, result.reason].filter(Boolean).join(' · '));
           return;
         }
         loadSpaceState(null);
-      }, info => fail('未收到结果，请核对当前路径后重试。', info?.message), { silent: true, meta: { kind: 'setup' } });
+      }, info => fail(transportFailureText(title, info), info?.message), { silent: true, meta: { kind: 'setup' } });
     });
     document.body.append(dialog);
     state.dialogs.add(dialog);
@@ -4030,7 +4186,7 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (!status) {
       const box = el('div', 'ms-explorer-empty');
-      box.append(el('p', undefined, state.statusError || '知识空间状态不可用'));
+      box.append(el('p', undefined, state.statusError ? localizeRuntimeError(state.statusError, { context: 'query' }).message : '知识空间状态不可用'));
       const retry = el('button', 'button secondary small', '重试');
       retry.type = 'button';
       retry.addEventListener('click', () => reloadStatus(true));
@@ -4097,7 +4253,7 @@ export function createMindspaceWorkspace(ctx) {
       }
       if (record.error && !record.items.length) {
         const err = el('div', 'ms-tree-note ms-error-line');
-        err.append(el('span', undefined, record.error));
+        err.append(el('span', undefined, localizeRuntimeError(record.error, { context: 'explorer' }).message));
         const retry = el('button', 'button ghost small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => {
@@ -4200,7 +4356,7 @@ export function createMindspaceWorkspace(ctx) {
       if (includeAssets && state.explorer.assetsTotal > state.explorer.assets.length) {
         holder.append(el('div', 'ms-tree-note', `资料显示前 ${state.explorer.assets.length} / 共 ${state.explorer.assetsTotal}；可用搜索定位其余资料。`));
       }
-      if (state.explorer.assetsError) holder.append(el('div', 'ms-tree-note ms-error-line', state.explorer.assetsError));
+      if (state.explorer.assetsError) holder.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(state.explorer.assetsError, { context: 'asset' }).message));
       if (!record.items.length && !includeAssets) holder.append(el('div', 'ms-tree-note', '该目录暂无笔记。'));
     }
 
@@ -4229,7 +4385,7 @@ export function createMindspaceWorkspace(ctx) {
     const noteSection = el('div', 'ms-search-section');
     noteSection.append(el('div', 'ms-panel-label', '笔记'));
     if (noteSearch.loading || noteSearch.query !== query) noteSection.append(el('div', 'ms-tree-note', '正在搜索笔记…'));
-    else if (noteSearch.error) noteSection.append(el('div', 'ms-tree-note ms-error-line', noteSearch.error));
+    else if (noteSearch.error) noteSection.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(noteSearch.error, { context: 'explorer' }).message));
     else if (!noteSearch.hits.length) noteSection.append(el('div', 'ms-tree-note', '没有匹配的笔记。'));
     else {
       for (const hit of noteSearch.hits) {
@@ -4250,7 +4406,7 @@ export function createMindspaceWorkspace(ctx) {
     const assetSection = el('div', 'ms-search-section');
     assetSection.append(el('div', 'ms-panel-label', '资料'));
     if (assetSearch.loading || assetSearch.query !== query) assetSection.append(el('div', 'ms-tree-note', '正在搜索资料…'));
-    else if (assetSearch.error) assetSection.append(el('div', 'ms-tree-note ms-error-line', assetSearch.error));
+    else if (assetSearch.error) assetSection.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(assetSearch.error, { context: 'asset' }).message));
     else if (!assetSearch.hits.length) assetSection.append(el('div', 'ms-tree-note', '没有匹配的资料。'));
     else {
       for (const hit of assetSearch.hits) {
@@ -4354,11 +4510,14 @@ export function createMindspaceWorkspace(ctx) {
           modeSwitch.append(button);
         }
         right.append(modeSwitch);
-        if (currentMode !== 'read') {
-          const status = noteSaveStatus(note);
-          const pill = el('span', `ms-save-label ms-pill ms-pill-${status.tone} ms-save-${status.key}`, `${status.key === 'saved' ? '●' : '●'} ${status.label}`);
-          pill.dataset.saveStatus = status.key;
-          pill.title = note.saveError || (note.conflict ? '保存冲突，本地草稿已保留' : '保存状态来自 Runtime CAS 结果');
+        const saveStatus = noteSaveStatus(note);
+        if (currentMode !== 'read' || saveStatus.state === 'read_only' || saveStatus.state === 'conflict') {
+          const pill = el('span', `ms-save-label ms-pill ms-pill-${saveStatus.tone} ms-save-${saveStatus.key}`, `● ${saveStatus.label}`);
+          pill.dataset.saveStatus = saveStatus.key;
+          pill.setAttribute('role', 'status');
+          pill.title = saveStatus.state === 'conflict'
+            ? '保存冲突未解决，本地草稿已保留'
+            : (saveStatus.state === 'saved' ? '已保存到知识空间' : saveStatus.label);
           right.append(pill);
         }
       }
@@ -4802,13 +4961,13 @@ export function createMindspaceWorkspace(ctx) {
       scroll.append(row);
     }
     if (note.revision.loading) scroll.append(el('div', 'ms-muted ms-small', '正在读取历史版本…'));
-    if (note.revision.error) scroll.append(el('div', 'ms-error-line', note.revision.error));
+    if (note.revision.error) scroll.append(el('div', 'ms-error-line', localizeRuntimeError(note.revision.error, { context: 'history' }).message));
     if (note.revision.detail) {
       const rev = note.revision.detail;
       const box = el('div', 'ms-revision-detail');
       box.append(el('div', 'ms-panel-label', `版本 ${shortId(rev.revision.revision_id)} · ${rev.revision.reason || '-'}`));
       const pre = el('pre', 'ms-raw small');
-      pre.textContent = rev.content;
+      pre.textContent = withoutManagedMetadataLines(rev.content);
       box.append(pre);
       if (rev.content_truncated) box.append(el('div', 'ms-muted ms-small', '历史版本内容显示已截断。'));
       if (rev.revision.revision_id !== summary.current_revision_id) {
@@ -5004,7 +5163,7 @@ export function createMindspaceWorkspace(ctx) {
       if (info.loading && !info.detail) {
         scroll.append(el('div', 'ms-muted ms-small', '正在读取节点关系与来源…'));
       } else if (info.error && !info.detail) {
-        scroll.append(el('div', 'ms-error-line', info.error));
+        scroll.append(el('div', 'ms-error-line', localizeRuntimeError(info.error, { context: 'query' }).message));
         const retry = el('button', 'button secondary small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => reloadGraphDetail(node.node_id));
@@ -5321,6 +5480,7 @@ export function createMindspaceWorkspace(ctx) {
     noteSaveStatus,
     openFieldSource,
     saveNote,
+    confirmUnknownSave,
     noteSelectionChanged,
     setActiveEditor,
     formatActive,

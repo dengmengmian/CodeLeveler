@@ -1,14 +1,20 @@
-// DOM helpers that keep runtime diagnostics out of primary copy but one
-// disclosure away. The text itself comes from errors.mjs (structured codes).
-import { el } from '../ui.mjs';
+// Diagnostic sink for runtime/transport details. The primary user-facing copy
+// comes from errors.mjs (structured codes); raw diagnostics stay in this
+// bounded in-memory log and console only, never in ordinary UI surfaces.
+const MAX_DIAGNOSTICS = 100;
 
-export function appendTechnicalDetail(container, detail) {
+export function recordDiagnostic(scope, detail) {
   const text = String(detail ?? '').trim();
   if (!text) return;
-  const details = el('details', 'ms-tech-details');
-  const summary = el('summary', undefined, '技术信息');
-  const pre = el('pre', 'ms-tech-detail');
-  pre.textContent = text;
-  details.append(summary, pre);
-  container.append(details);
+  const entry = { at: new Date().toISOString(), scope: String(scope ?? 'mindspace'), detail: text.slice(0, 4096) };
+  try {
+    const log = globalThis.__levelerDiagnostics ?? (globalThis.__levelerDiagnostics = []);
+    log.push(entry);
+    if (log.length > MAX_DIAGNOSTICS) log.splice(0, log.length - MAX_DIAGNOSTICS);
+  } catch { /* diagnostic buffer unavailable */ }
+  try { console.debug('[mindspace-diagnostic]', entry.scope, entry.detail); } catch { /* console unavailable */ }
+}
+
+export function appendTechnicalDetail(_container, detail) {
+  recordDiagnostic('mindspace', detail);
 }

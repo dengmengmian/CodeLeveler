@@ -276,7 +276,7 @@ impl MindSpaceRuntime {
             &now,
         ) {
             Ok(outcome) => user_outcome_action("create_note", outcome),
-            Err(error) => projection::action_failed("create_note", error.to_string()),
+            Err(error) => projection::action_failed_error("create_note", &error),
         }
     }
 
@@ -306,7 +306,7 @@ impl MindSpaceRuntime {
             &now,
         ) {
             Ok(outcome) => user_outcome_action("update_note", outcome),
-            Err(error) => projection::action_failed("update_note", error.to_string()),
+            Err(error) => projection::action_failed_error("update_note", &error),
         }
     }
 
@@ -330,7 +330,7 @@ impl MindSpaceRuntime {
             &principal,
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("create_directory", error.to_string()),
+            Err(error) => projection::action_failed_error("create_directory", &error),
         }
     }
 
@@ -358,7 +358,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("rename_node", error.to_string()),
+            Err(error) => projection::action_failed_error("rename_node", &error),
         }
     }
 
@@ -386,7 +386,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("move_node", error.to_string()),
+            Err(error) => projection::action_failed_error("move_node", &error),
         }
     }
 
@@ -410,7 +410,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("rename_directory", error.to_string()),
+            Err(error) => projection::action_failed_error("rename_directory", &error),
         }
     }
 
@@ -434,7 +434,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("move_directory", error.to_string()),
+            Err(error) => projection::action_failed_error("move_directory", &error),
         }
     }
 
@@ -460,7 +460,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("delete_node", error.to_string()),
+            Err(error) => projection::action_failed_error("delete_node", &error),
         }
     }
 
@@ -482,7 +482,7 @@ impl MindSpaceRuntime {
             chat_origin(session_id),
         ) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("delete_directory", error.to_string()),
+            Err(error) => projection::action_failed_error("delete_directory", &error),
         }
     }
 
@@ -500,7 +500,7 @@ impl MindSpaceRuntime {
         let _ = session_id;
         match leveler_mindspace::files::restore_trash(&opened.service, trash_id, &principal) {
             Ok(outcome) => file_outcome_action(outcome),
-            Err(error) => projection::action_failed("restore_trash", error.to_string()),
+            Err(error) => projection::action_failed_error("restore_trash", &error),
         }
     }
 
@@ -530,7 +530,7 @@ impl MindSpaceRuntime {
             &now,
         ) {
             Ok(outcome) => user_outcome_action("restore_revision", outcome),
-            Err(error) => projection::action_failed("restore_revision", error.to_string()),
+            Err(error) => projection::action_failed_error("restore_revision", &error),
         }
     }
 
@@ -567,7 +567,7 @@ impl MindSpaceRuntime {
             &now,
         ) {
             Ok(outcome) => user_outcome_action("remember_note", outcome),
-            Err(error) => projection::action_failed("remember_note", error.to_string()),
+            Err(error) => projection::action_failed_error("remember_note", &error),
         }
     }
 
@@ -593,7 +593,7 @@ impl MindSpaceRuntime {
                 );
             }
             Err(error) => {
-                return projection::action_failed("proposal_decision", error.to_string());
+                return projection::action_failed_error("proposal_decision", &error);
             }
         };
         if current.content_hash != expected_content_hash {
@@ -642,7 +642,7 @@ impl MindSpaceRuntime {
                 ..UiMindSpaceActionResult::default()
             },
             Err(error) => {
-                let mut result = projection::action_failed("proposal_decision", error.to_string());
+                let mut result = projection::action_failed_error("proposal_decision", &error);
                 result.proposal_id = Some(proposal_id.to_owned());
                 result.proposal_state = opened
                     .service
@@ -676,7 +676,7 @@ impl MindSpaceRuntime {
                 );
             }
             Err(error) => {
-                return projection::action_failed("proposal_commit", error.to_string());
+                return projection::action_failed_error("proposal_commit", &error);
             }
         };
         if current.content_hash != expected_content_hash {
@@ -781,7 +781,7 @@ impl MindSpaceRuntime {
                 ..UiMindSpaceActionResult::default()
             },
             Err(error) => {
-                let mut result = projection::action_failed("proposal_commit", error.to_string());
+                let mut result = projection::action_failed_error("proposal_commit", &error);
                 result.proposal_id = Some(proposal_id.to_owned());
                 result.proposal_state = opened
                     .service
@@ -839,7 +839,7 @@ impl MindSpaceRuntime {
                 ..UiMindSpaceActionResult::default()
             },
             Err(error) => {
-                let mut result = projection::action_failed("issue_action", error.to_string());
+                let mut result = projection::action_failed_error("issue_action", &error);
                 result.issue_id = Some(issue_id.to_owned());
                 result.issue_status = opened
                     .service
@@ -868,7 +868,7 @@ impl MindSpaceRuntime {
             .service
             .set_auto_commit_low_auto(enabled, &principal, &now)
         {
-            return projection::action_failed("auto_commit_setting", error.to_string());
+            return projection::action_failed_error("auto_commit_setting", &error);
         }
         let mut auto_committed = 0u32;
         let mut message = if enabled {
@@ -953,7 +953,7 @@ impl MindSpaceRuntime {
                     ..UiMindSpaceActionResult::default()
                 }
             }
-            Err(error) => projection::action_failed("migrate_layout", error.to_string()),
+            Err(error) => projection::action_failed_error("migrate_layout", &error),
         }
     }
 }

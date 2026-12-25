@@ -6,8 +6,12 @@
 // state.sqlite or writes Vault files directly.
 import { el, iconButton, toast, confirmDialog } from './ui.mjs';
 import { renderMarkdown } from './markdown.mjs';
-import { describeActionResult, localizeRuntimeError, visualErrorCopy } from './mindspace/errors.mjs';
-import { appendTechnicalDetail } from './mindspace/error-view.mjs';
+import { sanitizeProposalDiffLines, withoutManagedMetadataLines } from './mindspace/frontmatter.mjs';
+import {
+  availabilityLabel, describeActionFailure, describeActionResult, localizeRuntimeError, parseStatusLabel, parseStatusNotice,
+  visionUnavailableCopy, visualErrorCopy,
+} from './mindspace/errors.mjs';
+import { appendTechnicalDetail, recordDiagnostic } from './mindspace/error-view.mjs';
 
 function errorLine(raw, context = 'maintenance') {
   const copy = localizeRuntimeError(raw, { context });
@@ -737,9 +741,10 @@ export function createKnowledgeSpace(ctx) {
     clearTimeout(pending.timer);
     state.maintenancePending = null;
     if (error || !outcome) {
+      if (error) recordDiagnostic('maintenance', `${label}: ${String(error)}`);
       state.banner = {
         tone: 'error',
-        text: `${label}未完成，请查看技术信息。`,
+        text: `${label}未完成，请刷新状态后重试。`,
         detail: String(error ?? 'missing result'),
       };
     } else {
@@ -1918,10 +1923,13 @@ export function createKnowledgeSpace(ctx) {
         `最近计划：no_op ${p.no_op ?? 0} · defer ${p.deferred ?? 0} · conflict ${(p.conflict_node_ids ?? []).length} · update ${p.update_existing ?? 0} · create ${p.create_new ?? 0} · relation ${p.propose_relation ?? 0}`));
     }
     if (activity.last_error || activity.watcher_last_error) {
-      activityCard.append(el('p', 'knowledge-error', `最近错误：${activity.last_error || activity.watcher_last_error}`));
+      recordDiagnostic('activity', activity.last_error || activity.watcher_last_error);
+      activityCard.append(el('p', 'knowledge-error', '后台整理或文件监听最近出现异常；现有内容已保留，可稍后重试或查看诊断日志。'));
     }
     if (status.index && status.index.status !== 'ready') {
-      activityCard.append(el('p', 'knowledge-warning', `索引状态：${status.index.status}${status.index.dirty ? '（dirty）' : ''}${status.index.detail ? ` · ${status.index.detail}` : ''}`));
+      const indexLabel = { building: '更新中', degraded: '部分可用', error: '异常', failed: '异常', pending: '待更新' }[status.index.status] ?? '尚未就绪';
+      if (status.index.detail) recordDiagnostic('index', status.index.detail);
+      activityCard.append(el('p', 'knowledge-warning', `知识索引状态：${indexLabel}${status.index.dirty ? '（有变更待索引）' : ''}；可稍后重试或刷新。`));
     }
     panel.append(activityCard);
 
@@ -2077,8 +2085,8 @@ export function createKnowledgeSpace(ctx) {
     const listPane = el('div', 'knowledge-list-pane');
     const searching = state.assetSearchText.trim().length > 0;
     listPane.append(el('div', 'knowledge-pane-title', searching ? '资料搜索结果' : `资料（${state.assetsTotal || state.assets.length}）`));
-    if (state.assetsError) listPane.append(el('div', 'knowledge-error', state.assetsError));
-    if (state.assetSearchError) listPane.append(el('div', 'knowledge-error', state.assetSearchError));
+    if (state.assetsError) listPane.append(errorLine(state.assetsError, 'asset'));
+    if (state.assetSearchError) listPane.append(errorLine(state.assetSearchError, 'asset'));
     if (state.assetsLoading && !searching) listPane.append(el('div', 'knowledge-empty', '正在读取资料列表…'));
     if (state.assetSearchLoading) listPane.append(el('div', 'knowledge-empty', '正在搜索资料…'));
     if (searching) {
@@ -2089,7 +2097,7 @@ export function createKnowledgeSpace(ctx) {
         row.type = 'button';
         row.dataset.assetId = hit.asset_id;
         row.append(el('span', 'knowledge-node-title', hit.original_filename));
-        row.append(el('span', 'knowledge-node-path', `${hit.asset_kind} · ${assetLocationLabel(hit) || (hit.match_kind === 'filename' ? '文件名匹配' : '内容匹配')} · ${hit.available ? '原件已验证' : hit.availability}`));
+        row.append(el('span', 'knowledge-node-path', `${hit.asset_kind} · ${assetLocationLabel(hit) || (hit.match_kind === 'filename' ? '文件名匹配' : '内容匹配')} · ${hit.available ? '原件已验证' : availabilityLabel(hit.availability)}`));
         row.append(el('span', 'knowledge-node-snippet', hit.snippet));
         row.addEventListener('click', () => openAsset(hit.asset_id, {
           chunk_id: hit.chunk_id,
@@ -2111,10 +2119,14 @@ export function createKnowledgeSpace(ctx) {
         meta.append(
           badge(asset.parse_status, assetStatusTone(asset.parse_status)),
           el('span', 'knowledge-node-path', `${asset.asset_kind} · ${Math.round((asset.size_bytes ?? 0) / 1024)} KiB`),
-          asset.available ? badge('原件可用', 'success') : badge(asset.availability || '原件不可用', 'error'),
+          asset.available ? badge('原件可用', 'success') : badge(availabilityLabel(asset.availability), 'error'),
         );
         row.append(meta);
-        if (asset.parse_error) row.append(el('span', 'knowledge-node-snippet', asset.parse_error));
+        if (asset.parse_status === 'failed' || asset.parse_status === 'text_unavailable') {
+          const notice = parseStatusNotice(asset);
+          row.append(el('span', 'knowledge-node-snippet', notice.message));
+          appendTechnicalDetail(row, notice.detail);
+        }
         else if (asset.related_node_count) row.append(el('span', 'knowledge-node-meta', `关联知识 ${asset.related_node_count} 条 · 片段 ${asset.chunk_count}`));
         row.addEventListener('click', () => openAsset(asset.asset_id, null));
         listPane.append(row);
@@ -2614,7 +2626,9 @@ export function createKnowledgeSpace(ctx) {
     section.append(el('h3', undefined, '模型原生视觉解析（OCR / 图片理解）'));
     section.append(el('p', 'knowledge-muted', '直接复用已配置的视觉模型：本地渲染/压缩页面为 PNG 后，通过 Provider Runtime 发送图片内容块。结果属于 model_derived 派生证据，不会覆盖原件或原始文本层；每次外部发送前都会显示授权确认。'));
     if (!models.length) {
-      section.append(el('div', 'knowledge-warning', detail.vision_unavailable_reason || '当前没有已配置且支持图片输入的模型。'));
+      const unavailable = visionUnavailableCopy({ code: detail.vision_unavailable_code, reason: detail.vision_unavailable_reason });
+      section.append(el('div', 'knowledge-warning', unavailable.message));
+      appendTechnicalDetail(section, unavailable.detail);
       section.append(el('p', 'knowledge-muted', '请先在 ~/.leveler/config.toml 中配置支持 vision 的模型；系统不会静默切换到其他 Provider 或上传文件。'));
       return section;
     }
@@ -2718,7 +2732,10 @@ export function createKnowledgeSpace(ctx) {
         card.append(el('p', 'knowledge-muted', `发送输入：${row.input_bytes ?? '-'} bytes PNG · sha256 ${row.input_sha256 ? `${row.input_sha256.slice(0, 16)}…` : '-'}`));
       }
       if (row.error_code || row.error_message) {
-        card.append(el('div', 'knowledge-warning', `${row.error_code ?? 'ERROR'}: ${row.error_message ?? ''}`));
+        const copy = visualErrorCopy(row.error_code, row.error_message);
+        const notice = el('div', 'knowledge-warning', copy.message);
+        appendTechnicalDetail(notice, copy.detail);
+        card.append(notice);
       }
       if (row.status === 'unknown_remote_result') {
         card.append(el('p', 'knowledge-warning', '该请求已发出但无法确认远端结果；可能已产生计费。系统不会自动重放，需要显式确认后重试。'));
@@ -2786,7 +2803,7 @@ export function createKnowledgeSpace(ctx) {
       return pane;
     }
     if (state.assetError) {
-      pane.append(el('div', 'knowledge-error', state.assetError));
+      pane.append(errorLine(state.assetError, 'asset'));
       return pane;
     }
     const detail = state.assetDetail;
@@ -2803,11 +2820,10 @@ export function createKnowledgeSpace(ctx) {
     );
     const meta = el('div', 'knowledge-meta-row');
     meta.append(
-      badge(asset.parse_status, assetStatusTone(asset.parse_status)),
-      badge(asset.available ? 'availability: verified' : `availability: ${asset.availability}`, asset.available ? 'success' : 'error'),
-      badge(`index: ${asset.index_state}`, assetStatusTone(asset.index_state)),
+      badge(parseStatusLabel(asset.parse_status), assetStatusTone(asset.parse_status)),
+      badge(asset.available ? '原件可用' : availabilityLabel(asset.availability), asset.available ? 'success' : 'error'),
+      badge(asset.index_state === 'indexed' ? '已索引' : '索引待更新', assetStatusTone(asset.index_state)),
       el('span', 'knowledge-mono', asset.asset_id),
-      el('span', 'knowledge-mono', asset.content_hash),
     );
     titleWrap.append(meta);
     head.append(titleWrap);
@@ -2832,11 +2848,14 @@ export function createKnowledgeSpace(ctx) {
     head.append(actions);
     pane.append(head);
 
-    if (asset.parse_error) {
-      pane.append(el('div', 'knowledge-warning', `解析状态：${asset.parse_status} · ${asset.parse_error}`));
+    if (asset.parse_error || ['text_unavailable', 'failed', 'partial'].includes(asset.parse_status)) {
+      const notice = parseStatusNotice(asset);
+      const noticeNode = el('div', `knowledge-${notice.tone === 'error' ? 'error' : 'warning'}`, notice.message);
+      appendTechnicalDetail(noticeNode, notice.detail);
+      pane.append(noticeNode);
     }
     if (!asset.available) {
-      pane.append(el('div', 'knowledge-error', `原件当前不可验证（${asset.availability}）。仍可查看已保存的提取内容，但不会显示为有效原件引用。`));
+      pane.append(el('div', 'knowledge-error', `原件当前不可验证：${availabilityLabel(asset.availability)}。仍可查看已保存的提取内容，但不会显示为有效原件引用。`));
     }
     const metadataRows = [
       ['原始文件名', asset.original_filename],
@@ -3105,8 +3124,8 @@ export function createKnowledgeSpace(ctx) {
     // Note list
     const listPane = el('div', 'knowledge-list-pane');
     listPane.append(el('div', 'knowledge-pane-title', state.searchText.trim() ? `搜索结果` : (state.directory || '全部笔记')));
-    if (state.searchError) listPane.append(el('div', 'knowledge-error', state.searchError));
-    if (state.nodesError) listPane.append(el('div', 'knowledge-error', state.nodesError));
+    if (state.searchError) listPane.append(errorLine(state.searchError, 'query'));
+    if (state.nodesError) listPane.append(errorLine(state.nodesError, 'query'));
     if (state.searchLoading) listPane.append(el('div', 'knowledge-empty', '正在搜索…'));
     if (state.nodesLoading) listPane.append(el('div', 'knowledge-empty', '正在读取笔记列表…'));
     const items = state.searchText.trim() ? (state.searchResults ?? []) : state.nodes;
@@ -3179,7 +3198,7 @@ export function createKnowledgeSpace(ctx) {
       return pane;
     }
     if (state.nodeError) {
-      pane.append(el('div', 'knowledge-error', state.nodeError));
+      pane.append(errorLine(state.nodeError, 'note'));
       return pane;
     }
     if (!node) {
@@ -3354,13 +3373,13 @@ export function createKnowledgeSpace(ctx) {
       }
       section.append(list);
       if (state.revisionLoading) section.append(el('div', 'knowledge-empty', '正在读取历史版本…'));
-      if (state.revisionError) section.append(el('div', 'knowledge-error', state.revisionError));
+      if (state.revisionError) section.append(errorLine(state.revisionError, 'history'));
       if (state.revisionDetail) {
         const detail = state.revisionDetail;
         const box = el('div', 'knowledge-revision-detail');
         box.append(el('div', 'knowledge-pane-title', `版本 ${detail.revision.revision_id} · ${detail.revision.reason} · ${formatTime(detail.revision.created_at)}`));
         const pre = el('pre', 'knowledge-raw');
-        pre.textContent = detail.content;
+        pre.textContent = withoutManagedMetadataLines(detail.content);
         box.append(pre);
         if (!state.editing && !state.actionPending && detail.revision.revision_id !== summary.current_revision_id) {
           const restore = el('button', 'button secondary small', '恢复此版本');
@@ -3449,8 +3468,9 @@ export function createKnowledgeSpace(ctx) {
           if (node.node_id) readNode(node.node_id);
           refreshNodes();
         } else if (result.status === 'conflicted') {
+          recordDiagnostic('knowledge-note-save', [result.reason, result.message].filter(Boolean).join(' · '));
           state.conflict = {
-            message: result.message || result.reason || '笔记基线已过期',
+            message: '保存冲突：文件在其他位置被修改，未覆盖任何一方；你的草稿仍保留。',
             expectedHash: result.expected_hash || state.editBaseHash,
             actualHash: result.content_hash || null,
             actualRevisionId: result.actual_revision_id || null,
@@ -3491,8 +3511,9 @@ export function createKnowledgeSpace(ctx) {
             readNode(node.node_id);
             refreshNodes();
           } else if (result.status === 'conflicted') {
+            recordDiagnostic('knowledge-restore-revision', [result.reason, result.message].filter(Boolean).join(' · '));
             state.conflict = {
-              message: result.message || result.reason || '恢复时发现基线已变化',
+              message: '恢复未执行：当前内容已发生变化，未覆盖任何一方。',
               expectedHash: result.expected_hash || node.content_hash,
               actualHash: result.content_hash || null,
               actualRevisionId: result.actual_revision_id || null,
@@ -3605,7 +3626,8 @@ export function createKnowledgeSpace(ctx) {
             }
           } else {
             save.disabled = false;
-            errorLine.textContent = result.message || '新建笔记失败';
+            recordDiagnostic('knowledge-create-note', [result.error_code, result.message, result.reason].filter(Boolean).join(' · '));
+            errorLine.textContent = describeActionFailure({ ...result, action: 'create_note' }, { label: '新建笔记' });
             errorLine.hidden = false;
           }
         },
@@ -3653,7 +3675,7 @@ export function createKnowledgeSpace(ctx) {
       filterBar.append(button);
     }
     wrap.append(filterBar);
-    if (state.proposalsError) wrap.append(el('div', 'knowledge-error', state.proposalsError));
+    if (state.proposalsError) wrap.append(errorLine(state.proposalsError, 'review'));
 
     const layout = el('div', 'knowledge-split');
     const list = el('div', 'knowledge-proposal-list');
@@ -3697,7 +3719,7 @@ export function createKnowledgeSpace(ctx) {
       pane.append(el('div', 'knowledge-empty', '正在读取提案详情…'));
       return pane;
     }
-    if (state.proposalError) pane.append(el('div', 'knowledge-error', state.proposalError));
+    if (state.proposalError) pane.append(errorLine(state.proposalError, 'review'));
     const detail = state.proposalDetail;
     if (!detail) {
       pane.append(el('div', 'knowledge-empty', '选择左侧提案查看证据、可信等级、差异与审批操作。'));
@@ -3747,11 +3769,15 @@ export function createKnowledgeSpace(ctx) {
         `决定：${detail.decision.action} · ${detail.decision.actor_principal} · ${formatTime(detail.decision.decided_at)}${detail.decision.reason ? ` · ${detail.decision.reason}` : ''}`));
     }
     if (detail.commit) {
+      if (detail.commit.conflict) recordDiagnostic('knowledge-proposal-commit', JSON.stringify(detail.commit.conflict));
       pane.append(el('div', 'knowledge-decision',
-        `提交：尝试 ${detail.commit.attempt} · Intent ${detail.commit.intent_id || '-'} · 应用时间 ${formatTime(detail.commit.applied_at)}${detail.commit.conflict ? ` · 冲突 ${JSON.stringify(detail.commit.conflict)}` : ''}`));
+        `提交：尝试 ${detail.commit.attempt} · 应用时间 ${formatTime(detail.commit.applied_at)}${detail.commit.conflict ? ' · 存在冲突，未覆盖内容' : ''}`));
     }
     if (proposal.last_error) {
-      pane.append(el('div', 'knowledge-error', `最近错误/冲突：${proposal.last_error}`));
+      recordDiagnostic('knowledge-proposal', proposal.last_error);
+      pane.append(el('div', 'knowledge-error', proposal.has_conflict || proposal.state === 'conflicted'
+        ? '该提案与最新内容存在冲突，未覆盖任何一方；可重新评估或保留人工版本。'
+        : '该提案最近一次处理未成功，可稍后重试或重新评估。'));
     }
 
     // Target preview and diff
@@ -3767,14 +3793,19 @@ export function createKnowledgeSpace(ctx) {
       );
       section.append(targetMeta);
       if (target.conflict_reason) {
-        section.append(el('div', 'knowledge-warning', `冲突原因：${target.conflict_reason}`));
+        recordDiagnostic('knowledge-proposal-target', target.conflict_reason);
+        section.append(el('div', 'knowledge-warning', '冲突原因：目标内容与提案基线不一致，已阻止覆盖。'));
       }
       if (target.diff_truncated || target.preview_truncated) {
         section.append(el('div', 'knowledge-warning', '预览或差异已截断；以下仅显示有界内容。'));
       }
-      if (target.diff?.length) {
+      const visibleKnowledgeDiff = sanitizeProposalDiffLines(target.diff ?? [], {
+        baseContent: target.base_content ?? null,
+        candidateContent: target.candidate_content ?? null,
+      });
+      if (visibleKnowledgeDiff.length) {
         const diff = el('div', 'knowledge-diff');
-        for (const line of target.diff) {
+        for (const line of visibleKnowledgeDiff) {
           const row = el('div', `knowledge-diff-line diff-${line.kind}`);
           const marker = line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : line.kind === 'truncated' ? '…' : ' ';
           row.append(
@@ -3799,7 +3830,7 @@ export function createKnowledgeSpace(ctx) {
         const box = el('div', 'knowledge-preview-box');
         box.append(el('h4', undefined, label));
         const pre = el('pre', 'knowledge-raw');
-        pre.textContent = content;
+        pre.textContent = withoutManagedMetadataLines(content);
         box.append(pre);
         previews.append(box);
       }
@@ -4003,7 +4034,7 @@ export function createKnowledgeSpace(ctx) {
     }
     wrap.append(filterBar);
     wrap.append(el('p', 'knowledge-muted', '暂缓（defer）与冲突（conflict）的 Organizer 评估在此持久保存；no_op 不会成为待处理工作。证据引用指向原始 Observation 与 Source，不依赖已结束的 Dream Worker。'));
-    if (state.issuesError) wrap.append(el('div', 'knowledge-error', state.issuesError));
+    if (state.issuesError) wrap.append(errorLine(state.issuesError, 'review'));
     const layout = el('div', 'knowledge-split');
     const list = el('div', 'knowledge-issue-list');
     if (state.issuesLoading && !state.issues.length) list.append(el('div', 'knowledge-empty', '正在读取待处理事项…'));
@@ -4037,7 +4068,7 @@ export function createKnowledgeSpace(ctx) {
       pane.append(el('div', 'knowledge-empty', '正在读取待处理详情…'));
       return pane;
     }
-    if (state.issueError) pane.append(el('div', 'knowledge-error', state.issueError));
+    if (state.issueError) pane.append(errorLine(state.issueError, 'review'));
     const detail = state.issueDetail;
     if (!detail) {
       pane.append(el('div', 'knowledge-empty', '选择左侧待处理事项查看原因、涉及知识与证据。'));
@@ -4224,7 +4255,7 @@ export function createKnowledgeSpace(ctx) {
     toolbar.append(refresh);
     wrap.append(toolbar);
     wrap.append(el('p', 'knowledge-muted', 'Wikilink 是导航关系（虚线），MKP Relation 是正式语义关系（实线并按类型着色）；两者不会互相提升。已删除/遗忘的节点和边由宿主排除。'));
-    if (state.graphError) wrap.append(el('div', 'knowledge-error', state.graphError));
+    if (state.graphError) wrap.append(errorLine(state.graphError, 'graph'));
     if (state.graphLoading && !state.graph) {
       wrap.append(el('div', 'knowledge-empty', '正在读取知识图谱…'));
       return wrap;
@@ -4495,7 +4526,7 @@ export function createKnowledgeSpace(ctx) {
     head.append(toolbar);
     card.append(head);
     card.append(el('p', 'knowledge-muted', 'Agent 主任务与后台记忆（Capture / Dream / Vision）共用同一 Provider 用量账本；未配置定价的调用不显示金额。'));
-    if (state.usageError) card.append(errorLine(state.usageError));
+    if (state.usageError) card.append(errorLine(state.usageError, 'maintenance'));
     if (!state.usage) {
       if (!state.usageLoading) card.append(el('p', 'knowledge-muted', '尚未读取用量账本。'));
       wrap.append(card);
@@ -4628,7 +4659,7 @@ export function createKnowledgeSpace(ctx) {
     ]) {
       card.append(kvRow(label, value));
     }
-    if (state.cutoverError) card.append(errorLine(state.cutoverError));
+    if (state.cutoverError) card.append(errorLine(state.cutoverError, 'maintenance'));
     const view = state.cutoverView;
     if (!view && !state.cutoverLoading) {
       card.append(el('p', 'knowledge-muted', '尚未完成切换预检。'));
@@ -4660,12 +4691,12 @@ export function createKnowledgeSpace(ctx) {
       ]) {
         card.append(kvRow(label, value));
       }
-      for (const blocker of preflight.blockers ?? []) {
-        card.append(el('div', 'knowledge-error', `阻断：${blocker}`));
-      }
-      for (const warning of preflight.warnings ?? []) {
-        card.append(el('div', 'knowledge-warning', `提示：${warning}`));
-      }
+      const blockers = preflight.blockers ?? [];
+      for (const blocker of blockers) recordDiagnostic('cutover-blocker', blocker);
+      if (blockers.length) card.append(el('div', 'knowledge-error', `预检发现 ${blockers.length} 项阻断，请先处理配置或目标数据后重试。`));
+      const warnings = preflight.warnings ?? [];
+      for (const warning of warnings) recordDiagnostic('cutover-warning', warning);
+      if (warnings.length) card.append(el('div', 'knowledge-warning', `预检提示 ${warnings.length} 项，操作前请留意。`));
       const pending = state.maintenancePending?.kind === 'cutover';
       const apply = el('button', `button ${enabling ? 'primary' : 'danger'} small`,
         pending ? `${state.maintenancePending.label}中…` : enabling ? '启用 MindSpace' : '回滚到 Legacy Memory');
@@ -4679,7 +4710,8 @@ export function createKnowledgeSpace(ctx) {
       card.append(el('h3', undefined, '最近一次切换结果'));
       const outcome = state.cutoverOutcome;
       if (outcome.error) {
-        card.append(el('div', 'knowledge-error', `切换未完成：${outcome.error}`));
+        recordDiagnostic('cutover-outcome', outcome.error);
+        card.append(el('div', 'knowledge-error', '切换未完成，当前后端保持不变；请稍后重试。'));
       } else {
         card.append(metaRow(
           badge(outcome.status || 'unknown', outcome.status === 'failed' ? 'error' : 'success'),
@@ -4714,7 +4746,7 @@ export function createKnowledgeSpace(ctx) {
     head.append(create);
     card.append(head);
     card.append(el('p', 'knowledge-muted', '备份使用 SQLite 在线快照与 manifest 哈希校验，保存到 MindSpace State 目录下的 backups/；恢复前会预检目标数据、磁盘空间与 Forget 复活风险，现有数据会移位保留（displaced）。'));
-    if (state.backupsError) card.append(errorLine(state.backupsError));
+    if (state.backupsError) card.append(errorLine(state.backupsError, 'maintenance'));
     if (state.backupsLoading && !state.backupsLoaded) {
       card.append(el('p', 'knowledge-muted', '正在读取备份列表…'));
     } else if (state.backupsLoaded && !state.backups.length) {
@@ -4762,8 +4794,12 @@ export function createKnowledgeSpace(ctx) {
           ['State 数据库完整', report.state_db_ok ? '是' : '否'],
           ['State 包含目标 Space', report.state_space_present ? '是' : '否'],
         ]) card.append(kvRow(label, value));
-        for (const error of report.errors ?? []) card.append(el('div', 'knowledge-error', `错误：${error}`));
-        for (const warning of report.warnings ?? []) card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+        const reportErrors = report.errors ?? [];
+        for (const error of reportErrors) recordDiagnostic('backup-verify', error);
+        if (reportErrors.length) card.append(el('div', 'knowledge-error', `备份校验未通过（${reportErrors.length} 项问题），请重新创建备份。`));
+        const reportWarnings = report.warnings ?? [];
+        for (const warning of reportWarnings) recordDiagnostic('backup-verify-warning', warning);
+        if (reportWarnings.length) card.append(el('div', 'knowledge-warning', `备份校验提示 ${reportWarnings.length} 项。`));
       }
     }
     if (state.restoreBackupId) {
@@ -4796,7 +4832,7 @@ export function createKnowledgeSpace(ctx) {
       if (state.restoreLoading) {
         card.append(el('p', 'knowledge-muted', '正在执行恢复预检…'));
       } else if (state.restoreError) {
-        card.append(errorLine(state.restoreError));
+        card.append(errorLine(state.restoreError, 'maintenance'));
       } else if (state.restorePreflight) {
         const preflight = state.restorePreflight;
         card.append(metaRow(
@@ -4815,8 +4851,12 @@ export function createKnowledgeSpace(ctx) {
         for (const risk of risks) {
           card.append(el('div', 'knowledge-warning', `Forget 复活风险：${risk.target_kind} ${risk.target_id}${risk.target_path ? `（${risk.target_path}）` : ''} · ${risk.matched_by}`));
         }
-        for (const blocker of preflight.blockers ?? []) card.append(el('div', 'knowledge-error', `阻断：${blocker}`));
-        for (const warning of preflight.warnings ?? []) card.append(el('div', 'knowledge-warning', `提示：${warning}`));
+        const restoreBlockers = preflight.blockers ?? [];
+        for (const blocker of restoreBlockers) recordDiagnostic('restore-blocker', blocker);
+        if (restoreBlockers.length) card.append(el('div', 'knowledge-error', `恢复预检发现 ${restoreBlockers.length} 项阻断，请先处理后再恢复。`));
+        const restoreWarnings = preflight.warnings ?? [];
+        for (const warning of restoreWarnings) recordDiagnostic('restore-warning', warning);
+        if (restoreWarnings.length) card.append(el('div', 'knowledge-warning', `恢复提示 ${restoreWarnings.length} 项。`));
         const pending = state.maintenancePending?.kind === 'restore';
         const apply = el('button', 'button danger small', pending ? '正在恢复…' : '恢复备份并重建索引');
         apply.type = 'button';
@@ -4829,7 +4869,10 @@ export function createKnowledgeSpace(ctx) {
     if (state.restoreOutcome) {
       card.append(el('h3', undefined, '最近一次恢复结果'));
       const outcome = state.restoreOutcome;
-      if (outcome.error) card.append(el('div', 'knowledge-error', `恢复未完成：${outcome.error}`));
+      if (outcome.error) {
+        recordDiagnostic('restore-outcome', outcome.error);
+        card.append(el('div', 'knowledge-error', '恢复未完成，现有数据未被覆盖；请稍后重试。'));
+      }
       else {
         card.append(metaRow(
           badge('恢复完成', 'success'),
@@ -4924,7 +4967,7 @@ export function createKnowledgeSpace(ctx) {
       policyCard.append(el('h3', undefined, '自动应用历史'));
       for (const entry of status.auto_commit_history) {
         policyCard.append(el('div', 'knowledge-history-row',
-          `${formatTime(entry.created_at)} · ${entry.action} · ${entry.target_id || '-'}${entry.detail?.error ? ` · ${entry.detail.error}` : ''}`));
+          `${formatTime(entry.created_at)} · ${entry.action}${entry.detail?.error ? ' · 最近有异常（已记录诊断日志）' : ''}`));
       }
     }
     grid.append(policyCard);
@@ -4937,9 +4980,9 @@ export function createKnowledgeSpace(ctx) {
     const index = status.index ?? {};
     for (const [label, value] of [
       ['Watcher', `${activity.watcher_running ? '运行中' : '未运行'} · 对账 ${activity.watcher_reconciles ?? 0} · 全量扫描 ${activity.watcher_full_scans ?? 0} · 溢出全量扫描 ${activity.watcher_overflow_full_scans ?? 0} · 自身写入忽略 ${activity.watcher_self_writes_ignored ?? 0} · 最近对账 ${formatUnix(activity.watcher_last_reconcile_at)} · 耗时 ${activity.watcher_last_reconcile_ms ?? 0}ms`],
-      ['Watcher 最近错误', activity.watcher_last_error || '-'],
+      ['Watcher 状态', activity.watcher_last_error ? '最近有异常（已记录诊断日志）' : '正常'],
       ['索引状态', `${index.status || '-'}${index.dirty ? '（dirty）' : ''} · 索引节点 ${index.indexed_nodes ?? '-'}${index.detail ? ` · ${index.detail}` : ''}`],
-      ['Capture / Dream 最近错误', activity.last_error || '-'],
+      ['Capture / Dream 状态', activity.last_error ? '最近有异常（已记录诊断日志）' : '正常'],
       ['待确认 Proposal', String(status.counts?.proposals_pending ?? 0)],
       ['已批准待应用', String(status.counts?.proposals_approved_awaiting_commit ?? 0)],
       ['冲突提案', String(status.counts?.proposals_conflicted ?? 0)],
@@ -4964,7 +5007,7 @@ export function createKnowledgeSpace(ctx) {
     });
     healthHead.append(runHealth);
     healthCard.append(healthHead);
-    if (state.healthError) healthCard.append(errorLine(state.healthError));
+    if (state.healthError) healthCard.append(errorLine(state.healthError, 'maintenance'));
     if (state.health) {
       const health = state.health;
       healthCard.append(el('div', 'knowledge-meta-row', undefined));
@@ -4972,7 +5015,10 @@ export function createKnowledgeSpace(ctx) {
         badge(health.ok ? '健康' : health.status, health.ok ? 'success' : 'error'),
         el('span', 'knowledge-muted', `生成于 ${formatTime(health.generated_at)} · 待处理提案 ${health.pending_proposals} · 待处理事项 ${health.pending_issues}`),
       );
-      if (health.watcher_last_error) healthCard.append(el('div', 'knowledge-error', `Watcher 错误：${health.watcher_last_error}`));
+      if (health.watcher_last_error) {
+        recordDiagnostic('health-watcher', health.watcher_last_error);
+        healthCard.append(el('div', 'knowledge-error', '文件监听最近出现异常，外部修改可能延迟同步；请稍后重试。'));
+      }
       if (health.truncated) healthCard.append(el('div', 'knowledge-warning', '体检发现超过显示上限，以下仅显示前 200 条；完整结果请使用 CLI `leveler mindspace health`。'));
       if (!health.findings?.length) healthCard.append(el('p', 'knowledge-muted', '未发现断链、重复节点、缺失修订、未完成 Intent、隔离记录或索引问题。'));
       for (const finding of health.findings ?? []) {
@@ -5005,7 +5051,7 @@ export function createKnowledgeSpace(ctx) {
     });
     migrationHead.append(previewButton);
     migrationCard.append(migrationHead);
-    if (state.layoutError) migrationCard.append(el('div', 'knowledge-error', state.layoutError));
+    if (state.layoutError) migrationCard.append(errorLine(state.layoutError, 'maintenance'));
     if (state.layoutPlan) {
       const plan = state.layoutPlan;
       for (const [label, value] of [
@@ -5025,7 +5071,8 @@ export function createKnowledgeSpace(ctx) {
         migrationCard.append(el('div', 'knowledge-migration-row', `重命名 ${rename.kind}: ${rename.from} → ${rename.to}`));
       }
       for (const conflict of plan.conflicts ?? []) {
-        migrationCard.append(el('div', 'knowledge-error', `冲突 ${conflict.path}（${conflict.kind}）：${conflict.detail}`));
+        recordDiagnostic('layout-migration', `${conflict.path} · ${conflict.kind} · ${conflict.detail}`);
+        migrationCard.append(el('div', 'knowledge-error', `布局迁移冲突：${conflict.path}`));
       }
       for (const warning of plan.warnings ?? []) {
         migrationCard.append(el('div', 'knowledge-warning', `提示：${warning}`));

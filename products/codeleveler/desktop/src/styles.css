@@ -5989,3 +5989,15 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 @media (max-width: 720px) {
   .ms-graph-settings { width: min(240px, calc(100vw - 24px)); }
 }
+
+/* MindSpace UI V1.3: unified save states and persistent feedback. */
+.ms-pill-muted { color: var(--text-tertiary); background: var(--bg-module); }
+.ms-save-label.ms-save-conflict,
+.ms-save-label.ms-save-recovering { color: color-mix(in srgb, var(--warning) 82%, var(--text-primary)); background: color-mix(in srgb, var(--warning) 13%, transparent); }
+.ms-save-label.ms-save-error,
+.ms-save-label.ms-save-unknown { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
+.ms-save-label.ms-save-readonly { color: var(--text-tertiary); background: var(--bg-module); }
+.ms-banner.ms-banner-success { border-left: 3px solid color-mix(in srgb, var(--success) 72%, transparent); }
+.ms-banner.ms-banner-warning { border-left: 3px solid color-mix(in srgb, var(--warning) 72%, transparent); }
+.ms-banner.ms-banner-error { border-left: 3px solid var(--error); }
+.ms-banner.ms-banner-info { border-left: 3px solid color-mix(in srgb, var(--accent) 65%, transparent); }

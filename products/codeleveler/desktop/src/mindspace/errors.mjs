@@ -1,7 +1,8 @@
-// User-facing error copy for the MindSpace workspace. Primary text is chosen
-// from stable structured codes (protocol error_code / availability / bridge
-// kind / action status), never by matching English diagnostic text. Raw
-// runtime messages stay available as collapsed technical detail.
+// User-facing feedback copy for the MindSpace workspace. Primary text is
+// chosen from stable structured codes (protocol status / error_code /
+// availability / bridge kind / operation action), never by matching English
+// diagnostic text. Raw messages are kept only as diagnostic detail for logs
+// and are never rendered into ordinary UI surfaces.
 
 const AVAILABILITY_LABELS = {
   verified: '可用',
@@ -42,13 +43,30 @@ const ERROR_CODE_COPY = {
   VISUAL_PROVIDER_REJECTED: '视觉服务拒绝了请求',
   VISUAL_REMOTE_RESULT_UNKNOWN: '远端结果尚未确认',
   VISUAL_WORKER_INTERRUPTED: '视觉任务已中断',
+  VISUAL_WORKER_FAILED: '视觉解析未完成，请稍后重试',
+  VISUAL_INVALID_REQUEST: '视觉请求参数无效，未发送请求',
+  VISUAL_CANCELLED: '视觉任务已取消',
   VISUAL_UNKNOWN_REMOTE_REQUIRES_CONFIRMATION: '上次远端结果未知，确认后才能重试',
   VISUAL_STORE_ERROR: '视觉结果保存失败',
+  INVALID_INPUT: '名称或内容不符合规则',
+  PERMISSION_DENIED: '没有访问该位置的权限',
+  FILE_NOT_FOUND: '文件已移动或删除',
+  NOT_FOUND: '目标不存在',
+  ALREADY_EXISTS: '目标位置已存在同名内容',
+  CONFLICT: '内容已变化，未覆盖任何一方',
+  BUSY: '知识服务正忙，请稍后重试',
+  INDEX_UNAVAILABLE: '知识索引暂不可用',
+  CONFIGURATION: '知识空间配置不可用',
+  BACKUP_INVALID: '备份内容无法验证',
+  UNSUPPORTED: '当前操作不受支持',
+  SECRET_DETECTED: '内容中检测到密钥，未保存',
+  IO_ERROR: '文件写入未完成',
+  INTERNAL_ERROR: '知识服务内部错误，操作未完成',
 };
 
 const KIND_COPY = {
   not_sent: '连接已中断，操作未发送；请重新连接后再试。',
-  outcome_unknown: '操作结果尚未确认；系统不会自动重放，请刷新后确认。',
+  outcome_unknown: '操作结果尚未确认；系统不会自动重放，请确认当前状态后再试。',
   closed: '应用正在关闭，操作未完成。',
   rejected: '请求未被执行。',
   transport: '连接已中断，正在重新连接。',
@@ -64,6 +82,8 @@ const CONTEXT_NEUTRAL = {
   note: '暂时无法读取笔记',
   review: '暂时无法读取审核内容',
   query: '暂时无法读取数据',
+  explorer: '暂时无法读取文件列表',
+  history: '暂时无法读取历史版本',
   action: '操作未完成',
   connection: '连接已中断，正在重新连接',
   maintenance: '维护操作未完成',
@@ -73,6 +93,76 @@ const CONTEXT_NEUTRAL = {
 const VISION_UNAVAILABLE_COPY = {
   NO_VISION_MODEL_CONFIGURED: '当前没有可用的视觉模型；请先在设置中配置支持图片输入的模型。',
   DEFAULT_MODEL_NOT_VISION: '当前默认模型不支持图片输入；请选择支持图片输入的视觉模型。',
+};
+
+// Operation-specific user-facing failure copy keyed by the typed action or
+// status. Never keyed by raw diagnostic text.
+const ACTION_EFFECT_COPY = {
+  update_note: '当前修改仍保留。',
+  create_note: '没有写入任何文件。',
+  restore_revision: '当前内容未修改。',
+  create_directory: '没有创建新文件夹。',
+  rename_node: '原文件未修改。',
+  move_node: '原位置未修改。',
+  rename_directory: '原文件夹未修改。',
+  move_directory: '原文件夹未修改。',
+  delete_node: '文件未被删除。',
+  delete_directory: '文件夹未被删除。',
+  restore_trash: '回收站条目仍保留。',
+  import_asset: '没有导入任何资料。',
+  parse_asset: '原始资料未改动。',
+  extract_asset: '原始资料未改动。',
+  forget_asset: '资料未被遗忘。',
+  proposal_decision: '提案保持原状态。',
+  proposal_commit: '内容未被覆盖。',
+  issue_action: '事项保持原状态。',
+  migrate_layout: '布局未修改。',
+  visual: '原始资料未改动。',
+};
+
+const ACTION_FAILURE_COPY = {
+  update_note: '保存失败，当前修改仍保留。',
+  create_note: '无法新建笔记，没有写入任何文件。',
+  restore_revision: '无法恢复历史版本，当前内容未修改。',
+  create_directory: '无法新建文件夹，没有创建任何目录。',
+  rename_node: '无法重命名，原文件未修改。',
+  move_node: '无法移动，原位置未修改。',
+  rename_directory: '无法重命名文件夹，原文件夹未修改。',
+  move_directory: '无法移动文件夹，原文件夹未修改。',
+  delete_node: '无法删除笔记，文件未被删除。',
+  delete_directory: '无法删除文件夹，文件夹未被删除。',
+  restore_trash: '无法恢复，回收站条目仍保留。',
+  import_asset: '无法导入资料，没有写入任何文件。',
+  forget_asset: '无法遗忘资料，原内容未改动。',
+  proposal_decision: '提案操作未完成，提案保持原状态。',
+  proposal_commit: '提交未完成，内容未被覆盖。',
+  issue_action: '事项操作未完成，事项保持原状态。',
+  restore_revision_conflict: '内容已发生变化，未覆盖任何一方；请基于最新内容处理。',
+};
+
+const ACTION_CONFLICT_COPY = {
+  update_note: '保存冲突：这篇笔记已在其他位置被修改，未覆盖任何一方；你的本地修改仍保留为草稿。',
+  create_note: '目标位置已存在同名文件，没有覆盖任何内容。',
+  restore_revision: '当前内容已发生变化，历史版本未恢复。',
+  create_directory: '目标位置已存在同名文件夹，没有覆盖任何内容。',
+  rename_node: '目标文件已存在或内容已变化，未覆盖任何文件。',
+  move_node: '目标位置已存在同名文件或内容已变化，未覆盖任何文件。',
+  rename_directory: '目标文件夹已存在或内容已变化，未覆盖任何文件。',
+  move_directory: '目标位置已存在同名文件夹，未覆盖任何文件。',
+  delete_node: '文件或基线已变化，删除未执行。',
+  delete_directory: '文件夹或基线已变化，删除未执行。',
+  restore_trash: '原位置已被占用或内容已变化，恢复未执行。',
+  import_asset: '目标位置已存在同名资料或内容已变化，未覆盖任何文件。',
+  proposal_commit: '目标内容已变化，提交未覆盖任何一方。',
+};
+
+const ACTION_PERMISSION_COPY = {
+  update_note: '无法保存到该位置，请检查访问权限。当前修改仍保留。',
+  rename_node: '无法重命名：没有写入权限，原文件未修改。',
+  move_node: '无法移动：没有写入权限，原位置未修改。',
+  delete_node: '无法删除：没有写入权限，文件未被删除。',
+  create_note: '无法在该位置新建笔记（权限不足），没有写入任何文件。',
+  create_directory: '无法在该位置新建文件夹（权限不足）。',
 };
 
 function clean(value) {
@@ -98,8 +188,8 @@ export function availabilityLabel(value) {
 
 /**
  * Map a structured runtime/transport failure to concise Chinese primary copy.
- * Returns `{ message, detail, code }`; `detail` keeps the raw diagnostic for a
- * collapsed technical disclosure and is never folded into `message`.
+ * Returns `{ message, detail, code }`; `detail` is diagnostic-only and is
+ * routed to logs by callers, never folded into user-facing copy.
  */
 export function localizeRuntimeError(input, { context = 'default' } = {}) {
   const raw = rawDetail(input);
@@ -130,7 +220,11 @@ export function localizeRuntimeError(input, { context = 'default' } = {}) {
       };
     }
   }
-  return { message: neutral, detail: raw || null, code: clean(input && typeof input === 'object' ? (input.error_code ?? input.code ?? input.kind) : '') || null };
+  return {
+    message: neutral,
+    detail: raw || null,
+    code: clean(input && typeof input === 'object' ? (input.error_code ?? input.code ?? input.kind) : '') || null,
+  };
 }
 
 export function visionUnavailableCopy({ code = null, reason = null } = {}) {
@@ -162,14 +256,38 @@ function actionDetail(result = {}) {
   return message || reason || null;
 }
 
+function actionKeyOf(result = {}, title = '') {
+  const action = clean(result.action);
+  if (action) return action;
+  if (/保存/.test(title)) return 'update_note';
+  if (/重命名.*文件夹/.test(title)) return 'rename_directory';
+  if (/重命名/.test(title)) return 'rename_node';
+  if (/移动.*文件夹/.test(title)) return 'move_directory';
+  if (/移动/.test(title)) return 'move_node';
+  if (/删除.*文件夹/.test(title)) return 'delete_directory';
+  if (/删除/.test(title)) return 'delete_node';
+  if (/恢复最近删除|回收站/.test(title)) return 'restore_trash';
+  if (/新建.*笔记/.test(title)) return 'create_note';
+  if (/新建.*文件夹/.test(title)) return 'create_directory';
+  if (/历史版本/.test(title)) return 'restore_revision';
+  if (/OCR|视觉/.test(title)) return 'visual';
+  return '';
+}
+
+function effectFor(result = {}, fallback = '') {
+  const action = clean(result.action);
+  return ACTION_EFFECT_COPY[action] ?? fallback;
+}
+
 /**
  * Describe a settled MindSpace action result using its typed status and
- * error_code. The backend's English `message`/`reason` is kept as detail.
+ * error_code. `detail` stays diagnostic-only for the controlled log sink.
  */
 export function describeActionResult(label, result = {}) {
   const title = clean(label) || '操作';
   const status = clean(result.status);
   const detail = actionDetail(result);
+  const action = actionKeyOf(result, title);
   if (result.ok) {
     const tone = status === 'conflicted' || status === 'consent_required' ? 'warning' : 'success';
     let message;
@@ -182,22 +300,43 @@ export function describeActionResult(label, result = {}) {
     else message = `${title}已完成`;
     return { tone, message, detail };
   }
-  if (status === 'conflicted') {
+  if (status === 'conflicted' || clean(result.conflict_kind)) {
     return {
       tone: 'warning',
-      message: `${title}未应用：内容已发生变化，未覆盖任何一方；请基于最新内容处理。`,
+      message: ACTION_CONFLICT_COPY[action] ?? `${title}未应用：内容已发生变化，未覆盖任何一方；请基于最新内容处理。`,
       detail,
     };
   }
   const code = clean(result.error_code);
-  if (code && ERROR_CODE_COPY[code]) {
-    return { tone: 'error', message: `${title}未完成：${ERROR_CODE_COPY[code]}`, detail: withCode(code, detail ?? '') };
+  if (code === 'PERMISSION_DENIED') {
+    return {
+      tone: 'error',
+      message: ACTION_PERMISSION_COPY[action] ?? `${title}未完成：没有访问权限，未改动任何文件。`,
+      detail: withCode(code, detail ?? ''),
+    };
+  }
+  if (code && code !== 'INTERNAL_ERROR' && ERROR_CODE_COPY[code]) {
+    const effect = ACTION_EFFECT_COPY[action] ?? '未改动任何内容。';
+    return {
+      tone: 'error',
+      message: `${title}未完成：${ERROR_CODE_COPY[code]}。${effect}`,
+      detail: withCode(code, detail ?? ''),
+    };
   }
   if (status === 'rejected') {
-    return { tone: 'error', message: `${title}未执行：请求被拒绝，请查看技术信息。`, detail };
+    return {
+      tone: 'error',
+      message: `${title}未执行：请求被拒绝，没有修改任何内容。`,
+      detail,
+    };
   }
-  return { tone: 'error', message: `${title}未完成，请查看技术信息。`, detail };
+  if (ACTION_FAILURE_COPY[action]) {
+    return { tone: 'error', message: ACTION_FAILURE_COPY[action], detail };
+  }
+  const effect = effectFor(result, '');
+  return { tone: 'error', message: `${title}未完成。${effect}`, detail };
 }
+
 const PARSE_STATUS_LABELS = {
   parsed: '已解析',
   partial: '部分解析',
@@ -209,7 +348,7 @@ const PARSE_STATUS_LABELS = {
 
 export function parseStatusLabel(value) {
   const key = clean(value);
-  return PARSE_STATUS_LABELS[key] ?? String(value ?? '-');
+  return PARSE_STATUS_LABELS[key] ?? '状态未知';
 }
 
 /**
@@ -232,7 +371,121 @@ export function parseStatusNotice(asset = {}) {
     return { tone: 'error', message: copy.message, detail };
   }
   if (status === 'failed' || raw) {
-    return { tone: 'warning', message: '资料未能完成解析，可尝试重新解析或查看技术信息。', detail };
+    return { tone: 'warning', message: '资料未能完成解析，可尝试重新解析。', detail };
   }
   return { tone: 'info', message: `解析状态：${parseStatusLabel(status)}`, detail };
+}
+
+/** Derive the unified save state shown in the toolbar/status/banner. */
+export function noteSaveUiState(note = {}) {
+  if (note.recovering) {
+    return {
+      state: 'recovering',
+      key: 'recovering',
+      label: note.recovering === 'save' ? '正在确认保存状态…' : '正在恢复草稿…',
+      tone: 'warning',
+      persistent: true,
+    };
+  }
+  if (note.conflict) {
+    return { state: 'conflict', key: 'conflict', label: '保存冲突 · 草稿保留', tone: 'warning', persistent: true };
+  }
+  if (note.saving) {
+    return { state: 'saving', key: 'saving', label: '正在保存…', tone: 'warning', persistent: false };
+  }
+  if (note.saveError) {
+    return note.saveUnknown
+      ? { state: 'unknown_result', key: 'unknown', label: '保存结果未知', tone: 'error', persistent: true }
+      : { state: 'save_failed', key: 'error', label: '保存失败', tone: 'error', persistent: true };
+  }
+  if (note.detail?.content_truncated) {
+    return { state: 'read_only', key: 'readonly', label: '只读', tone: 'muted', persistent: true };
+  }
+  if (note.dirty) {
+    return { state: 'dirty', key: 'dirty', label: '未保存', tone: 'warning', persistent: true };
+  }
+  return { state: 'saved', key: 'saved', label: '已保存', tone: 'ok', persistent: false };
+}
+
+const SAVE_FAILURE_COPY = {
+  PERMISSION_DENIED: '无法保存到该位置，请检查访问权限。当前修改仍保留。',
+  INVALID_INPUT: '保存失败：内容不符合规则。当前修改仍保留。',
+  SECRET_DETECTED: '保存失败：内容中检测到密钥，未写入文件。当前修改仍保留。',
+  FILE_NOT_FOUND: '笔记文件已移动或删除，保存未执行。当前修改仍保留。',
+  NOT_FOUND: '笔记已不在当前空间中，保存未执行。当前修改仍保留。',
+  BUSY: '知识服务正忙，保存未完成。当前修改仍保留，请稍后重试。',
+  INDEX_UNAVAILABLE: '知识索引暂不可用，保存未完成。当前修改仍保留。',
+  CONFLICT: '内容已发生变化，未覆盖任何一方。当前修改仍保留。',
+  IO_ERROR: '文件写入未完成，当前修改仍保留。请检查磁盘与访问权限。',
+};
+
+/**
+ * Copy for a failed or unconfirmed save. Never returns raw backend text.
+ * `detail` is diagnostic-only.
+ */
+export function describeSaveFailure(input, { unknown = false } = {}) {
+  const detail = rawDetail(input);
+  if (unknown) {
+    return {
+      message: '保存结果尚未确认：连接中断或超时。当前修改仍保留，系统不会自动重试覆盖；请确认保存状态。',
+      detail,
+      code: clean(input?.code ?? input?.kind) || null,
+      unknown: true,
+    };
+  }
+  const code = clean(input?.error_code ?? input?.code ?? input?.kind);
+  if (code && SAVE_FAILURE_COPY[code]) {
+    return { message: SAVE_FAILURE_COPY[code], detail: withCode(code, detail), code, unknown: false };
+  }
+  if (code === 'not_sent') {
+    return { message: '连接已中断，保存请求未发送。当前修改仍保留。', detail, code, unknown: false };
+  }
+  if (code === 'outcome_unknown' || input?.outcome === 'unknown') {
+    return {
+      message: '保存结果尚未确认：连接中断，运行时未确认是否写入。当前修改仍保留，系统不会自动重试覆盖。',
+      detail,
+      code,
+      unknown: true,
+    };
+  }
+  if (input?.kind === 'closed') {
+    return { message: '应用正在关闭，保存未完成。当前修改仍保留。', detail, code: 'closed', unknown: false };
+  }
+  return { message: '保存失败，当前修改仍保留。请稍后重试。', detail, code: code || null, unknown: false };
+}
+
+/** Friendly copy for a failed file/action dialog line. */
+export function describeActionFailure(result = {}, { label = '操作' } = {}) {
+  const summary = describeActionResult(label, result);
+  return summary.message;
+}
+
+/** Friendly copy for a transport/bridge failure that never reached a result. */
+export function describeTransportFailure(label, error = {}) {
+  const title = clean(label) || '操作';
+  const friendly = localizeRuntimeError(error, { context: 'action' });
+  const kind = clean(error?.kind ?? error?.code);
+  const outcome = clean(error?.outcome);
+  const detail = friendly.detail || rawDetail(error) || null;
+  if (kind === 'not_sent' || outcome === 'unsent') {
+    return { message: `${title}未发送：连接已中断，请重新连接后再试。`, detail, unknown: false };
+  }
+  if (kind === 'closed') {
+    return { message: `${title}未完成：应用正在关闭，未发送任何写操作。`, detail, unknown: false };
+  }
+  if (kind === 'rejected') {
+    return { message: `${title}未执行：请求被拒绝，没有修改任何内容。`, detail, unknown: false };
+  }
+  if (kind === 'outcome_unknown' || outcome === 'unknown' || error?.timeout) {
+    return { message: `${title}结果未知：未收到运行时确认，系统不会自动重放；请确认当前状态后再试。`, detail, unknown: true };
+  }
+  if (friendly.code && friendly.code !== 'failed' && friendly.code !== 'transport') {
+    return { message: `${title}未完成：${friendly.message}`, detail, unknown: false };
+  }
+  return { message: `${title}未完成，结果尚未确认；已刷新当前状态，请确认后再操作。`, detail, unknown: true };
+}
+
+/** True when a value is safe to render as user-facing copy (no raw codes). */
+export function isUserSafeErrorCode(value) {
+  return Object.prototype.hasOwnProperty.call(ERROR_CODE_COPY, clean(value));
 }

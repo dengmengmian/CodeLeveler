@@ -8,6 +8,7 @@ import {
   proposalRiskLabel, reviewActionLabel, shortId, toneForStatus, assetLocationLabel,
 } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
+import { sanitizeProposalDiffLines, withoutManagedMetadataLines } from './frontmatter.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 
 const PROPOSAL_FILTERS = [
@@ -218,7 +219,7 @@ export function renderReviewView(ws, host) {
       const banner = el('div', 'ms-banner ms-banner-warning');
       const message = proposal.has_conflict || proposal.state === 'conflicted'
         ? '该提案因内容变化存在冲突，未覆盖任何一方；可重新评估或保留人工版本。'
-        : '该提案最近一次处理未成功，请查看技术信息。';
+        : '该提案最近一次处理未成功，可重新评估或稍后重试。';
       banner.append(el('span', 'ms-banner-text', message));
       appendTechnicalDetail(banner, proposal.last_error);
       body.append(banner);
@@ -242,9 +243,13 @@ export function renderReviewView(ws, host) {
         section.append(banner);
       }
       if (target.diff_truncated || target.preview_truncated) section.append(el('div', 'ms-banner ms-banner-warning', '预览或差异已截断；以下仅显示有界内容。'));
-      if (target.diff?.length) {
+      const visibleDiff = sanitizeProposalDiffLines(target.diff ?? [], {
+        baseContent: target.base_content ?? null,
+        candidateContent: target.candidate_content ?? null,
+      });
+      if (visibleDiff.length) {
         const diff = el('div', 'ms-diff');
-        for (const line of target.diff) {
+        for (const line of visibleDiff) {
           const row = el('div', `ms-diff-line ms-diff-${line.kind === 'add' ? 'add' : line.kind === 'remove' ? 'remove' : line.kind === 'truncated' ? 'truncated' : 'context'}`);
           const marker = line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : line.kind === 'truncated' ? '…' : ' ';
           row.append(
@@ -256,7 +261,7 @@ export function renderReviewView(ws, host) {
           diff.append(row);
         }
         section.append(diff);
-      } else {
+      } else if (!target.diff?.length || visibleDiff.length === 0) {
         section.append(el('p', 'ms-muted ms-small', '此提案没有可显示的 Markdown 行差异。'));
       }
       const previews = el('div', 'ms-preview-grid');
@@ -269,7 +274,7 @@ export function renderReviewView(ws, host) {
         const details = el('details', 'ms-preview-box');
         const summary = el('summary', undefined, label);
         const pre = el('pre', 'ms-raw small');
-        pre.textContent = content;
+        pre.textContent = withoutManagedMetadataLines(content);
         details.append(summary, pre);
         previews.append(details);
       }

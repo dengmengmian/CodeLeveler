@@ -241,7 +241,9 @@ export function sanitizePersisted(raw) {
   const drafts = [];
   const draftIds = new Set();
   let draftChars = 0;
+  let conflictChars = 0;
   const noteTabIds = new Set(tabs.filter(tab => tab.type === 'note').map(tab => tab.id));
+  const cleanShort = (value, max) => (typeof value === 'string' && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value) ? value : null);
   for (const item of Array.isArray(raw.drafts) ? raw.drafts.slice(0, 16) : []) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (typeof item.nodeId !== 'string' || !noteTabIds.has(item.nodeId) || draftIds.has(item.nodeId)) continue;
@@ -250,6 +252,24 @@ export function sanitizePersisted(raw) {
     if (item.baseHash != null && (typeof item.baseHash !== 'string' || item.baseHash.length > 128)) continue;
     if (item.baseRevision != null && (typeof item.baseRevision !== 'string' || item.baseRevision.length > 128)) continue;
     if (draftChars + item.draft.length > 1500000) break;
+    let conflict = null;
+    const rawConflict = item.conflict;
+    if (rawConflict && typeof rawConflict === 'object' && !Array.isArray(rawConflict)) {
+      const message = cleanShort(rawConflict.message, 2000) ?? '';
+      const serverContent = typeof rawConflict.serverContent === 'string'
+        && rawConflict.serverContent.length <= 300000
+        && item.draft.length + rawConflict.serverContent.length <= 320000
+        && conflictChars + rawConflict.serverContent.length <= 1500000
+        ? rawConflict.serverContent : null;
+      if (serverContent) conflictChars += serverContent.length;
+      conflict = {
+        message,
+        expectedHash: cleanShort(rawConflict.expectedHash, 128),
+        actualHash: cleanShort(rawConflict.actualHash, 128),
+        actualRevisionId: cleanShort(rawConflict.actualRevisionId, 128),
+        serverContent,
+      };
+    }
     draftChars += item.draft.length;
     draftIds.add(item.nodeId);
     drafts.push({
@@ -258,6 +278,7 @@ export function sanitizePersisted(raw) {
       savedContent: item.savedContent ?? '',
       baseHash: item.baseHash ?? null,
       baseRevision: item.baseRevision ?? null,
+      conflict,
     });
   }
   return {

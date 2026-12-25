@@ -10,7 +10,7 @@ import {
   tags, highlightSelectionMatches, StateEffect, StateField, Decoration, WidgetType,
 } from '../vendor/codemirror6.mjs';
 import {
-  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, isHiddenManagedField, parseFrontmatter, summarizeFrontmatter,
+  FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, isHiddenManagedField, parseFrontmatter, sameManagedMetadata, summarizeFrontmatter,
 } from './frontmatter.mjs';
 
 const highlightStyle = HighlightStyle.define([
@@ -153,6 +153,32 @@ export function createMarkdownEditorAdapter({
     return { ranges, fm, h1 };
   }
 
+  function lineEndWithBreak(text, from) {
+    const end = Math.max(0, Math.min(text.length, Number(from) || 0));
+    const newline = text.indexOf('\n', end);
+    return newline < 0 ? text.length : newline + 1;
+  }
+
+  // System metadata and its delimiters are immutable through every editor
+  // mode. Source mode may edit custom YAML and Markdown body only; the same
+  // ranges are hidden from source decoration and protected programmatically.
+  function protectedSystemRanges(text) {
+    const fm = parseFrontmatter(text);
+    if (!fm.hasFrontmatter) return { ranges: [], fm };
+    const ranges = [];
+    if (fm.openLineEnd > 0) ranges.push({ from: 0, to: Math.min(text.length, fm.openLineEnd), kind: 'delimiter' });
+    if (fm.located?.kind === 'present') {
+      ranges.push({ from: fm.located.closeLineStart, to: Math.min(text.length, fm.bodyStart), kind: 'delimiter' });
+    }
+    for (const field of fm.fields ?? []) {
+      if (!field.managed) continue;
+      const from = Math.max(0, Math.min(text.length, field.lineStart));
+      const to = Math.min(text.length, lineEndWithBreak(text, Math.max(field.lineStart, field.fieldEnd)));
+      if (to > from) ranges.push({ from, to, kind: 'managed' });
+    }
+    return { ranges, fm };
+  }
+
   function buildDecorations(state) {
     const doc = state.doc;
     const text = doc.toString();
@@ -160,9 +186,12 @@ export function createMarkdownEditorAdapter({
     if (frontmatterView !== FRONTMATTER_VIEW_BODY) {
       if (!fm.hasFrontmatter || fm.bodyStart <= 0) return Decoration.none;
       const decorations = [];
-      const hiddenRanges = fm.valid
-        ? fm.fields.filter(field => isHiddenManagedField(field)).map(field => ({ from: field.lineStart, to: field.fieldEnd }))
-        : [];
+      const hiddenRanges = (fm.fields ?? [])
+        .filter(field => isHiddenManagedField(field))
+        .map(field => ({
+          from: field.lineStart,
+          to: Math.min(text.length, lineEndWithBreak(text, Math.max(field.lineStart, field.fieldEnd))),
+        }));
       for (let number = 1; number <= doc.lines; number += 1) {
         const line = doc.line(number);
         if (line.from >= fm.bodyStart) break;
@@ -356,6 +385,22 @@ export function createMarkdownEditorAdapter({
     return tr.docChanged ? retargetSelection(tr, selection) : { selection };
   });
 
+  const metadataGuard = EditorState.transactionFilter.of(tr => {
+    if (bypassGuard || !tr.docChanged) return tr;
+    const text = tr.startState.doc.toString();
+    const { ranges } = protectedSystemRanges(text);
+    if (!ranges.length) return tr;
+    let blocked = false;
+    tr.changes.iterChanges((fromA, toA) => {
+      for (const range of ranges) {
+        if (fromA === toA) {
+          if (fromA >= range.from && fromA < range.to) blocked = true;
+        } else if (fromA < range.to && toA > range.from) blocked = true;
+      }
+    });
+    return blocked ? null : tr;
+  });
+
   // Typing over a selection must collapse to a caret after the inserted text,
   // including replacing a body selection that ends at a protected boundary.
   const typingCollapseFilter = EditorState.transactionFilter.of(tr => {
@@ -490,6 +535,7 @@ export function createMarkdownEditorAdapter({
       themeCompartment.of(EditorView.contentAttributes.of({ 'data-editor-theme': theme })),
       livePreviewField,
       frontmatterField,
+      metadataGuard,
       selectionGuard,
       typingCollapseFilter,
       updateListener,
@@ -562,10 +608,20 @@ export function createMarkdownEditorAdapter({
     return true;
   }
 
-  function dispatchDocument(next, { selection = null, preserveHistory = true } = {}) {
+  function dispatchDocument(next, { selection = null, preserveHistory = false, validateManaged = false } = {}) {
     if (!view) return;
     const current = view.state.doc.toString();
     if (next === current) return;
+    if (validateManaged) {
+      const beforeFm = parseFrontmatter(current);
+      const afterFm = parseFrontmatter(next);
+      const beforeTitle = headingLineAfter(current, beforeFm.bodyStart)?.text ?? null;
+      const afterTitle = headingLineAfter(next, afterFm.bodyStart)?.text ?? null;
+      const titleChanged = beforeTitle !== afterTitle;
+      if (!sameManagedMetadata(current, next, { ignoreValueKeys: titleChanged ? ['mkp_title'] : [] })) {
+        throw new Error('系统元数据受到保护，不能通过普通编辑修改');
+      }
+    }
     let prefix = 0;
     let suffix = 0;
     const maxCommon = Math.min(current.length, next.length);
@@ -659,7 +715,11 @@ export function createMarkdownEditorAdapter({
     },
     /** Apply a programmatic edit (title/properties) without tripping the fold guard. */
     applyDocument(next, options = {}) {
-      dispatchDocument(String(next ?? ''), { selection: options.selection ?? null, preserveHistory: options.preserveHistory !== false });
+      dispatchDocument(String(next ?? ''), {
+        selection: options.selection ?? null,
+        preserveHistory: options.preserveHistory === true,
+        validateManaged: true,
+      });
     },
     getDocument() { return view ? view.state.doc.toString() : ''; },
     focus() {

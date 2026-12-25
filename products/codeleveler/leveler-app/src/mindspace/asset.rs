@@ -198,7 +198,7 @@ impl MindSpaceRuntime {
                     ..UiMindSpaceActionResult::default()
                 }
             }
-            Err(error) => projection::action_failed("import_asset", error.to_string()),
+            Err(error) => projection::action_failed_error("import_asset", &error),
         }
     }
 
@@ -219,7 +219,7 @@ impl MindSpaceRuntime {
                 asset,
                 "Asset re-parsed from verified original bytes.",
             ),
-            Err(error) => projection::action_failed("parse_asset", error.to_string()),
+            Err(error) => projection::action_failed_error("parse_asset", &error),
         }
     }
 
@@ -240,7 +240,7 @@ impl MindSpaceRuntime {
                 asset,
                 "External reference content extracted and indexed.",
             ),
-            Err(error) => projection::action_failed("extract_asset", error.to_string()),
+            Err(error) => projection::action_failed_error("extract_asset", &error),
         }
     }
 
@@ -292,7 +292,7 @@ impl MindSpaceRuntime {
                     ..UiMindSpaceActionResult::default()
                 }
             }
-            Err(error) => projection::action_failed("forget_asset", error.to_string()),
+            Err(error) => projection::action_failed_error("forget_asset", &error),
         }
     }
 

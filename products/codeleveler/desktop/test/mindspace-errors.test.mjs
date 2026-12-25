@@ -99,7 +99,8 @@ test('action results use canonical Chinese copy by structured status and keep ra
   assert.match(providerMissing.message, /当前没有可用的视觉模型/);
   assert.ok(!providerMissing.message.includes('no model'));
   const plainFailure = describeActionResult('提交提案', { ok: false, status: 'failed', message: 'unexpected internal failure' });
-  assert.equal(plainFailure.message, '提交提案未完成，请查看技术信息。');
+  assert.equal(plainFailure.message, '提交提案未完成。');
+  assert.ok(!plainFailure.message.includes('技术信息'));
   assert.equal(plainFailure.detail, 'unexpected internal failure');
   assert.ok(!plainFailure.message.includes('unexpected'));
 });
@@ -107,14 +108,15 @@ test('asset parse status labels and notices hide raw runtime parse strings', () 
   assert.equal(parseStatusLabel('text_unavailable'), '无文本层');
   assert.equal(parseStatusLabel('failed'), '解析失败');
   assert.equal(parseStatusLabel('parsed'), '已解析');
-  assert.equal(parseStatusLabel('future_status'), 'future_status');
+  assert.equal(parseStatusLabel('future_status'), '状态未知');
+  assert.ok(!parseStatusLabel('future_status').includes('future'));
   const scan = parseStatusNotice({ parse_status: 'text_unavailable', parse_error: 'no extractable text', available: true });
   assert.match(scan.message, /没有可提取的文本层/);
   assert.match(scan.message, /OCR/);
   assert.ok(!scan.message.includes('no extractable'));
   assert.equal(scan.detail, 'no extractable text');
   const corrupt = parseStatusNotice({ parse_status: 'failed', parse_error: 'PDF is corrupt or unreadable: xref', available: true });
-  assert.equal(corrupt.message, '资料未能完成解析，可尝试重新解析或查看技术信息。');
+  assert.equal(corrupt.message, '资料未能完成解析，可尝试重新解析。');
   assert.equal(corrupt.detail, 'PDF is corrupt or unreadable: xref');
   assert.ok(!corrupt.message.includes('corrupt'));
   const denied = parseStatusNotice({ parse_status: 'failed', parse_error: 'raw permission denied', available: false, availability: 'external_permission_denied' });

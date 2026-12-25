@@ -62,6 +62,62 @@ pub enum MindSpaceError {
     BackupInvalid(String),
 }
 
+impl MindSpaceError {
+    /// Stable machine-readable classification for host/UI feedback. Never
+    /// derived from diagnostic message text.
+    pub fn code(&self) -> &'static str {
+        fn io_code(kind: std::io::ErrorKind) -> &'static str {
+            match kind {
+                std::io::ErrorKind::PermissionDenied => "PERMISSION_DENIED",
+                std::io::ErrorKind::NotFound => "FILE_NOT_FOUND",
+                std::io::ErrorKind::AlreadyExists => "ALREADY_EXISTS",
+                _ => "IO_ERROR",
+            }
+        }
+        fn path_code(error: &PathSafetyError) -> &'static str {
+            match error {
+                PathSafetyError::Symlink(_) => "PERMISSION_DENIED",
+                PathSafetyError::Io { source, .. } | PathSafetyError::Inspect { source, .. } => {
+                    io_code(source.kind())
+                }
+                PathSafetyError::RelativePath(_)
+                | PathSafetyError::Traversal(_)
+                | PathSafetyError::EscapesScope(_)
+                | PathSafetyError::NotRegularFile(_)
+                | PathSafetyError::TooLarge { .. } => "INVALID_INPUT",
+            }
+        }
+        fn exchange_code(error: &ExchangeError) -> &'static str {
+            match error {
+                ExchangeError::Path(inner) => path_code(inner),
+                ExchangeError::HashMismatch { .. } => "CONFLICT",
+                ExchangeError::UnsupportedPlatform => "UNSUPPORTED",
+                ExchangeError::Io { source, .. } => io_code(source.kind()),
+                ExchangeError::RollbackFailed { .. } => "IO_ERROR",
+            }
+        }
+        match self {
+            Self::InvalidId(_) | Self::InvalidModel(_) | Self::Markdown(_) | Self::Blob(_) => {
+                "INVALID_INPUT"
+            }
+            Self::SecretDetected(_) => "SECRET_DETECTED",
+            Self::Config(_) | Self::NotInitialized(_) => "CONFIGURATION",
+            Self::StateDb(_) | Self::Json(_) => "INTERNAL_ERROR",
+            Self::Index(_) | Self::IndexNotReady(_) => "INDEX_UNAVAILABLE",
+            Self::Io { source, .. } => io_code(source.kind()),
+            Self::Path(inner) => path_code(inner),
+            Self::Exchange(inner) => exchange_code(inner),
+            Self::Proposal(_) | Self::Forget(_) => "INTERNAL_ERROR",
+            Self::NotFound(_) => "NOT_FOUND",
+            Self::Conflict(_) | Self::StaleLease(_) | Self::HashMismatch(_) => "CONFLICT",
+            Self::Forbidden(_) => "PERMISSION_DENIED",
+            Self::Unsupported(_) => "UNSUPPORTED",
+            Self::Busy(_) => "BUSY",
+            Self::BackupInvalid(_) => "BACKUP_INVALID",
+        }
+    }
+}
+
 impl From<crate::ids::IdError> for MindSpaceError {
     fn from(error: crate::ids::IdError) -> Self {
         Self::InvalidId(error.to_string())
@@ -81,3 +137,52 @@ impl From<serde_yaml::Error> for MindSpaceError {
 }
 
 pub type MindSpaceResult<T> = std::result::Result<T, MindSpaceError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_codes_follow_structured_variants_not_message_text() {
+        assert_eq!(
+            MindSpaceError::Forbidden("Permission denied in diagnostic text".to_owned()).code(),
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            MindSpaceError::Conflict("CAS_MISMATCH".to_owned()).code(),
+            "CONFLICT"
+        );
+        assert_eq!(
+            MindSpaceError::NotFound("missing".to_owned()).code(),
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            MindSpaceError::Io {
+                path: PathBuf::from("/private/vault/note.md"),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            }
+            .code(),
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            MindSpaceError::Io {
+                path: PathBuf::from("/private/vault/note.md"),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            }
+            .code(),
+            "FILE_NOT_FOUND"
+        );
+        assert_eq!(
+            MindSpaceError::Exchange(ExchangeError::HashMismatch {
+                expected: "a".to_owned(),
+                actual: "b".to_owned(),
+            })
+            .code(),
+            "CONFLICT"
+        );
+        assert_eq!(
+            MindSpaceError::Path(PathSafetyError::Symlink(PathBuf::from("/x"))).code(),
+            "PERMISSION_DENIED"
+        );
+    }
+}

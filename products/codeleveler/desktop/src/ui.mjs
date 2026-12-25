@@ -132,11 +132,24 @@ let toastTimer = null;
 export function toast(text, { tone = 'info', holdMs = 3000, action = null } = {}) {
   toastHost ??= el('div', 'toast-host');
   if (!toastHost.isConnected) document.body.append(toastHost);
+  const message = String(text ?? '');
+  const existing = toastHost.firstElementChild;
+  // Collapse repeated identical notices into the visible toast instead of
+  // stacking or re-animating duplicate feedback.
+  if (existing && existing.dataset.tone === tone && !action && !existing.querySelector('.toast-action')
+    && existing.querySelector('.toast-text')?.textContent === message) {
+    clearTimeout(toastTimer);
+    toastHost.replaceChildren(existing);
+    toastTimer = setTimeout(() => dismissToast(existing), holdMs);
+    return;
+  }
   const node = el('div', 'toast');
   node.dataset.tone = tone;
-  node.setAttribute('role', 'alert');
+  node.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  node.setAttribute('aria-live', tone === 'error' ? 'assertive' : 'polite');
+  node.setAttribute('aria-atomic', 'true');
   const glyph = { success: 'checkCircle', error: 'xCircle', warning: 'alert', info: 'info' }[tone] ?? 'info';
-  node.append(icon(glyph, { size: 16 }), el('span', 'toast-text', text));
+  node.append(icon(glyph, { size: 16 }), el('span', 'toast-text', message));
   if (action) {
     const button = el('button', 'toast-action', action.label);
     button.type = 'button';

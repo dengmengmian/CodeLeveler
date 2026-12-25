@@ -6,7 +6,7 @@ import { el, iconNode, confirmDialog } from '../ui.mjs';
 import { renderMarkdown, scrollToHeading } from '../markdown.mjs';
 import { createMarkdownEditorAdapter } from './editor-adapter.mjs';
 import {
-  displayValue, getTitle, isHiddenManagedField, parseFrontmatter, readingParts, updateFrontmatterField, updateTitle,
+  displayValue, getTitle, managedMetadataSignature, parseFrontmatter, readingParts, updateFrontmatterField, updateTitle, withoutManagedMetadataLines,
 } from './frontmatter.mjs';
 import { formatTime, parseWikilinkInner } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
@@ -121,13 +121,13 @@ export function renderNoteView(ws, host, nodeId) {
     let next;
     try {
       next = mutator(current);
+      if (next === current) return true;
+      if (adapter) adapter.applyDocument(next, { preserveHistory: false });
+      else note.draft = next;
     } catch (error) {
-      ws.toast(error?.message || '无法更新文档', { tone: 'warning', holdMs: 2600 });
+      ws.toast(error?.message || '无法更新文档', { tone: 'warning', holdMs: 3000 });
       return false;
     }
-    if (next === current) return true;
-    if (adapter) adapter.applyDocument(next);
-    else note.draft = next;
     ws.noteDraftChanged(nodeId, next);
     return true;
   }
@@ -288,17 +288,20 @@ export function renderNoteView(ws, host, nodeId) {
       warning.setAttribute('role', 'alert');
       warning.append(
         iconNode('alert', { size: 14 }),
-        el('span', undefined, `Frontmatter 无法解析：${fm.errorMessage || '格式无效'}。已保留完整原文，未把 YAML 当正文渲染。`),
+        el('span', undefined, `文档 Frontmatter 无法解析：${fm.errorMessage || '格式无效'}。原始内容已保留，没有被当作正文覆盖。`),
       );
-      const source = el('button', 'button secondary small', '切到完整源码修复');
+      const source = el('button', 'button secondary small', '查看可修复区域');
       source.type = 'button';
       source.addEventListener('click', () => ws.setNoteMode(nodeId, 'source'));
       warning.append(source);
       article.append(warning);
-      const raw = el('pre', 'ms-raw ms-invalid-source');
-      raw.setAttribute('aria-label', '完整原始 Markdown（只读）');
-      raw.textContent = contentText;
-      article.append(raw);
+      const safe = withoutManagedMetadataLines(contentText).replace(/^\s*\n/, '');
+      if (safe.trim()) {
+        const raw = el('pre', 'ms-raw ms-invalid-source');
+        raw.setAttribute('aria-label', 'Markdown 诊断内容（系统元数据已隐藏）');
+        raw.textContent = safe;
+        article.append(raw);
+      }
       return;
     }
     const reading = readingParts(contentText);
@@ -376,121 +379,83 @@ export function renderNoteView(ws, host, nodeId) {
     }
   }
 
-  function buildProperties(article, contentText, { syncTitle = null } = {}) {
+  function buildProperties(article, contentText, { readOnly = false } = {}) {
     const fm = parseFrontmatter(contentText);
     if (!fm.hasFrontmatter || fm.fields.length === 0) return;
     if (!fm.valid) {
+      if (readOnly) return;
       const warning = el('div', 'ms-banner ms-banner-warning');
       warning.setAttribute('role', 'alert');
-      warning.append(el('span', undefined, `Frontmatter 无法解析：${fm.errorMessage || '格式无效'}。已保留完整源码，请在源码模式修复。`));
+      warning.append(el('span', undefined, 'Frontmatter 暂时无法解析；原始内容已保留，请先修复格式后再编辑属性。'));
       article.append(warning);
       return;
     }
+    // System `mkp_*` fields never enter the ordinary Properties panel. Only
+    // fields owned by the user are projected and editable here.
+    const customFields = fm.fields.filter(field => !field.managed);
+    if (!customFields.length) return;
     const details = el('details', 'ms-properties ms-frontmatter-widget');
-    details.open = Boolean(note.propertiesOpen);
+    details.open = readOnly ? true : Boolean(note.propertiesOpen);
     details.dataset.frontmatterState = 'valid';
     details.addEventListener('toggle', () => { note.propertiesOpen = details.open; });
-    const visibleFields = fm.fields.filter(field => !isHiddenManagedField(field));
     const summary = el('summary', 'ms-properties-summary');
-    const managedCount = visibleFields.filter(field => field.managed).length;
-    const customCount = visibleFields.filter(field => !field.managed).length;
+    const toggleLabel = el('span', 'ms-properties-toggle', details.open ? '收起' : '展开');
     summary.append(
-      el('span', 'ms-properties-title', `属性 ${visibleFields.length}`),
-      el('span', 'ms-properties-meta', `属性摘要 · MindSpace 元数据 ${managedCount} · 自定义属性 ${customCount}`),
-      el('span', 'ms-properties-toggle', details.open ? '收起' : '展开'),
+      el('span', 'ms-properties-title', `属性 ${customFields.length}`),
+      toggleLabel,
     );
     details.addEventListener('toggle', () => {
-      const toggle = details.querySelector('.ms-properties-toggle');
-      if (toggle) toggle.textContent = details.open ? '收起' : '展开';
+      toggleLabel.textContent = details.open ? '收起' : '展开';
     });
     details.append(summary);
     const list = el('div', 'ms-properties-list');
-    for (const field of visibleFields) {
+    for (const field of customFields) {
       const row = el('div', 'ms-properties-row');
       row.dataset.fieldKey = field.key;
-      row.dataset.fieldManaged = String(Boolean(field.managed));
+      row.dataset.fieldManaged = 'false';
       const labelWrap = el('div', 'ms-property-label');
-      labelWrap.append(el('span', 'ms-property-key', field.label || field.key));
-      if (field.key !== field.label) labelWrap.append(el('code', 'ms-property-raw-key', field.key));
-      if (field.managed) labelWrap.append(el('span', 'ms-property-managed', '托管'));
+      labelWrap.append(el('span', 'ms-property-key', field.key));
       row.append(labelWrap);
-      const editableCustom = !field.managed && field.editable;
-      const editableTitle = field.key === 'mkp_title';
-      const editableStatus = field.key === 'mkp_status';
-      if (editableCustom || editableTitle || editableStatus) {
+      if (readOnly) {
+        const valueText = field.multiline && typeof field.value === 'string'
+          ? (() => {
+              const lines = field.value.split('\n');
+              return lines.slice(0, 6).join('\n') + (lines.length > 6 ? '\n…' : '');
+            })()
+          : displayValue(field);
+        row.append(el('div', 'ms-property-readonly', valueText));
+        list.append(row);
+        continue;
+      }
+      if (field.editable) {
         const error = el('div', 'ms-property-error');
+        error.setAttribute('role', 'alert');
         error.hidden = true;
-        let control;
-        let original;
-        let commit;
-        if (editableStatus) {
-          control = el('select', 'ms-select ms-property-input');
-          const currentStatus = String(field.value ?? '').trim() || 'active';
-          const options = [['active', 'active'], ['draft', 'draft'], ['archived', 'archived']];
-          if (!options.some(([value]) => value === currentStatus)) options.unshift([currentStatus, currentStatus]);
-          for (const [value, label] of options) {
-            const option = el('option', undefined, label);
-            option.value = value;
-            control.append(option);
+        const control = el('input', 'ms-input ms-property-input');
+        control.type = 'text';
+        control.value = Array.isArray(field.value) ? field.value.join(', ') : (field.value == null ? '' : String(field.value));
+        control.setAttribute('aria-label', `编辑属性 ${field.key}`);
+        control.dataset.fieldKey = field.key;
+        let original = control.value;
+        const commit = () => {
+          if (control.value === original) return;
+          const current = adapter ? adapter.getDocument() : documentFor(note);
+          let next;
+          try {
+            next = updateFrontmatterField(current, field.key, control.value);
+            if (adapter) adapter.applyDocument(next, { preserveHistory: false });
+            else note.draft = next;
+          } catch (err) {
+            error.textContent = err?.message || '属性值无效，已保留原文';
+            error.hidden = false;
+            return;
           }
-          control.value = currentStatus;
-          original = control.value;
-          control.setAttribute('aria-label', '编辑属性 mkp_status');
-          control.dataset.fieldKey = field.key;
-          commit = () => {
-            if (control.value === original) return;
-            const current = adapter ? adapter.getDocument() : documentFor(note);
-            let next;
-            try {
-              next = updateFrontmatterField(current, field.key, control.value, { allowManaged: true });
-            } catch (err) {
-              error.textContent = err?.message || '属性值无效，已保留原文';
-              error.hidden = false;
-              control.value = original;
-              return;
-            }
-            error.hidden = true;
-            if (adapter) adapter.applyDocument(next);
-            else note.draft = next;
-            ws.noteDraftChanged(nodeId, next);
-            original = control.value;
-          };
-        } else {
-          control = el('input', 'ms-input ms-property-input');
-          control.type = 'text';
-          control.value = Array.isArray(field.value) ? field.value.join(', ') : (field.value == null ? '' : String(field.value));
-          control.setAttribute('aria-label', `编辑属性 ${field.key}`);
-          control.dataset.fieldKey = field.key;
-          original = control.value;
-          commit = () => {
-            if (control.value === original) return;
-            const current = adapter ? adapter.getDocument() : documentFor(note);
-            let next;
-            try {
-              next = editableTitle
-                ? updateTitle(current, control.value.trim())
-                : updateFrontmatterField(current, field.key, control.value);
-            } catch (err) {
-              error.textContent = err?.message || '属性值无效，已保留原文';
-              error.hidden = false;
-              return;
-            }
-            error.hidden = true;
-            if (adapter) adapter.applyDocument(next);
-            else note.draft = next;
-            ws.noteDraftChanged(nodeId, next);
-            if (editableTitle) {
-              const updatedTitle = getTitle(next, currentTitle);
-              original = updatedTitle;
-              control.value = updatedTitle;
-              syncTitle?.(updatedTitle);
-            } else {
-              const refreshed = parseFrontmatter(next).fields.find(item => item.key === field.key);
-              original = refreshed ? (Array.isArray(refreshed.value) ? refreshed.value.join(', ') : String(refreshed.value ?? '')) : control.value;
-              control.value = original;
-            }
-          };
-        }
+          error.hidden = true;
+          ws.noteDraftChanged(nodeId, next);
+          const refreshed = parseFrontmatter(next).fields.find(item => item.key === field.key);
+          original = refreshed ? (Array.isArray(refreshed.value) ? refreshed.value.join(', ') : String(refreshed.value ?? '')) : control.value;
+          control.value = original;
+        };
         control.addEventListener('change', commit);
         control.addEventListener('keydown', event => {
           if (event.key === 'Enter') { event.preventDefault(); control.blur(); }
@@ -503,13 +468,11 @@ export function renderNoteView(ws, host, nodeId) {
         const value = el('div', 'ms-property-readonly', displayValue(field));
         if (field.multiline && typeof field.value === 'string') value.textContent = field.value.split('\n').slice(0, 4).join('\n');
         row.append(value);
-        if (!field.managed && !field.editable) {
-          const jump = el('button', 'button ghost small ms-property-source', '源码编辑');
-          jump.type = 'button';
-          jump.title = `在完整源码中编辑 ${field.key}`;
-          jump.addEventListener('click', () => ws.openFieldSource(nodeId, field.key));
-          row.append(jump);
-        }
+        const jump = el('button', 'button ghost small ms-property-source', '源码编辑');
+        jump.type = 'button';
+        jump.title = `在源码中编辑 ${field.key}`;
+        jump.addEventListener('click', () => ws.openFieldSource(nodeId, field.key));
+        row.append(jump);
       }
       list.append(row);
     }
@@ -590,10 +553,17 @@ export function renderNoteView(ws, host, nodeId) {
     const box = el('section', 'ms-conflict');
     box.setAttribute('role', 'alert');
     box.append(el('h3', undefined, '保存冲突：未覆盖任何一方内容'));
-    box.append(el('p', undefined, conflict.message || '笔记在此次编辑期间发生了变化，未覆盖任何一方。'));
-    appendTechnicalDetail(box, conflict.detail);
-    const serverText = conflict.serverContent ?? '（未取得服务器内容；请重新加载）';
-    const chunks = conflict.serverContent != null ? lineDiffChunks(state.draft || conflict.localDraft || '', serverText) : { local: state.draft || conflict.localDraft || '', server: serverText };
+    box.append(el('p', undefined, conflict.message || '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。'));
+    const localRaw = state.draft || conflict.localDraft || '';
+    const localView = withoutManagedMetadataLines(localRaw);
+    const serverRaw = conflict.serverContent;
+    const serverView = serverRaw != null ? withoutManagedMetadataLines(serverRaw) : null;
+    const serverText = serverView ?? '（未取得服务器内容；请重新加载）';
+    const chunks = serverRaw != null
+      ? lineDiffChunks(localView, serverView)
+      : { local: localView, server: serverText };
+    const metadataDiffers = serverRaw != null
+      && managedMetadataSignature(localRaw) !== managedMetadataSignature(serverRaw);
     const compare = el('div', 'ms-conflict-compare');
     const left = el('div', 'ms-conflict-side');
     left.append(el('h4', undefined, '我的本地草稿'));
@@ -607,8 +577,8 @@ export function renderNoteView(ws, host, nodeId) {
     right.append(rightPre);
     compare.append(left, right);
     box.append(compare);
+    if (metadataDiffers) box.append(el('p', 'ms-muted', '系统管理信息也存在差异（原始字段已隐藏）；请重新加载服务器版本或以服务器版本为基线保存草稿。'));
     if (chunks.omitted) box.append(el('p', 'ms-muted', '文档较大，差异按完整文本并排显示。'));
-    box.append(el('p', 'ms-muted', `基线哈希 ${conflict.expectedHash || '-'} · 当前哈希 ${conflict.actualHash || '-'} · 当前修订 ${conflict.actualRevisionId || '-'}`));
     const actions = el('div', 'ms-row ms-conflict-actions');
     const busy = Boolean(ws.state.action);
     const copy = el('button', 'button secondary small', '复制本地草稿');
@@ -698,9 +668,12 @@ export function renderNoteView(ws, host, nodeId) {
       banner.setAttribute('role', 'alert');
       banner.append(el('span', 'ms-banner-text', note.saveError));
       if (!note.saving) {
-        const retry = el('button', 'button secondary small', note.saveUnknown ? '确认状态并重试保存' : '重试保存');
+        const retry = el('button', 'button secondary small', note.saveUnknown ? '确认保存状态' : '重试保存');
         retry.type = 'button';
-        retry.addEventListener('click', () => ws.saveNote(nodeId));
+        retry.addEventListener('click', () => {
+          if (note.saveUnknown) ws.confirmUnknownSave?.(nodeId);
+          else ws.saveNote(nodeId);
+        });
         banner.append(retry);
       }
       article.append(banner);
@@ -712,8 +685,9 @@ export function renderNoteView(ws, host, nodeId) {
       titleNode.textContent = title;
       article.append(titleNode);
       if (detail.content_truncated) {
-        article.append(el('div', 'ms-banner ms-banner-warning', `笔记内容超过显示上限（共 ${detail.content_bytes} 字节），仅显示前一部分，当前为只读状态。`));
+        article.append(el('div', 'ms-banner ms-banner-warning', '笔记内容超过显示上限，当前只读显示前一部分，不会修改原文件。'));
       }
+      buildProperties(article, content, { readOnly: true });
       buildReading(article, content, notePath, title);
       ws.setActiveEditor(null);
       return;
@@ -721,7 +695,7 @@ export function renderNoteView(ws, host, nodeId) {
 
     const editingSource = mode === 'source';
     if (detail.content_truncated) {
-      article.append(el('div', 'ms-state ms-error', '内容超过显示上限，只能只读查看，避免覆盖完整文件。'));
+      article.append(el('div', 'ms-state ms-error', '这篇笔记超过编辑上限，当前为只读；原文件不会被覆盖。'));
       return;
     }
 
@@ -776,12 +750,7 @@ export function renderNoteView(ws, host, nodeId) {
       titleInput.addEventListener('blur', commitTitle);
       article.append(titleInput);
     if (!editingSource) {
-      buildProperties(article, content, {
-        syncTitle: value => {
-          titleInput.textContent = value;
-          currentTitle = value;
-        },
-      });
+      buildProperties(article, content);
     }
 
     const editorWrap = el('div', 'ms-editor-wrap');
