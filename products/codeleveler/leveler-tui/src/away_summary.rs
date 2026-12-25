@@ -16,6 +16,15 @@ use crate::state::AppState;
 /// structured goal recap. Those are the same `※ 回顾` row; a second call would
 /// only repeat it.
 pub fn request(state: &mut AppState) -> Option<Effect> {
+    // A Bot conversation has no unlabelled post-turn recall/suggestion model
+    // call: an idle Bot must produce zero automatic model requests.
+    if state
+        .session_identity
+        .as_ref()
+        .is_some_and(|identity| identity.kind == "bot")
+    {
+        return None;
+    }
     if state.away_summary_pending || state.is_busy() {
         return None;
     }

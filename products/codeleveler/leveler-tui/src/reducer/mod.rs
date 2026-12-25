@@ -336,7 +336,12 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             // History owns the restored transcript; ask only after its matching
             // response, while the user has left this input window untouched.
+            let bot_session = state
+                .session_identity
+                .as_ref()
+                .is_some_and(|identity| identity.kind == "bot");
             if restored_history
+                && !bot_session
                 && state.status == RuntimeStatus::Idle
                 && state.prompt_suggestion_allowed
                 && state.composer.is_empty()
@@ -352,7 +357,11 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                     .transcript
                     .last_turn_end()
                     .is_some_and(|turn| terminal_allows_generated_recap(turn.status));
-            if successful_turn && state.composer.is_empty() && state.prompt_suggestion.is_none() {
+            if successful_turn
+                && !bot_session
+                && state.composer.is_empty()
+                && state.prompt_suggestion.is_none()
+            {
                 effects.push(Effect::Send(ClientCommand::RequestPromptSuggestion {
                     session_id: state.session_id.clone(),
                 }));

@@ -10244,6 +10244,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestPromptSuggestion { session_id } => {
+                // Auxiliary assists are ordinary-chat affordances. A Bot
+                // session must stay idle without automatic model requests, and
+                // its turn context belongs to the Bot identity, not an
+                // unlabelled assist call.
+                if self
+                    .app
+                    .session_identity_ref(&session_id)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
+                {
+                    return Ok(());
+                }
                 spawn_auxiliary_assist(
                     self.app.clone(),
                     self.active.clone(),
@@ -10256,6 +10269,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 Ok(())
             }
             ClientCommand::RequestAwaySummary { session_id } => {
+                if self
+                    .app
+                    .session_identity_ref(&session_id)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    .is_some_and(|identity| identity.kind == crate::bot::service::BOT_IDENTITY_KIND)
+                {
+                    return Ok(());
+                }
                 spawn_auxiliary_assist(
                     self.app.clone(),
                     self.active.clone(),

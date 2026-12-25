@@ -996,9 +996,9 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(38),
+            Constraint::Percentage(44),
             Constraint::Length(2),
-            Constraint::Percentage(62),
+            Constraint::Percentage(54),
         ])
         .split(body);
     render_list(frame, columns[0], state, &theme);
@@ -1049,7 +1049,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         let marker = if bot.accessible_here {
             marker
         } else {
-            format!("{marker} [other workspace]")
+            format!("{marker} [remote]")
         };
         lines.push(Line::from(vec![Span::styled(
             format!(

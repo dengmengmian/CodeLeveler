@@ -548,3 +548,18 @@ fn soul_editor_and_delete_confirmation_use_typed_commands() {
             if matches!(request.as_ref(), BotRequest::Delete { .. })
     )));
 }
+
+#[test]
+fn bot_conversation_never_requests_automatic_idle_assists() {
+    let mut state = fresh_state();
+    state.session_identity = Some(UiSessionIdentity {
+        kind: "bot".into(),
+        id: "bot_alpha".into(),
+        name: "Alpha Bot".into(),
+    });
+    assert!(
+        leveler_tui::away_summary::request(&mut state).is_none(),
+        "a Bot conversation must not start an automatic recap model call"
+    );
+    assert!(!state.away_summary_pending);
+}

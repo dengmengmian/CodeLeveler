@@ -147,6 +147,20 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         let _ = ask_bots(&client, request).await;
     }
     let _ = client.snapshot(&session).await.unwrap();
+    // A client may ask for post-turn assists; a Bot session must ignore them
+    // rather than starting an unlabelled model request.
+    client
+        .send(ClientCommand::RequestPromptSuggestion {
+            session_id: session.clone(),
+        })
+        .await
+        .expect("send prompt suggestion request");
+    client
+        .send(ClientCommand::RequestAwaySummary {
+            session_id: session.clone(),
+        })
+        .await
+        .expect("send away summary request");
     // Wait longer than any status refresh interval without submitting work.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(
