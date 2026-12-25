@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isHiddenManagedField, updateFrontmatterField, updateTitle, parseFrontmatter,
+  isHiddenManagedField, updateFrontmatterField, updateFrontmatterList, updateTitle, parseFrontmatter,
   managedFrontmatterLineNumbers, managedMetadataSignature, sameManagedMetadata, sanitizeProposalDiffLines, withoutManagedMetadataLines,
 } from '../src/mindspace/frontmatter.mjs';
 import {
@@ -231,4 +231,26 @@ test('V1.3.1 initialization states and setup failures map structured codes to Ch
   const unknown = describeSetupFailure({ ok: false, status: 'failed', error_code: 'STATE_INCOMPLETE', message: raw });
   assert.match(unknown.message, /上次创建未完成/);
   assert.match(unknown.message, /不会被删除/);
+});
+
+test('updateFrontmatterList edits both block and flow tag arrays while preserving system metadata', () => {
+  const blockNote = [
+    '---',
+    'mkp_node: nd_0123456789abcdefghjkmnpqrs',
+    'tags:',
+    '  - 产品调研',
+    '  - AI工具',
+    'status: 进行中',
+    '---',
+    '# 标题',
+  ].join('\n');
+  const updated = updateFrontmatterList(blockNote, 'tags', ['产品调研', '知识空间', 'UX']);
+  const parsed = parseFrontmatter(updated);
+  assert.equal(parsed.valid, true);
+  assert.deepEqual(parsed.custom.find(f => f.key === 'tags')?.value, ['产品调研', '知识空间', 'UX']);
+  assert.equal(sameManagedMetadata(blockNote, updated), true);
+  const flowUpdated = updateFrontmatterList(NOTE, 'tags', ['架构', '本地优先']);
+  assert.equal(sameManagedMetadata(NOTE, flowUpdated), true);
+  assert.deepEqual(parseFrontmatter(flowUpdated).custom.find(f => f.key === 'tags')?.value, ['架构', '本地优先']);
+  assert.throws(() => updateFrontmatterList(NOTE, 'mkp_tags', ['x']), /系统元数据只读|不存在/);
 });

@@ -7,7 +7,7 @@ import {
   EditorState, EditorSelection, Compartment, EditorView, keymap, drawSelection,
   dropCursor, highlightActiveLine, history, historyKeymap, defaultKeymap, indentWithTab,
   markdown, markdownLanguage, markdownKeymap, syntaxHighlighting, HighlightStyle, bracketMatching,
-  tags, highlightSelectionMatches, StateEffect, StateField, Decoration, WidgetType,
+  tags, highlightSelectionMatches, search, searchKeymap, StateEffect, StateField, Decoration, WidgetType,
 } from '../vendor/codemirror6.mjs';
 import {
   FRONTMATTER_VIEW_BODY, FRONTMATTER_VIEW_SOURCE, headingLineAfter, isHiddenManagedField, parseFrontmatter, sameManagedMetadata, summarizeFrontmatter,
@@ -509,6 +509,8 @@ export function createMarkdownEditorAdapter({
       bracketMatching(),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      search(),
+      keymap.of(searchKeymap),
       EditorState.tabSize.of(2),
       EditorState.lineSeparator.of('\n'),
       markdown({ base: markdownLanguage }),
@@ -766,6 +768,18 @@ export function createMarkdownEditorAdapter({
       if (!view) return null;
       const range = view.state.selection.main;
       return { anchor: range.anchor, head: range.head, from: range.from, to: range.to };
+    },
+    getCursorCoords() {
+      if (!view) return null;
+      try {
+        const pos = view.state.selection.main.head;
+        const c = view.coordsAtPos(pos);
+        return c ? { left: c.left, right: c.right, top: c.top, bottom: c.bottom } : null;
+      } catch { return null; }
+    },
+    openSearch() {
+      if (!view) return false;
+      try { const entry = searchKeymap.find(k => k.key === 'Mod-f'); if (entry?.run) { view.focus(); return Boolean(entry.run(view)); } return false; } catch { return false; }
     },
     getSelectionRect() {
       if (!view) return null;

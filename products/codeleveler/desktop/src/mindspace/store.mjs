@@ -10,8 +10,8 @@ export const INSPECTOR_TABS = ['related', 'sources', 'history'];
 export const MAX_TABS = 48;
 export const MAX_TITLE = 200;
 export const EXPLORER_PAGE_LIMIT = 200;
-export const GRAPH_NODE_LIMIT = 240;
-export const GRAPH_EDGE_LIMIT = 480;
+export const GRAPH_NODE_LIMIT = 300;
+export const GRAPH_EDGE_LIMIT = 600;
 
 export function formatCount(value) {
   const number = Number(value ?? 0);
@@ -78,7 +78,7 @@ const RELATION_TYPE_LABELS = {
 };
 
 const NODE_TYPE_LABELS = {
-  note: '笔记', knowledge: '知识', project: '项目', area: '领域', resource: '资料',
+  note: '笔记', asset: '资料', knowledge: '知识', project: '项目', area: '领域', resource: '资料',
   source: '来源', concept: '概念', index: '索引', inbox: '收件箱',
 };
 
@@ -456,40 +456,68 @@ export function uniqueNodeTypes(nodes) {
   return [...types].sort();
 }
 
-/** Construct a bounded 1-hop local graph around one focus node. */
-export function buildLocalGraph(baseGraph, focusId, focusDetail, assetLookup = null) {
+/** Deduplicate same-provenance edges and drop invalid/self-loop edges without
+ * merging distinct relation types or collapsing opposite directions. */
+export function dedupeGraphEdges(edges) {
+  const seen = new Set();
+  const clean = [];
+  let deduped = 0;
+  for (const edge of edges ?? []) {
+    if (!edge?.from_node_id || !edge?.to_node_id) continue;
+    if (edge.from_node_id === edge.to_node_id) { deduped += 1; continue; }
+    const kind = edge.kind || 'wikilink';
+    const relType = kind === 'relation' ? (edge.relation_type || '') : '';
+    const key = `${edge.from_node_id}|${edge.to_node_id}|${kind}|${relType}`;
+    if (seen.has(key)) { deduped += 1; continue; }
+    seen.add(key);
+    clean.push(edge);
+  }
+  return { edges: clean, deduped };
+}
+
+/** Construct a bounded 1..3-hop local graph around one focus node. */
+export function buildLocalGraph(baseGraph, focusId, focusDetail, assetLookup = null, depth = 1) {
   const nodes = new Map();
   const edges = [];
   const edgeIds = new Set();
   if (!focusId) return { nodes: [], edges: [] };
+  const maxDepth = Math.max(1, Math.min(3, Math.round(Number(depth) || 1)));
   const baseNodes = new Map((baseGraph?.nodes ?? []).map(node => [node.node_id, { ...node }]));
-  const addNode = node => {
-    if (!node?.node_id || nodes.has(node.node_id)) return;
-    nodes.set(node.node_id, { ...node });
+  const hopMap = new Map([[focusId, 0]]);
+  const addNode = (node, hop = 1) => {
+    if (!node?.node_id) return;
+    if (!hopMap.has(node.node_id) || hop < hopMap.get(node.node_id)) hopMap.set(node.node_id, hop);
+    if (nodes.has(node.node_id)) return;
+    nodes.set(node.node_id, { ...node, hop: hopMap.get(node.node_id) });
   };
   const addEdge = edge => {
-    if (!edge || edgeIds.has(edge.edge_id)) return;
+    if (!edge || !edge.from_node_id || !edge.to_node_id || edge.from_node_id === edge.to_node_id) return;
+    if (edgeIds.has(edge.edge_id)) return;
     edgeIds.add(edge.edge_id);
     edges.push(edge);
   };
-  const ensureNode = nodeId => {
-    if (!nodeId || nodes.has(nodeId)) return;
+  const ensureNode = (nodeId, hop = 1) => {
+    if (!nodeId) return;
+    if (!hopMap.has(nodeId) || hop < hopMap.get(nodeId)) hopMap.set(nodeId, hop);
+    if (nodes.has(nodeId)) return;
     const known = baseNodes.get(nodeId);
-    if (known) { nodes.set(nodeId, known); return; }
+    if (known) { nodes.set(nodeId, { ...known, hop: hopMap.get(nodeId) }); return; }
     nodes.set(nodeId, {
       node_id: nodeId, title: `未加载节点 ${shortId(nodeId)}`, path: '', node_type: 'unknown',
-      status: 'unknown', trust: 'unknown', stub: true,
+      status: 'unknown', trust: 'unknown', stub: true, hop: hopMap.get(nodeId),
     });
   };
   const focusSummary = focusDetail?.node ?? baseNodes.get(focusId) ?? {
     node_id: focusId, title: focusId, path: '', node_type: 'note', status: 'active', trust: 'unknown',
   };
-  addNode({ ...focusSummary, node_id: focusId });
+  addNode({ ...focusSummary, node_id: focusId }, 0);
+
+  // Hop 1: focus detail relations + wikilinks + explicit sources
   const relations = focusDetail?.relations ?? [];
   if (relations.length) {
     for (const relation of relations) {
       const otherId = relation.from_node_id === focusId ? relation.to_node_id : relation.from_node_id;
-      if (otherId && otherId !== focusId) ensureNode(otherId);
+      if (otherId && otherId !== focusId) ensureNode(otherId, 1);
       addEdge({
         edge_id: `rel:${relation.relation_id}`, kind: 'relation', relation_id: relation.relation_id,
         from_node_id: relation.from_node_id, to_node_id: relation.to_node_id,
@@ -500,15 +528,15 @@ export function buildLocalGraph(baseGraph, focusId, focusDetail, assetLookup = n
     for (const edge of baseGraph?.edges ?? []) {
       if (edge.kind !== 'relation') continue;
       if (edge.from_node_id !== focusId && edge.to_node_id !== focusId) continue;
-      ensureNode(edge.from_node_id === focusId ? edge.to_node_id : edge.from_node_id);
+      ensureNode(edge.from_node_id === focusId ? edge.to_node_id : edge.from_node_id, 1);
       addEdge(edge);
     }
   }
   for (const edge of baseGraph?.edges ?? []) {
     if (edge.kind !== 'wikilink') continue;
     if (edge.from_node_id !== focusId && edge.to_node_id !== focusId) continue;
-    ensureNode(edge.from_node_id);
-    ensureNode(edge.to_node_id);
+    ensureNode(edge.from_node_id, edge.from_node_id === focusId ? 0 : 1);
+    ensureNode(edge.to_node_id, edge.to_node_id === focusId ? 0 : 1);
     addEdge(edge);
   }
   for (const source of focusDetail?.sources ?? []) {
@@ -521,33 +549,65 @@ export function buildLocalGraph(baseGraph, focusId, focusDetail, assetLookup = n
     const label = `${asset?.original_filename || asset?.display_name || '来源资料'}${page}`;
     nodes.set(nodeId, {
       node_id: nodeId, title: label, path: locator.chunk_id ? String(locator.chunk_id) : '', node_type: 'source',
-      status: source.status, trust: source.evidence_level, virtual: 'source', source, asset_id: assetId,
+      status: source.status, trust: source.evidence_level, virtual: 'source', source, asset_id: assetId, hop: 1,
     });
     addEdge({
       edge_id: `src:${source.source_id}`, kind: 'source', from_node_id: focusId, to_node_id: nodeId,
       relation_type: 'source', status: source.status, sources: [source.source_id],
     });
   }
-  return { nodes: [...nodes.values()], edges };
+
+  // Hops 2..maxDepth: BFS over baseGraph edges
+  if (maxDepth > 1) {
+    let frontier = new Set([...nodes.keys()].filter(id => id !== focusId && !id.startsWith('source:')));
+    for (let hop = 2; hop <= maxDepth && frontier.size; hop += 1) {
+      const nextFrontier = new Set();
+      for (const edge of baseGraph?.edges ?? []) {
+        const fromIn = frontier.has(edge.from_node_id);
+        const toIn = frontier.has(edge.to_node_id);
+        if (!fromIn && !toIn) continue;
+        const other = fromIn ? edge.to_node_id : edge.from_node_id;
+        if (!nodes.has(other)) {
+          ensureNode(other, hop);
+          nextFrontier.add(other);
+        }
+        addEdge(edge);
+      }
+      frontier = nextFrontier;
+    }
+    // Also include interconnecting edges among all discovered nodes
+    for (const edge of baseGraph?.edges ?? []) {
+      if (nodes.has(edge.from_node_id) && nodes.has(edge.to_node_id)) addEdge(edge);
+    }
+  }
+
+  const deduped = dedupeGraphEdges(edges);
+  return { nodes: [...nodes.values()], edges: deduped.edges };
 }
 
 export function filterGraph(fullGraph, options) {
   const {
-    category = 'all', relationType = 'all', nodeType = 'all', focusId = null, local = false,
+    category = 'all', relationType = 'all', nodeType = 'all',
+    focusId = null, local = false, includeDangling = true,
   } = options ?? {};
   const nodeMap = new Map();
-  for (const node of fullGraph?.nodes ?? []) nodeMap.set(node.node_id, node);
+  for (const node of fullGraph?.nodes ?? []) {
+    if (!includeDangling && node.stub) continue;
+    nodeMap.set(node.node_id, node);
+  }
   const filteredNodes = [...nodeMap.values()].filter(node => nodeType === 'all' || node.node_type === nodeType);
   const allowed = new Set(filteredNodes.map(node => node.node_id));
-  const edges = [];
+  const rawEdges = [];
   for (const edge of fullGraph?.edges ?? []) {
     if (!allowed.has(edge.from_node_id) || !allowed.has(edge.to_node_id)) continue;
+    if (!includeDangling && edge.dangling) continue;
     if (category === 'semantic' && edge.kind !== 'relation') continue;
     if (category === 'wikilink' && edge.kind !== 'wikilink') continue;
     if (category === 'source' && edge.kind !== 'source') continue;
     if (relationType !== 'all' && (edge.kind !== 'relation' || edge.relation_type !== relationType)) continue;
-    edges.push(edge);
+    rawEdges.push(edge);
   }
+  const { edges, deduped } = dedupeGraphEdges(rawEdges);
   const degree = new Map();
   for (const edge of edges) {
     degree.set(edge.from_node_id, (degree.get(edge.from_node_id) ?? 0) + 1);
@@ -556,11 +616,8 @@ export function filterGraph(fullGraph, options) {
   return {
     nodes: filteredNodes,
     edges,
+    dedupedCount: deduped,
     degree,
     centerId: local ? focusId : null,
   };
-}
-
-export function escapeDisplay(value) {
-  return String(value ?? '');
 }

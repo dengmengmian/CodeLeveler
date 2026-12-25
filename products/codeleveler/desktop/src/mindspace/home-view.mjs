@@ -114,7 +114,26 @@ export function renderHomeView(ws, host) {
       paintInactiveStatus(status);
       return;
     }
-    root.append(el('h1', 'ms-home-title', '知识首页'));
+    const homeHead = el('div', 'ms-home-head');
+    homeHead.append(el('h1', 'ms-home-title', '知识首页'));
+    if (status) {
+      const quick = el('div', 'ms-home-quick');
+      const qNote = el('button', 'button primary small');
+      qNote.type = 'button';
+      qNote.append(iconNode('plus', { size: 13 }), el('span', undefined, '新建笔记'));
+      qNote.addEventListener('click', () => ws.createNewNote());
+      const qAsset = el('button', 'button secondary small');
+      qAsset.type = 'button';
+      qAsset.append(iconNode('upload', { size: 13 }), el('span', undefined, '导入资料'));
+      qAsset.addEventListener('click', () => ws.importAsset?.());
+      const qGraph = el('button', 'button secondary small');
+      qGraph.type = 'button';
+      qGraph.append(iconNode('network', { size: 13 }), el('span', undefined, '知识图谱'));
+      qGraph.addEventListener('click', () => ws.openGraph('global'));
+      quick.append(qNote, qAsset, qGraph);
+      homeHead.append(quick);
+    }
+    root.append(homeHead);
     if (!status) {
       const box = el('div', 'ms-state');
       box.append(el('strong', undefined, ws.state.statusError ? '知识空间状态不可用' : '正在读取知识空间…'));
@@ -183,16 +202,20 @@ export function renderHomeView(ws, host) {
     overview.append(el('h3', undefined, '概览'));
     const pending = (counts.proposals_pending ?? 0) + (counts.proposals_approved_awaiting_commit ?? 0);
     const issues = (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0);
-    for (const [label, value] of [
-      ['笔记', counts.nodes],
-      ['修订', counts.revisions],
-      ['语义关系', counts.relations],
-      ['资料', counts.assets],
-      ['待确认', pending],
-      ['待处理', issues],
+    for (const [label, value, hint, onClick] of [
+      ['笔记', counts.nodes, '查看全部笔记目录', () => ws.showExplorerTab?.('dirs')],
+      ['版本修订', counts.revisions, '所有笔记累计保存的版本总数（每次新建或保存都会记一次修订）', () => recent[0] ? ws.openNote(recent[0].node_id) : ws.showExplorerTab?.('dirs')],
+      ['语义关系', counts.relations, '打开知识图谱查看语义关系与双向链接', () => ws.openGraph('global')],
+      ['资料', counts.assets, '查看已导入的 PDF / 图片 / 文档资料', () => ws.showExplorerTab?.('assets')],
+      ['待确认提案', pending, '打开 AI 提案审批队列', () => { ws.setReviewMode?.('proposals'); ws.openReviews(); }],
+      ['待处理事项', issues, '打开待处理事项队列', () => { ws.setReviewMode?.('issues'); ws.openReviews(); }],
     ]) {
-      const row = el('div', 'ms-home-stat');
-      row.append(el('span', undefined, label), el('b', undefined, formatCount(value)));
+      const row = el('button', 'ms-home-stat ms-home-stat-btn');
+      row.type = 'button';
+      row.title = hint;
+      row.append(el('span', undefined, label), el('span', 'ms-home-stat-right', formatCount(value)));
+      row.lastChild.append(el('span', 'ms-home-stat-arrow', '›'));
+      row.addEventListener('click', onClick);
       overview.append(row);
     }
     const layout = el('div', 'ms-home-layout');
