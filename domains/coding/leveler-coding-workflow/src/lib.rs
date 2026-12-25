@@ -31,7 +31,7 @@ pub use checkpoint::{
     CheckpointFindings, CheckpointPlan, CheckpointQuestion, CheckpointReason, CheckpointWindow,
     CheckpointWorkspace, GOAL_CHECKPOINT_SCHEMA_VERSION, GoalCheckpoint, MAX_EXECUTION_EVIDENCE,
 };
-pub use child::{ChildAgentSnapshot, ChildSpawnSpec};
+pub use child::ChildSpawnSpec;
 pub use findings::{
     ChildResultProjection, ChildStatus, FindingAdjudication, FindingConfidence, FindingDetails,
     FindingDisposition, FindingKind, FindingRecord, FindingSeverity, InvestigationFact,

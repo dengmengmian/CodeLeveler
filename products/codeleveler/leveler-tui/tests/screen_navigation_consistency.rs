@@ -627,7 +627,6 @@ fn pages_with_a_back_glyph() -> Vec<(Screen, &'static str)> {
         (Screen::Context, "Context"),
         (Screen::Clean, "Clean"),
         (Screen::Skills, "Skills"),
-        (Screen::Agents, "Agents"),
         (Screen::Tools, "Tools"),
         (Screen::Diff, "Diff"),
         (Screen::Trace, "Trace"),

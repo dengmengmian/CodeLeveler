@@ -1251,17 +1251,10 @@ impl Executor {
         cancellation: CancellationToken,
         parent_wall: ParentWallBudget,
     ) -> impl std::future::Future<Output = SubAgentRunResult> + Send + 'static {
-        // The spawn-time brief is persisted on the durable child spec, so the
-        // definition's files are never read again and an edited definition
-        // cannot change a running child. `None` only for a child recorded
-        // before the brief was persisted (legacy), which then runs without one.
-        let brief = child
-            .spec
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.brief.clone());
+        // Generic role children carry no definition brief; declarative agents
+        // are retired and a legacy row resumes as its role only.
         let prepared_child = self
-            .child_for_spec(child.role, &child.spec, brief, None)
+            .child_for_spec(child.role, &child.spec, None, None)
             .with_agent_id(child.id.clone());
         run_prepared_sub_agent(
             prepared_child,
@@ -1388,16 +1381,8 @@ async fn run_prepared_sub_agent(
             }
         }
     }
-    // A definition that declares its own tools / round budget binds every
-    // spawn of it — otherwise the field is decoration.
-    child.apply_agent_policy(&spec.tools, spec.max_rounds);
-    // A declarative agent's own wall-clock bound only ever shortens the
-    // child's; it never extends past what the parent can give.
-    if let Some(secs) = spec.agent.as_ref().and_then(|a| a.max_duration_secs) {
-        let own = std::time::Duration::from_secs(secs);
-        residual_limits.max_duration =
-            Some(residual_limits.max_duration.map_or(own, |d| d.min(own)));
-    }
+    // The recorded spawn round cap binds a resumed child as it did at spawn.
+    child.apply_child_round_limit(spec.max_rounds);
     // Every child gets a finalization reserve from its own cap. Applied here,
     // the one body every child run passes through, so a harness-launched
     // reviewer inherits it exactly like a model-spawned worker; a spawn that

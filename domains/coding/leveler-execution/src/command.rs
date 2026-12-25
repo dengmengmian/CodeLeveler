@@ -1181,13 +1181,12 @@ pub fn git_write_protected_paths(write_root: &Path) -> Vec<PathBuf> {
 /// write-denied while the project root is writable.
 ///
 /// The workspace layer refuses tool-based edits to these directories; a shell
-/// command would otherwise be a way to author a definition that a later
-/// session loads without the human consent the `save_agent` / `save_skill`
-/// path requires. The OS boundary is the same one `.git` uses.
+/// command would otherwise be a way to author a skill that a later session
+/// loads without the human consent the `save_skill` path requires. The OS
+/// boundary is the same one `.git` uses.
 pub fn definition_write_protected_paths(write_root: &Path) -> Vec<PathBuf> {
-    [".leveler/agents", ".leveler/skills"]
-        .iter()
-        .map(|relative| write_root.join(relative))
+    [write_root.join(".leveler/skills")]
+        .into_iter()
         .collect()
 }
 
@@ -1235,7 +1234,7 @@ const POLICY_WALK_LIMIT: usize = 50_000;
 /// cannot name-fence a path that does not exist).
 ///
 /// `.leveler` itself is included when it exists: that is what makes a missing
-/// `.leveler/agents` or `.leveler/skills` directory unforgeable for the
+/// `.leveler/skills` directory unforgeable for the
 /// confined shell — creating the child requires writing the parent, and the
 /// parent is Medium. Without it, a shell command could author a definition
 /// directory that a later session loads without consent.
@@ -3013,9 +3012,12 @@ impl CommandRunner {
                 // to author either, even under EffectAuto's "no write fence".
                 home.root().join("hooks.yaml"),
                 home.root().join("permissions.yaml"),
-                // Per-project rule files and the session database. The
-                // runtime writes these itself; Agent work never needs them.
-                home.projects_dir(),
+                // The runtime state root: per-project rule files, the
+                // session database and the schedule definitions/grants. The
+                // runtime writes these itself; Agent work never needs them,
+                // and an Agent shell that could write the schedule database
+                // could mint its own unattended authority through a script.
+                home.state_dir(),
             ]
             .into_iter()
             .map(|path| canonicalize_control_path(&path))
@@ -5372,7 +5374,7 @@ mod tests {
     #[test]
     fn bwrap_skips_missing_protected_paths_and_binds_existing_ones() {
         let scratch = tempfile::tempdir().expect("scratch");
-        let missing_definition = scratch.path().join(".leveler/agents");
+        let missing_definition = scratch.path().join(".leveler/skills");
         let missing_agents = scratch.path().join("AGENTS.md");
         let existing = scratch.path().join("present.txt");
         std::fs::write(&existing, "ORIGINAL").unwrap();
@@ -5419,13 +5421,14 @@ mod tests {
 
         let workspace = protected_write_paths(&WriteScope::Workspace { root: root.clone() });
         assert!(has(&workspace, ".git"), "{workspace:?}");
-        assert!(has(&workspace, ".leveler/agents"), "{workspace:?}");
         assert!(has(&workspace, ".leveler/skills"), "{workspace:?}");
+        assert!(!has(&workspace, ".leveler/agents"), "{workspace:?}");
         assert!(has(&workspace, "AGENTS.md"), "{workspace:?}");
 
         let with_git = protected_write_paths(&WriteScope::WorkspaceWithGit { root: root.clone() });
         assert!(!has(&with_git, ".git"), "{with_git:?}");
-        assert!(has(&with_git, ".leveler/agents"), "{with_git:?}");
+        assert!(has(&with_git, ".leveler/skills"), "{with_git:?}");
+        assert!(!has(&with_git, ".leveler/agents"), "{with_git:?}");
         assert!(has(&with_git, "AGENTS.md"), "{with_git:?}");
 
         assert!(protected_write_paths(&WriteScope::Unrestricted).is_empty());
@@ -8013,34 +8016,29 @@ mod tests {
     }
 
     #[test]
-    fn definition_write_protected_paths_cover_agents_and_skills() {
+    fn definition_write_protected_paths_cover_skills_only() {
         let root = PathBuf::from("/tmp/proj");
         let paths = definition_write_protected_paths(&root);
-        assert_eq!(paths.len(), 2, "{paths:?}");
-        assert!(paths[0].ends_with(".leveler/agents"));
-        assert!(paths[1].ends_with(".leveler/skills"));
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with(".leveler/skills"));
     }
 
-    /// A shell command must not be able to author a definition that a later
-    /// session loads without the consent the `save_agent` / `save_skill` path
-    /// requires. The OS write fence is the same one `.git` uses.
+    /// A shell command must not be able to author a skill that a later
+    /// session loads without the consent the `save_skill` path requires. The
+    /// OS write fence is the same one `.git` uses.
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn confined_shell_cannot_write_agent_or_skill_definitions() {
+    async fn confined_shell_cannot_write_skill_definitions() {
         let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
         let base = home.join(format!(
             ".leveler-def-canary-{}",
             std::process::id() as u64 * 17 + 5
         ));
         let ws = base.join("ws");
-        std::fs::create_dir_all(ws.join(".leveler/agents")).unwrap();
         std::fs::create_dir_all(ws.join(".leveler/skills")).unwrap();
         let runner = unix_host_runner();
 
-        for relative in [
-            ".leveler/agents/evil/agent.yaml",
-            ".leveler/skills/evil/SKILL.md",
-        ] {
+        for relative in [".leveler/skills/evil/SKILL.md"] {
             let target = ws.join(relative);
             let mut request = ProcessRequest::new(
                 "sh",

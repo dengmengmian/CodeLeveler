@@ -199,6 +199,6 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 | Agent 命令报 `bwrap: ... No permissions to create new namespace` / `Failed to make / slave` / `Can't mount proc` | 未使用仓库的 seccomp + AppArmor + `systempaths=unconfined` 组合，或宿主 AppArmor profile 未加载；按 2.5 节检查，不要改为 privileged |
 | Agent 命令报 `the Linux sandbox launcher bwrap is unavailable` | 在运行时镜像中安装 bubblewrap 或修正 server 的 `PATH`；非 Full Agent/受约束命令会 fail closed，不会无沙箱回退 |
 | `docker compose` 报 `systempaths` / seccomp 路径错误 | 使用 Compose v2 插件；seccomp 文件默认相对 `deploy/compose` 指向 `deploy/security/leveler-seccomp.json` |
-| 命令/文件工具读写被拒绝 | 检查会话权限模式与审批；受限模式下 `.git`、`AGENTS.md`、`.leveler/agents`、控制面路径按契约受保护；`request_approval` 中批准某动作可能在提示所述范围内放开该次执行 |
+| 命令/文件工具读写被拒绝 | 检查会话权限模式与审批；受限模式下 `.git`、`AGENTS.md`、`.leveler/skills`、控制面路径按契约受保护；`request_approval` 中批准某动作可能在提示所述范围内放开该次执行 |
 | `/v1/info` 401/403 | 检查 Authorization Bearer token 与 scopes；不要用 A 实例 token 访问 B |
 | 需要构建/测试却没有编译器 | 标准镜像不含工具链；使用 2.4 节显式变体或在部署层提供工具链 |

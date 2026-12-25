@@ -88,11 +88,6 @@ impl ListRow {
         self
     }
 
-    pub(crate) fn wrap_description(mut self) -> Self {
-        self.wrap_description = true;
-        self
-    }
-
     pub(crate) fn description_line(mut self, line: Line<'static>) -> Self {
         self.description_line = Some(line);
         self

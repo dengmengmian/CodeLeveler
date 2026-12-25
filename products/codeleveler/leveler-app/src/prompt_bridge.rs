@@ -13,7 +13,8 @@ use leveler_core::{ApprovalId, ClarificationId, SessionId, TurnId};
 use leveler_execution::{ApprovalDecision, ApprovalOutcome, ApprovalRequest, Approver, RiskLevel};
 
 use leveler_client_protocol::{
-    ClientError, RuntimeEvent, UiApprovalRequest, UiClarificationQuestion, UiClarificationRequest,
+    ClientError, CommandSource, RuntimeEvent, UiApprovalRequest, UiClarificationQuestion,
+    UiClarificationRequest,
 };
 
 /// How often a parked question or approval checks that somebody is still
@@ -137,11 +138,75 @@ impl Drop for PendingWaiterGuard {
 /// clients of one runtime can observe. The binding check and the removal
 /// happen under one lock, so a concurrent decision for another session
 /// cannot inspect a waiter this call is about to consume.
+/// Whether `decision` is an offered answer to `request` from `source`.
+///
+/// The runtime is the authority for this check, not the client UI or the HTTP
+/// adapter. Human-only consent is offered only as once-or-deny and can be
+/// answered only from a trusted local interactive surface; service tokens,
+/// remote transports and automated clients cannot impersonate the person.
+pub(crate) fn approval_decision_allowed(
+    request: &UiApprovalRequest,
+    decision: ApprovalDecision,
+    source: CommandSource,
+) -> Result<(), String> {
+    if request.requires_human_consent {
+        if !source.allows_human_consent() {
+            return Err(
+                "human-only consent requires a trusted local interactive surface".to_string(),
+            );
+        }
+        return match decision {
+            ApprovalDecision::ApproveOnce | ApprovalDecision::Deny => Ok(()),
+            ApprovalDecision::ApproveSession
+            | ApprovalDecision::ApproveProject
+            | ApprovalDecision::ApproveAlways => {
+                Err("human-only consent offers only once or deny".to_string())
+            }
+        };
+    }
+    match decision {
+        ApprovalDecision::ApproveOnce
+        | ApprovalDecision::ApproveSession
+        | ApprovalDecision::Deny => Ok(()),
+        ApprovalDecision::ApproveProject => {
+            if request.project_available() {
+                Ok(())
+            } else {
+                Err("project approval is not available for this request".to_string())
+            }
+        }
+        ApprovalDecision::ApproveAlways => {
+            if request.always_persists {
+                Ok(())
+            } else {
+                Err("standing approval is not available for this request".to_string())
+            }
+        }
+    }
+}
+
+/// Resolve an in-process approval waiter from a trusted local surface.
 pub(crate) fn resolve_approval_for_session(
     pending: &PendingApprovals,
     request_id: &ApprovalId,
     decision: ApprovalDecision,
     session_id: &SessionId,
+) -> Result<(), ClientError> {
+    resolve_approval_for_session_from(
+        pending,
+        request_id,
+        decision,
+        session_id,
+        CommandSource::TrustedLocalInteractive,
+    )
+}
+
+pub(crate) fn resolve_approval_for_session_from(
+    pending: &PendingApprovals,
+    request_id: &ApprovalId,
+    decision: ApprovalDecision,
+    session_id: &SessionId,
+    source: CommandSource,
 ) -> Result<(), ClientError> {
     let request = {
         let mut map = pending.lock().unwrap();
@@ -160,6 +225,9 @@ pub(crate) fn resolve_approval_for_session(
                 ));
             }
         }
+        let entry = map.get(request_id).expect("checked above");
+        approval_decision_allowed(&entry.request, decision, source)
+            .map_err(ClientError::Runtime)?;
         map.remove(request_id).expect("checked above")
     };
     request
@@ -612,7 +680,7 @@ mod tests {
         assert_eq!(projected.grant, request.grant);
         assert!(projected.project_available());
         assert!(!projected.always_persists);
-        request.tool = "save_agent".into();
+        request.tool = "save_skill".into();
         let projected = ui_approval_request(&request);
         assert!(projected.requires_human_consent);
         assert!(!projected.project_available());
@@ -805,8 +873,8 @@ mod tests {
             ("edit", None, &["src/lib.rs"][..], true),
             ("edit", None, &[][..], false),
             ("write", None, &["src/lib.rs"][..], true),
-            ("save_agent", None, &[][..], false),
-            ("delete_agent", None, &[][..], false),
+            ("save_skill", None, &[][..], false),
+            ("delete_skill", None, &[][..], false),
         ] {
             assert_eq!(
                 ui_approval_request(&request(tool, command, paths)).always_persists,
@@ -1414,5 +1482,134 @@ mod tests {
             assert_eq!(outcome, expected);
             assert!(pending.lock().unwrap().is_empty());
         }
+    }
+
+    fn pending_request_with(
+        id: &str,
+        requires_human_consent: bool,
+        always_persists: bool,
+    ) -> UiApprovalRequest {
+        UiApprovalRequest {
+            id: ApprovalId::new(id),
+            tool: "save_skill".to_string(),
+            summary: "consent".to_string(),
+            command: None,
+            risks: Vec::new(),
+            reason_code: None,
+            call_id: Some("call".to_string()),
+            always_persists,
+            grant: None,
+            requires_human_consent,
+        }
+    }
+
+    #[test]
+    fn human_only_consent_cannot_be_answered_by_a_service_or_remote_source() {
+        let request = pending_request_with("human", true, false);
+        for decision in [
+            ApprovalDecision::ApproveOnce,
+            ApprovalDecision::Deny,
+            ApprovalDecision::ApproveSession,
+        ] {
+            let refused =
+                approval_decision_allowed(&request, decision, CommandSource::RemoteService)
+                    .unwrap_err();
+            assert!(refused.contains("trusted local interactive"), "{refused}");
+        }
+        for decision in [ApprovalDecision::ApproveOnce, ApprovalDecision::Deny] {
+            approval_decision_allowed(
+                &request,
+                decision,
+                CommandSource::TrustedLocalInteractive,
+            )
+            .unwrap();
+        }
+        for decision in [
+            ApprovalDecision::ApproveSession,
+            ApprovalDecision::ApproveProject,
+            ApprovalDecision::ApproveAlways,
+        ] {
+            let refused = approval_decision_allowed(
+                &request,
+                decision,
+                CommandSource::TrustedLocalInteractive,
+            )
+            .unwrap_err();
+            assert!(refused.contains("only once or deny"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn offered_decisions_are_enforced_by_the_runtime_authority() {
+        let request = pending_request_with("ordinary", false, false);
+        for decision in [
+            ApprovalDecision::ApproveOnce,
+            ApprovalDecision::ApproveSession,
+            ApprovalDecision::Deny,
+        ] {
+            approval_decision_allowed(&request, decision, CommandSource::RemoteService).unwrap();
+        }
+        assert!(
+            approval_decision_allowed(
+                &request,
+                ApprovalDecision::ApproveProject,
+                CommandSource::RemoteService
+            )
+            .is_err()
+        );
+        assert!(
+            approval_decision_allowed(
+                &request,
+                ApprovalDecision::ApproveAlways,
+                CommandSource::RemoteService
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remote_decision_is_refused_without_consuming_the_human_waiter() {
+        let pending: PendingApprovals = Arc::new(Mutex::new(HashMap::new()));
+        let request = UiApprovalRequest {
+            requires_human_consent: true,
+            ..pending_request_with("human-waiter", true, false)
+        };
+        let (reply, mut answer) = oneshot::channel();
+        pending.lock().unwrap().insert(
+            request.id.clone(),
+            PendingApproval {
+                binding: PendingBinding {
+                    session_id: SessionId::new("session-a"),
+                    turn_id: None,
+                    tool: "save_skill".to_string(),
+                    tool_call_id: "call".to_string(),
+                    action_fingerprint: "fp".to_string(),
+                },
+                request: request.clone(),
+                reply,
+            },
+        );
+        let refused = resolve_approval_for_session_from(
+            &pending,
+            &request.id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-a"),
+            CommandSource::RemoteService,
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("trusted local interactive"), "{refused}");
+        assert!(pending.lock().unwrap().contains_key(&request.id));
+        resolve_approval_for_session_from(
+            &pending,
+            &request.id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-a"),
+            CommandSource::TrustedLocalInteractive,
+        )
+        .unwrap();
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            PendingReply::Decided(ApprovalDecision::ApproveOnce)
+        );
     }
 }

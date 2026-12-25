@@ -6,7 +6,7 @@
 use std::str::FromStr;
 
 use leveler_coding_workflow::{
-    AgentState, ChildAgentSnapshot, ChildSpawnSpec, PlanOrigin, PlanState, PlanStep,
+    AgentState, ChildSpawnSpec, PlanOrigin, PlanState, PlanStep,
     VerificationStatus,
 };
 use leveler_lifecycle::{
@@ -117,26 +117,14 @@ fn child_spawn_spec_wire_shape_is_unchanged_and_title_is_optional() {
         title: Some("audit the refund path".into()),
         files: vec!["src/lib.rs".into()],
         model: Some("deepseek/deepseek-flash".into()),
-        tools: vec!["read".into()],
         max_rounds: 3,
         background: true,
-        agent: Some(Box::new(ChildAgentSnapshot {
-            name: "reviewer".into(),
-            source: "builtin".into(),
-            fingerprint: "sha256:abc".into(),
-            capability: "read_only".into(),
-            reasoning_effort: None,
-            skills: vec![],
-            skill_reference_versions: Default::default(),
-            write_roots: vec![],
-            max_duration_secs: None,
-            brief: None,
-        })),
     };
     let json = serde_json::to_value(&with_title).unwrap();
     assert_eq!(json["title"], "audit the refund path");
     assert_eq!(json["files"][0], "src/lib.rs");
-    assert_eq!(json["agent"]["name"], "reviewer");
+    assert!(json.get("agent").is_none());
+    assert!(json.get("tools").is_none());
     assert_eq!(
         serde_json::from_value::<ChildSpawnSpec>(json).unwrap(),
         with_title
@@ -145,9 +133,18 @@ fn child_spawn_spec_wire_shape_is_unchanged_and_title_is_optional() {
     let legacy: ChildSpawnSpec = serde_json::from_value(json!({})).unwrap();
     assert_eq!(legacy.title, None);
     assert_eq!(legacy.files, Vec::<String>::new());
-    assert_eq!(legacy.agent, None);
     let encoded = serde_json::to_value(&legacy).unwrap();
     assert!(encoded.get("title").is_none());
+
+    // A historical row written by the retired declarative-agent feature still
+    // decodes as its generic spawn identity (unknown fields are ignored).
+    let historical: ChildSpawnSpec = serde_json::from_value(json!({
+        "title": "legacy child",
+        "tools": ["read"],
+        "agent": {"name": "code-reviewer", "capability": "read_only"}
+    }))
+    .unwrap();
+    assert_eq!(historical.title.as_deref(), Some("legacy child"));
 }
 
 #[test]

@@ -120,8 +120,16 @@ fn theme_preview_renders_without_a_configured_theme() {
 }
 
 #[test]
-fn the_agent_roster_lists_the_builtin_agents() {
-    assert_lists(&["agents", "list"], &["Agents"]);
+fn the_retired_agents_command_is_not_a_cli_entry() {
+    let home = scratch("retired-agents");
+    let output = leveler(&home, &["agents", "list"]);
+    let rendered = text(&output);
+    assert!(
+        !output.status.success(),
+        "the retired custom-agent command must not succeed: {rendered}"
+    );
+    assert_no_secret_or_panic(&rendered, &["agents", "list"]);
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

@@ -5,7 +5,6 @@
 //! here .
 #![forbid(unsafe_code)]
 
-mod agents_cmds;
 mod approver;
 mod background_cmd;
 mod browser_cmd;
@@ -54,8 +53,8 @@ use clap::Parser;
 use leveler_project::Layout;
 
 use cli::{
-    AgentsCommand, CatalogCommand, Cli, Command, ConfigCommand, ModelSubcommand, ModelsCommand,
-    SkillsCommand, ThemeCommand,
+    CatalogCommand, Cli, Command, ConfigCommand, ModelSubcommand, ModelsCommand, SkillsCommand,
+    ThemeCommand,
 };
 use eval_cmd::cmd_eval;
 use info_cmds::{
@@ -323,8 +322,8 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     }
     warn_untrusted_project_config(&layout);
     // Definition discovery walks the tree; only a command that can start an
-    // agent turn needs the notice. `doctor`, `agents` and `skills` report the
-    // same state through their own surfaces.
+    // agent turn needs the notice. `doctor` and `skills` report the same state
+    // through their own surfaces.
     if matches!(
         &args.command,
         None | Some(Command::Tui { .. })
@@ -457,8 +456,6 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             cmd_config_migrate(layout, apply, restore)
         }
         Command::Theme(ThemeCommand::Preview { id }) => cmd_theme_preview(id),
-        Command::Agents(AgentsCommand::List { json }) => agents_cmds::list(layout, json).await,
-        Command::Agents(AgentsCommand::Show { name }) => agents_cmds::show(layout, &name).await,
         Command::Skills(command) => match command {
             SkillsCommand::List { json } => skills_cmds::list(layout, json).await,
             SkillsCommand::Show { name, json } => skills_cmds::show(layout, &name, json).await,

@@ -55,9 +55,10 @@ pub struct ApprovalRequest {
 }
 
 impl ApprovalRequest {
-    /// Definition writes require confirmation from a person.
+    /// Definition writes and human-only authority changes require confirmation
+    /// from a person. A reason code is host-assigned; model text cannot set it.
     pub fn requires_human_consent(&self) -> bool {
-        needs_human_consent(&self.tool)
+        needs_human_consent(&self.tool) || is_human_only_reason_code(self.reason_code.as_deref())
     }
 
     /// Resource-bound requests can reuse only the explicitly offered scopes.
@@ -179,7 +180,7 @@ impl Approver for AutoApprove {
     }
 
     async fn decide(&self, request: &ApprovalRequest) -> ApprovalDecision {
-        if request.requires_human_consent() {
+        if request.requires_human_consent() || is_permission_escalation(request) {
             return ApprovalDecision::Deny;
         }
         ApprovalDecision::ApproveOnce
@@ -219,27 +220,37 @@ impl Approver for EvalApprove {
         }
         // Escalation, by the request's own classification — not by what it says
         // it wants the access for.
-        if is_escalation_tool(&request.tool) || request.risk == RiskLevel::Privileged {
+        if is_permission_escalation(request) || request.risk == RiskLevel::Privileged {
             return ApprovalDecision::Deny;
         }
         ApprovalDecision::ApproveOnce
     }
 }
 
-/// Tools that write an agent or skill definition (`save_agent`, `delete_agent`,
-/// `save_skill`, `delete_skill`). A definition changes what
-/// future sessions do. Auto and Restricted require a human confirmation;
-/// Full bypasses this consent gate along with all other permission gates.
-pub fn is_agent_definition_write_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        "save_agent" | "delete_agent" | "save_skill" | "delete_skill"
-    )
+/// Tools that write a skill definition (`save_skill`, `delete_skill`). A
+/// definition changes what future sessions do. Auto and Restricted require a
+/// human confirmation; Full bypasses this consent gate along with all other
+/// permission gates.
+pub fn is_skill_definition_write_tool(tool: &str) -> bool {
+    matches!(tool, "save_skill" | "delete_skill")
 }
 
 /// Tools requiring human confirmation under Auto and Restricted.
 pub fn needs_human_consent(tool: &str) -> bool {
-    is_agent_definition_write_tool(tool)
+    is_skill_definition_write_tool(tool)
+}
+
+/// Host-assigned reason codes that require a person regardless of the tool.
+pub fn is_human_only_reason_code(code: Option<&str>) -> bool {
+    matches!(code, Some("boundary.unattended_authorization"))
+}
+
+/// Whether a request is an escalation of the turn's permission profile
+/// (`request_permissions` or a command call's `escalate`). An unattended
+/// approver must not widen the authority the session was granted.
+fn is_permission_escalation(request: &ApprovalRequest) -> bool {
+    request.reason_code.as_deref() == Some("request.permissions")
+        || is_escalation_tool(&request.tool)
 }
 
 /// Always denies.
@@ -1174,7 +1185,7 @@ mod tests {
     /// Definition writes cannot become standing permission rules.
     #[test]
     fn approve_always_derives_no_rule_for_a_definition_write() {
-        for tool in ["save_agent", "delete_agent"] {
+        for tool in ["save_skill", "delete_skill"] {
             assert!(
                 crate::permission_rules::always_rules_for(tool, None, &[]).is_empty(),
                 "{tool} must not become a standing allow"
@@ -1298,11 +1309,11 @@ mod tests {
         );
     }
 
-    /// C2.3C-S P7 — production keeps its behaviour. `AutoApprove` is what a
-    /// user's headless run uses, and this round does not redesign product
-    /// permissions.
+    /// Auto-approval approves ordinary work but never widens the session's
+    /// granted permission profile: an escalation needs a person even when the
+    /// rest of the turn runs unattended.
     #[tokio::test]
-    async fn production_auto_approve_is_unchanged() {
+    async fn production_auto_approve_refuses_permission_escalation() {
         let request = ApprovalRequest {
             grant: None,
             id: ApprovalId::generate(),
@@ -1321,6 +1332,15 @@ mod tests {
         };
         assert_eq!(
             AutoApprove.decide(&request).await,
+            ApprovalDecision::Deny
+        );
+        let ordinary = ApprovalRequest {
+            tool: "edit".into(),
+            risk: RiskLevel::WorkspaceWrite,
+            ..request
+        };
+        assert_eq!(
+            AutoApprove.decide(&ordinary).await,
             ApprovalDecision::ApproveOnce
         );
     }
@@ -1370,7 +1390,7 @@ mod tests {
             PermissionProfile::Assisted,
             PermissionProfile::RequestApproval,
         ] {
-            for tool in ["save_agent", "delete_agent"] {
+            for tool in ["save_skill", "delete_skill"] {
                 assert_eq!(
                     policy.evaluate(profile, tool, RiskLevel::WorkspaceWrite, None),
                     Requirement::NeedApproval,
@@ -1378,7 +1398,7 @@ mod tests {
                 );
             }
         }
-        for tool in ["save_agent", "delete_agent", "future_capability"] {
+        for tool in ["save_skill", "delete_skill", "future_capability"] {
             assert_eq!(
                 policy.evaluate(
                     PermissionProfile::FullAccess,
@@ -1403,7 +1423,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "save_agent",
+                "save_skill",
                 RiskLevel::WorkspaceWrite,
                 None
             ),
@@ -1424,7 +1444,7 @@ mod tests {
             call_id: "c1".into(),
             agent_id: None,
             action_fingerprint: "fp".into(),
-            tool: "save_agent".into(),
+            tool: "save_skill".into(),
             risk: RiskLevel::WorkspaceWrite,
             description: "test".into(),
             command: None,
@@ -1436,7 +1456,7 @@ mod tests {
         assert_eq!(AutoApprove.decide(&req).await, ApprovalDecision::Deny);
 
         let delete = ApprovalRequest {
-            tool: "delete_agent".into(),
+            tool: "delete_skill".into(),
             ..req
         };
         assert_eq!(
@@ -2145,5 +2165,58 @@ mod credential_store_tests {
                 "{program} {args:?} must stay ordinary"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn auto_approve_denies_escalation_and_human_only_unattended_authority() {
+        let base = |tool: &str, reason_code: Option<&str>| ApprovalRequest {
+            grant: None,
+            id: ApprovalId::generate(),
+            turn_id: None,
+            call_id: "c1".into(),
+            agent_id: None,
+            action_fingerprint: "fp".into(),
+            tool: tool.into(),
+            risk: RiskLevel::Privileged,
+            description: "escalate".into(),
+            command: None,
+            paths: Vec::new(),
+            write_scope_expanded: false,
+            reason_code: reason_code.map(str::to_string),
+            exact_call_only: false,
+        };
+
+        assert_eq!(
+            AutoApprove
+                .decide(&base("request_permissions", None))
+                .await,
+            ApprovalDecision::Deny,
+            "auto-approval must not grant a permission-profile expansion"
+        );
+        assert_eq!(
+            AutoApprove
+                .decide(&base("run_command", Some("request.permissions")))
+                .await,
+            ApprovalDecision::Deny,
+            "a command escalate is the same escalation under another tool name"
+        );
+        assert_eq!(
+            EvalApprove
+                .decide(&base("run_command", Some("request.permissions")))
+                .await,
+            ApprovalDecision::Deny
+        );
+        let schedule = base("run_command", Some("boundary.unattended_authorization"));
+        assert!(schedule.requires_human_consent());
+        assert!(!schedule.always_persists());
+        assert_eq!(
+            schedule.decisions(),
+            vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny]
+        );
+        assert_eq!(AutoApprove.decide(&schedule).await, ApprovalDecision::Deny);
+        assert_eq!(
+            AutoApprove.decide(&base("run_command", None)).await,
+            ApprovalDecision::ApproveOnce
+        );
     }
 }

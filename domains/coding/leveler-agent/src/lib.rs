@@ -11,7 +11,6 @@
 //! that reading belongs to the model, and acceptance belongs to the user.
 #![forbid(unsafe_code)]
 
-pub mod agent_registry;
 mod authorization;
 mod budget;
 pub mod capability;

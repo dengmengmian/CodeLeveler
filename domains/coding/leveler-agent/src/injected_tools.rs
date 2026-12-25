@@ -35,9 +35,6 @@ pub(crate) fn control_tool_effect_target(target: &str) -> Option<&str> {
             word,
             "update_plan"
                 | "capability"
-                | "list_agents"
-                | "save_agent"
-                | "delete_agent"
                 | "save_skill"
                 | "delete_skill"
                 | UPDATE_GOAL_TOOL
@@ -1272,13 +1269,9 @@ pub(crate) fn spawn_agent_tool_definition() -> ToolDefinition {
             The child can read immediately. A write requires claim_write_scope. \
             The ownership fence denies overlapping claims and refuses this \
             agent's writes, by editor or by shell, to a path a running child owns.\n\n\
-            `agent` names a declarative agent (project `.leveler/agents/<name>/`, \
-            user-level, or built-in). That definition fixes capability, tools, \
-            write bounds, model, and instructions. A different `role` or `profile` \
-            on the same call is refused. `profile` and `role` are aliases: \
-            explorer is read-only, worker is a scoped writer and requires `files`, \
-            default claims its own write scope. Reviewer cannot be requested. An \
-            unknown agent or role is refused."
+            `profile` and `role` are aliases: explorer is read-only, worker is a \
+            scoped writer and requires `files`, default claims its own write scope. \
+            Reviewer cannot be requested. An unknown role is refused."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",
@@ -1302,10 +1295,6 @@ pub(crate) fn spawn_agent_tool_definition() -> ToolDefinition {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Legacy, for role='worker' only: pre-claimed exclusive paths. Normal children omit this and claim their own scope after reading the code."
-                },
-                "agent": {
-                    "type": "string",
-                    "description": "Name of an available agent (project `.leveler/agents/<name>/`, user-level, or built-in). Its definition sets the capability; an unknown or invalid name is refused."
                 },
                 "run_in_background": {
                     "type": "boolean",

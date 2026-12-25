@@ -2,8 +2,12 @@
 //!
 //! Mechanical child stop/limit types remain in `leveler-lifecycle`. This
 //! module carries the Coding workflow fields fixed at spawn (write scope,
-//! skills, agent definition, brief) with the same serde representation as
-//! before the split.
+//! pinned model, brief) with the same serde representation as before the
+//! split.
+//!
+//! Declarative agent definitions are retired. Legacy rows that carry the
+//! removed `tools` or `agent` fields still parse (serde ignores unknown
+//! fields) and resume as generic role children.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,54 +31,10 @@ pub struct ChildSpawnSpec {
     /// A pinned `provider/model`, when the child does not run on its parent's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// A tool subset the child was restricted to (empty = its role's set).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
     /// A round cap the child was given (0 = its role's default).
     #[serde(default)]
     pub max_rounds: u32,
     /// Whether the parent continued while the child ran.
     #[serde(default)]
     pub background: bool,
-    /// The declarative agent definition this child was spawned from, as
-    /// resolved at spawn. A restarted child continues under this snapshot and
-    /// never re-reads the definition's files: editing or deleting the agent
-    /// affects future spawns only. `None` for built-in role spawns and for
-    /// children recorded before agent definitions existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<Box<ChildAgentSnapshot>>,
-}
-
-/// The spawn-time identity and bounds of a declarative agent. The rest of the
-/// resolved definition travels in [`ChildSpawnSpec`] (`model`, `tools`,
-/// `max_rounds`) and in the child's own transcript (its instructions and bound
-/// skills, which are part of its first system message).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildAgentSnapshot {
-    /// The agent's name, e.g. `security-reviewer`.
-    pub name: String,
-    /// `project`, `user` or `builtin`.
-    pub source: String,
-    /// `sha256:<hex>` of the resolved definition.
-    pub fingerprint: String,
-    /// `read_only`, `writer` or `scoped_writer`.
-    pub capability: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    /// Versions of bound skills whose references are read on demand.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub skill_reference_versions: std::collections::BTreeMap<String, String>,
-    /// The most this child may ever claim, repository-relative.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub write_roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_duration_secs: Option<u64>,
-    /// The child's rendered brief (definition instructions plus bound skill
-    /// content), resolved at spawn. Persisted so a resumed child keeps exactly
-    /// the instructions it started with, even after the definition on disk
-    /// changes; `None` on children recorded before this field existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brief: Option<String>,
 }

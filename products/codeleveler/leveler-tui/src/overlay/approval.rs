@@ -234,13 +234,13 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::empty())
     }
 
-    /// A consent tool (`save_agent`, `remember`, …) cannot become a project
+    /// A consent tool (`save_skill`, `remember`, …) cannot become a project
     /// rule, so the overlay must not offer one: no row, no `w` shortcut, and
     /// the numbers follow the rows that are shown.
     #[test]
     fn always_is_not_offered_when_no_rule_would_be_written() {
         let mut ov = ApprovalOverlay::new(UiApprovalRequest {
-            tool: "save_agent".into(),
+            tool: "save_skill".into(),
             always_persists: false,
             ..request()
         });

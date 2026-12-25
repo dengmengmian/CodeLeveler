@@ -67,7 +67,6 @@ impl TrustFilter {
 pub enum TrustSection {
     Instructions,
     Skill,
-    Agent,
     Other,
 }
 
@@ -76,7 +75,6 @@ impl TrustSection {
         match self {
             Self::Instructions => t.trust.section_instructions,
             Self::Skill => t.trust.section_skills,
-            Self::Agent => t.trust.section_agents,
             Self::Other => "",
         }
     }
@@ -89,7 +87,6 @@ impl TrustSection {
             | DefinitionKind::Instructions
             | DefinitionKind::RuleFile => Self::Instructions,
             DefinitionKind::Skill => Self::Skill,
-            DefinitionKind::Agent => Self::Agent,
         }
     }
 }

@@ -38,6 +38,26 @@ use tokio::sync::broadcast;
 const GOAL: &str = "Read the repository and summarize the last change";
 const PROVIDER: &str = "deepseek";
 
+#[derive(Clone)]
+struct SessionProfile {
+    mode: PermissionProfile,
+    permission_contract: leveler_client_protocol::PermissionContract,
+    model: Option<ModelRef>,
+    configured_model: Option<ModelRef>,
+}
+
+impl Default for SessionProfile {
+    fn default() -> Self {
+        let model = Some(ModelRef::new(PROVIDER, "deepseek-chat"));
+        Self {
+            mode: PermissionProfile::Assisted,
+            permission_contract: leveler_client_protocol::PermissionContract::V2,
+            configured_model: model.clone(),
+            model,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct RuntimeState {
     task_status: Option<UiTaskStatus>,
@@ -54,6 +74,7 @@ struct AgentRuntime {
     delivered: Mutex<Vec<CommandEnvelope>>,
     policies: Mutex<Vec<(SessionId, ApprovalPolicy)>>,
     states: Mutex<HashMap<SessionId, RuntimeState>>,
+    profiles: Mutex<HashMap<SessionId, SessionProfile>>,
     /// A terminal the runtime publishes as soon as it admits a turn. Used to
     /// pin a follower that observes the runtime's own terminal record.
     terminal_on_delivery: Mutex<Option<UiTaskTerminal>>,
@@ -70,6 +91,7 @@ impl AgentRuntime {
             delivered: Mutex::new(Vec::new()),
             policies: Mutex::new(Vec::new()),
             states: Mutex::new(HashMap::new()),
+            profiles: Mutex::new(HashMap::new()),
             terminal_on_delivery: Mutex::new(None),
             events,
         }
@@ -85,7 +107,32 @@ impl AgentRuntime {
         });
     }
 
+    fn set_session_profile(
+        &self,
+        session: &SessionId,
+        mode: PermissionProfile,
+        contract: leveler_client_protocol::PermissionContract,
+        model: Option<ModelRef>,
+    ) {
+        self.profiles.lock().unwrap().insert(
+            session.clone(),
+            SessionProfile {
+                mode,
+                permission_contract: contract,
+                configured_model: model.clone(),
+                model,
+            },
+        );
+    }
+
     fn snapshot_for(&self, session: &SessionId, state: &RuntimeState) -> UiSessionSnapshot {
+        let profile = self
+            .profiles
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default();
         UiSessionSnapshot {
             history: None,
             id: session.clone(),
@@ -95,11 +142,11 @@ impl AgentRuntime {
             title: None,
             task_status: state.task_status,
             task_terminal: state.task_terminal.clone(),
-            model: None,
-            configured_model: None,
+            model: profile.model.clone(),
+            configured_model: profile.configured_model.clone(),
             model_switch: None,
-            mode: PermissionProfile::Assisted,
-            permission_contract: leveler_client_protocol::PermissionContract::V1,
+            mode: profile.mode,
+            permission_contract: profile.permission_contract,
             branch: None,
             status: "idle".into(),
             finalization_stage: None,
@@ -267,9 +314,17 @@ impl LocalRuntimeService for AgentRuntime {
         request: CreateSessionRequest,
     ) -> Result<SessionBootstrap, ClientError> {
         let mut created = self.created.lock().unwrap();
-        created.push(request);
+        created.push(request.clone());
         let session = SessionId::new(format!("created-{}", created.len()));
         self.sessions.lock().unwrap().push(session.clone());
+        self.set_session_profile(
+            &session,
+            request.mode,
+            request
+                .permission_contract
+                .unwrap_or(leveler_client_protocol::PermissionContract::V2),
+            request.model.clone(),
+        );
         let state = self
             .states
             .lock()
@@ -448,6 +503,12 @@ async fn fixture(
             .set_session(&definition.id, &runtime.session)
             .await
             .unwrap();
+        runtime.set_session_profile(
+            &runtime.session,
+            definition.mode,
+            definition.permission_contract,
+            definition.model.clone(),
+        );
     }
     Fixture {
         definition_id: definition.id,
@@ -751,9 +812,16 @@ async fn fresh_policy_creates_one_session_per_run_without_binding_the_definition
     assert!(
         created
             .iter()
-            .all(|request| request.approval_policy == ApprovalPolicy::AutoApprove),
-        "the persisted grant, not an interactive prompt, is the policy: {created:?}"
+            .all(|request| request.approval_policy == ApprovalPolicy::Interactive),
+        "sessions are created interactive; unattended policy is attached only around delivery: {created:?}"
     );
+    let policies = runtime.policies.lock().unwrap().clone();
+    assert_eq!(policies.len(), 4, "{policies:?}");
+    for pair in policies.chunks(2) {
+        assert_eq!(pair[0].1, ApprovalPolicy::AutoApprove);
+        assert_eq!(pair[1].1, ApprovalPolicy::Interactive);
+        assert_eq!(pair[0].0, pair[1].0);
+    }
     assert_ne!(
         created[0].request_id, created[1].request_id,
         "the creation identity is stable per run, not shared across runs"
@@ -767,10 +835,6 @@ async fn fresh_policy_creates_one_session_per_run_without_binding_the_definition
         .unwrap();
     assert_eq!(runs.len(), 2);
     assert_ne!(runs[0].session_id, runs[1].session_id);
-    assert!(
-        runtime.policies.lock().unwrap().is_empty(),
-        "fresh sessions get their policy at creation; no attach is needed"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1820,4 +1884,90 @@ async fn native_lost_claim_never_reaches_executor() {
     dispatcher.dispatch_due(1).await.unwrap();
     assert_eq!(executor.executions.load(Ordering::SeqCst), 0);
     assert_eq!(only_run(&fixture).await.state, RunState::Unknown);
+}
+
+/// A session that cannot start work (an active turn, a crash gate) must not
+/// receive the unattended policy at all: no early exit may leave it behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unattended_policy_is_not_attached_when_the_session_cannot_start() {
+    let runtime = Arc::new(AgentRuntime::new(SessionId::new("sess-agent-busy")));
+    let fixture = fixture(
+        &runtime,
+        agent_action(),
+        SessionPolicy::Continue,
+        OverlapPolicy::SkipIfRunning,
+        PermissionProfile::Assisted,
+        grant(),
+    )
+    .await;
+    runtime.start_foreign_turn();
+    let summary = dispatcher(&runtime, fixture.store.clone())
+        .dispatch_due(1)
+        .await
+        .unwrap();
+    assert_eq!(summary.skipped, 1, "{summary:?}");
+    assert!(runtime.goals().is_empty());
+    assert!(
+        runtime.policies.lock().unwrap().is_empty(),
+        "a skipped run must never attach AutoApprove: {:?}",
+        runtime.policies.lock().unwrap()
+    );
+}
+
+/// The persisted grant names mode, contract and model. A bound session that
+/// changed one of those since the grant cannot inherit the grant; the run is
+/// blocked before any policy or goal reaches the runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_session_binding_blocks_before_policy_or_goal() {
+    for change in ["mode", "contract", "model"] {
+        let runtime = Arc::new(AgentRuntime::new(SessionId::new(format!("sess-agent-{change}"))));
+        let fixture = fixture(
+            &runtime,
+            agent_action(),
+            SessionPolicy::Continue,
+            OverlapPolicy::SkipIfRunning,
+            PermissionProfile::Assisted,
+            grant(),
+        )
+        .await;
+        let model = Some(ModelRef::new(PROVIDER, "deepseek-chat"));
+        match change {
+            "mode" => runtime.set_session_profile(
+                &runtime.session,
+                PermissionProfile::RequestApproval,
+                leveler_client_protocol::PermissionContract::V2,
+                model,
+            ),
+            "contract" => runtime.set_session_profile(
+                &runtime.session,
+                PermissionProfile::Assisted,
+                leveler_client_protocol::PermissionContract::V1,
+                model,
+            ),
+            "model" => runtime.set_session_profile(
+                &runtime.session,
+                PermissionProfile::Assisted,
+                leveler_client_protocol::PermissionContract::V2,
+                Some(ModelRef::new(PROVIDER, "another-model")),
+            ),
+            _ => unreachable!(),
+        }
+        let summary = dispatcher(&runtime, fixture.store.clone())
+            .dispatch_due(1)
+            .await
+            .unwrap();
+        assert_eq!(summary.blocked, 1, "{change}: {summary:?}");
+        assert!(runtime.goals().is_empty(), "{change}");
+        assert!(
+            runtime.policies.lock().unwrap().is_empty(),
+            "{change}: a mismatched session must not receive AutoApprove"
+        );
+        let run = only_run(&fixture).await;
+        assert!(
+            run.error
+                .as_deref()
+                .is_some_and(|error| error.contains("no longer matches")),
+            "{change}: {run:?}"
+        );
+    }
 }

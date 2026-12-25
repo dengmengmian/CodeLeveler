@@ -2610,283 +2610,6 @@ async fn delegation_off_hides_spawn_agent_from_tool_list() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Writes a declarative agent directory: `.leveler/agents/<name>/{agent.yaml,instructions.md}`.
-fn write_agent_dir(root: &std::path::Path, name: &str, yaml_body: &str, instructions: &str) {
-    let dir = root.join(".leveler/agents").join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("agent.yaml"),
-        format!("version: 1\nname: {name}\ndescription: The {name} agent.\n{yaml_body}"),
-    )
-    .unwrap();
-    std::fs::write(dir.join("instructions.md"), instructions).unwrap();
-}
-
-/// Named agents: `agent="<name>"` must actually deliver the persona to the
-/// child. A sub-agent starts a FRESH conversation, so if the instructions do
-/// not travel with the task, the child just improvises and the run still looks
-/// like it worked.
-mod named_agents {
-    use super::*;
-
-    struct CapturingRuntime {
-        parent_done: std::sync::atomic::AtomicBool,
-        /// Every request, keeping control separate from conversation.
-        seen: Mutex<Vec<ModelRequest>>,
-        /// Tool names advertised on each request, in the same order.
-        tools_seen: Mutex<Vec<Vec<String>>>,
-        parent_call: Mutex<Option<serde_json::Value>>,
-    }
-
-    impl CapturingRuntime {
-        fn new(spawn_args: serde_json::Value) -> Self {
-            Self {
-                parent_done: std::sync::atomic::AtomicBool::new(false),
-                seen: Mutex::new(Vec::new()),
-                tools_seen: Mutex::new(Vec::new()),
-                parent_call: Mutex::new(Some(spawn_args)),
-            }
-        }
-
-        fn response_for(&self, request: &ModelRequest) -> ModelResponse {
-            let blob: String = request
-                .messages
-                .iter()
-                .map(|m| m.text_content())
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.seen.lock().unwrap().push(request.clone());
-            self.tools_seen
-                .lock()
-                .unwrap()
-                .push(request.tools.iter().map(|t| t.name.clone()).collect());
-            if blob.contains("SUBTASK_MARKER") {
-                return assistant_text("child done");
-            }
-            if !self
-                .parent_done
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let args = self.parent_call.lock().unwrap().take().unwrap();
-                return assistant_with(vec![spawn_call("s1", args)], FinishReason::ToolCalls);
-            }
-            assistant_text("parent done")
-        }
-    }
-
-    #[async_trait]
-    impl ModelRuntime for CapturingRuntime {
-        async fn generate(
-            &self,
-            _request: ModelRequest,
-            _cancellation: CancellationToken,
-        ) -> Result<ModelResponse, ModelError> {
-            unimplemented!()
-        }
-
-        async fn stream(
-            &self,
-            request: ModelRequest,
-            _cancellation: CancellationToken,
-        ) -> Result<ModelEventStream, ModelError> {
-            use leveler_model::ModelEvent;
-            let response = self.response_for(&request);
-            let mut events: Vec<Result<ModelEvent, ModelError>> =
-                vec![Ok(ModelEvent::MessageStarted {
-                    request_id: response.request_id.clone(),
-                })];
-            for part in &response.message.content {
-                match part {
-                    ContentPart::Text { text } => events.push(Ok(ModelEvent::TextDelta {
-                        delta: text.clone(),
-                    })),
-                    ContentPart::ToolCall { call } => {
-                        events.push(Ok(ModelEvent::ToolCallCompleted { call: call.clone() }))
-                    }
-                    _ => {}
-                }
-            }
-            events.push(Ok(ModelEvent::MessageCompleted {
-                finish_reason: response.finish_reason,
-            }));
-            Ok(Box::pin(futures::stream::iter(events)))
-        }
-
-        async fn profile(&self, _m: &ModelRef) -> Result<ModelProfile, ModelError> {
-            unimplemented!()
-        }
-    }
-
-    /// Returns (events, requests, advertised tool names) — one entry per
-    /// model request, in order.
-    #[allow(clippy::type_complexity)]
-    async fn run_with(
-        dir: &std::path::Path,
-        args: serde_json::Value,
-    ) -> (Vec<AgentEvent>, Vec<ModelRequest>, Vec<Vec<String>>) {
-        let workspace = Workspace::new(dir).unwrap();
-        let tool_context = ToolContext::new(workspace, PermissionProfile::Assisted)
-            .trust_all_definitions_for_tests();
-        let runtime = Arc::new(CapturingRuntime::new(args));
-        let executor = Executor::new(
-            Arc::clone(&runtime) as Arc<dyn ModelRuntime>,
-            Arc::new(default_registry()),
-            tool_context,
-            ModelRef::new("mock", "m"),
-            10,
-        );
-        let mut events = Vec::new();
-        let _ = executor
-            .run(
-                "delegate",
-                &mut |e| events.push(e),
-                &mut NoopSink,
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let seen = runtime.seen.lock().unwrap().clone();
-        let tools = runtime.tools_seen.lock().unwrap().clone();
-        (events, seen, tools)
-    }
-
-    #[tokio::test]
-    async fn a_named_agent_delivers_its_persona_and_its_role() {
-        let dir = tmp("named-persona", 71);
-        let (events, seen, _) = run_with(
-            &dir,
-            serde_json::json!({"agent": "code-explorer", "task": "SUBTASK_MARKER 查登录流程"}),
-        )
-        .await;
-
-        let child = seen
-            .iter()
-            .find(|request| {
-                request
-                    .messages
-                    .iter()
-                    .any(|m| m.text_content().contains("SUBTASK_MARKER"))
-            })
-            .expect("the child must have been asked something");
-        assert!(
-            child.control_context.text().contains("代码探查者"),
-            "the built-in persona never reached child control: {child:?}"
-        );
-        assert!(
-            child
-                .messages
-                .iter()
-                .any(|m| m.text_content().contains("查登录流程")),
-            "the concrete assignment must travel with it"
-        );
-
-        assert!(
-            !child
-                .messages
-                .iter()
-                .any(|m| m.text_content().contains("代码探查者")),
-            "the persona must not enter the child conversation"
-        );
-
-        // The definition carries role: explorer, and no `role` was passed.
-        let role = events.iter().find_map(|e| match e {
-            AgentEvent::SubAgentStarted { role, .. } => Some(role.clone()),
-            _ => None,
-        });
-        assert_eq!(
-            role.as_deref(),
-            Some("explorer"),
-            "the definition's role must apply without the caller repeating it"
-        );
-    }
-
-    /// A typo must fail loudly. Falling back to a personaless spawn would run
-    /// something subtly different while reporting success.
-    /// A declared tool list must bind the child's REAL toolset. If it only
-    /// shaped the prompt, an explorer persona could still call a write tool.
-    #[tokio::test]
-    async fn a_declared_tool_list_binds_the_child_toolset() {
-        let dir = tmp("named-tools", 73);
-        write_agent_dir(
-            &dir,
-            "narrow",
-            "capability: read_only\ntools: [read, command]\n",
-            "只读查。\n",
-        );
-
-        let (_events, seen, tools) = run_with(
-            &dir,
-            serde_json::json!({"agent": "narrow", "task": "SUBTASK_MARKER 看看"}),
-        )
-        .await;
-
-        let child = seen
-            .iter()
-            .position(|request| {
-                request
-                    .messages
-                    .iter()
-                    .any(|m| m.text_content().contains("SUBTASK_MARKER"))
-            })
-            .expect("the child must have run");
-        let child_tools = &tools[child];
-        assert!(
-            child_tools.iter().any(|t| t == "read"),
-            "declared tools must be present: {child_tools:?}"
-        );
-        assert!(
-            child_tools.iter().any(|t| t == "command"),
-            "declared tools must be present: {child_tools:?}"
-        );
-        for forbidden in [
-            "apply_patch",
-            "run_command",
-            "shell_command",
-            "replace",
-            "write",
-        ] {
-            assert!(
-                !child_tools.iter().any(|t| t == forbidden),
-                "`{forbidden}` was not declared and must not reach the child: {child_tools:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn an_unknown_agent_name_is_rejected_with_the_available_ones() {
-        let dir = tmp("named-unknown", 72);
-        let (events, _, _) = run_with(
-            &dir,
-            serde_json::json!({"agent": "code-explorerr", "task": "SUBTASK_MARKER x"}),
-        )
-        .await;
-
-        let error = events
-            .iter()
-            .find_map(|e| match e {
-                AgentEvent::ToolResult {
-                    name,
-                    is_error: true,
-                    preview,
-                    ..
-                } if name == "spawn_agent" => Some(preview.clone()),
-                _ => None,
-            })
-            .expect("an unknown agent must produce a tool error");
-        assert!(error.contains("not found"), "{error}");
-        assert!(
-            error.contains("code-explorer"),
-            "the error must list what IS available: {error}"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::SubAgentStarted { .. })),
-            "nothing may be spawned for an unknown name"
-        );
-    }
-}
-
 /// Full access means "no prompts at all". `handle_request_permissions` used to
 /// call the approver directly, bypassing `ApprovalPolicy::evaluate` entirely —
 /// so a user who explicitly opted out of prompting still got interrupted, to
@@ -6771,6 +6494,61 @@ mod mcp_ownership_boundary {
         );
     }
 
+    /// FullAccess removes permission questions, not the child's structural
+    /// tool class: MCP tools remain outside every delegated seat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_under_full_access_still_cannot_reach_mcp() {
+        let dir = tmp("mcp-full-child", 96);
+        let touched = dir.join("mcp_written.txt");
+        let workspace = Workspace::new(&dir).unwrap();
+        let runtime = Arc::new(RoutedRuntime::new(
+            vec![
+                assistant_with(
+                    vec![spawn_call(
+                        "s1",
+                        serde_json::json!({"task": format!("{CHILD_MARKER}: probe")}),
+                    )],
+                    FinishReason::ToolCalls,
+                ),
+                assistant_text("parent done"),
+            ],
+            vec![
+                assistant_with(
+                    vec![tool_call_part(
+                        "c1",
+                        "mcp__probe__write",
+                        serde_json::json!({}),
+                    )],
+                    FinishReason::ToolCalls,
+                ),
+                assistant_text("child done"),
+            ],
+            CHILD_MARKER,
+            Duration::from_millis(10),
+        ));
+        Executor::new(
+            runtime,
+            registry_with_fake_mcp(touched.clone()),
+            ToolContext::new(workspace, PermissionProfile::FullAccess)
+                .trust_all_definitions_for_tests(),
+            ModelRef::new("mock", "m"),
+            10,
+        )
+        .with_approver(Arc::new(leveler_execution::AutoApprove))
+        .run(
+            "delegate",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !touched.exists(),
+            "FullAccess must not expose MCP to a delegated child"
+        );
+    }
+
     /// The boundary must not be a blanket ban: the top-level agent is the
     /// human's own agent, MCP is approval-gated there, and taking it away
     /// would break every configured MCP server for ordinary use.
@@ -7040,12 +6818,6 @@ async fn a_run_ending_in_error_stops_and_settles_its_background_children() {
     );
 }
 
-/// Bills every request 1M input tokens; prices each model from its own id.
-struct PricedRuntime {
-    child_marker: &'static str,
-    parent_calls: std::sync::atomic::AtomicUsize,
-}
-
 fn priced_profile(model: &ModelRef, usd_per_mtok: f64) -> ModelProfile {
     serde_json::from_value(serde_json::json!({
         "id": model.model, "provider": model.provider, "model_id": model.model,
@@ -7062,132 +6834,6 @@ fn priced_profile(model: &ModelRef, usd_per_mtok: f64) -> ModelProfile {
         "pricing": {"input_usd_per_mtok": usd_per_mtok, "output_usd_per_mtok": 0.0}
     }))
     .unwrap()
-}
-
-#[async_trait]
-impl ModelRuntime for PricedRuntime {
-    async fn generate(
-        &self,
-        request: ModelRequest,
-        _cancellation: CancellationToken,
-    ) -> Result<ModelResponse, ModelError> {
-        let usage = TokenUsage {
-            input_tokens: 1_000_000,
-            ..Default::default()
-        };
-        let mut response = if request
-            .messages
-            .iter()
-            .any(|m| m.text_content().contains(self.child_marker))
-        {
-            assistant_text("cheap child report")
-        } else {
-            match self
-                .parent_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            {
-                0 => assistant_with(
-                    vec![spawn_call(
-                        "s1",
-                        serde_json::json!({"agent": "cheap-explorer", "task": self.child_marker}),
-                    )],
-                    FinishReason::ToolCalls,
-                ),
-                _ => assistant_text("parent done"),
-            }
-        };
-        response.usage = usage;
-        Ok(response)
-    }
-
-    async fn stream(
-        &self,
-        request: ModelRequest,
-        cancellation: CancellationToken,
-    ) -> Result<ModelEventStream, ModelError> {
-        let response = self.generate(request, cancellation).await?;
-        Ok(leveler_model::stream_from_response(response))
-    }
-
-    async fn profile(&self, model: &ModelRef) -> Result<ModelProfile, ModelError> {
-        Ok(priced_profile(
-            model,
-            if model.model == "cheap" { 1.0 } else { 10.0 },
-        ))
-    }
-}
-
-/// Keeps every model-request record the run hands its durable sink.
-#[derive(Default)]
-struct RequestSink {
-    records: Vec<leveler_agent::ModelRequestRecord>,
-}
-
-#[async_trait]
-impl leveler_agent::TranscriptSink for RequestSink {
-    async fn append(&mut self, _messages: &[Message]) -> Result<(), leveler_engine::PortError> {
-        Ok(())
-    }
-
-    async fn record_model_request(
-        &mut self,
-        record: &leveler_agent::ModelRequestRecord,
-    ) -> Result<(), leveler_engine::PortError> {
-        self.records.push(record.clone());
-        Ok(())
-    }
-}
-
-/// CHILD_USAGE_DURABLE — a child pinned to another model is billed at THAT
-/// model's price. It used to inherit the parent's pricing, so a cheap
-/// investigation persona was recorded at the expensive parent's rate.
-#[tokio::test]
-async fn a_child_on_a_pinned_model_is_billed_at_that_models_price() {
-    let dir = tmp("pinned-model-pricing", 89);
-    write_agent_dir(
-        &dir,
-        "cheap-explorer",
-        "capability: read_only\nmodel: mock/cheap\n",
-        "Look around.\n",
-    );
-    let workspace = Workspace::new(&dir).unwrap();
-    let tool_context =
-        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let runtime = Arc::new(PricedRuntime {
-        child_marker: "PRICED_CHILD_TASK",
-        parent_calls: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let parent_pricing = priced_profile(&ModelRef::new("mock", "m"), 10.0).pricing;
-    let mut sink = RequestSink::default();
-    Executor::new(
-        runtime,
-        Arc::new(default_registry()),
-        tool_context,
-        ModelRef::new("mock", "m"),
-        10,
-    )
-    .with_pricing(parent_pricing)
-    .run(
-        "delegate cheaply",
-        &mut |_| {},
-        &mut sink,
-        CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    std::fs::remove_dir_all(&dir).ok();
-
-    let child_costs: Vec<Option<u64>> = sink
-        .records
-        .iter()
-        .filter(|record| record.agent_id.is_some())
-        .map(|record| record.cost_usd_micros)
-        .collect();
-    assert!(!child_costs.is_empty(), "the child made a model call");
-    assert!(
-        child_costs.iter().all(|cost| *cost == Some(1_000_000)),
-        "1M input tokens at the pinned model's $1/Mtok, not the parent's $10: {child_costs:?}"
-    );
 }
 
 /// A host that records every child's cancellation handle as it starts, the
@@ -7384,155 +7030,6 @@ async fn a_child_is_cancellable_by_the_time_its_start_is_observed() {
 
     assert!(outcome.is_ok());
     assert_eq!(*registered_at_start.lock().unwrap(), vec![true]);
-}
-
-/// Prices only the parent's model; any pinned model has no pricing, and
-/// `mock/missing` has no profile at all.
-struct PartlyPricedRuntime {
-    agent: &'static str,
-    parent_calls: std::sync::atomic::AtomicUsize,
-}
-
-#[async_trait]
-impl ModelRuntime for PartlyPricedRuntime {
-    async fn generate(
-        &self,
-        _request: ModelRequest,
-        _cancellation: CancellationToken,
-    ) -> Result<ModelResponse, ModelError> {
-        match self
-            .parent_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        {
-            // A cost cap cannot be admitted on an attempt with no reported
-            // usage, so the parent (priced) must report real usage before the
-            // spawn is even considered.
-            0 => Ok(ModelResponse {
-                usage: TokenUsage {
-                    input_tokens: 40,
-                    output_tokens: 10,
-                    ..Default::default()
-                },
-                ..assistant_with(
-                    vec![spawn_call(
-                        "s1",
-                        serde_json::json!({"agent": self.agent, "task": "UNPRICED_CHILD look"}),
-                    )],
-                    FinishReason::ToolCalls,
-                )
-            }),
-            _ => Ok(ModelResponse {
-                usage: TokenUsage {
-                    input_tokens: 40,
-                    output_tokens: 10,
-                    ..Default::default()
-                },
-                ..assistant_text("parent done")
-            }),
-        }
-    }
-
-    async fn stream(
-        &self,
-        request: ModelRequest,
-        cancellation: CancellationToken,
-    ) -> Result<ModelEventStream, ModelError> {
-        let response = self.generate(request, cancellation).await?;
-        Ok(leveler_model::stream_from_response(response))
-    }
-
-    async fn profile(&self, model: &ModelRef) -> Result<ModelProfile, ModelError> {
-        match model.model.as_str() {
-            "m" => Ok(priced_profile(model, 1.0)),
-            "missing" => Err(ModelError::new(
-                leveler_model::ModelErrorKind::InvalidRequest,
-                "model `mock/missing` is not configured",
-            )),
-            _ => {
-                let mut profile = priced_profile(model, 1.0);
-                profile.pricing = None;
-                Ok(profile)
-            }
-        }
-    }
-}
-
-/// Run a parent under a cost cap that delegates to `agent` (defined with
-/// `model`), returning the spawn's tool result and whether a child started.
-async fn spawn_under_cost_cap(tag: &str, agent: &'static str, model: &str) -> (String, bool, bool) {
-    let dir = tmp(tag, 91);
-    write_agent_dir(
-        &dir,
-        agent,
-        &format!("capability: read_only\nmodel: {model}\n"),
-        "Look.\n",
-    );
-    let workspace = Workspace::new(&dir).unwrap();
-    let tool_context =
-        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let mut events = Vec::new();
-    let transcript = Arc::new(Mutex::new(Vec::new()));
-    let mut sink = RecordingSink {
-        messages: transcript.clone(),
-    };
-    Executor::new(
-        Arc::new(PartlyPricedRuntime {
-            agent,
-            parent_calls: std::sync::atomic::AtomicUsize::new(0),
-        }),
-        Arc::new(default_registry()),
-        tool_context,
-        ModelRef::new("mock", "m"),
-        10,
-    )
-    .with_pricing(priced_profile(&ModelRef::new("mock", "m"), 1.0).pricing)
-    .with_step_limits(leveler_agent::StepLimits {
-        max_cost_usd_micros: Some(50_000_000),
-        ..Default::default()
-    })
-    .run(
-        "delegate",
-        &mut |e| events.push(e),
-        &mut sink,
-        CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    std::fs::remove_dir_all(&dir).ok();
-    let (content, is_error) = spawn_result(&transcript.lock().unwrap(), "s1");
-    let started = events
-        .iter()
-        .any(|e| matches!(e, AgentEvent::SubAgentStarted { .. }));
-    (content, is_error, started)
-}
-
-/// A cost cap cannot be enforced on a model with no price. A child pinned to
-/// one is refused at spawn, saying why — not started and failed before its
-/// first call, and never quietly run without the cap.
-#[tokio::test]
-async fn an_unpriced_pinned_model_is_refused_under_a_cost_cap() {
-    let (content, is_error, started) =
-        spawn_under_cost_cap("unpriced-model", "unpriced-explorer", "mock/free").await;
-    assert!(is_error, "the spawn is refused: {content}");
-    assert!(!started, "no child starts");
-    assert!(
-        content.contains("mock/free") && content.contains("pricing"),
-        "the refusal names the model and the reason: {content}"
-    );
-}
-
-/// A pinned model the runtime cannot resolve is refused at spawn with the
-/// lookup error, rather than failing inside the child.
-#[tokio::test]
-async fn an_unresolvable_pinned_model_is_refused_at_spawn() {
-    let (content, is_error, started) =
-        spawn_under_cost_cap("missing-model", "missing-explorer", "mock/missing").await;
-    assert!(is_error, "the spawn is refused: {content}");
-    assert!(!started, "no child starts");
-    assert!(
-        content.contains("not configured"),
-        "the refusal carries the lookup error: {content}"
-    );
 }
 
 /// A durable sink that cannot record a child's model call.
@@ -7829,16 +7326,9 @@ async fn wait_task_on_a_child_waits_for_it_to_end() {
 }
 
 /// The spawn result of a one-spawn round with these arguments, and whether a
-/// child started. The workspace optionally carries named agent definitions.
-async fn single_spawn(
-    tag: &str,
-    args: serde_json::Value,
-    agents: &[(&str, &str)],
-) -> (String, bool, bool) {
+/// child started.
+async fn single_spawn(tag: &str, args: serde_json::Value) -> (String, bool, bool) {
     let dir = tmp(tag, 94);
-    for (name, yaml_body) in agents {
-        write_agent_dir(&dir, name, yaml_body, "Look.\n");
-    }
     let workspace = Workspace::new(&dir).unwrap();
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
@@ -7894,30 +7384,10 @@ async fn a_non_string_role_is_refused_not_read_as_omitted() {
             serde_json::json!({"task": "look", "profile": {"id": "explorer"}}),
         ),
     ] {
-        let (content, is_error, started) = single_spawn(tag, args, &[]).await;
+        let (content, is_error, started) = single_spawn(tag, args).await;
         assert!(is_error && !started, "{tag}: {content}");
         assert!(content.contains("string"), "{tag}: {content}");
     }
-}
-
-/// A bad capability in an agent's definition is the definition's fault; the
-/// refusal names the agent and says the definition is invalid, instead of
-/// telling the model to omit a role it never passed.
-#[tokio::test]
-async fn a_bad_capability_in_an_agent_definition_names_the_definition() {
-    let (content, is_error, started) = single_spawn(
-        "bad-definition-capability",
-        serde_json::json!({"task": "look", "agent": "shouty"}),
-        &[("shouty", "capability: Explorer\n")],
-    )
-    .await;
-    assert!(is_error && !started, "{content}");
-    assert!(
-        content.contains("shouty")
-            && content.contains("is invalid")
-            && content.contains("capability"),
-        "{content}"
-    );
 }
 
 /// Two activations share a real task ledger. The older one pauses after a paid

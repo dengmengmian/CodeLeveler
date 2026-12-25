@@ -188,7 +188,7 @@ async fn capability_packs_enable_on_demand() {
     assert!(state.active().is_empty());
     assert!(state.enable(CapabilityId::CodeIntelligence).await.unwrap());
     assert!(state.permits_tool("find_symbol"));
-    assert!(!state.permits_tool("save_agent"));
+    assert!(!state.permits_tool("save_skill"));
     assert!(state.fresh().active().is_empty());
 }
 

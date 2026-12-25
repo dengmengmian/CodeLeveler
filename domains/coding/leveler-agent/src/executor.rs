@@ -1867,18 +1867,9 @@ pub struct Executor {
     /// events are attributed to it so the host can tell whose side effect a
     /// dangling call belongs to.
     agent_id: Option<String>,
-    /// Where declarative agent definitions are read from at spawn. `None`:
-    /// the workspace project plus the installed home's user agents.
-    agent_roots: Option<crate::agent_registry::AgentRoots>,
-    /// A child spawned from a declarative agent: its instructions and bound
-    /// skills, rendered into its system prompt. `None` for every other executor.
+    /// A child's rendered role/review brief, injected into its system prompt.
+    /// `None` for executors without one.
     agent_brief: Option<String>,
-    agent_skill_references: Vec<leveler_skills::SkillReferenceGrant>,
-    /// Named-agent tool permission; the registry always retains actual handles.
-    agent_tool_allowlist: Option<Arc<Vec<String>>>,
-    /// The most a child spawned from a declarative agent may ever claim
-    /// (`workspace.write_roots`). Empty: no definition-level bound.
-    write_roots: Vec<String>,
 }
 
 /// A bounded listing of the workspace for the system prompt.
@@ -1992,11 +1983,7 @@ impl Executor {
             execution_fence: None,
             goal_binder: None,
             agent_id: None,
-            agent_roots: None,
             agent_brief: None,
-            agent_skill_references: Vec::new(),
-            agent_tool_allowlist: None,
-            write_roots: Vec::new(),
         }
     }
 
@@ -2279,66 +2266,28 @@ impl Executor {
     /// Project permissions without discarding actual handles. A profile switch
     /// can expose those same handles on the next call, including in children.
     fn projected_tool_registry(&self) -> ToolRegistry {
-        // A read-only role is structural. FullAccess removes the user's
-        // ASK/DENY boundary; it does not hand a read-only seat a write or
-        // command-spawning handle it never held. The role projection is
-        // therefore applied BEFORE the Full branch, for Explorer as much as
-        // for Reviewer and Investigator.
-        let read_only_role =
-            self.depth > 0 && crate::sub_agent::ChildProfile::resolve(self.agent_role).read_only();
-        if read_only_role {
-            let mut registry = crate::sub_agent::ChildProfile::resolve(self.agent_role)
-                .apply_to_registry(&self.registry);
+        // A delegated child's role projection is structural: FullAccess
+        // removes permission questions, never the tool class its role does
+        // not hold (read-only tools, MCP, authoring, parent-only controls).
+        if self.depth > 0 {
+            let profile = crate::sub_agent::ChildProfile::resolve(self.agent_role);
+            let mut registry = profile.apply_to_registry(&self.registry);
             // A fixed historical object is only readable when the host has
             // materialized that object as this executor's workspace. Without
             // that proof the live worktree is not the reviewed object, so the
             // tools that answer from it are removed and admission refuses
             // them. A materialized object is the worktree the tools (and
             // `command`) actually see.
-            if self.tool_context.review_revision().is_some()
+            if profile.read_only()
+                && self.tool_context.review_revision().is_some()
                 && !self.tool_context.review_object_workspace()
             {
                 registry = registry.without_named(Self::WORKTREE_ONLY_REVIEW_TOOLS);
                 registry = registry.without_named(&["command"]);
             }
-            return match &self.agent_tool_allowlist {
-                Some(names) => registry.named_subset(names),
-                None => registry,
-            };
+            return registry;
         }
-        if self.tool_context.policy.unrestricted_execution() {
-            return self.registry.named_subset(&[]);
-        }
-        let registry = if self.depth > 0 {
-            crate::sub_agent::ChildProfile::resolve(self.agent_role)
-                .apply_to_registry(&self.registry)
-        } else {
-            self.registry.named_subset(&[])
-        };
-        match &self.agent_tool_allowlist {
-            Some(names) => registry.named_subset(names),
-            None => registry,
-        }
-    }
-
-    /// Evidence for ToolHost approval, rather than a second admission boundary.
-    pub(crate) fn role_permission_reason(&self, call: &leveler_model::ToolCall) -> Option<String> {
-        (!self.tool_context.policy.unrestricted_execution()
-            && self.registry.get(&call.name).is_some()
-            && self.projected_tool_registry().get(&call.name).is_none())
-        .then(|| {
-            format!(
-                "工具 {} 超出当前智能体角色/定义的工具权限，需要批准本次调用",
-                call.name
-            )
-        })
-    }
-
-    /// Read declarative agent definitions from these roots instead of the
-    /// workspace project and the installed home.
-    pub fn with_agent_roots(mut self, roots: crate::agent_registry::AgentRoots) -> Self {
-        self.agent_roots = Some(roots);
-        self
+        self.registry.named_subset(&[])
     }
 
     /// Set hard per-run limits on commands, modified files, and duration.
@@ -2559,29 +2508,16 @@ impl Executor {
     ///
     /// The runtime routes per request by `model.provider`, so a different model
     /// needs no different runtime.
-    /// Apply a named agent definition's own policy to this (child) executor.
-    ///
-    /// `tools` empty and `max_model_steps` 0 both mean "inherit" (a spawn recorded in
-    /// [`leveler_coding_workflow::ChildSpawnSpec`]). Narrowing only: a definition can take
-    /// capability away, never add it back, so an explorer persona cannot name a
-    /// write tool into existence.
-    pub(crate) fn apply_agent_policy(&mut self, tools: &[String], max_model_steps: u32) {
-        if !tools.is_empty() {
-            let mut allowed = tools.to_vec();
-            allowed.push("update_plan".to_string());
-            if let Some(inherited) = &self.agent_tool_allowlist {
-                allowed.retain(|name| inherited.contains(name));
-            }
-            self.agent_tool_allowlist = Some(Arc::new(allowed));
-        }
+    /// Apply a recorded spawn spec's round cap to this (child) executor.
+    /// `max_model_steps` 0 means the role's default.
+    pub(crate) fn apply_child_round_limit(&mut self, max_model_steps: u32) {
         if max_model_steps > 0 {
             self.continuation = ContinuationPolicy::bounded(max_model_steps);
         }
     }
 
     /// The child a recorded spawn spec re-creates: its role's contract, the
-    /// spec's pinned model, and — for a declarative agent — the snapshot's
-    /// effort and write roots plus its brief. Spawn and restart both build
+    /// spec's pinned model or review brief. Spawn and restart both build
     /// children here, so a resumed child runs under exactly what it was
     /// admitted with.
     pub(crate) fn child_for_spec(
@@ -2596,57 +2532,8 @@ impl Executor {
         if let Some(revision) = review_revision {
             child.tool_context = child.tool_context.with_review_revision(revision);
         }
-        if let Some(agent) = &spec.agent {
-            if let Some(effort) = agent
-                .reasoning_effort
-                .as_deref()
-                .and_then(leveler_model::ReasoningEffort::parse)
-            {
-                child.policy.reasoning_effort = Some(effort);
-            }
-            child.write_roots = agent.write_roots.clone();
-        }
-        if let Some(agent) = &spec.agent {
-            child.agent_skill_references =
-                self.restore_skill_reference_grants(&agent.skill_reference_versions);
-        }
         child.agent_brief = brief;
         child
-    }
-
-    fn restore_skill_reference_grants(
-        &self,
-        versions: &std::collections::BTreeMap<String, String>,
-    ) -> Vec<leveler_skills::SkillReferenceGrant> {
-        let Some(workspace) = self
-            .tool_context
-            .execution
-            .workspace
-            .as_ref()
-            .filter(|_| !versions.is_empty())
-        else {
-            return Vec::new();
-        };
-        let root = workspace.root();
-        let environment = &self.tool_context.execution.environment;
-        let registry = leveler_skills::SkillRegistry::load(
-            &leveler_skills::SkillRoots::for_project_in(root, &|key| environment.var_os(key)),
-            &self.definition_trust(),
-            &leveler_skills::PreferencesState::load(
-                &leveler_core::LevelerHome::resolve(environment),
-                Some(root),
-            ),
-        );
-        versions
-            .iter()
-            .filter_map(|(name, version)| {
-                registry
-                    .load_skill(name)
-                    .ok()?
-                    .reference_grant
-                    .filter(|grant| grant.digest() == version)
-            })
-            .collect()
     }
 
     /// Whether THIS executor may start a child. Depth owns the ordinary rule;
@@ -2723,7 +2610,15 @@ impl Executor {
         Executor {
             commit_co_author: self.commit_co_author,
             runtime: self.runtime.clone(),
-            capabilities: self.capabilities.clone(),
+            capabilities: self.capabilities.as_ref().map(|state| {
+                Arc::new(if profile.read_only()
+                    && matches!(role, AgentRole::Reviewer | AgentRole::Investigator)
+                {
+                    state.for_review_child()
+                } else {
+                    state.for_child()
+                })
+            }),
             registry,
             context_usage_anchor: None,
             // A child executor never grows the external catalog: its scope is
@@ -2840,11 +2735,7 @@ impl Executor {
             // A child never represents the top-level goal a declaration named.
             goal_binder: None,
             agent_id: None,
-            agent_roots: None,
             agent_brief: None,
-            agent_skill_references: Vec::new(),
-            agent_tool_allowlist: self.agent_tool_allowlist.clone(),
-            write_roots: Vec::new(),
         }
     }
 
@@ -3456,16 +3347,6 @@ impl Executor {
                 text,
             ));
         }
-        if let Some(text) = self.agent_catalog_injection() {
-            blocks.push(PromptSegment::control(
-                "agent_catalog",
-                PromptSource::RoleCatalog,
-                PromptAuthority::AdvisoryContext,
-                SegmentLifecycle::Turn,
-                false,
-                text,
-            ));
-        }
         if continuing {
             blocks.push(PromptSegment::control(
                 "resume_constraint",
@@ -3957,17 +3838,6 @@ impl Executor {
         .await
     }
 
-    /// The per-turn catalog of agents the top-level agent may delegate to.
-    /// Rebuilt each turn, so a definition created or edited between turns is
-    /// visible on the next one; placed after the system prompt so the cached
-    /// prefix is untouched.
-    fn agent_catalog_injection(&self) -> Option<String> {
-        (self.depth == 0
-            && (self.tool_context.policy.unrestricted_execution() || self.policy.allow_delegation)
-            && self.capability_exposed(crate::capability::CapabilityId::MultiAgent, true))
-        .then(|| self.load_agent_registry().render_catalog())
-    }
-
     /// The per-turn index of skills available to this agent: name + scope +
     /// description only, so progressive disclosure still holds. Rebuilt each
     /// turn, so a skill created or edited between turns is visible on the next
@@ -4404,6 +4274,42 @@ mod ownership_authority_tests {
         }
     }
 
+    /// The product delegation switch is a capability boundary, not a
+    /// permission prompt: FullAccess does not re-advertise spawn_agent.
+    #[test]
+    fn full_access_does_not_override_the_delegation_kill_switch() {
+        let dir = std::env::temp_dir().join(format!("leveler-full-nodeleg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let context = ToolContext::new(
+            leveler_execution::Workspace::new(&dir).unwrap(),
+            leveler_execution::PermissionProfile::FullAccess,
+        );
+        let names = |delegation: bool| -> Vec<String> {
+            Executor::new(
+                Arc::new(NullRuntime),
+                Arc::new(leveler_tools::default_registry()),
+                context.clone(),
+                leveler_model::ModelRef::new("mock", "m"),
+                4,
+            )
+            .with_delegation(delegation)
+            .request_tool_definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+        };
+        let off = names(false);
+        assert!(
+            !off.iter().any(|name| name == "spawn_agent"),
+            "delegation=false must stay hidden under FullAccess: {off:?}"
+        );
+        let on = names(true);
+        assert!(
+            on.iter().any(|name| name == "spawn_agent"),
+            "delegation=true keeps the ordinary surface under FullAccess: {on:?}"
+        );
+    }
+
     /// The six structured read-only tools have no model surface anywhere.
     /// They are not aliases, not a fallback and not an on-demand pack.
     #[test]
@@ -4502,7 +4408,7 @@ mod ownership_authority_tests {
         ] {
             let child = parent.child_for_role_on(role, Vec::new(), None);
             let err = child
-                .admit_spawn_call(None, None, Some("worker"), &["src/a.rs".to_string()], None)
+                .admit_spawn_call(None, Some("worker"), &["src/a.rs".to_string()])
                 .await
                 .unwrap_err();
             assert!(
@@ -4526,7 +4432,7 @@ mod ownership_authority_tests {
     #[tokio::test]
     async fn full_tool_surface_discloses_optional_packs_on_demand_instead_of_broadcasting() {
         use crate::capability::{CapabilityDisclosure, CapabilityId};
-        let mut exec = executor().with_delegation(false).with_host_input(false);
+        let mut exec = executor().with_delegation(true).with_host_input(false);
         let mut registry = leveler_tools::default_registry();
         registry.register(Arc::new(leveler_tools::tools::WebFetchTool));
         exec.registry = Arc::new(registry);
@@ -5213,7 +5119,7 @@ mod ownership_authority_tests {
             "shell_command",
             "kill_task",
             "wait_task",
-            "save_agent",
+            "save_skill",
         ] {
             assert!(
                 !names.iter().any(|name| name == forbidden),
@@ -5447,7 +5353,7 @@ mod ownership_authority_tests {
             .child_for_role_on(AgentRole::Reviewer, Vec::new(), None)
             .with_review_investigation(true);
         let admitted = reviewer
-            .admit_spawn_call(None, None, None, &[], None)
+            .admit_spawn_call(None, None, &[])
             .await
             .expect("a review investigation is admitted");
         assert_eq!(admitted.profile.role, AgentRole::Investigator);
@@ -5456,13 +5362,13 @@ mod ownership_authority_tests {
             admitted.spec.max_rounds,
             crate::sub_agent::REVIEW_INVESTIGATION_MAX_ROUNDS
         );
-        for (agent, profile, role) in [
-            (None, Some("worker"), None),
-            (None, None, Some("worker")),
-            (Some("code-explorer"), None, None),
+        for (profile, role) in [
+            (Some("worker"), None),
+            (None, Some("worker")),
+            (None, Some("explorer")),
         ] {
             let error = reviewer
-                .admit_spawn_call(agent, profile, role, &[], None)
+                .admit_spawn_call(profile, role, &[])
                 .await
                 .unwrap_err();
             assert!(
@@ -5472,7 +5378,7 @@ mod ownership_authority_tests {
         }
         assert!(
             reviewer
-                .admit_spawn_call(None, None, None, &["src/a.rs".into()], None)
+                .admit_spawn_call(None, None, &["src/a.rs".into()])
                 .await
                 .is_err(),
             "an investigation can never take a write scope"
@@ -5481,7 +5387,7 @@ mod ownership_authority_tests {
         let investigator = reviewer.child_for_role_on(AgentRole::Investigator, Vec::new(), None);
         assert!(
             investigator
-                .admit_spawn_call(None, None, None, &[], None)
+                .admit_spawn_call(None, None, &[])
                 .await
                 .is_err(),
             "an investigation is a leaf"
@@ -5490,7 +5396,7 @@ mod ownership_authority_tests {
         let without = reviewer.with_review_investigation(false);
         assert!(
             without
-                .admit_spawn_call(None, None, None, &[], None)
+                .admit_spawn_call(None, None, &[])
                 .await
                 .is_err(),
             "the comparison arm must refuse a spawn it never advertised"
@@ -5917,50 +5823,6 @@ mod authority_classification {
             leveler_model::ModelRef::new("mock", "m"),
             2,
         )
-    }
-
-    #[test]
-    fn a_restarted_child_rebinds_only_the_skill_version_it_started_with() {
-        let repo = tempfile::tempdir().unwrap();
-        let skill = repo.path().join(".leveler/skills/child-demo");
-        let body = skill.join("SKILL.md");
-        let reference = skill.join("references/guide.md");
-        std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
-        std::fs::write(
-            &body,
-            "---\nname: child-demo\ndescription: Child procedure.\n---\nOriginal procedure.\n",
-        )
-        .unwrap();
-        std::fs::write(&reference, "Original reference.\n").unwrap();
-        let package = leveler_definition_trust::read_skill_package(&body).unwrap();
-        let mut spec = leveler_coding_workflow::ChildSpawnSpec {
-            agent: Some(Box::new(leveler_coding_workflow::ChildAgentSnapshot {
-                skill_reference_versions: [(
-                    "child-demo".into(),
-                    leveler_definition_trust::DefinitionIdentity::skill_package_digest(&package),
-                )]
-                .into(),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        let parent = parent(repo.path());
-        let child = parent.child_for_spec(AgentRole::Default, &spec, None, None);
-        assert_eq!(child.agent_skill_references.len(), 1);
-
-        // Even a currently trusted newer package is not the version in the recorded brief.
-        std::fs::write(&reference, "New reference.\n").unwrap();
-        let child = parent.child_for_spec(AgentRole::Default, &spec, None, None);
-        assert!(child.agent_skill_references.is_empty());
-
-        // Old durable records have no version binding and cannot mint one from today's files.
-        spec.agent
-            .as_mut()
-            .unwrap()
-            .skill_reference_versions
-            .clear();
-        let child = parent.child_for_spec(AgentRole::Default, &spec, None, None);
-        assert!(child.agent_skill_references.is_empty());
     }
 
     #[test]

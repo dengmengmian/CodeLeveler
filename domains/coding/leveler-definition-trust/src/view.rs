@@ -366,17 +366,17 @@ mod tests {
         let home = tempdir().unwrap();
         let first = tempdir().unwrap();
         let second = tempdir().unwrap();
-        let user_agent = DefinitionIdentity::user_agent("reviewer").unwrap();
+        let user_skill = DefinitionIdentity::user_skill("leveler", "demo").unwrap();
         approve(
             home.path(),
             first.path(),
-            &[ApprovalRequest::single(user_agent.clone(), b"AGENT")],
+            &[ApprovalRequest::single(user_skill.clone(), b"SKILL")],
             ApprovalSurface::Cli,
         )
         .unwrap();
         let view = DefinitionTrustView::load(home.path(), Some(second.path()));
         assert!(matches!(
-            view.check(&user_agent, &DefinitionIdentity::single_digest(b"AGENT")),
+            view.check(&user_skill, &DefinitionIdentity::single_digest(b"SKILL")),
             DefinitionTrust::Trusted { .. }
         ));
     }

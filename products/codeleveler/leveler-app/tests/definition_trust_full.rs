@@ -98,18 +98,6 @@ async fn full_adopts_the_creation_baseline_and_never_promotes_later_edits() {
             .map(|rule| &rule.source)
             .collect::<Vec<_>>()
     );
-    // A declarative agent is not adopted even in Full: it can start a child
-    // with its own tool surface, so it keeps requiring a persistent approval.
-    std::fs::create_dir_all(repo.join(".leveler/agents/x")).unwrap();
-    std::fs::write(repo.join(".leveler/agents/x/agent.yaml"), "name: x\n").unwrap();
-    std::fs::write(repo.join(".leveler/agents/x/instructions.md"), "do\n").unwrap();
-    let agent_id = DefinitionIdentity::project(DefinitionKind::Agent, ".leveler/agents/x").unwrap();
-    let agent_digest = DefinitionIdentity::agent_digest(b"name: x\n", b"do\n");
-    assert_eq!(
-        view.check(&agent_id, &agent_digest),
-        DefinitionTrust::Unapproved
-    );
-
     // AGENTS.md edits are project context, not trust state: the current
     // applicable bytes load at the next read regardless of the Full baseline.
     std::fs::write(&agents, "AGENT WROTE THIS\n").unwrap();

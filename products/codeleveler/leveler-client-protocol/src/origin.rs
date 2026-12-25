@@ -58,6 +58,27 @@ impl ClientOrigin {
     }
 }
 
+/// How a command reached the runtime, assigned by the transport boundary.
+///
+/// Never serialized: a client cannot claim a source on the wire, and there is
+/// no client-reported "human" flag. Human-only consent decisions are accepted
+/// only from a trusted local interactive surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandSource {
+    /// The in-process runtime or a token-authenticated local Unix socket: a
+    /// person-facing surface on this machine.
+    TrustedLocalInteractive,
+    /// A service token, loopback TCP, or another remote/automated transport.
+    RemoteService,
+}
+
+impl CommandSource {
+    /// Whether this source may resolve a human-only consent request.
+    pub const fn allows_human_consent(self) -> bool {
+        matches!(self, Self::TrustedLocalInteractive)
+    }
+}
+
 impl Default for ClientOrigin {
     /// Local. An origin that was never set describes an in-process caller, and
     /// defaulting the other way would mislabel local activity as remote.

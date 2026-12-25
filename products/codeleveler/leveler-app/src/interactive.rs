@@ -2808,40 +2808,6 @@ impl InProcessRuntimeClient {
         Ok((db, model))
     }
 
-    async fn save_agent(
-        &self,
-        session_id: SessionId,
-        scope: leveler_client_protocol::UiAgentScope,
-        draft: leveler_client_protocol::UiAgentDraft,
-        query_id: Option<leveler_core::CommandId>,
-        create: bool,
-    ) {
-        let name = draft.name.trim().to_string();
-        let result = async {
-            let model = self
-                .session_model(&session_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            self.app
-                .save_agent(scope, &draft, create, Some(&model))
-                .await
-        }
-        .await;
-        let (ok, error, agent) = match result {
-            Ok(entry) => (true, None, Some(entry)),
-            Err(error) => (false, Some(error), None),
-        };
-        let _ = self
-            .events_for(&session_id)
-            .send(RuntimeEvent::AgentMutated {
-                query_id,
-                name,
-                ok,
-                error,
-                agent,
-            });
-    }
-
     /// Why this session may not be deleted right now.
     ///
     /// Deletion is not cancellation: a session with a running turn or live
@@ -5048,13 +5014,22 @@ impl InProcessRuntimeClient {
         // for the durable path (no waiter survived a restart). A different
         // session cannot be used to answer someone else's live question or to
         // bypass that turn's model capability.
-        let answer_session = self
+        let live_session = self
             .pending_clarify
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&request_id)
-            .map(|pending| pending.binding.session_id.clone())
-            .or_else(|| session_id.clone());
+            .map(|pending| pending.binding.session_id.clone());
+        if let (Some(provided), Some(owner)) = (&session_id, &live_session)
+            && provided != owner
+        {
+            // The live waiter's session is authority; a caller that names a
+            // different session cannot answer it, and the waiter stays live.
+            return Err(ClientError::Runtime(
+                "clarification does not belong to this session".to_string(),
+            ));
+        }
+        let answer_session = live_session.or_else(|| session_id.clone());
         // Pictures are only meaningful to a model that can read them. Check
         // before the answer settles: a refusal must leave the question live.
         Self::refuse_unsupported_attachments(&attachments)?;
@@ -10166,10 +10141,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     crate::doctor::run_with_mcp_locale(&config, mcp.as_deref(), chinese);
                 if let Some(root) = self.app.layout.primary_workspace() {
                     let trust = self.app.definition_trust_for(Some(root));
-                    findings.push(crate::doctor::agents_check(
-                        &leveler_agent::agent_registry::AgentRoots::for_project(root),
-                        &trust,
-                    ));
                     findings.push(crate::doctor::definitions_check(
                         &leveler_definition_trust::DiscoveryRoots::resolve(
                             self.app.environment_snapshot(),
@@ -14077,41 +14048,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     });
                 Ok(())
             }
-            ClientCommand::ListAgents {
-                session_id,
-                query_id,
-            } => {
-                let model = self.session_model(&session_id).await?;
-                let (agents, problems) = self.app.list_agents(Some(&model)).await;
-                let _ = self
-                    .events_for(&session_id)
-                    .send(RuntimeEvent::AgentsLoaded {
-                        query_id,
-                        agents,
-                        problems,
-                    });
-                Ok(())
-            }
-            ClientCommand::GetAgent {
-                session_id,
-                name,
-                query_id,
-            } => {
-                let model = self.session_model(&session_id).await?;
-                let (agent, error) = match self.app.get_agent(&name, Some(&model)).await {
-                    Ok(detail) => (Some(detail), None),
-                    Err(error) => (None, Some(error)),
-                };
-                let _ = self
-                    .events_for(&session_id)
-                    .send(RuntimeEvent::AgentLoaded {
-                        query_id,
-                        name,
-                        agent,
-                        error,
-                    });
-                Ok(())
-            }
             ClientCommand::ListSkills {
                 session_id,
                 query_id,
@@ -14149,47 +14085,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         name,
                         skill,
                         error,
-                    });
-                Ok(())
-            }
-            ClientCommand::CreateAgent {
-                session_id,
-                scope,
-                draft,
-                query_id,
-            } => {
-                self.save_agent(session_id, scope, *draft, query_id, true)
-                    .await;
-                Ok(())
-            }
-            ClientCommand::UpdateAgent {
-                session_id,
-                scope,
-                draft,
-                query_id,
-            } => {
-                self.save_agent(session_id, scope, *draft, query_id, false)
-                    .await;
-                Ok(())
-            }
-            ClientCommand::DeleteAgent {
-                session_id,
-                scope,
-                name,
-                query_id,
-            } => {
-                let (ok, error) = match self.app.delete_agent(scope, &name) {
-                    Ok(()) => (true, None),
-                    Err(error) => (false, Some(error)),
-                };
-                let _ = self
-                    .events_for(&session_id)
-                    .send(RuntimeEvent::AgentMutated {
-                        query_id,
-                        name,
-                        ok,
-                        error,
-                        agent: None,
                     });
                 Ok(())
             }
@@ -14240,259 +14135,24 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         }
     }
 
-    async fn deliver(&self, envelope: CommandEnvelope) -> Result<(), ClientError> {
-        use sha2::{Digest, Sha256};
-        // Bind the envelope to its payload before anything keys off its session:
-        // version and receipt checks use `envelope.session_id`, so a command
-        // whose own target differs must be rejected up front — never check A but
-        // act on B (a future authorization boundary). Session-less commands
-        // (approval/clarification answers, global queries) carry no target here.
-        if let Some(target) = envelope.command.session_id()
-            && target != &envelope.session_id
-        {
-            return Err(ClientError::Runtime(format!(
-                "envelope/command session mismatch: envelope targets {}, command targets {}",
-                envelope.session_id.as_str(),
-                target.as_str()
-            )));
-        }
-
-        // Session-less commands (global queries like `RequestSessionList`,
-        // `Quit`) carry no session target, so they must not be receipted: the
-        // command_receipts.session_id foreign key requires a real session row,
-        // and clients send these with an empty session id, which
-        // would violate that FK. They are idempotent global dispatches — run
-        // them directly, skipping the per-session dedup machinery.
-        if envelope.command.session_id().is_none() {
-            return self.send(envelope.command).await;
-        }
-
-        let db = self
-            .app
-            .open_database()
-            .await
-            .map_err(|e| ClientError::Runtime(e.to_string()))?;
-
-        let receipts = leveler_storage::CommandReceiptRepository::new(&db);
-        let command_bytes = serde_json::to_vec(&envelope.command)
-            .map_err(|e| ClientError::Runtime(format!("cannot fingerprint command: {e}")))?;
-        let command_fingerprint = format!("{:x}", Sha256::digest(command_bytes));
-        match receipts
-            .classify_terminal(
-                &envelope.command_id,
-                &envelope.session_id,
-                &command_fingerprint,
-            )
-            .await
-            .map_err(|e| ClientError::Runtime(e.to_string()))?
-        {
-            Some(leveler_storage::Admission::AlreadyCompleted) => return Ok(()),
-            Some(leveler_storage::Admission::Unresolvable) => {
-                return Err(unresolvable(&envelope.command_id));
-            }
-            Some(leveler_storage::Admission::Uncertain) => {
-                return self
-                    .answer_unsettled(&receipts, &envelope, &command_fingerprint)
-                    .await;
-            }
-            Some(leveler_storage::Admission::Conflict) => {
-                return Err(ClientError::Runtime(format!(
-                    "command id {} is already bound to a different session or payload",
-                    envelope.command_id.as_str()
-                )));
-            }
-            _ => {}
-        }
-
-        // Request-id commands do not carry a session in their payload. Validate
-        // first deliveries/retryable failures against the live pending binding;
-        // a completed identical receipt above is already authoritative.
-        let pending_session = match &envelope.command {
-            ClientCommand::ApprovalDecision { request_id, .. } => self
-                .pending
-                .lock()
-                .unwrap()
-                .get(request_id)
-                .map(|pending| pending.binding.session_id.clone()),
-            ClientCommand::AnswerClarification { request_id, .. } => self
-                .pending_clarify
-                .lock()
-                .unwrap()
-                .get(request_id)
-                .map(|pending| pending.binding.session_id.clone()),
-            _ => None,
-        };
-        if matches!(
-            &envelope.command,
-            ClientCommand::ApprovalDecision { .. } | ClientCommand::AnswerClarification { .. }
-        ) {
-            validate_pending_session(&envelope.session_id, pending_session)?;
-        }
-
-        let versioned = envelope
-            .command
-            .requires_snapshot_version()
+    async fn deliver_protocol_with_source(
+        &self,
+        envelope: leveler_client_protocol::ProtocolEnvelope<CommandEnvelope>,
+        source: leveler_client_protocol::CommandSource,
+    ) -> Result<(), ClientError> {
+        let envelope = envelope
+            .into_body()
             .map_err(|error| ClientError::Runtime(error.to_string()))?;
-        if versioned && envelope.expected_version.is_none() {
-            return Err(ClientError::Runtime(
-                "snapshot version required: expected_version must come from the observed snapshot"
-                    .into(),
-            ));
-        }
-
-        // Optimistic concurrency: reject a command issued against a stale view
-        // *before* consuming its id, so the client can resync and reissue with a
-        // fresh id rather than have this one silently swallowed as a duplicate.
-        if !versioned && let Some(expected) = envelope.expected_version {
-            let latest = leveler_storage::EventRepository::new(&db)
-                .latest_sequence(&envelope.session_id)
-                .await
-                .map_err(|e| ClientError::Runtime(e.to_string()))?
-                .unwrap_or(0);
-            if latest != expected {
-                return Err(ClientError::Runtime(format!(
-                    "version conflict: command expected the log at {expected}, but it is at \
-                     {latest}; resync required"
-                )));
-            }
-        }
-
-        // At-least-once dedup with a dispatch lifecycle: only a command whose
-        // prior dispatch actually completed is a true duplicate. One whose send
-        // failed is retryable; one that never resolved (crash mid-dispatch) is
-        // surfaced as uncertain, not silently swallowed as done.
-        let boot = self
-            .app
-            .boot_id()
-            .map_err(|e| ClientError::Runtime(format!("cannot start a runtime boot: {e}")))?;
-        let (in_flight, admission) = InFlightDelivery::admit(
-            &self.in_flight,
-            &envelope.command_id,
-            receipts.admit(
-                &envelope.command_id,
-                &envelope.session_id,
-                &command_fingerprint,
-                &envelope.issued_at,
-                &boot,
-                leveler_core::now(),
-            ),
-        )
-        .await;
-        match admission.map_err(|e| ClientError::Runtime(e.to_string()))? {
-            leveler_storage::Admission::AlreadyCompleted => return Ok(()),
-            leveler_storage::Admission::Unresolvable => {
-                return Err(unresolvable(&envelope.command_id));
-            }
-            leveler_storage::Admission::Uncertain => {
-                // This delivery dispatches nothing; only other registrations
-                // may speak for the receipt.
-                drop(in_flight);
-                return self
-                    .answer_unsettled(&receipts, &envelope, &command_fingerprint)
-                    .await;
-            }
-            leveler_storage::Admission::Conflict => {
-                return Err(ClientError::Runtime(format!(
-                    "command id {} is already bound to a different session or payload",
-                    envelope.command_id.as_str()
-                )));
-            }
-            leveler_storage::Admission::Dispatch => {}
-        }
-
-        let command_id = envelope.command_id.clone();
-        let dispatched = if versioned {
-            match self
-                .edit_session_settings(
-                    &envelope.command,
-                    envelope.expected_version.expect("validated version"),
-                )
-                .await
-            {
-                Ok(true) => Ok(()),
-                Ok(false) => {
-                    // The atomic compare guarantees no mutation, so this id can
-                    // be retried after an explicit caller resync.
-                    receipts
-                        .mark_failed(&command_id)
-                        .await
-                        .map_err(|error| ClientError::Runtime(error.to_string()))?;
-                    return Err(ClientError::Runtime(
-                        "version conflict: resync required".into(),
-                    ));
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            match envelope.command {
-                ClientCommand::AddAttachmentData {
-                    session_id,
-                    name,
-                    data_base64,
-                } => {
-                    self.import_attachment_data(
-                        session_id,
-                        name,
-                        data_base64,
-                        Some(command_id.clone()),
-                    )
-                    .await
-                }
-                command => self.send_with_origin(command, &command_id).await,
-            }
-        };
-        match dispatched {
-            Ok(()) => {
-                hit_before_receipt_settled_test_barrier();
-                let settled = receipts.mark_completed(&command_id).await;
-                match settled {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        in_flight.keep_for_this_boot();
-                        Err(ClientError::Runtime(e.to_string()))
-                    }
-                }
-            }
-            Err(error) => {
-                // The crash-window gate refuses BEFORE the turn is admitted:
-                // no turn, tool, model request or transcript write happened,
-                // so this command is retryable under the same id. Leaving it
-                // `dispatching` would report a known refusal as an unknown
-                // outcome.
-                if matches!(
-                    error,
-                    ClientError::RecoveryRequired(_) | ClientError::Rejected(_)
-                ) && receipts.mark_failed(&command_id).await.is_ok()
-                {
-                    tracing::warn!(
-                        command_id = %envelope.command_id.as_str(),
-                        session = %envelope.session_id,
-                        error = %error,
-                        "command refused before admission"
-                    );
-                    return Err(error);
-                }
-                // A returned error does not prove the command had no partial
-                // effect. Leave the durable receipt in `dispatching`, so a
-                // retry is never blindly executed again. This delivery's
-                // registration ends here: nothing will settle the receipt now,
-                // and a redelivery is answered unresolvable.
-                //
-                // The receipt records THAT the command was attempted; this
-                // line is the durable evidence of why it was refused. The
-                // error strings reaching here are the ones the client shows
-                // (credential refusals name a mask, never a value).
-                tracing::warn!(
-                    command_id = %envelope.command_id.as_str(),
-                    session = %envelope.session_id,
-                    error = %error,
-                    "command dispatch rejected"
-                );
-                Err(error)
-            }
-        }
+        self.deliver_with_source(envelope, source).await
     }
 
+    async fn deliver(&self, envelope: CommandEnvelope) -> Result<(), ClientError> {
+        self.deliver_with_source(
+            envelope,
+            leveler_client_protocol::CommandSource::TrustedLocalInteractive,
+        )
+        .await
+    }
     fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {
         self.events.subscribe()
     }
@@ -15386,6 +15046,296 @@ fn spawn_force_retire_drain(runtime: &InProcessRuntimeClient) {
         token.cancel();
     });
 }
+
+impl InProcessRuntimeClient {
+    /// Dispatch a delivered command with the trust class assigned by the
+    /// transport that received it. Human-only consent decisions are accepted
+    /// only from a trusted local interactive surface.
+    async fn deliver_with_source(
+        &self,
+        envelope: CommandEnvelope,
+        source: leveler_client_protocol::CommandSource,
+    ) -> Result<(), ClientError> {
+        use sha2::{Digest, Sha256};
+        // Bind the envelope to its payload before anything keys off its session:
+        // version and receipt checks use `envelope.session_id`, so a command
+        // whose own target differs must be rejected up front — never check A but
+        // act on B (a future authorization boundary). Session-less commands
+        // (approval/clarification answers, global queries) carry no target here.
+        if let Some(target) = envelope.command.session_id()
+            && target != &envelope.session_id
+        {
+            return Err(ClientError::Runtime(format!(
+                "envelope/command session mismatch: envelope targets {}, command targets {}",
+                envelope.session_id.as_str(),
+                target.as_str()
+            )));
+        }
+
+        // Session-less commands (global queries like `RequestSessionList`,
+        // `Quit`) carry no session target, so they must not be receipted: the
+        // command_receipts.session_id foreign key requires a real session row,
+        // and clients send these with an empty session id, which
+        // would violate that FK. They are idempotent global dispatches — run
+        // them directly, skipping the per-session dedup machinery.
+        // A legacy clarification answer may omit its own session field; it
+        // still belongs to the envelope's session and must go through pending
+        // binding validation rather than the session-less fast path.
+        if envelope.command.session_id().is_none()
+            && !matches!(envelope.command, ClientCommand::AnswerClarification { .. })
+        {
+            return self.send(envelope.command).await;
+        }
+
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|e| ClientError::Runtime(e.to_string()))?;
+
+        let receipts = leveler_storage::CommandReceiptRepository::new(&db);
+        let command_bytes = serde_json::to_vec(&envelope.command)
+            .map_err(|e| ClientError::Runtime(format!("cannot fingerprint command: {e}")))?;
+        let command_fingerprint = format!("{:x}", Sha256::digest(command_bytes));
+        match receipts
+            .classify_terminal(
+                &envelope.command_id,
+                &envelope.session_id,
+                &command_fingerprint,
+            )
+            .await
+            .map_err(|e| ClientError::Runtime(e.to_string()))?
+        {
+            Some(leveler_storage::Admission::AlreadyCompleted) => return Ok(()),
+            Some(leveler_storage::Admission::Unresolvable) => {
+                return Err(unresolvable(&envelope.command_id));
+            }
+            Some(leveler_storage::Admission::Uncertain) => {
+                return self
+                    .answer_unsettled(&receipts, &envelope, &command_fingerprint)
+                    .await;
+            }
+            Some(leveler_storage::Admission::Conflict) => {
+                return Err(ClientError::Runtime(format!(
+                    "command id {} is already bound to a different session or payload",
+                    envelope.command_id.as_str()
+                )));
+            }
+            _ => {}
+        }
+
+        // Request-id commands do not carry a session in their payload. Validate
+        // first deliveries/retryable failures against the live pending binding;
+        // a completed identical receipt above is already authoritative.
+        let pending_session = match &envelope.command {
+            ClientCommand::ApprovalDecision { request_id, .. } => self
+                .pending
+                .lock()
+                .unwrap()
+                .get(request_id)
+                .map(|pending| pending.binding.session_id.clone()),
+            ClientCommand::AnswerClarification { request_id, .. } => self
+                .pending_clarify
+                .lock()
+                .unwrap()
+                .get(request_id)
+                .map(|pending| pending.binding.session_id.clone()),
+            _ => None,
+        };
+        if matches!(
+            &envelope.command,
+            ClientCommand::ApprovalDecision { .. } | ClientCommand::AnswerClarification { .. }
+        ) {
+            validate_pending_session(&envelope.session_id, pending_session)?;
+        }
+        // Human-only consent and the request's offered decisions are enforced
+        // here, before a receipt or a decision is consumed. The transport
+        // assigned `source`; no wire field can claim it.
+        if let ClientCommand::ApprovalDecision {
+            request_id,
+            decision,
+            ..
+        } = &envelope.command
+        {
+            let pending = self.pending.lock().unwrap();
+            let Some(entry) = pending.get(request_id) else {
+                return Err(ClientError::Runtime(
+                    "pending approval not found or already resolved".to_string(),
+                ));
+            };
+            crate::prompt_bridge::approval_decision_allowed(
+                &entry.request,
+                execution_decision(*decision),
+                source,
+            )
+            .map_err(ClientError::Runtime)?;
+        }
+
+        let versioned = envelope
+            .command
+            .requires_snapshot_version()
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        if versioned && envelope.expected_version.is_none() {
+            return Err(ClientError::Runtime(
+                "snapshot version required: expected_version must come from the observed snapshot"
+                    .into(),
+            ));
+        }
+
+        // Optimistic concurrency: reject a command issued against a stale view
+        // *before* consuming its id, so the client can resync and reissue with a
+        // fresh id rather than have this one silently swallowed as a duplicate.
+        if !versioned && let Some(expected) = envelope.expected_version {
+            let latest = leveler_storage::EventRepository::new(&db)
+                .latest_sequence(&envelope.session_id)
+                .await
+                .map_err(|e| ClientError::Runtime(e.to_string()))?
+                .unwrap_or(0);
+            if latest != expected {
+                return Err(ClientError::Runtime(format!(
+                    "version conflict: command expected the log at {expected}, but it is at \
+                     {latest}; resync required"
+                )));
+            }
+        }
+
+        // At-least-once dedup with a dispatch lifecycle: only a command whose
+        // prior dispatch actually completed is a true duplicate. One whose send
+        // failed is retryable; one that never resolved (crash mid-dispatch) is
+        // surfaced as uncertain, not silently swallowed as done.
+        let boot = self
+            .app
+            .boot_id()
+            .map_err(|e| ClientError::Runtime(format!("cannot start a runtime boot: {e}")))?;
+        let (in_flight, admission) = InFlightDelivery::admit(
+            &self.in_flight,
+            &envelope.command_id,
+            receipts.admit(
+                &envelope.command_id,
+                &envelope.session_id,
+                &command_fingerprint,
+                &envelope.issued_at,
+                &boot,
+                leveler_core::now(),
+            ),
+        )
+        .await;
+        match admission.map_err(|e| ClientError::Runtime(e.to_string()))? {
+            leveler_storage::Admission::AlreadyCompleted => return Ok(()),
+            leveler_storage::Admission::Unresolvable => {
+                return Err(unresolvable(&envelope.command_id));
+            }
+            leveler_storage::Admission::Uncertain => {
+                // This delivery dispatches nothing; only other registrations
+                // may speak for the receipt.
+                drop(in_flight);
+                return self
+                    .answer_unsettled(&receipts, &envelope, &command_fingerprint)
+                    .await;
+            }
+            leveler_storage::Admission::Conflict => {
+                return Err(ClientError::Runtime(format!(
+                    "command id {} is already bound to a different session or payload",
+                    envelope.command_id.as_str()
+                )));
+            }
+            leveler_storage::Admission::Dispatch => {}
+        }
+
+        let command_id = envelope.command_id.clone();
+        let dispatched = if versioned {
+            match self
+                .edit_session_settings(
+                    &envelope.command,
+                    envelope.expected_version.expect("validated version"),
+                )
+                .await
+            {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    // The atomic compare guarantees no mutation, so this id can
+                    // be retried after an explicit caller resync.
+                    receipts
+                        .mark_failed(&command_id)
+                        .await
+                        .map_err(|error| ClientError::Runtime(error.to_string()))?;
+                    return Err(ClientError::Runtime(
+                        "version conflict: resync required".into(),
+                    ));
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            match envelope.command {
+                ClientCommand::AddAttachmentData {
+                    session_id,
+                    name,
+                    data_base64,
+                } => {
+                    self.import_attachment_data(
+                        session_id,
+                        name,
+                        data_base64,
+                        Some(command_id.clone()),
+                    )
+                    .await
+                }
+                command => self.send_with_origin(command, &command_id).await,
+            }
+        };
+        match dispatched {
+            Ok(()) => {
+                hit_before_receipt_settled_test_barrier();
+                let settled = receipts.mark_completed(&command_id).await;
+                match settled {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        in_flight.keep_for_this_boot();
+                        Err(ClientError::Runtime(e.to_string()))
+                    }
+                }
+            }
+            Err(error) => {
+                // The crash-window gate refuses BEFORE the turn is admitted:
+                // no turn, tool, model request or transcript write happened,
+                // so this command is retryable under the same id. Leaving it
+                // `dispatching` would report a known refusal as an unknown
+                // outcome.
+                if matches!(
+                    error,
+                    ClientError::RecoveryRequired(_) | ClientError::Rejected(_)
+                ) && receipts.mark_failed(&command_id).await.is_ok()
+                {
+                    tracing::warn!(
+                        command_id = %envelope.command_id.as_str(),
+                        session = %envelope.session_id,
+                        error = %error,
+                        "command refused before admission"
+                    );
+                    return Err(error);
+                }
+                // A returned error does not prove the command had no partial
+                // effect. Leave the durable receipt in `dispatching`, so a
+                // retry is never blindly executed again. This delivery's
+                // registration ends here: nothing will settle the receipt now,
+                // and a redelivery is answered unresolvable.
+                //
+                // The receipt records THAT the command was attempted; this
+                // line is the durable evidence of why it was refused. The
+                // error strings reaching here are the ones the client shows
+                // (credential refusals name a mask, never a value).
+                tracing::warn!(
+                    command_id = %envelope.command_id.as_str(),
+                    session = %envelope.session_id,
+                    error = %error,
+                    "command dispatch rejected"
+                );
+                Err(error)
+            }
+        }
+    }
+}
+
 
 #[async_trait]
 impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
@@ -18909,5 +18859,170 @@ mod thinking_off_semantics_tests {
             "a forced-thinking route offers no off mode"
         );
         assert!(!state.choices.contains(&ThinkingLevel::Off));
+    }
+}
+
+#[cfg(test)]
+mod approval_source_tests {
+    use super::*;
+
+    /// A service/remote source cannot answer human-only consent, even with the
+    /// exact request id and session; the waiter stays live for the local UI.
+    #[tokio::test]
+    async fn remote_delivery_cannot_resolve_human_only_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = leveler_project::Layout::from_parts(
+            tmp.path().to_path_buf(),
+            tmp.path().join("configs"),
+            tmp.path().join("state"),
+        );
+        let app = Arc::new(Application::assemble(layout).unwrap());
+        let model = ModelRef::new("unused", "m");
+        let session = app
+            .create_session(&model, "approval source")
+            .await
+            .unwrap();
+        let runtime = InProcessRuntimeClient::new(app, model, PermissionProfile::Assisted, false);
+        let (reply, mut answer) = oneshot::channel();
+        let request = leveler_client_protocol::UiApprovalRequest {
+            id: leveler_core::ApprovalId::new("human-approval"),
+            tool: "save_skill".to_string(),
+            summary: "consent".to_string(),
+            command: None,
+            risks: Vec::new(),
+            reason_code: None,
+            call_id: Some("call".to_string()),
+            always_persists: false,
+            grant: None,
+            requires_human_consent: true,
+        };
+        runtime.pending.lock().unwrap().insert(
+            request.id.clone(),
+            crate::prompt_bridge::PendingApproval {
+                binding: crate::prompt_bridge::PendingBinding {
+                    session_id: session.clone(),
+                    turn_id: None,
+                    tool: "save_skill".to_string(),
+                    tool_call_id: "call".to_string(),
+                    action_fingerprint: "fp".to_string(),
+                },
+                request: request.clone(),
+                reply,
+            },
+        );
+        let envelope = CommandEnvelope {
+            command_id: leveler_core::CommandId::generate(),
+            session_id: session.clone(),
+            expected_version: None,
+            issued_at: leveler_core::now().to_rfc3339(),
+            command: ClientCommand::ApprovalDecision {
+                request_id: request.id.clone(),
+                decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+                session_id: session.clone(),
+            },
+        };
+        let refused = runtime
+            .deliver_protocol_with_source(
+                leveler_client_protocol::ProtocolEnvelope::wrap(envelope.clone()),
+                leveler_client_protocol::CommandSource::RemoteService,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("trusted local interactive"),
+            "{refused}"
+        );
+        assert!(
+            runtime.pending.lock().unwrap().contains_key(&request.id),
+            "a refused source must not consume the human waiter"
+        );
+        assert!(answer.try_recv().is_err());
+
+        runtime
+            .deliver_protocol_with_source(
+                leveler_client_protocol::ProtocolEnvelope::wrap(envelope),
+                leveler_client_protocol::CommandSource::TrustedLocalInteractive,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            answer.try_recv().unwrap(),
+            crate::prompt_bridge::PendingReply::Decided(
+                leveler_execution::ApprovalDecision::ApproveOnce
+            )
+        ));
+    }
+
+    /// A clarification answer names a session that must own the live waiter.
+    /// Raw send cannot bypass the binding check the delivery path performs.
+    #[tokio::test]
+    async fn clarification_answer_cannot_cross_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = leveler_project::Layout::from_parts(
+            tmp.path().to_path_buf(),
+            tmp.path().join("configs"),
+            tmp.path().join("state"),
+        );
+        let app = Arc::new(Application::assemble(layout).unwrap());
+        let model = ModelRef::new("unused", "m");
+        let owner = app.create_session(&model, "clarify owner").await.unwrap();
+        let other = app.create_session(&model, "clarify other").await.unwrap();
+        let runtime = InProcessRuntimeClient::new(app, model, PermissionProfile::Assisted, false);
+        let request_id = leveler_core::ClarificationId::new("clarify-cross-session");
+        let (reply, mut answer) = oneshot::channel();
+        runtime.pending_clarify.lock().unwrap().insert(
+            request_id.clone(),
+            crate::prompt_bridge::PendingClarification {
+                binding: crate::prompt_bridge::PendingBinding {
+                    session_id: owner.clone(),
+                    turn_id: None,
+                    tool: "request_user_input".to_string(),
+                    tool_call_id: "call".to_string(),
+                    action_fingerprint: "fp".to_string(),
+                },
+                request: leveler_client_protocol::UiClarificationRequest {
+                    id: request_id.clone(),
+                    question: "which?".to_string(),
+                    options: Vec::new(),
+                    questions: Vec::new(),
+                },
+                reply,
+            },
+        );
+        let command = |session: SessionId| ClientCommand::AnswerClarification {
+            request_id: request_id.clone(),
+            answer: "yes".to_string(),
+            attachments: Vec::new(),
+            session_id: Some(session),
+        };
+        let delivery = runtime
+            .deliver_protocol_with_source(
+                leveler_client_protocol::ProtocolEnvelope::wrap(CommandEnvelope {
+                    command_id: leveler_core::CommandId::generate(),
+                    session_id: other.clone(),
+                    expected_version: None,
+                    issued_at: leveler_core::now().to_rfc3339(),
+                    command: command(other.clone()),
+                }),
+                leveler_client_protocol::CommandSource::TrustedLocalInteractive,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            delivery.to_string().contains("mismatch")
+                || delivery.to_string().contains("does not belong"),
+            "{delivery}"
+        );
+        let raw = runtime.send(command(other)).await.unwrap_err();
+        assert!(raw.to_string().contains("does not belong"), "{raw}");
+        assert!(
+            runtime
+                .pending_clarify
+                .lock()
+                .unwrap()
+                .contains_key(&request_id),
+            "a cross-session answer must leave the question live"
+        );
+        assert!(answer.try_recv().is_err());
     }
 }

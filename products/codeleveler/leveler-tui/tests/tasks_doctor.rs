@@ -133,7 +133,6 @@ fn tasks_paints_live_goal_child_and_background_rows_with_real_statuses() {
             nickname: "scout".into(),
             role: "explorer".into(),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             title: Some("Analyze database migrations".into()),
             purpose: "scan migrations".into(),

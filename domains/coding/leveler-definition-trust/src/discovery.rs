@@ -7,8 +7,6 @@
 //!
 //! - rules: `AGENTS.md` at any depth, `.leveler/instructions.md`,
 //!   `.leveler/rules/*.md`;
-//! - agents: `<project>/.leveler/agents/<name>/{agent.yaml,instructions.md}`
-//!   and `<leveler-home>/agents/<name>/...`;
 //! - skills: the project roots `.leveler/skills`, `.codex/skills`,
 //!   `.agents/skills`, `.claude/skills`; the user roots
 //!   `<leveler-home>/skills`, `~/.codex/skills`, `~/.agents/skills`,
@@ -91,8 +89,7 @@ impl DiscoveryRoots {
 #[derive(Debug, Clone)]
 pub struct DefinitionCandidate {
     pub identity: DefinitionIdentity,
-    /// The file the digest is over (the `SKILL.md` or rule); for an agent this
-    /// is `agent.yaml`.
+    /// The file the digest is over (the `SKILL.md` or rule).
     pub primary_path: PathBuf,
     /// Every file that contributes to the composite digest.
     pub parts: Vec<PathBuf>,
@@ -119,33 +116,15 @@ impl DefinitionCandidate {
             .iter()
             .map(|path| std::fs::read(path).map_err(|error| format!("{}: {error}", path.display())))
             .collect::<Result<_, _>>()?;
-        match self.identity.kind {
-            DefinitionKind::Agent => {
-                if bytes.len() != 2 {
-                    return Err(
-                        "an agent definition requires agent.yaml and instructions.md".into(),
-                    );
-                }
-                Ok(ApprovalRequest::agent(
-                    self.identity.clone(),
-                    &bytes[0],
-                    &bytes[1],
-                ))
-            }
-            DefinitionKind::Skill => unreachable!("handled above"),
-            _ => {
-                let Some(body) = bytes.first() else {
-                    return Err("the definition has no readable content".into());
-                };
-                Ok(ApprovalRequest::single(self.identity.clone(), body))
-            }
-        }
+        let Some(body) = bytes.first() else {
+            return Err("the definition has no readable content".into());
+        };
+        Ok(ApprovalRequest::single(self.identity.clone(), body))
     }
 
     /// The same representation the store snapshots, for a diff against the
-    /// approved version. Agent files are framed so a manifest and an
-    /// instructions edit are both visible; a skill package frames every file
-    /// that contributes to its approval.
+    /// approved version. A skill package frames every file that contributes
+    /// to its approval.
     pub fn current_content(&self) -> Result<Vec<u8>, String> {
         if self.identity.kind == DefinitionKind::Skill {
             let package = crate::read_skill_package(&self.primary_path)?;
@@ -164,27 +143,10 @@ impl DefinitionCandidate {
             .iter()
             .map(|path| std::fs::read(path).map_err(|error| format!("{}: {error}", path.display())))
             .collect::<Result<_, _>>()?;
-        if self.identity.kind != DefinitionKind::Agent {
-            return bytes
-                .into_iter()
-                .next()
-                .ok_or_else(|| "the definition has no readable content".to_string());
-        }
-        if bytes.len() != 2 {
-            return Err("an agent definition requires agent.yaml and instructions.md".into());
-        }
-        let mut out = Vec::new();
-        out.extend_from_slice(b"--- agent.yaml ---\n");
-        out.extend_from_slice(&bytes[0]);
-        if !bytes[0].ends_with(b"\n") {
-            out.push(b'\n');
-        }
-        out.extend_from_slice(b"--- instructions.md ---\n");
-        out.extend_from_slice(&bytes[1]);
-        if !bytes[1].ends_with(b"\n") {
-            out.push(b'\n');
-        }
-        Ok(out)
+        bytes
+            .into_iter()
+            .next()
+            .ok_or_else(|| "the definition has no readable content".to_string())
     }
 }
 
@@ -227,15 +189,6 @@ fn discover_project_into(root: &Path, out: &mut Vec<DefinitionCandidate>) {
     // rule documents are read explicitly by the walk when it sees the entry.
     let mut budget = WALK_LIMIT;
     walk(root, root, &mut budget, out);
-    // `.leveler/agents/*`
-    discover_agents(
-        &root.join(".leveler").join("agents"),
-        |name, path| {
-            DefinitionIdentity::project(DefinitionKind::Agent, &format!(".leveler/agents/{name}"))
-                .map(|identity| (identity, path))
-        },
-        out,
-    );
     for (source, relative) in PROJECT_SKILL_ROOTS {
         discover_skills(&root.join(relative), source, false, out);
     }
@@ -246,11 +199,6 @@ fn discover_user_into(
     user_home: Option<&Path>,
     out: &mut Vec<DefinitionCandidate>,
 ) {
-    discover_agents(
-        &leveler_home.join("agents"),
-        |name, path| DefinitionIdentity::user_agent(name).map(|identity| (identity, path)),
-        out,
-    );
     discover_skills(&leveler_home.join("skills"), "leveler", true, out);
     if let Some(home) = user_home {
         for (source, relative) in USER_SKILL_ROOTS {
@@ -366,40 +314,6 @@ fn discover_leveler_rules(root: &Path, out: &mut Vec<DefinitionCandidate>) {
     }
 }
 
-fn discover_agents(
-    dir: &Path,
-    identity_for: impl Fn(&str, PathBuf) -> Option<(DefinitionIdentity, PathBuf)>,
-    out: &mut Vec<DefinitionCandidate>,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if name.starts_with('.') || file_type.is_symlink() || !file_type.is_dir() {
-            continue;
-        }
-        names.push((name, entry.path()));
-    }
-    names.sort();
-    for (name, path) in names {
-        let manifest = path.join("agent.yaml");
-        let instructions = path.join("instructions.md");
-        if !manifest.is_file() || !instructions.is_file() {
-            continue;
-        }
-        if let Some((identity, _)) = identity_for(&name, path.clone()) {
-            out.push(candidate(identity, vec![manifest, instructions]));
-        }
-    }
-}
-
 fn discover_skills(dir: &Path, source: &str, user: bool, out: &mut Vec<DefinitionCandidate>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -482,24 +396,10 @@ fn read_request_for(
         .iter()
         .map(|path| std::fs::read(path).map_err(|error| format!("{}: {error}", path.display())))
         .collect::<Result<_, _>>()?;
-    match identity.kind {
-        DefinitionKind::Agent => {
-            if bytes.len() != 2 {
-                return Err("an agent definition requires agent.yaml and instructions.md".into());
-            }
-            Ok(ApprovalRequest::agent(
-                identity.clone(),
-                &bytes[0],
-                &bytes[1],
-            ))
-        }
-        _ => {
-            let Some(body) = bytes.first() else {
-                return Err("the definition has no readable content".into());
-            };
-            Ok(ApprovalRequest::single(identity.clone(), body))
-        }
-    }
+    let Some(body) = bytes.first() else {
+        return Err("the definition has no readable content".into());
+    };
+    Ok(ApprovalRequest::single(identity.clone(), body))
 }
 
 /// Every identity the discovery produced, for a set comparison in tests.
@@ -517,7 +417,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn discovery_finds_root_nested_agents_rules_and_skills() {
+    fn discovery_finds_root_nested_rules_and_skills() {
         let project = tempdir().unwrap();
         let home = tempdir().unwrap();
         std::fs::create_dir_all(project.path().join("src/deep")).unwrap();
@@ -527,19 +427,6 @@ mod tests {
         std::fs::create_dir_all(project.path().join(".leveler/rules")).unwrap();
         std::fs::write(project.path().join(".leveler/instructions.md"), "i").unwrap();
         std::fs::write(project.path().join(".leveler/rules/a.md"), "r").unwrap();
-        std::fs::create_dir_all(project.path().join(".leveler/agents/reviewer")).unwrap();
-        std::fs::write(
-            project.path().join(".leveler/agents/reviewer/agent.yaml"),
-            "a: b",
-        )
-        .unwrap();
-        std::fs::write(
-            project
-                .path()
-                .join(".leveler/agents/reviewer/instructions.md"),
-            "do it",
-        )
-        .unwrap();
         std::fs::create_dir_all(project.path().join(".leveler/skills/foo")).unwrap();
         std::fs::write(
             project.path().join(".leveler/skills/foo/SKILL.md"),
@@ -576,10 +463,6 @@ mod tests {
             (
                 "rule",
                 DefinitionIdentity::project(DefinitionKind::RuleFile, ".leveler/rules/a.md"),
-            ),
-            (
-                "agent",
-                DefinitionIdentity::project(DefinitionKind::Agent, ".leveler/agents/reviewer"),
             ),
             (
                 "skill",

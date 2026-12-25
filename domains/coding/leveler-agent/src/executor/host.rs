@@ -300,24 +300,41 @@ impl Executor {
                 kind: RefusalKind::Permission,
             });
         }
-        // A read-only role is structural: FullAccess removes ASK/DENY for the
-        // user's own actions, but it must not hand a read-only seat a tool the
-        // seat does not hold. Checked BEFORE approval and before the Full
-        // shortcut, so no approval path can widen this seat. The same gate
-        // covers Explorer, Reviewer, Investigator and every read-only
-        // declarative agent (which resolves to the Explorer role).
-        let read_only_seat = self.depth > 0
-            && crate::child_profile::ChildProfile::resolve(self.agent_role).read_only();
-        if read_only_seat
-            && self.tool(&call.name).is_some()
-            && self.projected_tool_registry().get(&call.name).is_none()
-        {
+        // A delegated child's role projection is structural: FullAccess
+        // removes ASK/DENY for the user's own actions, but it must not hand a
+        // child a tool its role does not hold (read-only tools, MCP, authoring,
+        // parent-only controls). Checked BEFORE approval and before the Full
+        // shortcut, so no approval path can widen this seat.
+        if self.depth > 0 {
+            let profile = crate::child_profile::ChildProfile::resolve(self.agent_role);
+            if self.tool(&call.name).is_some()
+                && self.projected_tool_registry().get(&call.name).is_none()
+            {
+                let reason = if profile.read_only() {
+                    format!(
+                        "`{}` is not part of a read-only role; it may only read, run \
+                         confined commands and report",
+                        call.name
+                    )
+                } else {
+                    format!(
+                        "`{}` is not part of a delegated child's tool surface; its role \
+                         holds no such tool",
+                        call.name
+                    )
+                };
+                return Err(AdmitError::Refused {
+                    reason,
+                    call,
+                    kind: RefusalKind::Permission,
+                });
+            }
+        }
+        // An MCP tool has no bounded workspace effect for a delegated child
+        // even under FullAccess; refused before any approval path.
+        if let Some(reason) = self.refuse_unboundable_delegated_tool(&call) {
             return Err(AdmitError::Refused {
-                reason: format!(
-                    "`{}` is not part of a read-only role; it may only read, run \
-                     confined commands and report",
-                    call.name
-                ),
+                reason,
                 call,
                 kind: RefusalKind::Permission,
             });
@@ -886,23 +903,38 @@ impl Executor {
             .workspace
             .as_deref()
             .map(|workspace| workspace.root().to_path_buf());
-        let effect_fact = (policy == leveler_execution::PolicyKind::EffectAuto
-            && !desktop_system_admission)
-            .then(|| {
-                leveler_execution::irreversibility::analyze(
-                    &leveler_execution::irreversibility::EffectInput {
-                        tool: &call.name,
-                        risk,
-                        command: command_view,
-                        mcp_annotations: self
-                            .tool(&call.name)
-                            .and_then(|tool| tool.mcp_annotations()),
-                        workspace_root: workspace_root.as_deref(),
-                        environment: ctx.execution.environment.as_ref(),
-                    },
-                )
+        let effect_fact = if policy == leveler_execution::PolicyKind::Full {
+            None
+        } else {
+            let auto_fact = (policy == leveler_execution::PolicyKind::EffectAuto
+                && !desktop_system_admission)
+                .then(|| {
+                    leveler_execution::irreversibility::analyze(
+                        &leveler_execution::irreversibility::EffectInput {
+                            tool: &call.name,
+                            risk,
+                            command: command_view,
+                            mcp_annotations: self
+                                .tool(&call.name)
+                                .and_then(|tool| tool.mcp_annotations()),
+                            workspace_root: workspace_root.as_deref(),
+                            environment: ctx.execution.environment.as_ref(),
+                        },
+                    )
+                })
+                .flatten();
+            // Human-only authority changes are recognized under every non-Full
+            // profile so an ordinary Auto decision or an unattended approver
+            // can never mint them.
+            auto_fact.or_else(|| {
+                command_view.and_then(|view| {
+                    leveler_execution::irreversibility::human_only_effect(
+                        view,
+                        ctx.execution.environment.as_ref(),
+                    )
+                })
             })
-            .flatten();
+        };
 
         // A review bound to a fixed historical object has no live-worktree
         // authority: those tools answer about a tree that is not the reviewed
@@ -1137,7 +1169,7 @@ impl Executor {
         if let Some(reason) = self.refuse_unboundable_delegated_tool(call) {
             return PolicyResolution::Deny(PolicyDenial { reason });
         }
-        let mut approval_reason = approval_reason.or_else(|| self.role_permission_reason(call));
+        let mut approval_reason = approval_reason;
         if let Some(reason) = self.refuse_unscoped_mutation(call) {
             // A delegated call owns its claim protocol: the refusal goes back
             // to the model, and approval must not be the way around the
@@ -1194,27 +1226,17 @@ impl Executor {
             ));
         }
 
-        // An agent or skill definition changes what future sessions run, so a
-        // human confirms each exact proposal under Auto and Restricted. Full
+        // A skill definition changes what future sessions run, so a human
+        // confirms each exact proposal under Auto and Restricted. Full
         // bypasses this consent gate with every other permission gate, at the
         // top of this function — a definition write reaches here only under a
         // profile that asks. The proposal is validated first: a contradiction
         // is refused to the model, never put to the user as a question.
-        let definition_write = if crate::agent_registry::is_agent_definition_write(&call.name) {
-            Some(crate::agent_registry::authoring_preflight(
-                &call.name,
-                &call.arguments,
-                ctx,
-            ))
-        } else if leveler_tools::tools::is_skill_definition_write(&call.name) {
-            Some(leveler_tools::tools::skill_authoring_preflight(
-                &call.name,
-                &call.arguments,
-                ctx,
-            ))
-        } else {
-            None
-        };
+        let definition_write = leveler_tools::tools::is_skill_definition_write(&call.name).then(
+            || {
+                leveler_tools::tools::skill_authoring_preflight(&call.name, &call.arguments, ctx)
+            },
+        );
         if let Some(proposal) = definition_write {
             let description = match proposal {
                 Ok(description) => description,
@@ -1285,7 +1307,16 @@ impl Executor {
                 return deny("forbidden by permission rule".to_string());
             }
             // A standing rule is the user's consent; where the network cannot
-            // be denied it is also consent to run the command open.
+            // be denied it is also consent to run the command open. It can
+            // never answer a host-assigned human-only boundary.
+            leveler_execution::RuleDecision::Allow
+                if effect_fact
+                    .as_ref()
+                    .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent) =>
+            {
+                approval_reason
+                    .get_or_insert_with(|| "该操作需要真人在交互界面中确认".to_string());
+            }
             leveler_execution::RuleDecision::Allow => {
                 return PolicyResolution::Allow(ResolvedExecutionPolicy::new(
                     write,
@@ -1442,7 +1473,10 @@ impl Executor {
                         None
                     }
                 };
-                if let Some(request) = &grant {
+                let human_only = effect_fact
+                    .as_ref()
+                    .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent);
+                if let Some(request) = grant.as_ref().filter(|_| !human_only) {
                     match self
                         .resource_grants
                         .covers(
@@ -4057,7 +4091,7 @@ mod authorize_tests {
         exec.tool_context.policy.read_only = true;
         exec.tool_context.policy.command_write_allowlist = Some(Arc::new(Vec::new()));
         *exec.permission_rules.write().unwrap() = PermissionRuleSet::from_rules(
-            ["run_command", "write", "read", "save_agent"]
+            ["run_command", "write", "read", "save_skill"]
                 .iter()
                 .map(|name| PermissionRule {
                     match_: RuleMatch {
@@ -4098,7 +4132,7 @@ mod authorize_tests {
                 "run_command",
                 serde_json::json!({"program":"git","args":["credential","fill"]}),
             ),
-            call("save_agent", serde_json::json!({})),
+            call("save_skill", serde_json::json!({})),
         ];
         for action in actions {
             let admitted = exec
@@ -4666,6 +4700,46 @@ mod authorize_tests {
             }
         }
         assert_eq!(approver.asks(), 0, "resolution does not invoke approval");
+    }
+
+    /// Minting a persisted unattended grant is human-only consent under every
+    /// non-Full profile, including the default effect-oriented Auto.
+    #[tokio::test]
+    async fn unattended_schedule_grants_ask_for_human_only_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::Deny));
+        let exec = executor_effect_auto(dir.path(), approver.clone());
+        for argv in [
+            "leveler schedule grant sched-1",
+            "leveler schedule add nightly --agent-goal test --grant-unattended",
+            "leveler schedule update sched-1 --grant-unattended",
+        ] {
+            let action = call("shell_command", serde_json::json!({"cmd": argv}));
+            match resolve(&exec, &action).await {
+                PolicyResolution::Ask(pending) => {
+                    assert_eq!(
+                        pending.request.reason_code.as_deref(),
+                        Some("boundary.unattended_authorization"),
+                        "{argv}"
+                    );
+                    assert!(
+                        pending.request.requires_human_consent(),
+                        "{argv} must require a person, not auto-approval"
+                    );
+                    assert!(!pending.request.always_persists(), "{argv}");
+                    assert_eq!(
+                        pending.request.decisions(),
+                        vec![
+                            leveler_execution::ApprovalDecision::ApproveOnce,
+                            leveler_execution::ApprovalDecision::Deny,
+                        ],
+                        "{argv}"
+                    );
+                }
+                other => panic!("{argv} must ask, got {other:?}"),
+            }
+        }
+        assert_eq!(approver.asks(), 0);
     }
 
     /// A backend without a loopback-only sandbox narrows the process to

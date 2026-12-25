@@ -48,9 +48,7 @@ impl SessionTrustSource {
 
 /// The project definitions and their exact digests at session creation.
 ///
-/// Only kinds whose text is instruction/procedure content are captured. A
-/// declarative agent definition can start a child with its own tool surface,
-/// so it keeps requiring the persistent human approval.
+/// Only kinds whose text is instruction/procedure content are captured.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionDefinitionBaseline {
     entries: BTreeMap<String, String>,
@@ -372,17 +370,12 @@ mod tests {
         let mut baseline = SessionDefinitionBaseline::default();
         let rule_id = rule("AGENTS.md");
         let skill_id = skill("demo");
-        let agent =
-            DefinitionIdentity::project(DefinitionKind::Agent, ".leveler/agents/x").unwrap();
         baseline
             .entries
             .insert(rule_id.id.clone(), "sha256:rule".into());
         baseline
             .entries
             .insert(skill_id.id.clone(), "sha256:skill".into());
-        baseline
-            .entries
-            .insert(agent.id.clone(), "sha256:agent".into());
         let session =
             SessionDefinitionTrust::created(baseline, BaselineProvenance::CreatedThisProcess, true);
         assert!(matches!(
@@ -393,8 +386,6 @@ mod tests {
             session.overlay(&skill_id, "sha256:skill"),
             Some(DefinitionTrust::FullAdopted)
         ));
-        // A declarative agent needs the persistent human approval.
-        assert!(session.overlay(&agent, "sha256:agent").is_none());
         // Edited content is not the baseline.
         assert!(session.overlay(&skill_id, "sha256:new").is_none());
     }
@@ -431,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn capturing_a_project_baseline_skips_agent_definitions() {
+    fn capturing_a_project_baseline_ignores_retired_agent_definitions() {
         let project = tempdir().unwrap();
         std::fs::create_dir_all(project.path().join(".leveler/rules")).unwrap();
         std::fs::write(project.path().join(".leveler/rules/base.md"), "root").unwrap();
@@ -448,9 +439,11 @@ mod tests {
         .unwrap();
         let baseline = SessionDefinitionBaseline::capture(project.path());
         let rule_id = rule("AGENTS.md");
-        let agent =
-            DefinitionIdentity::project(DefinitionKind::Agent, ".leveler/agents/x").unwrap();
         assert!(baseline.digest_for(&rule_id).is_some());
-        assert!(baseline.digest_for(&agent).is_none());
+        assert!(
+            baseline.entries.keys().all(|key| !key.starts_with("agent:")),
+            "retired agent files are not trust-mirrored: {:?}",
+            baseline.entries
+        );
     }
 }

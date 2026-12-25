@@ -222,10 +222,9 @@ impl ChildProfile {
             ToolAccess::ReadSearch | ToolAccess::ReadTest => registry.read_only_role_subset(),
             ToolAccess::WriteScoped | ToolAccess::Inherit => registry.without_mcp_tools(),
         };
-        // Agent and skill authoring change what future sessions run; they are
-        // the top-level agent's, never a delegated child's.
+        // Skill authoring changes what future sessions run; it is the
+        // top-level agent's, never a delegated child's.
         class
-            .without_named(crate::agent_registry::AUTHORING_TOOLS)
             .without_named(leveler_tools::tools::SKILL_AUTHORING_TOOLS)
             .without_named(PARENT_ONLY_TOOLS)
     }
@@ -441,8 +440,8 @@ impl ChildProfile {
         Self::admit_profile(Self::resolve(role), files)
     }
 
-    /// [`Self::admit`] for an already-resolved profile (a declarative agent's
-    /// profile carries the agent's name and bounds on its role's contract).
+    /// [`Self::admit`] for an already-resolved profile (its name and bounds are
+    /// derived from the role's fixed contract).
     pub(crate) fn admit_profile(profile: Self, files: &[String]) -> Result<Self, String> {
         let role = profile.role;
         if profile.requires_scope() && files.is_empty() {

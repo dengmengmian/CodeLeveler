@@ -219,7 +219,6 @@ let browserProfileNote = null;
 let browserProfileEditor = null;
 let browserProfileConfirm = null;
 let browserProfilesFingerprint = '';
-let agentsRead = null;
 // Skills projection: the runtime registry is the only row source. The same
 // answer feeds the settings page and the composer's slash catalog, so a Skill
 // offered in `/` and one listed in settings cannot disagree.
@@ -5395,7 +5394,7 @@ function updateScrollBottom() {
 const TRAJECTORY_IGNORED_EVENTS = new Set([
   'token_usage', 'context_usage', 'context_loaded', 'budget_loaded',
   'session_opened', 'session_updated', 'session_history_loaded',
-  'agents_loaded', 'agent_loaded', 'agent_mutated', 'skills_loaded', 'skill_loaded', 'global_tasks_loaded',
+  'skills_loaded', 'skill_loaded', 'global_tasks_loaded',
   'observability_loaded', 'session_list', 'runtime_ready', 'model_retrying',
   'turn_finalizing', 'diff_updated', 'diff_failed', 'attachment_added',
   'attachment_processing_failed', 'prompt_suggestion', 'project_rules_loaded',
@@ -6995,7 +6994,6 @@ function commandCatalog() {
     ['agent', 'review', '审查', review.enabled, 'review', null, review.reason],
     ['agent', 'compact', '压缩', session && !running, 'archive', null, session ? idleReason : sessionReason],
     ['agent', 'skills', '技能', true, 'sparkle', null, null],
-    ['agent', 'agents', 'Agent 定义', true, 'bot', null, null],
     ['view', 'diff', '工作区变更', workspace, 'diff', null, workspaceReason],
     ['view', 'trace', '执行轨迹', session, 'pulse', null, sessionReason],
     ['view', 'context', '上下文占用', session, 'layers', null, sessionReason],
@@ -7475,7 +7473,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   }
   if (id === 'thinking') { openThinkingMenu($('model-picker')); return; }
   if (id === 'plan') { openCollaborationMenu($('mode-picker')); return; }
-  if (id === 'skills' || id === 'agents') { presetPane = id === 'skills' ? 'skills' : 'agent'; openSettings('presets'); return; }
+  if (id === 'skills') { presetPane = 'skills'; openSettings('presets'); return; }
   if (id === 'settings' || id === 'theme') { openSettings('general'); return; }
   if (id === 'update') {
     checkForUpdate();
@@ -14789,43 +14787,10 @@ function renderPresetSettings(content) {
     renderSkillsSettings(content);
     return;
   }
-  content.append(el('p', 'settings-lead', '执行模式在顶栏或输入区切换，只影响之后的回合。Agent 定义和技能在这里查看，不在这里授权。'));
+  content.append(el('p', 'settings-lead', '执行模式在顶栏或输入区切换，只影响之后的回合。'));
   renderAgentOptions(content);
   renderThinkingSettings(content);
   renderBrowserSettings(content);
-  if (!current) {
-    content.append(el('div', 'settings-note', '打开会话后可读取 Runtime 的 Agent 定义。'));
-    return;
-  }
-  if (!agentsRead || agentsRead.owner !== current.session.id) {
-    const owner = current.session.id;
-    const id = crypto.randomUUID();
-    agentsRead = { owner, status: 'pending', data: null, error: null, id };
-    api.deliver(commandEnvelope(owner, { type: 'list_agents', session_id: owner, query_id: id }, current.session.last_sequence ?? 0))
-      .then(result => { if (!result.ok) throw new Error(result.error.message); })
-      .catch(error => {
-        if (agentsRead?.id !== id || current?.session.id !== owner) return;
-        agentsRead = { ...agentsRead, status: 'unknown', error: error.message };
-        if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
-      });
-  }
-  if (agentsRead.status === 'pending') content.append(el('div', 'settings-note', '正在读取 Agent 定义…'));
-  if (agentsRead.status === 'unknown') content.append(el('div', 'settings-note', agentsRead.error ?? '读取失败'));
-  for (const agent of agentsRead.data?.agents ?? []) {
-    const card = el('div', 'preset-card');
-    const row = el('div', 'preset-head');
-    row.append(el('span', 'preset-name', agent.name), el('span', 'preset-tag', agent.source ?? 'runtime'));
-    card.append(row, el('div', 'preset-desc', agent.description || '没有描述'));
-    const tags = el('div', 'preset-tags');
-    tags.append(el('span', 'preset-tag', agent.status ?? 'unknown'));
-    const view = el('button', 'button ghost small', '查看配置');
-    view.type = 'button';
-    view.addEventListener('click', () => openPresetDialog(agent));
-    tags.append(view);
-    card.append(tags);
-    content.append(card);
-  }
-  for (const problem of agentsRead.data?.problems ?? []) content.append(el('div', 'settings-note', `${problem.source}: ${problem.error}`));
 }
 
 /** The Skills half of "Agent 与技能". The Runtime registry is the only row
@@ -14991,28 +14956,6 @@ function skillDetailPanel() {
   return panel;
 }
 
-
-function openPresetDialog(agent) {
-  const dialog = el('dialog', 'modal preset-dialog');
-  const card = el('div', 'modal-card');
-  const head = el('div', 'modal-head');
-  head.append(el('h2', undefined, `${agent.name} · 配置`));
-  const close = iconButton('close', '关闭', { size: 16, tooltip: '关闭' });
-  head.append(close);
-  const body = el('div', 'preset-dialog-body');
-  const safe = {
-    name: agent.name, source: agent.source, capability: agent.capability,
-    model: agent.model ?? null, reasoning_effort: agent.reasoning_effort ?? null,
-    skills: agent.skills ?? [], fingerprint: agent.fingerprint,
-  };
-  body.append(el('pre', 'preset-config', JSON.stringify(safe, null, 2)));
-  card.append(head, body);
-  dialog.append(card);
-  document.body.append(dialog);
-  close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  dialog.showModal();
-}
 
 /* -------------------------------------------------------------- entry pages */
 
@@ -17212,14 +17155,6 @@ function openMcpEditor(server) {
 
 /* ------------------------------------------------------------ event stream */
 
-function consumeSettingsEvent(frame) {
-  if (frame.event !== 'runtime') return;
-  if (frame.data?.type === 'agents_loaded' && agentsRead && frame.data.query_id === agentsRead.id) {
-    agentsRead = { ...agentsRead, status: 'confirmed', data: frame.data };
-    if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
-  }
-}
-
 api.onEvent(frame => {
   if (knowledge.consumeEvent(frame)) return;
   if (frame.event === 'runtime' && frame.session_id === current?.session?.id
@@ -17239,7 +17174,6 @@ api.onEvent(frame => {
   if (consumeSkillEvent(frame)) return;
   if (consumeMemoryEvent(frame)) return;
   if (consumeReviewEvent(frame)) return;
-  consumeSettingsEvent(frame);
   if (frame.event === 'connection') { applyConnection(frame); knowledge.onConnection(frame); return; }
   if (frame.event === 'restored') {
     // The Main process reopened the confirmed session after a bridge loss.
@@ -17583,7 +17517,6 @@ api.onEvent(frame => {
     }
     return;
   }
-  if (event.type === 'agents_loaded') return;
   // Terminal bytes belong to the attached emulator and to nothing else. They
   // are never persisted, replayed, or folded into the transcript.
   if (event.type === 'user_shell_terminal_output') {

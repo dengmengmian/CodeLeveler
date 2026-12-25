@@ -256,7 +256,6 @@ fn child_update(done: bool, detail: &str) -> RuntimeEvent {
         profile_id: None,
         profile_role: None,
         read_only: true,
-        agent: None,
         contribution: None,
         outcome: None,
         stop: None,

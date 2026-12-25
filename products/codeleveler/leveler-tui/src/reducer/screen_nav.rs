@@ -120,7 +120,6 @@ pub(super) fn wheel_page(state: &mut AppState, notches: isize) {
         Screen::Clean => state.clean.move_selection(notches),
         Screen::Trust => crate::trust::wheel(state, notches),
         Screen::Skills => crate::skills::wheel(state, notches),
-        Screen::Agents => crate::agents_view::wheel(state, notches),
         Screen::Schedules => crate::schedules::wheel(state, notches),
         Screen::Memory => crate::memory::wheel(state, notches),
         Screen::Find => crate::find::wheel(state, notches),
@@ -225,7 +224,6 @@ pub(super) fn select_row(state: &mut AppState, key: &str) -> Vec<Effect> {
         }
         Screen::Trust => crate::trust::select_row(state, key),
         Screen::Skills => crate::skills::select_row(state, key),
-        Screen::Agents => crate::agents_view::select_row(state, key),
         Screen::Schedules => crate::schedules::select_row(state, key),
         Screen::Memory => crate::memory::select_row(state, key),
         Screen::Find => crate::find::select_row(state, key),
@@ -655,7 +653,6 @@ pub(super) fn handle_screen_key(state: &mut AppState, key: KeyEvent) -> Vec<Effe
         Screen::Settings => return crate::settings::handle_key(state, key),
         Screen::Trust => return crate::trust::handle_key(state, key),
         Screen::Skills => return crate::skills::handle_key(state, key),
-        Screen::Agents => return crate::agents_view::handle_key(state, key),
         Screen::Tasks => return crate::tasks::handle_key(state, key),
         Screen::Trace => {
             use crate::observability::TraceTab;
@@ -873,9 +870,6 @@ pub(crate) fn back(state: &mut AppState) -> Vec<Effect> {
         }
         Screen::Skills => {
             crate::skills::back(state);
-        }
-        Screen::Agents => {
-            crate::agents_view::back(state);
         }
         Screen::Help => {
             if state.help.detail.is_some() {

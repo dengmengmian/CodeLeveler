@@ -199,6 +199,6 @@ docker compose -f deploy/compose/multi-instance.yml up -d
 | Agent command fails with `bwrap: ... No permissions to create new namespace` / `Failed to make / slave` / `Can't mount proc` | Missing the repository seccomp + AppArmor + `systempaths=unconfined` combination or host AppArmor profile not loaded; check 2.5, never switch to privileged |
 | Agent command fails with `the Linux sandbox launcher bwrap is unavailable` | Install bubblewrap in the runtime image or fix the server `PATH`; non-Full Agent/confined commands fail closed without an unconfined fallback |
 | `docker compose` rejects `systempaths` / seccomp path | Use the Compose v2 plugin; the default seccomp path is relative to `deploy/compose` and points at `deploy/security/leveler-seccomp.json` |
-| Command/file tools reject reads or writes | Check session permission mode and approvals; protected `.git`, `AGENTS.md`, `.leveler/agents` and control paths follow the contract; approving an action under `request_approval` may lift the write fence for that execution as the prompt states |
+| Command/file tools reject reads or writes | Check session permission mode and approvals; protected `.git`, `AGENTS.md`, `.leveler/skills` and control paths follow the contract; approving an action under `request_approval` may lift the write fence for that execution as the prompt states |
 | `/v1/info` 401/403 | Check Bearer token and scopes; never use A's token on B |
 | No compiler for build/test | The standard image ships no toolchain; use the explicit variant in 2.4 or provide one at deployment level |

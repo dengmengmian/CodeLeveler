@@ -256,7 +256,10 @@ pub(crate) async fn deliver_command(
     };
     state
         .runtime
-        .deliver_protocol(ProtocolEnvelope::wrap(envelope))
+        .deliver_protocol_with_source(
+            ProtocolEnvelope::wrap(envelope),
+            leveler_client_protocol::CommandSource::RemoteService,
+        )
         .await
         .map_err(|error| error::from_client_error(state, error))
 }

@@ -36,7 +36,6 @@
 //!   commands, paths, prompts, and full context stay local.
 #![forbid(unsafe_code)]
 
-mod agents;
 mod approval;
 /// The runtime's resource-budget status for the current task epoch.
 mod budget;
@@ -90,10 +89,6 @@ pub use tool_output::{
 };
 mod wire_types;
 
-pub use agents::{
-    UiAgentCapability, UiAgentDetail, UiAgentDraft, UiAgentEntry, UiAgentProblem, UiAgentScope,
-    UiAgentSource, UiAgentStatus, UiChildAgentIdentity, UiShadowedAgent,
-};
 pub use approval::{
     ClarificationQuestionKind, UiApprovalRequest, UiClarificationQuestion, UiClarificationRequest,
     UiPendingInteraction,
@@ -174,7 +169,7 @@ pub use observability::{
     UiRecoveryObservation, UiRequestObservation, UiSessionObservation, UiToolAggregate,
     classify_tool,
 };
-pub use origin::ClientOrigin;
+pub use origin::{ClientOrigin, CommandSource};
 pub use progress::{
     FinalizationStage, PlanStepStatus, UiCompletionReport, UiDiff, UiDiffFile, UiPlan, UiPlanState,
     UiPlanStep,

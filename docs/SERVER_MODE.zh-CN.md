@@ -66,7 +66,7 @@
 - 不暴露：`RunUserShell`、`RunInteractiveShell`、`UserShellInput`、`BackgroundUserShell`、`CancelUserShell`、终端、`Quit`、`ShutdownWhenIdle`、`ForceRetire`、`TryRetireIfIdle`、`SetDefaultModel`、`QueryDiagnostics`、`QuerySettings`、`QueryToolOutput`、`QueryGlobalTasks`、`ManageMcp`、`ManageSchedule`、`AddAttachment {path}`、`AddClipboardImage`、无 session 的 `FetchAttachment`、`SubmitUserInput` 的明文凭据捕获/`plaintext_secret_ack`、`CaptureSecret`、`RevokeSecret`、`ClearConversation`、`CreateWorkspaceSelection::Managed/None`。
 - 不提供通用 `/v1/commands` 或任意 `ClientCommand` 透传端点。
 - 权限模式：请求或切换 `full_access` 仅在 `--allow-full-access` 时允许，否则 `403 policy_denied`；若同 home 中已存在 `full_access` 会话（历史或本地客户端创建），未开启部署开关时 HTTP 命令同样 `403 policy_denied`，不得成为远程 FullAccess 通道；会话创建不接受客户端 `approval_policy` 字段（严格 DTO 拒绝未知字段）；部署 `--auto-approve` 时适配层固定 `AutoApprove`，否则固定 `Interactive`。
-- 持久审批：`approve_always`/`approve_project` 需 `admin`，且在投递前核对快照中该 pending 审批：不存在/已解决 -> `422 runtime_rejected`；人工专用同意（`requires_human_consent`）-> `403 policy_denied`；`approve_project` 仅在 `project_available()==true` 时允许；`approve_always` 仅在 `always_persists==true` 时允许。审批一次性、session/请求绑定、重放/跨 session/重启拒绝仍由运行时权威校验。
+- 审批决定：HTTP 服务 Token 不是真人交互面。每个决定投递前都会核对快照中的 pending 审批：人工专用同意（`requires_human_consent`，例如技能定义写入与无人值守定时授权）对任何决定都返回 `403 policy_denied`；`approve_project` 仅在 `project_available()==true` 时允许；`approve_always` 仅在 `always_persists==true` 时允许；`approve_always`/`approve_project` 还需 `admin`。新命令 id 在无 pending 审批时由投递返回 `422 runtime_rejected`；相同命令 id 的已完成重试保持幂等。审批一次性、session/请求绑定、重放/跨 session/重启拒绝仍由运行时权威校验。
 - 无任何订阅者时审批自动拒绝由既有运行时执行；需要处理审批的客户端必须保持该 session 的 SSE 连接。
 - 附件只接受 multipart 字节上传，URL 中只有 session 归属校验后的内容寻址下载；没有按宿主路径导入或任意文件读取接口。
 

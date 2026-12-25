@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 
 mod active_turns;
 pub mod agent_options;
-pub mod agents;
 pub mod browser_config;
 pub mod browser_profiles;
 mod budget;
@@ -3133,16 +3132,13 @@ impl Application {
         // `capability enable` answer "not permitted" for a mode that permits it.
         let permitted = CapabilityId::ALL
             .into_iter()
-            .filter(|id| {
-                unrestricted
-                    || match id {
-                        CapabilityId::MultiAgent => {
-                            self.project_config().agents.delegation
-                                && snapshot.loaded.agents_delegation
-                        }
-                        CapabilityId::Authoring => !read_only,
-                        _ => true,
-                    }
+            .filter(|id| match id {
+                CapabilityId::MultiAgent => {
+                    self.project_config().agents.delegation
+                        && snapshot.loaded.agents_delegation
+                }
+                CapabilityId::Authoring => unrestricted || !read_only,
+                _ => true,
             })
             .collect();
         // A configured MCP server that is not up yet leaves the pack with no
@@ -3257,9 +3253,10 @@ impl Application {
                 // (see `CodingRuntime::with_steering`).
                 steering: None,
                 // Project config wins over global when set; both default true.
-                allow_delegation: unrestricted
-                    || (self.project_config().agents.delegation
-                        && snapshot.loaded.agents_delegation),
+                // An explicit delegation kill-switch is a capability boundary,
+                // not a permission prompt, so FullAccess does not override it.
+                allow_delegation: self.project_config().agents.delegation
+                    && snapshot.loaded.agents_delegation,
                 // The same host fact the capability disclosure reads: only a
                 // turn with a real answerer may offer the question tool. The
                 // two must agree, or the candidate surface and the advertised

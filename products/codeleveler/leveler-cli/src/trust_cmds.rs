@@ -5,9 +5,9 @@
 //! - in-repo executable configuration (`.leveler/hooks.yaml`,
 //!   `.leveler/permissions.yaml`, and a `.leveler/config.yaml` that raises the
 //!   default mode), which can run commands or grant standing approval;
-//! - gated definitions (`.leveler` instructions/rules, declarative agents and
-//!   skills), which the harness puts into the model's control context only
-//!   after a human approves their exact bytes.
+//! - gated definitions (`.leveler` instructions/rules and skills), which the
+//!   harness puts into the model's control context only after a human approves
+//!   their exact bytes.
 //!
 //! `AGENTS.md` at any depth is standard project context and is loaded by
 //! default in every mode; it is reported separately and never appears as a
@@ -752,7 +752,6 @@ fn purpose(relative: &str) -> &'static str {
 
 fn definition_purpose(kind: &str) -> &'static str {
     match kind {
-        "agent" => "can run a child with its own toolset, bounds and instructions",
         "skill" => "is inserted into the model's control context as a procedure",
         _ => "is inserted into the model's control context as project instructions",
     }

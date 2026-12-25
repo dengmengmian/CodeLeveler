@@ -1296,13 +1296,16 @@ impl Dispatcher {
                     .await;
             }
         };
+        // Sessions are created Interactive. Unattended AutoApprove is
+        // attached only for the delivery window below, never persisted on a
+        // fresh or reused session.
         let session = match resolve_session(
             &self.store,
             &*client,
             &definition,
             &claim.run_id,
             definition.session_policy,
-            ApprovalPolicy::AutoApprove,
+            ApprovalPolicy::Interactive,
         )
         .await
         {
@@ -1321,28 +1324,6 @@ impl Dispatcher {
         };
         self.store.mark_session(&claim.run_id, &session).await?;
 
-        // An existing session loses its in-memory approval policy when the
-        // daemon restarts. Re-assert it on every run so the authority is the
-        // persisted grant evaluated now, not a flag captured when the session
-        // was first created.
-        if definition.session_policy == SessionPolicy::Continue
-            && let Err(error) = client
-                .attach_session_policy(&session, ApprovalPolicy::AutoApprove)
-                .await
-        {
-            return self
-                .settle(
-                    &claim.run_id,
-                    RunOutcome::Blocked {
-                        error: format!(
-                            "the runtime could not re-assert this schedule's unattended \
-                             approval policy; the run was not started: {error}"
-                        ),
-                    },
-                )
-                .await;
-        }
-
         let snapshot = match client.snapshot(&session).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -1360,6 +1341,14 @@ impl Dispatcher {
                     .await;
             }
         };
+        if let Err(error) = verify_scheduled_session(&snapshot, &definition) {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked { error },
+                )
+                .await;
+        }
         if !snapshot.interrupted_tool_calls.is_empty() {
             return self
                 .settle(
@@ -1398,6 +1387,27 @@ impl Dispatcher {
             );
         }
 
+        // Re-assert unattended approval only now, after every precondition
+        // has passed. A session policy is in-memory, so it must be attached
+        // for every run (a restarted daemon loses it) and restored below on
+        // every exit after a successful attach.
+        if let Err(error) = client
+            .attach_session_policy(&session, ApprovalPolicy::AutoApprove)
+            .await
+        {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: format!(
+                            "the runtime could not attach this schedule's unattended \
+                             approval policy; the run was not started: {error}"
+                        ),
+                    },
+                )
+                .await;
+        }
+
         let origin = CommandId::new(format!("schedule-goal-{}", claim.run_id));
         let envelope = CommandEnvelope {
             command_id: origin,
@@ -1421,10 +1431,9 @@ impl Dispatcher {
         // in this same session. Restore the interactive default as soon as the
         // admission is known, on both success and failure (a failed admission
         // left no turn that could still need the policy).
-        if definition.session_policy == SessionPolicy::Continue
-            && let Err(error) = client
-                .attach_session_policy(&session, ApprovalPolicy::Interactive)
-                .await
+        if let Err(error) = client
+            .attach_session_policy(&session, ApprovalPolicy::Interactive)
+            .await
         {
             tracing::warn!(
                 %error,
@@ -1982,6 +1991,53 @@ impl Dispatcher {
 
 /// Resolve or create the session a run uses.
 ///
+/// A persisted grant names a permission mode, contract and model. A reused
+/// session whose live configuration no longer matches that exact grant cannot
+/// inherit it; the run is blocked before any goal or policy is attached.
+fn verify_scheduled_session(
+    snapshot: &leveler_client_protocol::UiSessionSnapshot,
+    definition: &ScheduleDefinition,
+) -> Result<(), String> {
+    if snapshot.mode != definition.mode {
+        return Err(format!(
+            "the bound session's permission mode `{}` no longer matches this schedule's \
+             grant `{}`; no goal was submitted",
+            snapshot.mode.as_str(),
+            definition.mode.as_str()
+        ));
+    }
+    if snapshot.permission_contract != definition.permission_contract {
+        return Err(format!(
+            "the bound session's permission contract `{}` no longer matches this schedule's \
+             grant `{}`; no goal was submitted",
+            snapshot.permission_contract.as_str(),
+            definition.permission_contract.as_str()
+        ));
+    }
+    if let Some(expected) = &definition.model {
+        match snapshot
+            .configured_model
+            .as_ref()
+            .or(snapshot.model.as_ref())
+        {
+            Some(actual) if actual == expected => {}
+            Some(actual) => {
+                return Err(format!(
+                    "the bound session's model `{actual}` no longer matches this schedule's \
+                     grant `{expected}`; no goal was submitted"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "the bound session reported no model, so this schedule's grant for \
+                     `{expected}` cannot be verified; no goal was submitted"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `Continue` reuses the definition's one durable session and never silently
 /// rebinds it: if its stored session is gone, the run fails and says so.
 /// `Fresh` creates one session per run and deliberately does not bind the

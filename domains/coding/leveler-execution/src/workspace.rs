@@ -56,13 +56,6 @@ pub enum WorkspaceError {
     /// credential-file write authority.
     #[error("path `{0}` is not a dotenv target; the secret broker writes only .env files")]
     NotSecretTarget(String),
-    /// An agent definition, which only the agent store writes.
-    #[error(
-        "path `{0}` is an agent definition; tools do not edit it. Change agents \
-         with save_agent or delete_agent, which validate the change and ask the \
-         user to confirm it"
-    )]
-    AgentDefinition(String),
     /// A skill definition, which only the skill store writes.
     #[error(
         "path `{0}` is a skill definition; tools do not edit it. Change skills \
@@ -865,14 +858,6 @@ impl Workspace {
         if access.writes() && self.is_trust_gated_project_file(normalized) {
             return Err(denied(original));
         }
-        // Agent definitions change what future children may do. They are
-        // written through the agent store (validated, confirmed by a person,
-        // atomic), so no tool patches them in place.
-        if access.writes() && self.is_in_project_agents_dir(normalized) {
-            return Err(WorkspaceError::AgentDefinition(
-                original.display().to_string(),
-            ));
-        }
         // Skill definitions are written through the skill store (validated,
         // confirmed by a person, atomic), so no tool patches them in place.
         if access.writes() && self.is_in_project_skills_dir(normalized) {
@@ -880,12 +865,11 @@ impl Workspace {
                 original.display().to_string(),
             ));
         }
-        // The broker's dotenv exception does not make agent/skill definition
-        // trees readable either: a `.env` inside them is still control-plane
+        // The broker's dotenv exception does not make skill definitions
+        // readable either: a `.env` inside them is still control-plane
         // material, not a project configuration file.
         if matches!(access, PathAccess::SecretRead)
-            && (self.is_in_project_agents_dir(normalized)
-                || self.is_in_project_skills_dir(normalized))
+            && self.is_in_project_skills_dir(normalized)
         {
             return Err(denied(original));
         }
@@ -911,13 +895,6 @@ impl Workspace {
         }
 
         Ok(())
-    }
-
-    /// Whether `normalized` is inside `<root>/.leveler/agents`. The two names
-    /// compare ASCII-case-insensitively: on macOS and Windows `.LEVELER/Agents`
-    /// is the directory the registry reads.
-    fn is_in_project_agents_dir(&self, normalized: &Path) -> bool {
-        self.is_in_leveler_dir(normalized, "agents")
     }
 
     /// Whether `normalized` is inside `<root>/.leveler/skills`.
@@ -1126,7 +1103,6 @@ mod tests {
             ".env",
             ".git/config",
             ".leveler/hooks.yaml",
-            ".leveler/agents/a.md",
         ] {
             assert!(
                 full.resolve_for_write(name, &WriteScope::None).is_ok(),
@@ -1372,64 +1348,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Agent definitions are written through the agent store — validated,
-    /// confirmed by a person, atomic — never patched in place by a tool: an
-    /// edit tool could otherwise turn a read-only agent into a writer without
-    /// anyone seeing it. Reads stay allowed so the agent can show them.
-    #[test]
-    fn writes_to_project_agent_definitions_are_denied() {
-        let (ws, dir) = workspace();
-        for name in [
-            ".leveler/agents/security-reviewer/agent.yaml",
-            ".leveler/agents/security-reviewer/instructions.md",
-            ".leveler/agents/new-agent/agent.yaml",
-            ".leveler/agents",
-        ] {
-            match ws.resolve_for_write(name, &ws_scope(&ws)) {
-                // The refusal says where to go instead: a model told only
-                // "sensitive file" guesses at its next move.
-                Err(error @ WorkspaceError::AgentDefinition(_)) => {
-                    assert!(error.to_string().contains("save_agent"), "{error}");
-                }
-                other => panic!("{name} must not be writable: {other:?}"),
-            }
-            assert!(
-                ws.resolve_for_read(name).is_ok(),
-                "{name} must stay readable"
-            );
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// The same refusal for every spelling that lands in the agents directory:
-    /// nested files, `..` detours, and case variants — macOS and Windows
-    /// resolve `.LEVELER/Agents` to the very directory the registry reads.
-    #[test]
-    fn agent_definition_refusal_covers_nested_detoured_and_case_variant_paths() {
-        let (ws, dir) = workspace();
-        std::fs::create_dir_all(dir.join(".leveler/agents/existing")).unwrap();
-        std::fs::write(dir.join(".leveler/agents/existing/agent.yaml"), "x").unwrap();
-        for name in [
-            ".leveler/agents/existing/notes/deep.md",
-            "src/../.leveler/agents/new-agent/agent.yaml",
-            ".LEVELER/agents/new-agent/agent.yaml",
-            ".leveler/Agents/existing/agent.yaml",
-            ".Leveler/AGENTS/existing/instructions.md",
-        ] {
-            assert!(
-                matches!(
-                    ws.resolve_for_write(name, &ws_scope(&ws)),
-                    Err(WorkspaceError::AgentDefinition(_))
-                ),
-                "{name} must not be writable"
-            );
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Skill definitions are written through the skill store — validated,
-    /// confirmed by a person, atomic — never patched in place by a tool. Reads
-    /// stay allowed so the agent can show them.
     #[test]
     fn writes_to_project_skill_definitions_are_denied() {
         let (ws, dir) = workspace();
@@ -1462,15 +1380,15 @@ mod tests {
         let (ws, dir) = workspace();
         for name in [
             ".leveler/config.yaml",
-            // Only the trust-gated files and the agents/skills stores under
+            // Only the trust-gated files and the skill store under
             // `.leveler/` are guarded — a same-named file elsewhere in the
             // tree is an ordinary file.
             "ci/hooks.yaml",
             "config/permissions.yaml",
-            // Only the project's own agents directory is guarded.
-            "docs/agents/security-reviewer/agent.yaml",
             "docs/skills/security-reviewer/SKILL.md",
-            ".leveler/agents-notes.md",
+            // Retired custom-agent definitions are left on disk as ordinary
+            // files: the runtime no longer reads or writes this directory.
+            ".leveler/agents/security-reviewer/agent.yaml",
             ".leveler/skills-notes.md",
         ] {
             assert!(
@@ -2081,7 +1999,6 @@ mod read_confinement_tests {
             ".aws/credentials",
             "key.pem",
             "credentials.json",
-            ".leveler/agents/reviewer/.env",
             ".leveler/skills/deploy/.env",
         ] {
             assert!(

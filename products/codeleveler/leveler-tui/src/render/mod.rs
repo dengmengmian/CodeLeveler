@@ -1333,17 +1333,13 @@ fn child_current_line(
     child.recent_step.clone().filter(|s| !s.trim().is_empty())
 }
 
-/// One muted metadata line for a child: the capability bounds and usage. The
-/// declared agent already rides on the identity line, so only a profile with no
-/// agent name is repeated here.
+/// One muted metadata line for a child: the capability bounds and usage.
 fn child_metadata_line(
     child: &crate::multi_agent::ChildAgentView,
     t: &crate::i18n::UiText,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if child.agent_name.is_none()
-        && let Some(profile) = child.profile_id.as_deref().filter(|p| !p.trim().is_empty())
-    {
+    if let Some(profile) = child.profile_id.as_deref().filter(|p| !p.trim().is_empty()) {
         parts.push(profile.to_string());
     }
     if child.read_only {
@@ -1555,7 +1551,6 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         Screen::Clean => crate::clean::render_clean_screen(frame, area, state),
         Screen::Trust => crate::trust::render_screen(frame, area, state),
         Screen::Skills => crate::skills::render_screen(frame, area, state),
-        Screen::Agents => crate::agents_view::render_screen(frame, area, state),
         Screen::Schedules => crate::schedules::render_screen(frame, area, state),
         Screen::Output => render_output_screen(frame, area, state),
     }
@@ -3716,7 +3711,6 @@ mod tests {
             detail: "调查 portal-web 的选择器归属".into(),
             title: Some("调查选择器归属".into()),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -3884,7 +3878,6 @@ mod tests {
             detail: "调查完成".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -4048,7 +4041,6 @@ mod tests {
                 .into(),
             title: Some("调查 Windows CI 两个 flaky tests".into()),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop,
@@ -4131,7 +4123,6 @@ mod tests {
             detail: "审查持久化改动".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop,
@@ -4216,7 +4207,6 @@ mod tests {
     fn sub_agent_block_without_role_has_no_empty_brackets() {
         use crate::transcript::SubAgentBlock;
         let item = TranscriptItem::SubAgent(SubAgentBlock {
-            agent_name: None,
             expanded: false,
             id: "a1".into(),
             nickname: "Newton".into(),
@@ -4256,7 +4246,6 @@ mod tests {
     fn explorer_failure_is_named_and_explained_for_the_user() {
         use crate::transcript::SubAgentBlock;
         let item = TranscriptItem::SubAgent(SubAgentBlock {
-            agent_name: None,
             expanded: false,
             id: "agent-1".into(),
             nickname: "Euclid".into(),
@@ -4301,7 +4290,6 @@ mod tests {
     fn running_explorer_has_a_clear_execution_label() {
         use crate::transcript::SubAgentBlock;
         let item = TranscriptItem::SubAgent(SubAgentBlock {
-            agent_name: None,
             expanded: false,
             id: "agent-1".into(),
             nickname: "Euclid".into(),
@@ -4377,7 +4365,6 @@ mod tests {
                     profile_id: None,
                     profile_role: None,
                     read_only: true,
-                    agent: None,
                     contribution: None,
                     outcome: None,
                     stop: None,
@@ -4422,7 +4409,6 @@ mod tests {
             profile_id: None,
             profile_role: None,
             read_only: true,
-            agent: None,
             contribution: None,
             outcome: None,
             stop,
@@ -4602,7 +4588,6 @@ mod tests {
                     profile_id: None,
                     profile_role: None,
                     read_only: false,
-                    agent: None,
                     contribution: None,
                     outcome: None,
                     stop: None,

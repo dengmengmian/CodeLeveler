@@ -1462,6 +1462,20 @@ mod transport {
                     )
                     .await;
                 }
+                // A raw send carries no transport-assigned source. An untrusted
+                // transport must use Deliver so the runtime can enforce the
+                // source boundary on approval decisions.
+                if !transport_trusted
+                    && matches!(&command, ClientCommand::ApprovalDecision { .. })
+                {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "approval decisions require a source-tagged delivery".into(),
+                        )),
+                    )
+                    .await;
+                }
                 send_result(
                     &mut stream,
                     runtime.send(command).await.map(|_| WireResponse::Ack),
@@ -1532,10 +1546,15 @@ mod transport {
                     )
                     .await;
                 }
+                let source = if transport_trusted {
+                    leveler_client_protocol::CommandSource::TrustedLocalInteractive
+                } else {
+                    leveler_client_protocol::CommandSource::RemoteService
+                };
                 send_result(
                     &mut stream,
                     runtime
-                        .deliver_protocol(envelope)
+                        .deliver_protocol_with_source(envelope, source)
                         .await
                         .map(|_| WireResponse::Ack),
                 )

@@ -82,7 +82,7 @@ impl CapabilityId {
             Self::CodeIntelligence => "Symbols/references/diagnostics",
             Self::Web => "Fetch/search web",
             Self::Media => "Inspect images",
-            Self::Authoring => "Manage agents/skills",
+            Self::Authoring => "Manage skills",
             Self::HostInteraction => "Ask the user",
             Self::ExternalTools => "Connected MCP tools",
             Self::Schedule => {
@@ -110,9 +110,7 @@ pub fn tool_capability(name: &str) -> Option<CapabilityId> {
         }
         "web_fetch" | "web_search" => Some(CapabilityId::Web),
         "view_image" => Some(CapabilityId::Media),
-        "list_agents" | "save_agent" | "delete_agent" | "save_skill" | "delete_skill" => {
-            Some(CapabilityId::Authoring)
-        }
+        "save_skill" | "delete_skill" => Some(CapabilityId::Authoring),
         "request_user_input" => Some(CapabilityId::HostInteraction),
         "secret_apply" | "secret_inspect" | "secret_generate" => Some(CapabilityId::Secrets),
         "schedule_inspect" | "schedule_manage" | "session_schedule" => Some(CapabilityId::Schedule),
@@ -466,33 +464,69 @@ impl CapabilityDisclosure {
     fn exposed_for_review(&self, id: CapabilityId) -> bool {
         self.available(id) && self.permitted.contains(&id)
     }
-    pub fn for_child(&self, tools: &[ToolDefinition]) -> Self {
-        let offered: BTreeSet<_> = tools
-            .iter()
-            .filter_map(|tool| tool_capability(&tool.name))
-            .filter(|id| {
+    /// A delegated child's own bounded disclosure.
+    ///
+    /// It inherits the parent's currently exposed packs as a snapshot but owns
+    /// an independent activation cell with no session binding: a child can
+    /// never enable a pack for its parent, a sibling or the resumed session.
+    /// Structural child-only exclusions apply (no MCP, authoring, host
+    /// interaction or ordinary delegation from a non-review child).
+    pub fn for_child(&self) -> Self {
+        self.isolated_child(false)
+    }
+
+    /// The review seat's bounded disclosure: independent state like
+    /// [`Self::for_child`] while retaining `multi_agent` for its fixed
+    /// read-only investigation surface.
+    pub fn for_review_child(&self) -> Self {
+        self.isolated_child(true)
+    }
+
+    fn isolated_child(&self, review_seat: bool) -> Self {
+        let keep = |id: CapabilityId| {
+            if id == CapabilityId::MultiAgent {
+                review_seat
+            } else {
                 !matches!(
                     id,
-                    CapabilityId::MultiAgent
-                        | CapabilityId::Authoring
+                    CapabilityId::Authoring
                         | CapabilityId::HostInteraction
                         | CapabilityId::ExternalTools
                 )
-            })
+            }
+        };
+        let available: BTreeSet<_> = self
+            .available
+            .iter()
+            .copied()
+            .filter(|id| keep(*id))
+            .collect();
+        let permitted: BTreeSet<_> = self
+            .permitted
+            .iter()
+            .copied()
+            .filter(|id| keep(*id))
+            .collect();
+        let default_active = self
+            .default_active
+            .iter()
+            .copied()
+            .filter(|id| available.contains(id) && permitted.contains(id))
+            .collect();
+        let seed: BTreeSet<CapabilityId> = self
+            .active()
+            .into_iter()
+            .filter(|id| available.contains(id) && permitted.contains(id))
             .collect();
         Self {
-            available: self.available.intersection(&offered).copied().collect(),
+            available,
             late_available: RwLock::new(BTreeSet::new()),
-            permitted: self.permitted.intersection(&offered).copied().collect(),
+            permitted,
             unavailable: RwLock::new(self.unavailable.read().expect("capability lock").clone()),
-            default_active: self
-                .default_active
-                .intersection(&offered)
-                .copied()
-                .collect(),
-            active: self.active.clone(),
-            binding: RwLock::new(self.binding.read().expect("capability lock").clone()),
-            enable_gate: self.enable_gate.clone(),
+            default_active,
+            active: SharedCapabilityActivation::new(seed),
+            binding: RwLock::new(None),
+            enable_gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
     pub fn fresh(&self) -> Self {
@@ -835,7 +869,7 @@ mod tests {
         )
         .unwrap();
         assert!(state.permits_tool("spawn_agent"));
-        assert!(!state.permits_tool("save_agent"));
+        assert!(!state.permits_tool("save_skill"));
         assert!(
             leveler_model::estimate_text(&state.catalog().to_string())
                 + leveler_model::estimate_tool_definitions(&[control_definition()])
@@ -843,21 +877,30 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn child_loads_share_goal_truth_but_keep_role_capability_bounds() {
-        let parent = CapabilityDisclosure::new(
+    async fn child_activation_is_isolated_from_the_parent_session() {
+        let session = SharedCapabilityActivation::new([CapabilityId::Browser]);
+        let parent = CapabilityDisclosure::for_session(
             CapabilityId::ALL.to_vec(),
             CapabilityId::ALL.to_vec(),
-            vec![CapabilityId::Browser],
-        )
-        .unwrap();
-        let mut skill = control_definition();
-        skill.name = "load_skill".into();
-        let child = parent.for_child(&[skill]);
-        assert!(!child.exposed(CapabilityId::Browser));
+            session,
+        );
+        let child = parent.for_child();
         assert!(child.enable(CapabilityId::Authoring).await.is_err());
+        assert!(child.enable(CapabilityId::MultiAgent).await.is_err());
+        assert!(child.enable(CapabilityId::ExternalTools).await.is_err());
         assert!(child.enable(CapabilityId::Skills).await.unwrap());
-        assert!(parent.exposed(CapabilityId::Skills));
-        assert!(!child.permits_tool("browser_tab"));
+        assert!(child.exposed(CapabilityId::Skills));
+        assert!(
+            !parent.exposed(CapabilityId::Skills),
+            "a child enable must not change the parent's or session's surface"
+        );
+        let review = parent.for_review_child();
+        assert!(review.enable(CapabilityId::MultiAgent).await.unwrap());
+        assert!(parent.enable(CapabilityId::Skills).await.unwrap());
+        assert!(
+            !child.exposed(CapabilityId::HostInteraction),
+            "children never inherit host interaction"
+        );
     }
 
     /// A turn's engine is thrown away; the session's activation is not. This

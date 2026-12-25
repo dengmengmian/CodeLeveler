@@ -93,9 +93,6 @@ pub enum Screen {
     /// `state/skills.toml`. It reads the same registry the runtime and the
     /// `$` popup use; it never scans or loads a package on its own.
     Skills,
-    /// `/agents`: the agent registry inside the extensions workspace. Read-only.
-    /// Creating and editing agents stays a conversation task.
-    Agents,
 }
 
 /// Which section of the Context & Usage page an entry point reveals.
@@ -240,15 +237,6 @@ pub const SLASH_DEFS: &[SlashDef] = &[
         SlashCategory::Agent,
         SlashVisibility::Quick,
         BusyPolicy::IdleOnly,
-    ),
-    // Read-only view of the agent registry: `/agents` lists, `/agents <name>`
-    // inspects. Creating and editing agents is a conversation task.
-    slash(
-        "/agents",
-        &[],
-        SlashCategory::Agent,
-        SlashVisibility::Searchable,
-        BusyPolicy::Always,
     ),
     // The Skills management page: registry status, search, detail and durable
     // enable/disable. `/skills <query>` opens it with the search applied.
@@ -736,7 +724,6 @@ fn slash_copy(name: &str, t: &UiText, brief: bool) -> &'static str {
         "/btw" => s.btw,
         "/recap" => s.recap,
         "/collab" => s.collab,
-        "/agents" => s.agents,
         "/skills" => s.skills,
         "/diff" => s.diff,
         "/review" => s.review,
@@ -1271,7 +1258,6 @@ mod surface_tests {
                 "/btw",
                 "/recap",
                 "/collab",
-                "/agents",
                 "/skills",
                 "/review",
                 "/diff",
@@ -1496,7 +1482,6 @@ mod ghost_tests {
             "empty / is the high-frequency core only"
         );
         for hidden in [
-            "/agents",
             "/skills",
             "/trace",
             "/sessions",
@@ -1834,7 +1819,6 @@ mod reachability_tests {
             Screen::Clean => Some("`/clean` — screen_nav::open_clean"),
             Screen::Trust => Some("`/trust` — reducer/submit.rs"),
             Screen::Skills => Some("`/skills` — reducer/submit.rs"),
-            Screen::Agents => Some("`/agents` — reducer/submit.rs"),
             Screen::Schedules => Some("`/schedules` — reducer/submit.rs"),
             Screen::Memory => Some("`/memory` — reducer/submit.rs"),
             Screen::Context => Some("`/context` / `/usage` — screen_nav::open_stats"),
@@ -1871,7 +1855,6 @@ mod reachability_tests {
             Screen::Clean,
             Screen::Trust,
             Screen::Skills,
-            Screen::Agents,
             Screen::Output,
             Screen::PendingSteer,
         ];

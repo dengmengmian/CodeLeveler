@@ -106,18 +106,19 @@ a diagnostic instead of turning it into authority. Existing trust records for
 
 The remaining authority-bearing definitions are gated independently of the
 executable config above. This covers `.leveler/instructions.md`,
-`.leveler/rules/*.md`, declarative agents under `.leveler/agents`, skills under
-`.leveler/skills` and the compatible project roots (`.codex/skills`,
-`.agents/skills`, `.claude/skills`), plus the user-wide agent and skill roots
-(including `~/.leveler/agents` and `~/.leveler/skills`).
+`.leveler/rules/*.md`, skills under `.leveler/skills` and the compatible
+project roots (`.codex/skills`, `.agents/skills`, `.claude/skills`), plus the
+user-wide skill roots (including `~/.leveler/skills`). Custom Agent
+definitions were retired: existing `.leveler/agents` and
+`~/.leveler/agents` files are left on disk untouched but are no longer
+discovered, trusted, admitted or executed.
 
 The gate is content-addressed, not path-addressed. A definition is admitted only
 when a human approved the exact bytes on disk:
 
 - The approval is bound to the definition identity (project root, type, canonical
-  relative path) and to the SHA-256 of its content. For an agent, both
-  `agent.yaml` and `instructions.md` contribute to one composite digest, so a
-  trusted manifest with an edited instructions file is not trusted.
+  relative path) and to the SHA-256 of its content; a skill package binds
+  `SKILL.md` and its reference files to one composite digest.
 - A gated definition that exists but was never approved, or whose bytes changed
   after approval, is **not** put into the model's control context. It is not
   treated as an absent rule: the next turn receives a runtime-fact diagnostic
@@ -153,10 +154,8 @@ when a human approved the exact bytes on disk:
   agent-authored edit therefore never equals its baseline entry, and a session
   resumed in a new process has no credible baseline at all, so Full adopts
   nothing there without a persistent approval. `AGENTS.md` is outside this
-  baseline because it is default project context; declarative agent definitions
-  are never auto-adopted, and their child tool surface still needs a persistent
-  approval. Adoption writes no store record, and switching back to a non-Full
-  mode stops it immediately.
+  baseline because it is default project context. Adoption writes no store
+  record, and switching back to a non-Full mode stops it immediately.
 - A corrupt, future-schema, or inside-project store fails the whole
   `leveler trust` approval or revocation transaction before the separate
   executable-config store is touched. A missing store is the normal first-run
@@ -200,9 +199,9 @@ permissions. Reads stay allowed. `.leveler/config.yaml` stays editable through
 the file tools as ordinary project configuration, but any edit invalidates its
 trust record, so it cannot inherit a mode approval given to different bytes. A
 confined shell command cannot write inside an existing `.leveler` tree — the
-agent and skill definitions, the rules, or the config: a definition authored
-that way would be loaded by a later session without the confirmation the
-`save_agent` / `save_skill` tools require. The same boundary covers every
+skill definitions, the rules, or the config: a definition authored that way
+would be loaded by a later session without the confirmation the `save_skill`
+tool requires. The same boundary covers every
 existing `AGENTS.md` at any depth and every existing `.leveler/instructions.md`
 and `.leveler/rules/*.md`, because those are the documents a later turn loads
 as authority. macOS denies the paths with Seatbelt rules even when they do not
@@ -230,8 +229,10 @@ UID. The runtime therefore generates a fresh random access token on every bind,
 writes it `0600` beside the `0600` socket (a socket directory the bind creates is
 `0700`), and requires the token in a handshake before any request is parsed. A
 peer that does not present it is refused outright; it is not downgraded to the
-remote command set, because that set still includes session steering, approvals
-and policy changes.
+remote command set, because that set still includes session steering, ordinary
+approvals and policy changes. The token authenticates a control-plane client,
+not a person: HTTP and TCP deliveries are marked non-human and cannot resolve
+human-only consent (see Approval, rules and resource boundaries).
 
 The token is not treated as readable by the sandbox. It is a control-plane
 credential, not workspace data, so the read boundary belongs to **every**
@@ -240,8 +241,9 @@ Agent-initiated command in **every** non-Full profile — including V2 Auto's
 under a lightweight `(allow default)` Seatbelt profile whose only extra rules
 are the read and write denials for `<home>/run/sockets`,
 `<home>/secrets/`, the host-authored `<home>/hooks.yaml` and
-`<home>/permissions.yaml`, and `<home>/state/projects/` (the per-project rule
-files and session database). A workspace-fenced
+`<home>/permissions.yaml`, and the runtime-owned `<home>/state/` directory
+(per-project rule files, the session database, and `schedules.db` schedule
+definitions and unattended grants). A workspace-fenced
 profile additionally re-allows its writable roots before the control denial, so
 a home under a writable temp/workspace root cannot re-expose it. Linux
 bubblewrap binds `/` writable for the same EffectAuto shape and mounts an empty
@@ -417,14 +419,35 @@ resource boundary the call was admitted under.
   express a loopback-only boundary deny all network rather than widening to the
   Internet.
 - An approval id is one-time and the pending request is removed before the
-  decision is delivered; a replayed or older id is refused. A decision now
-  names the session that owns the waiter, and the runtime refuses a
-  cross-session answer even when the request id is known. The runtime access
-  token is the control-plane credential, so any client that presents it can
-  answer approvals for the sessions it can reach. There is no separate
-  per-device approval credential; a future paired-device model must add that
-  binding rather than treating the transport token as consent. Cancelled,
-  settled or post-restart requests are refused rather than reactivated.
+  decision is delivered; a replayed or older id is refused. A decision names
+  the session that owns the waiter, and the runtime refuses a cross-session
+  answer even when the request id is known. The runtime also validates that
+  the decision is among the request's offered answers. Cancelled, settled or
+  post-restart requests are refused rather than reactivated.
+- A clarification answer is bound the same way: the live waiter's session is
+  the authority, and a mismatched envelope or command session is refused
+  without settling the question.
+- Human-only consent (`save_skill`/`delete_skill` and persisted unattended
+  schedule grants) offers only once-or-deny and is accepted only from a
+  trusted local interactive surface: the in-process UI or the
+  token-authenticated local Unix socket. The transport assigns that source; it
+  is never a client-reported field. The HTTP API and loopback TCP use a service
+  token, which is a control-plane credential, not a person: they may answer
+  non-human approvals for sessions in scope but cannot answer human-only
+  consent, even with a valid request id and session. There is no per-device
+  human attestation yet; a future paired-device model must add one rather than
+  treating a token as consent.
+- A persisted unattended schedule grant (`leveler schedule add/update
+  --grant-unattended` or `grant`) is a human-only boundary under every
+  non-Full profile, including the effect-oriented Auto. The approval is
+  classified from the parsed command (`boundary.unattended_authorization`),
+  cannot be satisfied by a standing allow rule, resource grant, or unattended
+  `AutoApprove`, and is refused when no person is attached. Unattended
+  approval is attached around one delivery window only and restored to
+  interactive on every exit; a reused session whose permission mode, contract
+  or model no longer matches the persisted grant is blocked before delivery.
+  Auto-approval never expands permissions: `request_permissions` and command
+  `escalate` are denied under `AutoApprove`.
 
 ## Credential custody
 
@@ -539,8 +562,9 @@ oversights. Reports that only restate them will be closed as known.
   reported as unavailable rather than silently replaced. A local process that
   can read the state directory can read retained non-secret output.
 - **Policy files created after admission are covered on macOS and Linux, not
-  on Windows.** `AGENTS.md`, `.git`, `.leveler/agents` and `.leveler/skills`
-  stay write-denied for a confined shell while the workspace is writable. On
+  on Windows.** `AGENTS.md`, `.git` and `.leveler/skills` stay write-denied
+  for a confined shell while the workspace is writable; retired `.leveler/agents`
+  files are inert user data and no longer part of the execution boundary. On
   macOS the profile denies any `AGENTS.md` at any depth (case-insensitively)
   through a path regex. On Linux `bwrap` can only bind an existing destination,
   so a missing protected path is fenced by `leveler-linux-confine`: a

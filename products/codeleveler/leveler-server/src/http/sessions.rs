@@ -663,13 +663,8 @@ pub async fn approval_decision(
                 session_id: session_id.clone(),
             };
             authorize_command_or_error(&state.policy, &command, auth.scope)?;
-            if matches!(
-                body.decision,
-                ApprovalDecision::ApproveAlways | ApprovalDecision::ApproveProject
-            ) {
-                verify_persistent_approval(&state, &session_id, &path.approval_id, body.decision)
-                    .await?;
-            }
+            verify_approval_decision(&state, &session_id, &path.approval_id, body.decision)
+                .await?;
             deliver_command(&state, &auth, &session_id, key.clone(), None, command).await?;
             Ok(accepted_response(StatusCode::ACCEPTED, &key, &session_id))
         }
@@ -677,7 +672,11 @@ pub async fn approval_decision(
     )
 }
 
-async fn verify_persistent_approval(
+/// Validate a decision against the pending request before delivery. The HTTP
+/// service token is never a human interactive surface: human-only consent is
+/// refused for every decision. The runtime repeats this authority check with
+/// the transport-assigned source.
+async fn verify_approval_decision(
     state: &crate::state::ServerState,
     session_id: &SessionId,
     approval_id: &str,
@@ -698,13 +697,14 @@ async fn verify_persistent_approval(
             _ => None,
         });
     let Some(request) = request else {
-        return Err(ApiError::runtime_rejected(
-            "pending approval not found or already resolved",
-        ));
+        // The runtime is the authority for receipts and pending bindings. An
+        // identical completed command retry must stay idempotent; a fresh id
+        // with no pending request is refused by delivery as runtime_rejected.
+        return Ok(());
     };
     if request.requires_human_consent {
         return Err(ApiError::policy_denied(
-            "human consent approvals allow only approve_once or deny",
+            "human-only consent requires a trusted local interactive surface",
         ));
     }
     match decision {

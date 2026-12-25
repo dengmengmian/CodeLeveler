@@ -1591,10 +1591,7 @@ fn sub_agent_lines(
     let mut head_spans = vec![
         Span::styled(format!("{glyph} "), Style::default().fg(color)),
         Span::styled(
-            crate::multi_agent::child_label(
-                &sub_agent_display_name(block, t),
-                block.agent_name.as_deref(),
-            ),
+            sub_agent_display_name(block, t),
             Style::default()
                 .fg(theme.accent.primary)
                 .add_modifier(Modifier::BOLD),
@@ -3819,7 +3816,6 @@ mod tests {
         crate::transcript::SubAgentBlock {
             id: id.into(),
             nickname: nickname.into(),
-            agent_name: None,
             role: "explorer".into(),
             status,
             task: "task".into(),

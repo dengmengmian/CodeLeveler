@@ -66,8 +66,7 @@ struct Args {
 /// progressive disclosure exposes it only after the model loads that pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HarnessControls {
-    /// Register `list_agents` / `save_agent` / `delete_agent` and
-    /// `save_skill` / `delete_skill`.
+    /// Register `save_skill` / `delete_skill`.
     pub authoring: bool,
 }
 
@@ -94,12 +93,8 @@ pub fn register_harness_controls_with(registry: &mut ToolRegistry, controls: Har
     if !controls.authoring {
         return;
     }
-    // Agent authoring: the top-level agent's only; children never hold them.
-    registry.register(std::sync::Arc::new(crate::agent_registry::ListAgentsTool));
-    registry.register(std::sync::Arc::new(crate::agent_registry::SaveAgentTool));
-    registry.register(std::sync::Arc::new(crate::agent_registry::DeleteAgentTool));
-    // Skill authoring: like agents, only the top-level agent holds these, and
-    // only a person confirms a write.
+    // Skill authoring: only the top-level agent holds these, and only a
+    // person confirms a write.
     registry.register(std::sync::Arc::new(leveler_tools::tools::SaveSkillTool));
     registry.register(std::sync::Arc::new(leveler_tools::tools::DeleteSkillTool));
 }

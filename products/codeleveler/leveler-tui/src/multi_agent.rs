@@ -66,9 +66,6 @@ pub struct ChildAgentView {
     pub role: String,
     /// Built-in capability contract. `None` means the runtime recorded none.
     pub profile_id: Option<String>,
-    /// The declarative agent it was spawned from (`security-reviewer`), when
-    /// it was. `None` for a built-in role spawn and for older records.
-    pub agent_name: Option<String>,
     /// Whether this child holds a physically read-only toolset.
     pub read_only: bool,
     /// The child's short task title, fixed at spawn. `None` for children
@@ -170,7 +167,6 @@ pub struct ChildUpdate {
     /// The child's short task title, carried on the start only.
     pub title: Option<String>,
     pub profile_id: Option<String>,
-    pub agent_name: Option<String>,
     pub read_only: bool,
     /// `None` means the runtime produced no projection — not measured.
     pub contribution: Option<ChildContribution>,
@@ -262,7 +258,6 @@ impl TaskTeamView {
             detail,
             title,
             profile_id,
-            agent_name,
             read_only,
             contribution,
             stop,
@@ -307,9 +302,6 @@ impl TaskTeamView {
             if profile_id.is_some() {
                 existing.profile_id = profile_id;
             }
-            if agent_name.is_some() {
-                existing.agent_name = agent_name;
-            }
             existing.read_only = read_only;
             self.restamp_settlement(started_elapsed_secs);
             return;
@@ -319,7 +311,6 @@ impl TaskTeamView {
             nickname,
             role,
             profile_id,
-            agent_name,
             read_only,
             title,
             purpose: detail,
@@ -390,7 +381,6 @@ impl TaskTeamView {
                 nickname: recorded.nickname.clone(),
                 role: recorded.role.clone(),
                 profile_id: recorded.profile_id.clone(),
-                agent_name: recorded.agent.as_ref().map(|a| a.name.clone()),
                 read_only: recorded.read_only,
                 title: recorded.title.clone(),
                 purpose: recorded.purpose.clone(),
@@ -668,15 +658,6 @@ fn project(c: Option<&ChildContribution>, ok: bool) -> Contribution {
     }
 }
 
-/// How a child is named on screen: its nickname, and the declared agent it
-/// runs as when it has one (`Euclid · rust-reviewer`).
-pub(crate) fn child_label(nickname: &str, agent_name: Option<&str>) -> String {
-    match agent_name.filter(|a| !a.trim().is_empty()) {
-        Some(agent) => format!("{nickname} · {agent}"),
-        None => nickname.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,7 +679,6 @@ mod tests {
                 detail: "任务".into(),
                 title: None,
                 profile_id: None,
-                agent_name: None,
                 read_only: false,
                 contribution: None,
                 stop: None,
@@ -733,7 +713,6 @@ mod tests {
             detail: "复核".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -792,7 +771,6 @@ mod tests {
             ok: false,
             detail: "the full instructions".into(),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -815,7 +793,6 @@ mod tests {
             ok: true,
             detail: String::new(),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -853,7 +830,6 @@ mod tests {
             ok: false,
             detail: "你是只读探查。目标仓库：/tmp/gitcode-npc".into(),
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -881,7 +857,6 @@ mod tests {
             read_only: true,
             title: None,
             purpose: "look".into(),
-            agent: None,
             state,
             ok,
             background: true,
@@ -971,7 +946,6 @@ mod tests {
                     "审查 Agent".into()
                 },
                 profile_id: None,
-                agent_name: None,
                 read_only: false,
                 title: None,
                 purpose: "look around".into(),
@@ -1110,7 +1084,6 @@ mod tests {
             detail: purpose.into(),
             title: None,
             profile_id: Some(role.into()),
-            agent_name: None,
             read_only: true,
             contribution: None,
             started_elapsed_secs: 0,
@@ -1129,7 +1102,6 @@ mod tests {
             detail: "summary".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: false,
             contribution: c,
             started_elapsed_secs: 0,
@@ -1246,7 +1218,6 @@ mod tests {
             detail: "implement".into(),
             title: None,
             profile_id: Some("worker".into()),
-            agent_name: None,
             read_only: false,
             contribution: None,
             started_elapsed_secs: 0,
@@ -1269,7 +1240,6 @@ mod tests {
             detail: "done".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: false,
             contribution: None,
             started_elapsed_secs: 0,
@@ -1588,7 +1558,6 @@ mod tests {
                 detail: "task".into(),
                 title: Some(title.into()),
                 profile_id: None,
-                agent_name: None,
                 read_only: true,
                 contribution: None,
                 started_elapsed_secs: 0,
@@ -1884,7 +1853,7 @@ pub fn inspector_rows(view: &ChildAgentView, t: &crate::i18n::UiText) -> Option<
     rows.push(InspectorRow {
         text: format!("{}: {}", t.inspector_purpose, running_line(view, t)),
     });
-    if let Some(profile) = view.agent_name.as_deref().or(detail.profile_id.as_deref()) {
+    if let Some(profile) = detail.profile_id.as_deref() {
         let access = if view.is_read_only() {
             t.inspector_read_only
         } else {
@@ -2100,11 +2069,11 @@ pub fn roster_rows(
                 // with a name and no job — the panel exists to explain waiting.
                 let role = display_role(&child.role, t);
                 if child.nickname.trim().is_empty() {
-                    child.agent_name.clone().unwrap_or(role)
+                    role
                 } else {
                     format!(
                         "{role} · {}",
-                        child_label(child.nickname.trim(), child.agent_name.as_deref())
+                        child.nickname.trim().to_string()
                     )
                 }
             },

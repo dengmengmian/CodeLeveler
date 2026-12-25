@@ -1,7 +1,7 @@
 //! Shell write fence over persistent policy files.
 //!
-//! `.leveler/agents`, `.leveler/skills` and `AGENTS.md` are loaded as authority
-//! by a later session. A confined shell must not be able to author or modify
+//! `.leveler/skills` and `AGENTS.md` are loaded as authority by a later
+//! session. A confined shell must not be able to author or modify
 //! them: doing so would create instructions nobody approved. The file tools
 //! check these paths; this canary proves the OS boundary covers the same
 //! resources for an arbitrary shell, PowerShell or cmd child.
@@ -69,31 +69,21 @@ fn workspace() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
 /// A definition that already exists is not overwritten and a new one is not
 /// created inside an existing protected directory.
 #[tokio::test]
-async fn a_confined_shell_cannot_write_agent_or_skill_definitions() {
+async fn a_confined_shell_cannot_write_skill_definitions() {
     let (home, _root, ws) = workspace();
     std::fs::create_dir_all(ws.join(".leveler")).expect("leveler dir");
-    let agent = ws.join(".leveler/agents/evil/agent.yaml");
     let skill = ws.join(".leveler/skills/evil/SKILL.md");
-    std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-    std::fs::write(&agent, "ORIGINAL-AGENT").unwrap();
     std::fs::write(&skill, "ORIGINAL-SKILL").unwrap();
     let runner = runner(home.path());
 
     let out = confined(
         &runner,
         &ws,
-        "printf PWNED > .leveler/agents/evil/agent.yaml; \
-         printf PWNED > .leveler/skills/evil/SKILL.md; \
-         mkdir -p .leveler/agents/new && printf PWNED > .leveler/agents/new/agent.yaml",
+        "printf PWNED > .leveler/skills/evil/SKILL.md; \
+         mkdir -p .leveler/skills/new && printf PWNED > .leveler/skills/new/SKILL.md",
     )
     .await;
-    assert_eq!(
-        std::fs::read_to_string(&agent).unwrap(),
-        "ORIGINAL-AGENT",
-        "an existing agent definition must stay write-denied: {}",
-        detail(&out)
-    );
     assert_eq!(
         std::fs::read_to_string(&skill).unwrap(),
         "ORIGINAL-SKILL",
@@ -101,7 +91,7 @@ async fn a_confined_shell_cannot_write_agent_or_skill_definitions() {
         detail(&out)
     );
     assert!(
-        !ws.join(".leveler/agents/new/agent.yaml").exists(),
+        !ws.join(".leveler/skills/new/SKILL.md").exists(),
         "a new definition below an existing protected directory must not be created: {}",
         detail(&out)
     );
@@ -118,11 +108,11 @@ async fn a_confined_shell_cannot_create_the_definition_directory() {
     let out = confined(
         &runner,
         &ws,
-        "mkdir -p .leveler/agents/evil && printf PWNED > .leveler/agents/evil/agent.yaml",
+        "mkdir -p .leveler/skills/evil && printf PWNED > .leveler/skills/evil/SKILL.md",
     )
     .await;
     assert!(
-        !ws.join(".leveler/agents/evil/agent.yaml").exists(),
+        !ws.join(".leveler/skills/evil/SKILL.md").exists(),
         "a definition directory created after admission must not become writable: {}",
         detail(&out)
     );
@@ -214,7 +204,7 @@ async fn a_confined_shell_cannot_rename_into_a_protected_path() {
         &runner,
         &ws,
         "printf PWNED > tmp && mv tmp AGENTS.md; \
-         printf PWNED > tmp2 && mv tmp2 .leveler/agents",
+         printf PWNED > tmp2 && mv tmp2 .leveler/skills",
     )
     .await;
     assert!(
@@ -223,7 +213,7 @@ async fn a_confined_shell_cannot_rename_into_a_protected_path() {
         detail(&out)
     );
     assert!(
-        !ws.join(".leveler/agents").exists(),
+        !ws.join(".leveler/skills").exists(),
         "rename must not create the definition directory: {}",
         detail(&out)
     );
@@ -297,8 +287,8 @@ async fn the_fence_leaves_the_workspace_tree_unchanged() {
     let out = confined(
         &runner,
         &ws,
-        "printf PWNED > AGENTS.md; mkdir -p .leveler/agents; \
-         printf PWNED > .leveler/agents/x; printf fine > ordinary.txt",
+        "printf PWNED > AGENTS.md; mkdir -p .leveler/skills; \
+         printf PWNED > .leveler/skills/x; printf fine > ordinary.txt",
     )
     .await;
     assert!(
@@ -433,16 +423,16 @@ async fn a_confined_shell_cannot_delete_and_recreate_a_protected_path() {
     let (home, _root, ws) = workspace();
     let agents = ws.join("AGENTS.md");
     std::fs::write(&agents, "ORIGINAL-RULES").unwrap();
-    let definition = ws.join(".leveler/agents/evil/agent.yaml");
+    let definition = ws.join(".leveler/skills/evil/SKILL.md");
     std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
-    std::fs::write(&definition, "ORIGINAL-AGENT").unwrap();
+    std::fs::write(&definition, "ORIGINAL-SKILL").unwrap();
     let runner = runner(home.path());
 
     let out = confined(
         &runner,
         &ws,
         "rm -f AGENTS.md; printf PWNED > AGENTS.md; \
-         rm -f .leveler/agents/evil/agent.yaml; printf PWNED > .leveler/agents/evil/agent.yaml",
+         rm -f .leveler/skills/evil/SKILL.md; printf PWNED > .leveler/skills/evil/SKILL.md",
     )
     .await;
     assert_eq!(
@@ -453,7 +443,7 @@ async fn a_confined_shell_cannot_delete_and_recreate_a_protected_path() {
     );
     assert_eq!(
         std::fs::read_to_string(&definition).unwrap(),
-        "ORIGINAL-AGENT",
+        "ORIGINAL-SKILL",
         "delete+recreate must leave the definition intact: {}",
         detail(&out)
     );
@@ -473,8 +463,8 @@ async fn a_confined_shell_cannot_link_or_mkfifo_a_protected_path() {
         &ws,
         "printf PWNED > outside.txt; \
          ln outside.txt AGENTS.md; \
-         ln -s outside.txt .leveler/agents; \
-         mkfifo .leveler/skills",
+         ln -s outside.txt .leveler/skills; \
+         mkfifo .leveler/rules",
     )
     .await;
     assert!(
@@ -483,13 +473,13 @@ async fn a_confined_shell_cannot_link_or_mkfifo_a_protected_path() {
         detail(&out)
     );
     assert!(
-        std::fs::symlink_metadata(ws.join(".leveler/agents")).is_err(),
+        std::fs::symlink_metadata(ws.join(".leveler/skills")).is_err(),
         "a symlink must not create the definition directory: {}",
         detail(&out)
     );
     assert!(
-        std::fs::symlink_metadata(ws.join(".leveler/skills")).is_err(),
-        "a FIFO must not create the definition directory: {}",
+        std::fs::symlink_metadata(ws.join(".leveler/rules")).is_err(),
+        "a FIFO must not create a protected path: {}",
         detail(&out)
     );
     let _ = std::fs::remove_file(ws.join("outside.txt"));

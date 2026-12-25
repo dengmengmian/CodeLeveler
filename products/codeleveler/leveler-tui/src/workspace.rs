@@ -36,7 +36,7 @@ pub struct Hits {
 pub enum PageClass {
     /// Long read-only document: Plan, Goal, Review, Context, Doctor.
     Document,
-    /// One-column object list: Sessions, Skills, Trust, Agents.
+    /// One-column object list: Sessions, Skills, Trust.
     List,
     /// A list with a detail/inspector beside or after it.
     ListDetail,
@@ -118,8 +118,8 @@ pub fn hosts(screen: Screen) -> bool {
 /// Sibling tabs for `screen`. One entry means a named page with no switch.
 pub fn tabs(screen: Screen) -> &'static [Screen] {
     match screen {
-        Screen::Agents | Screen::Skills | Screen::Mcp | Screen::Trust => {
-            &[Screen::Agents, Screen::Skills, Screen::Mcp, Screen::Trust]
+        Screen::Skills | Screen::Mcp | Screen::Trust => {
+            &[Screen::Skills, Screen::Mcp, Screen::Trust]
         }
         Screen::Tasks | Screen::Goal | Screen::Plan | Screen::Schedules | Screen::Trace => &[
             Screen::Tasks,
@@ -144,7 +144,6 @@ pub fn tabs(screen: Screen) -> &'static [Screen] {
 pub fn tab_label(screen: Screen, t: &UiText) -> &'static str {
     let w = &t.workspace;
     match screen {
-        Screen::Agents => w.agents,
         Screen::Skills => w.skills,
         Screen::Mcp => w.mcp,
         Screen::Trust => w.trust,
@@ -190,7 +189,6 @@ pub fn page_class(screen: Screen) -> PageClass {
         | Screen::ForeignSessions
         | Screen::Skills
         | Screen::Trust
-        | Screen::Agents
         | Screen::Issue
         | Screen::Find
         | Screen::Clean => PageClass::List,
@@ -212,7 +210,7 @@ fn group_title(screen: Screen, t: &UiText) -> Option<&'static str> {
     }
     let w = &t.workspace;
     match screen {
-        Screen::Agents | Screen::Skills | Screen::Mcp | Screen::Trust => Some(w.group_extensions),
+        Screen::Skills | Screen::Mcp | Screen::Trust => Some(w.group_extensions),
         Screen::Tasks | Screen::Goal | Screen::Plan | Screen::Schedules | Screen::Trace => {
             Some(w.group_runtime)
         }
@@ -466,14 +464,6 @@ fn page_status(state: &AppState) -> Option<String> {
             let count = state.skills_page.rows.len();
             (count > 0).then(|| count_items(w, count))
         }
-        Screen::Agents => {
-            if !state.agents_page.loaded {
-                Some(t.workspace.agents_loading.to_string())
-            } else {
-                let count = state.agents_page.entries.len();
-                (count > 0).then(|| count_items(w, count))
-            }
-        }
         Screen::Issue => {
             let count = crate::issue::issue_summary(state).total;
             (count > 0).then(|| count_items(w, count as usize))
@@ -641,7 +631,6 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
         Screen::Settings => !state.settings.detail_open && !state.settings.filter_focus,
-        Screen::Agents => !state.agents_page.show_detail && !state.agents_page.searching,
         Screen::Help => state.help.detail.is_none(),
         Screen::Clean => !state.clean.details,
         Screen::Find => !state.find.searching,
@@ -733,13 +722,6 @@ fn ensure(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         Screen::Mcp => {
             if state.mcp.servers.is_empty() && state.mcp.query.is_none() {
                 crate::mcp::reload(state)
-            } else {
-                Vec::new()
-            }
-        }
-        Screen::Agents => {
-            if !state.agents_page.loaded && state.agents_list_query.is_none() {
-                crate::agents_view::request_list(state)
             } else {
                 Vec::new()
             }
@@ -1091,16 +1073,6 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                 page.hint_detail.to_string()
             } else {
                 page.hint_list.to_string()
-            }
-        }
-        Screen::Agents => {
-            let w = &t.workspace;
-            if state.agents_page.searching {
-                w.agents_hint_search.to_string()
-            } else if state.agents_page.show_detail {
-                w.agents_hint_detail.to_string()
-            } else {
-                w.agents_hint_list.to_string()
             }
         }
         Screen::Schedules => {
@@ -1729,17 +1701,17 @@ mod tests {
         );
     }
 
-    /// Agents is a named card: the name, the sibling tabs and `[×]`, and no
+    /// Skills is a named card: the name, the sibling tabs and `[×]`, and no
     /// second `←` row. Context is the peer-tab card: the tabs are the name.
     #[test]
     fn grouped_pages_share_chrome_but_keep_their_content_class() {
-        let agents = card_text(Screen::Agents);
-        assert!(agents.contains("[×]"), "{agents}");
-        assert!(agents.contains("扩展"), "{agents}");
-        assert!(agents.contains("Agents"), "{agents}");
+        let skills = card_text(Screen::Skills);
+        assert!(skills.contains("[×]"), "{skills}");
+        assert!(skills.contains("扩展"), "{skills}");
+        assert!(skills.contains("技能"), "{skills}");
         assert!(
-            !agents.contains("← "),
-            "the agents card repeats its name under the tabs:\n{agents}"
+            !skills.contains("← "),
+            "the skills card repeats its name under the tabs:\n{skills}"
         );
         let context = card_text(Screen::Context);
         assert!(context.contains("[×]"), "{context}");
@@ -1751,7 +1723,7 @@ mod tests {
             "the context card still paints a back title:\n{context}"
         );
         assert_ne!(
-            frame_geom(area(160, 50), Screen::Agents).popup,
+            frame_geom(area(160, 50), Screen::Skills).popup,
             frame_geom(area(160, 50), Screen::Context).popup,
             "List and Document are different content classes"
         );
@@ -1857,8 +1829,8 @@ mod tests {
     fn tab_steps_wrap_inside_the_group() {
         let siblings = tabs(Screen::Skills);
         assert_eq!(step(siblings, Screen::Skills, true), Screen::Mcp);
-        assert_eq!(step(siblings, Screen::Skills, false), Screen::Agents);
-        assert_eq!(step(siblings, Screen::Trust, true), Screen::Agents);
+        assert_eq!(step(siblings, Screen::Skills, false), Screen::Trust);
+        assert_eq!(step(siblings, Screen::Trust, true), Screen::Skills);
     }
 
     #[test]
@@ -1890,14 +1862,14 @@ mod tests {
     #[test]
     fn a_hosted_card_has_one_centered_shortcut_block() {
         let mut state = hint_state(crate::i18n::Locale::Zh);
-        state.active_screen = Screen::Agents;
+        state.active_screen = Screen::Skills;
         let backend = ratatui::backend::TestBackend::new(120, 40);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| crate::render::render(frame, &mut state))
             .unwrap();
         let buf = terminal.backend().buffer().clone();
-        let geom = frame_geom(area(120, 40), Screen::Agents);
+        let geom = frame_geom(area(120, 40), Screen::Skills);
         let mut hits = 0u16;
         for y in geom.footer.y..geom.footer.y + geom.footer.height {
             let row = row_text(&buf, y);
@@ -1912,8 +1884,8 @@ mod tests {
             }
         }
         assert_eq!(hits, 1, "the back clause belongs on one footer row");
-        let card = card_text(Screen::Agents);
-        assert!(card.contains("j/k"), "{card}");
+        let card = card_text(Screen::Skills);
+        assert!(card.contains("↑↓"), "{card}");
         assert!(card.contains("Tab"), "{card}");
         assert!(
             !card.contains("点击标签"),

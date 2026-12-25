@@ -108,6 +108,18 @@ pub trait InteractiveRuntimeClient: Send + Sync {
         self.send(envelope.command).await
     }
 
+    /// Deliver a command with the trust class assigned by the transport that
+    /// received it. Only the runtime authority enforces human-only consent from
+    /// this source; client implementations that forward over a transport ignore
+    /// it because the receiving server assigns the source from the connection.
+    async fn deliver_protocol_with_source(
+        &self,
+        envelope: ProtocolEnvelope<CommandEnvelope>,
+        _source: super::CommandSource,
+    ) -> Result<(), ClientError> {
+        self.deliver_protocol(envelope).await
+    }
+
     /// Validate the top-level wire version before handing a command envelope to
     /// the runtime. Local clients use this same boundary, so version validation
     /// is exercised before a remote transport exists; a socket/cloud adapter can

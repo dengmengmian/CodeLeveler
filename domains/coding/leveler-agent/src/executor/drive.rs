@@ -1203,7 +1203,7 @@ impl Executor {
         // ordinary spawn surface — its advertised schema has only the
         // objective and display title, and host admission fixes the role,
         // workspace and object. It never receives the ordinary definition, so
-        // a review cannot gain a writer, a declarative agent or a scope.
+        // a review cannot gain a writer, a different profile or a scope.
         let review_seat = self.depth == 1 && self.agent_role == AgentRole::Reviewer;
         let investigation_seat = self.depth > 0 && self.agent_role == AgentRole::Investigator;
         if review_seat {
@@ -1212,7 +1212,7 @@ impl Executor {
             }
         } else if !investigation_seat
             && self.agent_role != AgentRole::Explorer
-            && (self.tool_context.policy.unrestricted_execution() || self.policy.allow_delegation)
+            && self.policy.allow_delegation
             && self.depth < MAX_SUB_AGENT_DEPTH
         {
             tools.push(spawn_agent_tool_definition());
@@ -1650,8 +1650,6 @@ impl Executor {
             .map(Message::text_content)
             .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| objective.latest_instruction().to_string());
-        let mut bound_references = self.agent_skill_references.clone();
-        bound_references.extend(references);
         let mut harness = Drive {
             executor: self,
             model: self.model.clone(),
@@ -1663,7 +1661,7 @@ impl Executor {
             tool_context: self
                 .tool_context
                 .clone()
-                .with_skill_references(bound_references),
+                .with_skill_references(references),
             observer,
             sink,
             tools,
@@ -4425,7 +4423,7 @@ impl Drive<'_> {
         optional.extend(extra.blocks.into_iter().filter(|segment| {
             matches!(
                 segment.name.as_str(),
-                "selected_skills" | "skill_index" | "agent_catalog"
+                "selected_skills" | "skill_index"
             )
         }));
         for segment in optional {
@@ -6881,7 +6879,6 @@ impl AgentHarness for Drive<'_> {
             "host_interaction_guidance",
             "selected_skills",
             "skill_index",
-            "agent_catalog",
             "multi_agent_hint",
         ];
         let mut optional: Vec<_> = context
@@ -10066,30 +10063,6 @@ impl AgentHarness for Drive<'_> {
                             .to_string(),
                         false,
                     )
-                } else if let Some(outside) = {
-                    let roots = &self.executor.write_roots;
-                    let outside: Vec<&str> = paths
-                        .iter()
-                        .filter(|p| {
-                            !roots.is_empty()
-                                && !crate::agent_registry::within_write_roots(p, roots)
-                        })
-                        .map(String::as_str)
-                        .collect();
-                    (!outside.is_empty()).then(|| outside.join(", "))
-                } {
-                    // A declarative agent's definition bounds what it may ever
-                    // own; the claim is refused before the ownership registry
-                    // is consulted, so it grants nothing.
-                    decision_detail = format!("outside write roots: {outside}");
-                    (
-                        format!(
-                            "not granted — {outside} is outside this agent's write roots ({}). \
-                             Claim paths inside them, or report what needs changing elsewhere.",
-                            self.executor.write_roots.join(", ")
-                        ),
-                        false,
-                    )
                 } else {
                     let owner = self
                         .executor
@@ -11489,8 +11462,6 @@ impl AgentHarness for Drive<'_> {
                 bool, // run in background (runtime-resolved default: true)
                 CancellationToken,
             )> = Vec::new();
-            // Loaded on the first call in this batch that names an agent.
-            let mut agent_registry: Option<crate::agent_registry::AgentRegistry> = None;
             // Exclusive scopes of workers already admitted in THIS batch.
             // "Exclusive" is only true if admission enforces it: two
             // overlapping scopes in one batch is last-writer-wins waiting
@@ -11515,12 +11486,11 @@ impl AgentHarness for Drive<'_> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let agent_name = call
-                    .arguments
-                    .get("agent")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
+                // The retired declarative-agent selector must be refused
+                // explicitly, never silently ignored.
+                let retired_agent = call.arguments.get("agent").is_some_and(|v| {
+                    !v.is_null() && !matches!(v.as_str(), Some(""))
+                });
                 let profile_arg = call
                     .arguments
                     .get("profile")
@@ -11541,17 +11511,11 @@ impl AgentHarness for Drive<'_> {
                 // A capability field that is present but not a string is not
                 // "omitted": read that way it would buy the default child, a
                 // writer.
-                let malformed_capability = ["role", "profile", "agent"].into_iter().find(|field| {
+                let malformed_capability = ["role", "profile"].into_iter().find(|field| {
                     call.arguments
                         .get(*field)
                         .is_some_and(|v| !v.is_string() && !v.is_null())
                 });
-                // Declarative agents are read once per batch, and only when a
-                // call names one: a definition edited between two batches
-                // applies to the later spawn, never to a running child.
-                if agent_name.is_some() && agent_registry.is_none() {
-                    agent_registry = Some(self.executor.load_agent_registry());
-                }
                 let _ownership_gate = self
                     .executor
                     .tool_context
@@ -11560,25 +11524,25 @@ impl AgentHarness for Drive<'_> {
                     .clone()
                     .lock_owned()
                     .await;
-                // Capability negotiation: the requested agent/profile/role +
-                // scope against the contract. Honest denial, never a silent
+                // Capability negotiation: the requested role/profile + scope
+                // against the contract. Honest denial, never a silent
                 // downgrade.
                 let admission = if malformed_capability.is_some() {
                     Err(String::new())
                 } else {
                     self.executor
-                        .admit_spawn_call(
-                            agent_name,
-                            profile_arg,
-                            explicit_role,
-                            &files,
-                            agent_registry.as_ref(),
-                        )
+                        .admit_spawn_call(profile_arg, explicit_role, &files)
                         .await
                 };
 
                 // Reject (no agent started) for depth, empty task, or cap.
-                let reject = if let Some(field) = malformed_capability {
+                let reject = if retired_agent {
+                    Some(
+                        "spawn_agent `agent` was removed when Custom Agent definitions \
+                         retired; use `profile` or `role` (default, explorer, worker)."
+                            .to_string(),
+                    )
+                } else if let Some(field) = malformed_capability {
                     Some(format!(
                         "spawn_agent `{field}` must be a string (or omitted); it was {}.",
                         call.arguments[field]

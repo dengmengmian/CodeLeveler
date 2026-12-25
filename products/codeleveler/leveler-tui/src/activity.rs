@@ -156,7 +156,7 @@ pub(crate) fn summaries(state: &AppState) -> Vec<ActivitySummary> {
         } else {
             state.t().sub_agent_default.to_string()
         };
-        let title = crate::multi_agent::child_label(&base, child.agent_name.as_deref());
+        let title = base;
         let secondary = if !child.purpose.is_empty() {
             Some(crate::multi_agent::name_the_workspace(
                 &child.purpose,
@@ -910,7 +910,6 @@ mod tests {
             detail: "加固 extract 模块".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: false,
             contribution: None,
             stop: None,
@@ -926,7 +925,6 @@ mod tests {
             detail: "完成".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: false,
             contribution: None,
             stop: None,
@@ -966,7 +964,6 @@ mod tests {
             detail: "你在仓库 /private/tmp/agent-501/-Users-example-long-scratch/example-etl（工作区根目录）中加固 ETL 的 extract 模块。".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: false,
             contribution: None,
             stop: None,
@@ -1015,7 +1012,6 @@ mod tests {
             detail: "读代码".into(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -1032,7 +1028,6 @@ mod tests {
             detail: String::new(),
             title: None,
             profile_id: None,
-            agent_name: None,
             read_only: true,
             contribution: None,
             stop: None,
@@ -1063,7 +1058,6 @@ mod tests {
                 nickname: "Worker".into(),
                 role: "执行 Agent".into(),
                 profile_id: Some("worker".into()),
-                agent_name: None,
                 read_only: false,
                 title: None,
                 purpose: "修复 permission inheritance".into(),
@@ -1108,7 +1102,6 @@ mod tests {
                 nickname: "Euclid".into(),
                 role: "explorer".into(),
                 profile_id: None,
-                agent_name: None,
                 read_only: true,
                 title: Some("调查 Windows CI 两个 flaky tests".into()),
                 purpose: "你在 CodeLeveler 仓库里做一次只读调查，目标是解释 Windows CI 上两个测试的偶发失败……".into(),
@@ -1147,7 +1140,6 @@ mod tests {
                 nickname: "Newton".into(),
                 role: "explorer".into(),
                 profile_id: None,
-                agent_name: None,
                 read_only: true,
                 title: None,
                 purpose: "audit the refund path
@@ -1181,7 +1173,6 @@ second line ignored"
                 nickname: "Worker".into(),
                 role: "执行 Agent".into(),
                 profile_id: None,
-                agent_name: None,
                 read_only: false,
                 title: None,
                 purpose: "检查 CI".into(),
@@ -1399,7 +1390,6 @@ second line ignored"
                 nickname: "Worker".into(),
                 role: "执行 Agent".into(),
                 profile_id: Some("worker".into()),
-                agent_name: None,
                 read_only: false,
                 title: None,
                 purpose: "检查 Runtime permission".into(),
@@ -1484,7 +1474,6 @@ second line ignored"
                 nickname: "Worker".into(),
                 role: "执行 Agent".into(),
                 profile_id: None,
-                agent_name: None,
                 read_only: false,
                 title: None,
                 purpose: "修权限".into(),

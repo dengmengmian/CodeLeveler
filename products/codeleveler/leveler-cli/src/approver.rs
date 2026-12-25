@@ -419,7 +419,7 @@ mod tests {
         );
         assert_eq!(request_answer("w", &request), ApprovalDecision::Deny);
         assert_eq!(request_answer("t", &request), ApprovalDecision::Deny);
-        request.tool = "save_agent".into();
+        request.tool = "save_skill".into();
         assert!(!request_choices_prompt(&request).contains("ession"));
         assert_eq!(request_answer("s", &request), ApprovalDecision::Deny);
         assert_eq!(request_answer("p", &request), ApprovalDecision::Deny);

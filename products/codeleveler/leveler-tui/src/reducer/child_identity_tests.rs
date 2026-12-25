@@ -1,10 +1,9 @@
-//! A child spawned from a declared agent carries ONE identity everywhere it
-//! appears — the runtime's role, nickname and spawn title. Each surface formats
-//! that identity for its own width (the conversation's tree is the longest, the
-//! activity lane the shortest), so these tests pin the shared FACTS rather than
+//! A delegated child carries ONE identity everywhere it appears — the
+//! runtime's role, nickname and spawn title. Each surface formats that
+//! identity for its own width, so these tests pin the shared FACTS rather than
 //! a shared string.
 
-use leveler_client_protocol::{RuntimeEvent, RuntimeStatus, SessionId, UiChildAgentIdentity};
+use leveler_client_protocol::{RuntimeEvent, RuntimeStatus, SessionId};
 
 use super::reduce;
 use crate::action::Action;
@@ -33,7 +32,7 @@ fn state() -> AppState {
     s
 }
 
-fn spawned(s: &mut AppState, id: &str, nickname: &str, agent: Option<&str>) {
+fn spawned(s: &mut AppState, id: &str, nickname: &str, profile_id: Option<&str>) {
     reduce(
         s,
         Action::Runtime(RuntimeEvent::SubAgentUpdated {
@@ -44,18 +43,9 @@ fn spawned(s: &mut AppState, id: &str, nickname: &str, agent: Option<&str>) {
             done: false,
             ok: false,
             detail: "审查 src/lib.rs".into(),
-            profile_id: agent.map(str::to_string),
+            profile_id: profile_id.map(str::to_string),
             profile_role: Some("explorer".into()),
             read_only: true,
-            agent: agent.map(|name| UiChildAgentIdentity {
-                name: name.into(),
-                source: "project".into(),
-                capability: "read_only".into(),
-                fingerprint: "sha256:abc".into(),
-                model: None,
-                reasoning_effort: None,
-                skills: Vec::new(),
-            }),
             contribution: None,
             outcome: None,
             stop: None,
@@ -69,10 +59,10 @@ fn spawned(s: &mut AppState, id: &str, nickname: &str, agent: Option<&str>) {
 /// The durable conversation summary no longer duplicates live identities;
 /// the activity projection remains the identity source for detail navigation.
 #[test]
-fn a_declared_agent_child_carries_its_agent_name_in_the_tree_and_the_activity_lane() {
+fn a_delegated_child_carries_its_identity_in_the_tree_and_the_activity_lane() {
     let mut s = state();
     s.transcript.push_user("派两个子 agent".into());
-    spawned(&mut s, "a1", "Euclid", Some("rust-reviewer"));
+    spawned(&mut s, "a1", "Euclid", Some("explorer"));
     spawned(&mut s, "a2", "Newton", None);
 
     let text: Vec<String> = s
@@ -92,10 +82,10 @@ fn a_declared_agent_child_carries_its_agent_name_in_the_tree_and_the_activity_la
 
     let rows = crate::activity::summaries(&s);
     assert!(
-        rows.iter().any(|r| r.title == "Euclid · rust-reviewer"),
+        rows.iter().any(|r| r.title.contains("Euclid")),
         "{rows:#?}"
     );
-    assert!(rows.iter().any(|r| r.title == "Newton"), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.title.contains("Newton")), "{rows:#?}");
 }
 
 /// The text under the agent header is the child's prompt (`task`). The
@@ -148,7 +138,6 @@ fn spawn_with(id: &str, nickname: &str, title: Option<&str>, prompt: &str) -> Ru
         profile_id: None,
         profile_role: Some("explorer".into()),
         read_only: true,
-        agent: None,
         contribution: None,
         outcome: None,
         stop: None,

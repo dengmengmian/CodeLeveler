@@ -547,9 +547,6 @@ pub struct AppState {
     /// `/skills` page: the resolved registry's rows, search/filter/detail and
     /// the durable enable/disable action. The runtime still owns loading.
     pub skills_page: crate::skills::SkillsState,
-    /// `/agents` page inside the extensions workspace. The runtime owns the
-    /// registry; this is the last projection this client asked for.
-    pub agents_page: crate::agents_view::AgentsPage,
     /// `/schedules`: a view over the runtime's scheduled-automation API. The
     /// page owns no definitions, runs or grants; it only holds their last
     /// authoritative projection and the query ids it is waiting on.
@@ -628,9 +625,6 @@ pub struct AppState {
     pub turn_diff_files: Option<usize>,
     /// The session-history query this client is waiting on, if any.
     pub history_query: Option<leveler_client_protocol::CommandId>,
-    /// Agent-registry queries owned by this TUI. Responses traverse the
-    /// shared session stream and must not render for another client.
-    pub agents_list_query: Option<leveler_client_protocol::CommandId>,
     /// Modal chrome hit targets from the last paint. Empty off a hosted page.
     pub workspace_hits: crate::workspace::Hits,
     /// Host chrome element under the pointer, from the last mouse move.
@@ -654,7 +648,6 @@ pub struct AppState {
     /// The page's own shortcut line, stashed so the card can paint it once
     /// in the shared footer. `None` until the page draws.
     pub(crate) card_hint: Option<String>,
-    pub agent_detail_query: Option<leveler_client_protocol::CommandId>,
     pub child_contribution_query: Option<leveler_client_protocol::CommandId>,
     pub diff_query: Option<leveler_client_protocol::CommandId>,
     pub diff: Option<UiDiff>,
@@ -1160,7 +1153,6 @@ impl AppState {
             clean: crate::clean::CleanState::default(),
             trust: crate::trust::TrustState::default(),
             skills_page: crate::skills::SkillsState::default(),
-            agents_page: crate::agents_view::AgentsPage::default(),
             schedule: crate::schedules::ScheduleState::default(),
             memory: crate::memory::MemoryState::default(),
             mindspace: crate::mindspace::MindSpaceState::default(),
@@ -1178,7 +1170,6 @@ impl AppState {
             project_rule_sources: Vec::new(),
             turn_diff_files: None,
             history_query: None,
-            agents_list_query: None,
             workspace_hits: crate::workspace::Hits::default(),
             workspace_hover: None,
             list_hover: None,
@@ -1188,7 +1179,6 @@ impl AppState {
             modal_chrome: false,
             modal_named: false,
             card_hint: None,
-            agent_detail_query: None,
             child_contribution_query: None,
             diff_query: None,
             diff: None,

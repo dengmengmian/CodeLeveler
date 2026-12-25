@@ -43,6 +43,9 @@ pub enum IrreversibleKind {
     /// It is a boundary reason, not a data-loss effect: the inner command is
     /// still analyzed separately and keeps its more specific fact.
     PrivilegeEscalation,
+    /// Minting or widening persisted unattended execution authority. A person
+    /// must consent; an agent or an unattended run cannot grant it to itself.
+    UnattendedAuthorization,
 }
 
 impl IrreversibleKind {
@@ -57,6 +60,7 @@ impl IrreversibleKind {
             Self::McpDestructive => "irreversible.mcp_destructive",
             Self::HostShutdown => "irreversible.host_shutdown",
             Self::PrivilegeEscalation => "boundary.privilege_escalation",
+            Self::UnattendedAuthorization => "boundary.unattended_authorization",
         }
     }
 }
@@ -74,6 +78,13 @@ pub struct IrreversibleFact {
 impl IrreversibleFact {
     pub fn code(&self) -> &'static str {
         self.kind.code()
+    }
+
+    /// Whether this fact is a human-only consent boundary instead of an
+    /// auto-approvable effect. A standing rule, session grant or unattended
+    /// approver cannot answer it.
+    pub fn requires_human_consent(&self) -> bool {
+        matches!(self.kind, IrreversibleKind::UnattendedAuthorization)
     }
 }
 
@@ -104,6 +115,55 @@ pub fn analyze(input: &EffectInput<'_>) -> Option<IrreversibleFact> {
     }
     let command = input.command.as_ref()?;
     analyze_command(command, input)
+}
+
+/// Human-only effects recognizable without an Auto policy context.
+///
+/// Used for every non-Full policy so a model shell cannot mint persisted
+/// unattended authority through the CLI, even when the command is otherwise
+/// ordinary for the active permission profile.
+pub fn human_only_effect(
+    command: CommandView<'_>,
+    environment: &EnvSnapshot,
+) -> Option<IrreversibleFact> {
+    analyze_command(
+        &command,
+        &EffectInput {
+            tool: "run_command",
+            risk: RiskLevel::Safe,
+            command: Some(command),
+            mcp_annotations: None,
+            workspace_root: None,
+            environment,
+        },
+    )
+    .filter(IrreversibleFact::requires_human_consent)
+}
+
+fn human_only_fact_from_words(words: &[String]) -> Option<IrreversibleFact> {
+    let (program, args) = words.split_first()?;
+    let lower = basename(program).to_ascii_lowercase();
+    if lower.strip_suffix(".exe").unwrap_or(&lower) != "leveler" {
+        return None;
+    }
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return None;
+    }
+    let schedule = args.iter().position(|arg| arg == "schedule")?;
+    let rest = &args[schedule + 1..];
+    let verb = rest.iter().find(|arg| !arg.starts_with('-'))?;
+    let issues_grant = match verb.as_str() {
+        "grant" => true,
+        "add" | "update" => rest
+            .iter()
+            .any(|arg| arg == "--grant-unattended" || arg.starts_with("--grant-unattended=")),
+        _ => false,
+    };
+    issues_grant.then(|| IrreversibleFact {
+        kind: IrreversibleKind::UnattendedAuthorization,
+        summary: "this command mints or widens persisted unattended schedule authority; only a person with an interactive surface may authorize it".to_string(),
+        paths: Vec::new(),
+    })
 }
 
 fn analyze_command(command: &CommandView<'_>, input: &EffectInput<'_>) -> Option<IrreversibleFact> {
@@ -146,6 +206,11 @@ fn analyze_command(command: &CommandView<'_>, input: &EffectInput<'_>) -> Option
     }
 
     let executed = ast::executed_commands(program, args);
+    for words in &executed.commands {
+        if let Some(fact) = human_only_fact_from_words(words) {
+            return Some(fact);
+        }
+    }
     if let Some(fact) = git_fact(&executed, program, args) {
         return Some(fact);
     }
@@ -314,6 +379,9 @@ fn analyze_powershell_script(script: &str, input: &EffectInput<'_>) -> Option<Ir
         };
         let lower = command.to_ascii_lowercase();
         let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        if let Some(fact) = human_only_fact_from_words(&tokens) {
+            return Some(fact);
+        }
         if matches!(stem, "cmd" | "cmd.exe") {
             if let Some(fact) = analyze_command(
                 &CommandView {
@@ -634,6 +702,11 @@ fn analyze_script(
 ) -> Option<IrreversibleFact> {
     if !cmd_syntax {
         let executed = ast::executed_commands("sh", &["-c".to_string(), script.to_string()]);
+        for words in &executed.commands {
+            if let Some(fact) = human_only_fact_from_words(words) {
+                return Some(fact);
+            }
+        }
         if let Some(fact) = git_fact_from_commands(&executed, true) {
             return Some(fact);
         }
@@ -816,6 +889,9 @@ fn analyze_argv(words: &[String], input: &EffectInput<'_>) -> Option<Irreversibl
     }
     if is_privilege_program(program) {
         return Some(privilege_fact(program));
+    }
+    if let Some(fact) = human_only_fact_from_words(words) {
+        return Some(fact);
     }
 
     if matches!(stem, "shutdown" | "reboot" | "halt" | "poweroff")
@@ -1612,5 +1688,34 @@ mod tests {
             analyze_shell(&f, "sudo -n true").map(|fact| fact.kind),
             Some(IrreversibleKind::PrivilegeEscalation)
         );
+    }
+
+    #[test]
+    fn unattended_schedule_grants_are_human_only_authority_changes() {
+        let f = fixture();
+        for script in [
+            "leveler schedule grant sched-1",
+            "leveler schedule add nightly --agent-goal test --grant-unattended",
+            "leveler schedule update sched-1 --grant-unattended",
+            "/opt/homebrew/bin/leveler --config-dir /tmp/c schedule grant sched-1",
+            "env FOO=1 leveler schedule grant sched-1",
+            "sh -c 'leveler schedule grant sched-1'",
+        ] {
+            let fact = analyze_shell(&f, script)
+                .unwrap_or_else(|| panic!("{script} must be recognized"));
+            assert_eq!(fact.kind, IrreversibleKind::UnattendedAuthorization, "{script}");
+            assert_eq!(fact.code(), "boundary.unattended_authorization");
+            assert!(fact.requires_human_consent(), "{script}");
+        }
+        for script in [
+            "leveler schedule list",
+            "leveler schedule show sched-1",
+            "leveler schedule add nightly --agent-goal test",
+            "leveler schedule revoke-grant sched-1",
+            "leveler schedule grant --help",
+            "echo leveler schedule grant sched-1",
+        ] {
+            assert!(analyze_shell(&f, script).is_none(), "{script}");
+        }
     }
 }

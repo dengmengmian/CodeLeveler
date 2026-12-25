@@ -58,8 +58,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         } if !name.is_empty()
             && name.len() <= 1024
             && data_base64.len() <= (20 * 1024 * 1024_usize).div_ceil(3) * 4 => {}
-        ClientCommand::ListAgents { query_id, .. }
-        | ClientCommand::QueryContext { query_id, .. }
+        ClientCommand::QueryContext { query_id, .. }
             if valid_desktop_query_id(query_id) => {}
         // The same usage command and DTO the terminal page reads, so the two
         // surfaces cannot compute different numbers. Read-only, session-scoped,
@@ -74,9 +73,6 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         // client: durable spend plus the configured caps. Read-only and
         // session-scoped.
         ClientCommand::QueryBudget { query_id, .. } if valid_desktop_query_id(query_id) => {}
-        ClientCommand::GetAgent { query_id, name, .. }
-            if valid_desktop_query_id(query_id)
-                && leveler_agent::agent_registry::validate_agent_name(name).is_ok() => {}
         // Skill reads are the runtime's registry, not a Desktop discovery
         // path. The bridge bounds the request shape; names, trust state and
         // the loaded content are the runtime's answer.
@@ -3829,15 +3825,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         let session = SessionId::new("desktop-settings");
         let id = Some("query-1".into());
         let commands = [
-            ClientCommand::ListAgents {
-                session_id: session.clone(),
-                query_id: id.clone(),
-            },
-            ClientCommand::GetAgent {
-                session_id: session.clone(),
-                name: "reviewer".into(),
-                query_id: id.clone(),
-            },
             ClientCommand::QueryContext {
                 session_id: session.clone(),
                 query_id: id.clone(),
@@ -3869,22 +3856,9 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             assert!(
                 validate_command(
                     &session,
-                    &ClientCommand::ListAgents {
+                    &ClientCommand::QueryContext {
                         session_id: session.clone(),
                         query_id: id
-                    }
-                )
-                .is_err()
-            );
-        }
-        for name in ["Upper", "../agent", "a-", "con"] {
-            assert!(
-                validate_command(
-                    &session,
-                    &ClientCommand::GetAgent {
-                        session_id: session.clone(),
-                        query_id: Some("q".into()),
-                        name: name.into()
                     }
                 )
                 .is_err()

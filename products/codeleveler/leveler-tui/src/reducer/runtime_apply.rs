@@ -1291,14 +1291,12 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             profile_id,
             profile_role: _,
             read_only,
-            agent,
             contribution,
             stop,
             limit,
             ..
         } => {
             let started = state.elapsed_secs;
-            let agent_name = agent.as_ref().map(|a| a.name.clone());
             let display_title = title.clone();
             // A review's reviewer is a real child under the review's own id.
             // Once its row exists, the running review card stops drawing
@@ -1313,7 +1311,6 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 detail: detail.clone(),
                 title,
                 profile_id,
-                agent_name: agent_name.clone(),
                 read_only,
                 contribution: contribution.clone(),
                 started_elapsed_secs: started,
@@ -1349,7 +1346,6 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                     started,
                 );
             }
-            state.transcript.set_sub_agent_agent_name(&id, agent_name);
             // `detail` on a start event is the child's prompt. The conversation
             // shows the short title, and a terminal (title = None) must not
             // wipe the name recorded at spawn.
@@ -1374,37 +1370,9 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             );
             crate::schedules::apply_response(state, &query_id, *response);
         }
-        RuntimeEvent::AgentsLoaded {
-            query_id,
-            agents,
-            problems,
-        } => {
-            let ours = query_id.is_some() && query_id == state.agents_list_query;
-            if !ours {
-                return;
-            }
-            state.agents_list_query = None;
-            crate::agents_view::apply_list(state, agents, problems);
-        }
-        RuntimeEvent::AgentLoaded {
-            query_id,
-            name,
-            agent,
-            error,
-        } => {
-            let ours = query_id.is_some() && query_id == state.agent_detail_query;
-            if !ours {
-                return;
-            }
-            state.agent_detail_query = None;
-            crate::agents_view::apply_detail(state, &name, agent, error);
-        }
         // The terminal's `/skills` page reads the registry directly; it sends
         // neither query, so an answer here belongs to another client.
         RuntimeEvent::SkillsLoaded { .. } | RuntimeEvent::SkillLoaded { .. } => {}
-        // The TUI has no agent mutation command. These acknowledgements belong
-        // to the Web form that issued them, despite sharing the session stream.
-        RuntimeEvent::AgentMutated { .. } => {}
         RuntimeEvent::GoalRecapCreated { recap } => {
             // History, never the lower runtime stack. Idempotent on
             // checkpoint_id inside push_goal_recap.
@@ -3798,8 +3766,6 @@ fn apply_session_with(
     state.checkpoints = session.checkpoints.clone();
 
     if switching {
-        state.agents_list_query = None;
-        state.agent_detail_query = None;
         state.child_contribution_query = None;
         state.diff_query = None;
         state.diff_pending = false;

@@ -81,7 +81,7 @@ impl StoreStatus {
 /// One persisted approval. The digest is over the exact bytes the human saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefinitionApprovalRecord {
-    /// `sha256:<hex>` over the definition's content (composite for agents).
+    /// `sha256:<hex>` over the definition's content (composite for skills).
     pub digest: String,
     /// RFC 3339 UTC, host clock. Informational only; never a validity check.
     pub approved_at: String,
@@ -185,29 +185,6 @@ impl ApprovalRequest {
                 if !part.bytes.ends_with(b"\n") {
                     snapshot.push(b'\n');
                 }
-            }
-        }
-        Self {
-            identity,
-            digest,
-            snapshot: (!snapshot.is_empty()).then_some(snapshot),
-        }
-    }
-
-    /// Both files of a declarative agent.
-    pub fn agent(identity: DefinitionIdentity, manifest: &[u8], instructions: &[u8]) -> Self {
-        let digest = DefinitionIdentity::agent_digest(manifest, instructions);
-        let mut snapshot = Vec::new();
-        if manifest.len() + instructions.len() <= MAX_SNAPSHOT_BYTES {
-            snapshot.extend_from_slice(b"--- agent.yaml ---\n");
-            snapshot.extend_from_slice(manifest);
-            if !manifest.ends_with(b"\n") {
-                snapshot.push(b'\n');
-            }
-            snapshot.extend_from_slice(b"--- instructions.md ---\n");
-            snapshot.extend_from_slice(instructions);
-            if !instructions.ends_with(b"\n") {
-                snapshot.push(b'\n');
             }
         }
         Self {

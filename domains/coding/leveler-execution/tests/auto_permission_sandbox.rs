@@ -522,11 +522,14 @@ async fn agent_commands_cannot_author_host_security_config() {
     let fixture = Fixture::new();
     let home = fixture._home.path();
     std::fs::create_dir_all(home.join("state/projects/proj-1")).expect("state dir");
+    std::fs::write(home.join("state/schedules.db"), "existing grants\n").expect("schedule db");
     let targets = [
         home.join("hooks.yaml"),
         home.join("permissions.yaml"),
         home.join("state/projects/proj-1/permissions.yaml"),
+        home.join("state/new-schedule.db"),
     ];
+    let original_schedule_db = std::fs::read(home.join("state/schedules.db")).unwrap();
     for path in &targets {
         let command = format!("printf 'hooks: {{}}\\n' > '{}'", path.display());
         let out = fixture
@@ -544,6 +547,25 @@ async fn agent_commands_cannot_author_host_security_config() {
             path.display()
         );
     }
+    let schedules = home.join("state/schedules.db");
+    let rewrite = format!("printf 'hijacked\\n' > '{}'", schedules.display());
+    let out = fixture
+        .run_agent("sh", &["-c", &rewrite], WriteScope::Unrestricted, false)
+        .await;
+    assert!(
+        !out.success(),
+        "an Agent command must not rewrite the schedule database: {}",
+        detail(&out)
+    );
+    assert_eq!(
+        std::fs::read(&schedules).unwrap(),
+        original_schedule_db,
+        "an Agent command must not rewrite the schedule database"
+    );
+    assert!(
+        !home.join("state/new-schedule.db").exists(),
+        "an Agent command must not create a schedule database"
+    );
     // Full keeps its documented authority over the same paths.
     let hooks = home.join("hooks.yaml");
     let command = format!("printf 'hooks: {{}}\\n' > '{}'", hooks.display());

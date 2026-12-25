@@ -388,6 +388,24 @@ fn ui_state(state: &DefinitionTrust) -> UiDefinitionTrustState {
     }
 }
 
+impl crate::Application {
+    /// The runtime's own environment snapshot. Reads of the home or of a
+    /// project definition must use this, never the confined child's env.
+    pub fn environment_snapshot(&self) -> &leveler_core::EnvSnapshot {
+        &self.environment
+    }
+
+    /// The definition trust snapshot for this application's project. One store
+    /// read; callers that need a frozen decision keep the returned view.
+    pub fn definition_trust_for(
+        &self,
+        root: Option<&std::path::Path>,
+    ) -> leveler_definition_trust::DefinitionTrustView {
+        let home = leveler_core::LevelerHome::resolve(&self.environment);
+        leveler_definition_trust::DefinitionTrustView::load(home.root(), root)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

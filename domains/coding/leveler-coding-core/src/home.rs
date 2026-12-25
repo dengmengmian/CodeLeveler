@@ -117,12 +117,6 @@ impl LevelerHome {
         self.root.join("config.toml")
     }
 
-    /// User-authored global named-agent definitions: `agents/`. A sibling of
-    /// `config.toml` — user-owned config, not machine state.
-    pub fn agents_dir(&self) -> PathBuf {
-        self.root.join("agents")
-    }
-
     /// User-authored global skills: `skills/`. User-owned config, not state.
     pub fn skills_dir(&self) -> PathBuf {
         self.root.join("skills")
@@ -410,7 +404,6 @@ mod tests {
         // Touch one accessor from every namespace.
         let _ = [
             h.config_file(),
-            h.agents_dir(),
             h.skills_dir(),
             h.state_dir(),
             h.memory_dir(),

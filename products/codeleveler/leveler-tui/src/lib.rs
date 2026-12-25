@@ -16,7 +16,6 @@ pub mod action;
 pub mod active_goal;
 pub mod activity;
 mod activity_stream;
-pub mod agents_view;
 mod artifact_ref;
 pub mod away_summary;
 pub mod btw;

@@ -878,21 +878,6 @@ pub enum ClientCommand {
         #[serde(default = "default_tool_output_page_bytes")]
         max_bytes: u32,
     },
-    /// List the agent definitions the session's project resolves.
-    /// Answered by [`crate::RuntimeEvent::AgentsLoaded`].
-    ListAgents {
-        session_id: SessionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query_id: Option<CommandId>,
-    },
-    /// One agent with its full definition. Answered by
-    /// [`crate::RuntimeEvent::AgentLoaded`].
-    GetAgent {
-        session_id: SessionId,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query_id: Option<CommandId>,
-    },
     /// List the Skills the session's workspace resolves.
     ///
     /// Read-only and local: the runtime answers from the same
@@ -914,32 +899,6 @@ pub enum ClientCommand {
     /// [`crate::RuntimeEvent::SkillLoaded`].
     GetSkill {
         session_id: SessionId,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query_id: Option<CommandId>,
-    },
-    /// Write a new agent definition. The user's own command is the
-    /// authorization; the runtime validates and writes atomically, and answers
-    /// with [`crate::RuntimeEvent::AgentMutated`].
-    CreateAgent {
-        session_id: SessionId,
-        scope: crate::UiAgentScope,
-        draft: Box<crate::UiAgentDraft>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query_id: Option<CommandId>,
-    },
-    /// Replace an existing agent definition in `scope`.
-    UpdateAgent {
-        session_id: SessionId,
-        scope: crate::UiAgentScope,
-        draft: Box<crate::UiAgentDraft>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        query_id: Option<CommandId>,
-    },
-    /// Delete an agent definition from `scope`. Running children keep theirs.
-    DeleteAgent {
-        session_id: SessionId,
-        scope: crate::UiAgentScope,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query_id: Option<CommandId>,
@@ -1707,13 +1666,8 @@ impl ClientCommand {
             | ClientCommand::ListUnfinishedGoals { session_id, .. }
             | ClientCommand::QuerySessionHistory { session_id, .. }
             | ClientCommand::QueryToolOutput { session_id, .. }
-            | ClientCommand::ListAgents { session_id, .. }
-            | ClientCommand::GetAgent { session_id, .. }
             | ClientCommand::ListSkills { session_id, .. }
             | ClientCommand::GetSkill { session_id, .. }
-            | ClientCommand::CreateAgent { session_id, .. }
-            | ClientCommand::UpdateAgent { session_id, .. }
-            | ClientCommand::DeleteAgent { session_id, .. }
             | ClientCommand::QueryObservability { session_id, .. }
             | ClientCommand::QueryUsage { session_id, .. }
             | ClientCommand::QueryBudget { session_id, .. }
@@ -1815,8 +1769,8 @@ impl ClientCommand {
                 ..
             } => Some(requester_session_id),
             ClientCommand::DefinitionTrustDecision { session_id, .. } => session_id.as_ref(),
-            ClientCommand::AnswerClarification { .. }
-            | ClientCommand::ReloadConfig { .. }
+            ClientCommand::AnswerClarification { session_id, .. } => session_id.as_ref(),
+            ClientCommand::ReloadConfig { .. }
             | ClientCommand::RequestSessionList
             // Retiring the runtime is a process-lifecycle request: it belongs
             // to no session, and it must not be attributed to one.

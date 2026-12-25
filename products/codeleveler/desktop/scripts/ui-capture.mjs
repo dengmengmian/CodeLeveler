@@ -83,7 +83,7 @@ try {
   await page.getByText('通用设置', { exact: true }).click();
   await page.locator('.theme-card').filter({ hasText: '浅色' }).click();
   await shot('actual-settings-1280-light');
-  for (const [label, name] of [['模型', 'models'], ['内置插件', 'plugins'], ['Agent 预设', 'presets']]) {
+  for (const [label, name] of [['模型', 'models'], ['内置插件', 'plugins'], ['Agent 与技能', 'presets']]) {
     await page.locator('#settings-nav-list button').filter({ hasText: label }).click();
     await shot(`actual-settings-${name}-1280-light`);
   }

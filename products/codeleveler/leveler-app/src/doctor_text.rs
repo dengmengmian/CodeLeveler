@@ -36,7 +36,6 @@ fn translate(line: &str) -> Option<String> {
         "no sandbox canary ran in this session; backend capability does not prove enforcement" => {
             "本次会话未运行沙箱 canary；后端能力不代表实际执行已受约束"
         }
-        "see `leveler agents list`" => "查看 `leveler agents list`",
         "always-on (no effort knob); CodeLeveler default n/a" => {
             "始终开启（无档位）；CodeLeveler 默认值不适用"
         }

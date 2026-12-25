@@ -1033,7 +1033,6 @@ pub(super) fn handle_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         "dream" => run_memory_dream(state, command),
         "flush" => run_memory_flush(state),
         "collab" => set_collab_cmd(state, command),
-        "agents" => agents_slash(state, command),
         "skills" => skills_slash(state, command),
         "review" => review_slash(state, command),
         "copy" => copy_slash(state, command),
@@ -2247,16 +2246,6 @@ pub(super) fn refresh_skill_catalog(state: &mut AppState) {
 fn skills_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
     let name = command.strip_prefix("skills").unwrap_or(command).trim();
     crate::skills::open(state, name)
-}
-
-/// `/agents` opens the extensions workspace on Agents; `/agents <name>` opens
-/// that definition. Read-only: the TUI does not write agent files.
-fn agents_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
-    let name = command.strip_prefix("agents").unwrap_or(command).trim();
-    if name.is_empty() || name == "list" {
-        return crate::agents_view::open_list(state);
-    }
-    crate::agents_view::open_named(state, name)
 }
 
 /// `/goal <task>` starts a goal turn; `/goal status` and `/goal clear` manage it.

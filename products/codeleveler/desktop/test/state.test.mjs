@@ -347,9 +347,9 @@ test('settings reads register before ACK and accept only owned typed results, re
  assert.equal(applyReadResult(read,{...early,data:{type:'notification',message:'warning'}}),read);
  read=applyReadResult(read,early);assert.equal(read.status,'confirmed');assert.equal(read.data.accounting,null);
  assert.equal(expireReadQuery(read,'q1','timeout'),read);
- read=beginReadQuery(read,'s1','q2','agents_loaded');read=expireReadQuery(read,'q2','结果未确认');
+ read=beginReadQuery(read,'s1','q2','skills_loaded');read=expireReadQuery(read,'q2','结果未确认');
  assert.equal(read.status,'unknown');assert.equal(read.data.accounting,null);
- const partial={session_id:'s1',event:'runtime',data:{type:'agents_loaded',query_id:'q2',agents:[],problems:[{error:'broken definition'}]}};
+ const partial={session_id:'s1',event:'runtime',data:{type:'skills_loaded',query_id:'q2',skills:[],problems:[{error:'broken definition'}]}};
  assert.equal(applyReadResult(read,partial).data.problems.length,1);
 });
 

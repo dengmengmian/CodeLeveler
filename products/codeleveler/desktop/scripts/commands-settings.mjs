@@ -143,7 +143,7 @@ try {
   await composer.fill('/res');
   assert.ok((await catalogRows()).some(item => item.id === 'restore'));
   assert.ok(!(await catalogRows()).some(item => item.id.startsWith('resume-')));
-  for (const id of ['compact', 'permission', 'model', 'thinking', 'plan', 'review', 'diff', 'skills', 'agents', 'trace', 'usage', 'find', 'tasks', 'new', 'rename', 'fork', 'copy', 'settings', 'mcp', 'schedules', 'theme', 'reload', 'help', 'memory', 'remember', 'dream', 'flush']) {
+  for (const id of ['compact', 'permission', 'model', 'thinking', 'plan', 'review', 'diff', 'skills', 'trace', 'usage', 'find', 'tasks', 'new', 'rename', 'fork', 'copy', 'settings', 'mcp', 'schedules', 'theme', 'reload', 'help', 'memory', 'remember', 'dream', 'flush']) {
     assert.equal(desktopCommands.find(item => item.id === id)?.badge, null, `${id} must not claim 未接入`);
   }
   await page.locator('#message').fill('/doct');
@@ -224,10 +224,8 @@ try {
   evidence.model_switch = (await page.evaluate(id => window.desktop.snapshot(id), sessionId)).model;
   await openSettings();
   await page.locator('#settings-nav-list button').filter({ hasText: 'Agent 与技能' }).click();
-  await page.waitForFunction(() => document.querySelector('#settings-content')?.innerText.includes('code-architect'));
-  await page.getByRole('button', { name: '查看配置' }).first().click();
-  await page.waitForSelector('.preset-dialog[open]');
-  await page.locator('.preset-dialog .modal-head button').click();
+  await page.waitForFunction(() => document.querySelector('#settings-content')?.innerText.includes('允许委派子智能体'));
+  assert.equal(await page.getByRole('button', { name: '查看配置' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '设为默认' }).count(), 0);
   await closeSettings();
   await page.reload();

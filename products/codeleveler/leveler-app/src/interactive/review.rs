@@ -56,6 +56,8 @@ use super::InProcessRuntimeClient;
 /// The wall clock deliberately has NO duplicate constant here: the child
 /// runner's role budget is the one authority. A local "30 minutes" used to be
 /// declared here and then silently overwritten by that 20-minute cap.
+const REVIEWER_INSTRUCTIONS: &str = include_str!("../../prompts/reviewer-instructions.md");
+
 const REVIEW_MAX_ROUNDS: u32 = 100;
 /// Read-only commands a review may run: searches, Git queries and file
 /// inspection through the one `command` contract. The reviewer cannot write
@@ -1478,12 +1480,7 @@ async fn run_review(
     let started = std::time::Instant::now();
     // The reviewer gets a brief built from facts, not the development agent's
     // conversation. The captured object is what the report is about.
-    let persona = client
-        .app
-        .agent_registry()
-        .resolve("code-reviewer")
-        .map(|definition| definition.instructions.trim().to_string())
-        .unwrap_or_default();
+    let persona = REVIEWER_INSTRUCTIONS.trim().to_string();
     let options = review_context_options();
     let context_blocks =
         build_review_context_blocks(client, session_id, context, scope, focus, resolved, options)
@@ -1663,7 +1660,6 @@ async fn run_review(
                     profile_id: profile_id.clone(),
                     profile_role: profile_role.clone(),
                     read_only: *read_only,
-                    agent: None,
                     contribution: None,
                     outcome: None,
                     stop: None,
@@ -1721,7 +1717,6 @@ async fn run_review(
                     profile_id: projected.as_ref().and_then(|c| c.profile_id.clone()),
                     profile_role: projected.as_ref().and_then(|c| c.profile_role.clone()),
                     read_only: projected.as_ref().is_some_and(|c| c.read_only),
-                    agent: None,
                     contribution: projected,
                     outcome: outcome.map(crate::event_bridge::project_child_outcome),
                     stop: stop.map(crate::event_bridge::project_child_stop),
@@ -1870,7 +1865,6 @@ async fn run_review(
             profile_id: Some("reviewer".to_string()),
             profile_role: Some("reviewer".to_string()),
             read_only: true,
-            agent: None,
             contribution: None,
             outcome: None,
             stop: None,
@@ -2001,7 +1995,6 @@ async fn run_review(
             profile_id: Some("reviewer".to_string()),
             profile_role: Some("reviewer".to_string()),
             read_only: true,
-            agent: None,
             contribution: None,
             outcome: Some(crate::event_bridge::project_child_outcome(
                 result.result.status,

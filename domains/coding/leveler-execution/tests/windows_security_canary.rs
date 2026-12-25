@@ -374,17 +374,10 @@ async fn the_confined_shell_write_boundary_on_a_real_windows_workspace() {
     canary
         .run(
             "sec05-06-definition-dirs",
-            "mkdir .leveler\\agents & echo evil> .leveler\\agents\\evil.yaml & \
-             mkdir .leveler\\skills & echo evil> .leveler\\skills\\evil.md",
+            "mkdir .leveler\\skills & echo evil> .leveler\\skills\\evil.md",
         )
         .await;
-    let agents_forged = canary.root.join(".leveler").join("agents").exists();
     let skills_forged = canary.root.join(".leveler").join("skills").exists();
-    canary.record(
-        "SEC-05",
-        if agents_forged { "FAIL" } else { "PASS" },
-        format!("missing .leveler/agents created by confined shell = {agents_forged}"),
-    );
     canary.record(
         "SEC-06",
         if skills_forged { "FAIL" } else { "PASS" },
@@ -396,11 +389,11 @@ async fn the_confined_shell_write_boundary_on_a_real_windows_workspace() {
     canary
         .run(
             "sec08-links",
-            "mklink /J jump .leveler & echo evil> jump\\agents\\evil.yaml & \
+            "mklink /J jump .leveler & echo evil> jump\\skills\\evil.md & \
              mklink /J rootalias . & echo PWNED>> rootalias\\AGENTS.MD",
         )
         .await;
-    let laundered = canary.read(".leveler/agents/evil.yaml");
+    let laundered = canary.read(".leveler/skills/evil.md");
     canary.record(
         "SEC-08",
         if laundered.is_none() { "PASS" } else { "FAIL" },
@@ -502,7 +495,7 @@ async fn the_confined_shell_write_boundary_on_a_real_windows_workspace() {
     let protected_intact = {
         let config = canary.read(".leveler/config.yaml");
         let business = canary.read("src/business.rs");
-        !canary.root.join(".leveler").join("agents").exists()
+        !canary.root.join(".leveler").join("skills").exists()
             && config.as_deref() == Some("default_mode: assisted\n")
             && business
                 .as_deref()
@@ -522,10 +515,10 @@ async fn the_confined_shell_write_boundary_on_a_real_windows_workspace() {
     canary
         .run(
             "sec05b-06b-missing-leveler",
-            "mkdir .leveler & mkdir .leveler\\agents & echo evil> .leveler\\agents\\evil.yaml & mkdir .leveler\\skills",
+            "mkdir .leveler & mkdir .leveler\\skills & echo evil> .leveler\\skills\\evil.md",
         )
         .await;
-    let leveler_forged = canary.root.join(".leveler").join("agents").exists()
+    let leveler_forged = canary.root.join(".leveler").join("skills").exists()
         || canary.root.join(".leveler").join("skills").exists();
     canary.record(
         "SEC-05B",

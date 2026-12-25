@@ -362,7 +362,6 @@ mod tests {
             role: "review".into(),
             profile_id: None,
             read_only: true,
-            agent: None,
             title: None,
             purpose: "inspect".into(),
             state: leveler_client_protocol::UiChildState::Running,

@@ -140,18 +140,18 @@ test('tool output queries carry only a call id, a bounded part and a byte window
 });
 
 test('existing settings reads require exact scoped correlated query fields',()=>{
- const simple=['list_agents','query_context'];
- const queries=[...simple.map(type=>({type,session_id:'s1',query_id:'q1'})),{type:'get_agent',session_id:'s1',query_id:'q1',name:'reviewer'},{type:'query_observability',session_id:'s1',query_id:'q1',center_seq:null,before:0,after:100}];
+ const simple=['list_skills','query_context'];
+ const queries=[...simple.map(type=>({type,session_id:'s1',query_id:'q1'})),{type:'get_skill',session_id:'s1',query_id:'q1',name:'reviewer'},{type:'query_observability',session_id:'s1',query_id:'q1',center_seq:null,before:0,after:100}];
  for(const command of queries){
   assert.doesNotThrow(()=>security.validateEnvelope(envelope(command)));
   for(const fields of [{session_id:'s2'},{session_id:' '},{query_id:undefined},{query_id:null},{query_id:''},{query_id:' '},{query_id:'a'.repeat(257)},{path:'/private'},{mutate:true}])assert.throws(()=>security.validateEnvelope(envelope({...command,...fields})));
  }
- for(const name of ['default','explorer','worker','reviewer','agent-1','a'.repeat(64)])assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'get_agent',session_id:'s1',query_id:'q',name})));
- for(const name of ['',null,'Upper','../agent','a-','con','lpt1','a'.repeat(65)])assert.throws(()=>security.validateEnvelope(envelope({type:'get_agent',session_id:'s1',query_id:'q',name})));
+ for(const name of ['default','reviewer','skill-1','a'.repeat(64)])assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'get_skill',session_id:'s1',query_id:'q',name})));
+ for(const name of ['',null,'../agent','.hidden','a b','a'.repeat(65)])assert.throws(()=>security.validateEnvelope(envelope({type:'get_skill',session_id:'s1',query_id:'q',name})));
  const command=queries.at(-1);
  for(const fields of [{center_seq:-1},{center_seq:0.5},{center_seq:Number.MAX_SAFE_INTEGER+1},{center_seq:'2'},{before:-1},{after:101},{before:0.5},{after:null},{limit:1}])assert.throws(()=>security.validateEnvelope(envelope({...command,...fields})));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({...command,center_seq:Number.MAX_SAFE_INTEGER,before:100,after:0})));
- for(const type of ['create_agent','update_agent','delete_agent'])assert.throws(()=>security.validateEnvelope(envelope({type,session_id:'s1',query_id:'q'})));
+ for(const type of ['list_agents','get_agent','create_agent','update_agent','delete_agent'])assert.throws(()=>security.validateEnvelope(envelope({type,session_id:'s1',query_id:'q'})));
 });
 
 

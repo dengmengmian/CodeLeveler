@@ -297,57 +297,6 @@ pub fn run_with_mcp_locale(
     results
 }
 
-/// Agent definitions this project resolves: counts by source, and every
-/// invalid definition or unloadable directory by name. Structural only — a
-/// model that is not configured is `leveler agents list`'s business.
-pub fn agents_check(
-    roots: &leveler_agent::agent_registry::AgentRoots,
-    trust: &leveler_definition_trust::DefinitionTrustView,
-) -> DiagnosticFinding {
-    use leveler_agent::agent_registry::{AgentRegistry, AgentSource};
-    let registry = AgentRegistry::load(roots, trust);
-    let count = |source: AgentSource| {
-        registry
-            .entries()
-            .iter()
-            .filter(|e| e.source == source)
-            .count()
-    };
-    let invalid: Vec<&str> = registry
-        .entries()
-        .iter()
-        .filter(|e| e.definition().is_none())
-        .map(|e| e.name.as_str())
-        .collect();
-    let mut evidence = vec![format!(
-        "{} project, {} user, {} built-in",
-        count(AgentSource::Project),
-        count(AgentSource::User),
-        count(AgentSource::Builtin)
-    )];
-    if invalid.is_empty() && registry.problems().is_empty() {
-        return pass(
-            finding_id::AGENTS_REGISTRY,
-            None,
-            DiagnosticCategory::Configuration,
-            evidence,
-        );
-    }
-    if !invalid.is_empty() {
-        evidence.push(format!("{} invalid: {}", invalid.len(), invalid.join(", ")));
-    }
-    if !registry.problems().is_empty() {
-        evidence.push(format!("{} not loaded", registry.problems().len()));
-    }
-    evidence.push("see `leveler agents list`".into());
-    warn(
-        finding_id::AGENTS_REGISTRY,
-        None,
-        DiagnosticCategory::Configuration,
-        evidence,
-    )
-}
-
 /// Every definition with its trust state. `AGENTS.md` is reported as default
 /// project context; a gated definition that exists but is not approved is a
 /// First-Class warning: the user must know why a rule, agent or skill did not
@@ -1136,7 +1085,6 @@ pub fn label(id: &str) -> &'static str {
         finding_id::MODEL_REASONING => "reasoning",
         finding_id::MODEL_THINKING => "thinking",
         finding_id::PROVIDER_API_KEY => "api key",
-        finding_id::AGENTS_REGISTRY => "agents",
         finding_id::MCP_CONFIG => "mcp config",
         finding_id::MCP_CONNECTION => "mcp connection",
         finding_id::PERMISSION_PROFILE => "permission",

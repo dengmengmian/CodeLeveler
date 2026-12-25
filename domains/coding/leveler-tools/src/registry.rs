@@ -307,7 +307,7 @@ impl ToolRegistry {
     }
 
     /// The structurally read-only seats (Explorer / Reviewer / Investigator
-    /// and every read-only declarative agent) hold the observe-class tools
+    /// and every read-only child role) hold the observe-class tools
     /// plus the one unified `command`. The role ceiling in [`ToolHost`] forces
     /// `WriteScope::None`, so `command` can read, search and query Git while
     /// every workspace mutation fails in the kernel. Background lifecycle

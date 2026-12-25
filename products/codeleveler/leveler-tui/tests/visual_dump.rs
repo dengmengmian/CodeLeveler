@@ -186,7 +186,6 @@ fn visual_inspect() {
             profile_id: None,
             profile_role: None,
             read_only: false,
-            agent: None,
             contribution: None,
             outcome: None,
             stop: None,

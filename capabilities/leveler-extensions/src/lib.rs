@@ -9,13 +9,6 @@ pub fn single_digest(bytes: &[u8]) -> String {
     digest_with_domain(b"definition-v1\0rule-or-skill\0", &[bytes])
 }
 
-/// The composite digest of an agent definition. Both files are part of the
-/// identity, so a trusted manifest plus an untrusted instructions file can
-/// never run.
-pub fn agent_digest(manifest: &[u8], instructions: &[u8]) -> String {
-    digest_with_domain(b"definition-v1\0agent\0", &[manifest, instructions])
-}
-
 /// The composite digest of a skill package: `SKILL.md` and every file under
 /// its `references/` tree.
 ///

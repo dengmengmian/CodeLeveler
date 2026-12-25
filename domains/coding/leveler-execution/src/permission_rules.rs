@@ -821,7 +821,7 @@ rules:
 
     #[test]
     fn definition_writes_never_get_standing_permission() {
-        for tool in ["save_agent", "delete_agent"] {
+        for tool in ["save_skill", "delete_skill"] {
             assert!(
                 always_rules_for(tool, None, &["notes.md".to_string()]).is_empty(),
                 "K36: {tool} must not derive durable rules"

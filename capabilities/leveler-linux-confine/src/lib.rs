@@ -3,7 +3,7 @@
 //! `bwrap` confines writes by mounting everything read-only and re-binding the
 //! authorized roots read-write. A protected path that does **not exist** has no
 //! dentry to bind, so a confined shell could create it and persist policy text
-//! (`AGENTS.md`, `.leveler/agents`, `.leveler/skills`, `.git`) that a later
+//! (`AGENTS.md`, `.leveler/skills`, `.git`) that a later
 //! session loads as authority. Linux has no path-regex deny: Landlock is an
 //! allow-list, and a mount namespace cannot name a missing dentry.
 //!

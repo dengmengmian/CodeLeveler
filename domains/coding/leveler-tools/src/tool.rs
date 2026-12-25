@@ -185,7 +185,7 @@ pub struct ToolPolicy {
     /// overlay above, Full and an auto-approver cannot lift this boundary.
     pub plan_mode: bool,
     /// Host-injected role ceiling. A read-only role (Explorer, Reviewer,
-    /// Investigator, a read-only declarative agent) may never write the
+    /// Investigator, and every read-only child role) may never write the
     /// workspace, whatever the live profile, an approval or a turn grant says.
     pub role_read_only: bool,
     /// Whether this execution's workspace is the materialized reviewed object

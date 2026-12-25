@@ -91,7 +91,7 @@ pub fn parse_input<T: serde::de::DeserializeOwned>(
 /// reference (`detected infinite recursion without termination condition`) —
 /// which is exactly `update_plan`, whose nested `PlanItem.status` is itself a
 /// `schemars` reference — and, independently, when one points at a `oneOf`
-/// (`save_agent.capability`) or at a definition that contains a nested `oneOf`.
+/// (`save_skill.capability`) or at a definition that contains a nested `oneOf`.
 /// No subset of reference usage survives those rules, so we send none: the
 /// document is dereferenced and `$defs` is dropped with it. Tool schemas are
 /// small, and expanding them is usually *smaller* than carrying the definitions.

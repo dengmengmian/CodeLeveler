@@ -2,8 +2,8 @@
 //!
 //! `AGENTS.md` at any depth is standard coding-agent project context: it is
 //! loaded by default in every mode and is not a trust item. Gated definitions
-//! are `.leveler/instructions.md`, `.leveler/rules/*.md`, declarative agents
-//! (`agent.yaml` + `instructions.md`) and skills (`SKILL.md`); the harness puts
+//! are `.leveler/instructions.md`, `.leveler/rules/*.md` and skills
+//! (`SKILL.md`); the harness puts
 //! them into the model's control context only after a human approves their
 //! exact bytes. A sandboxed shell may be able to create such a file in a
 //! workspace (Windows cannot name-fence a path that does not exist, and
@@ -66,8 +66,6 @@ pub enum DefinitionKind {
     Instructions,
     /// `.leveler/rules/*.md`.
     RuleFile,
-    /// One declarative agent (`agent.yaml` plus `instructions.md`).
-    Agent,
     /// One skill (`SKILL.md`).
     Skill,
 }
@@ -78,7 +76,6 @@ impl DefinitionKind {
     pub fn key_prefix(self) -> &'static str {
         match self {
             Self::RootAgents | Self::NestedAgents | Self::Instructions | Self::RuleFile => "rule",
-            Self::Agent => "agent",
             Self::Skill => "skill",
         }
     }
@@ -90,18 +87,16 @@ impl DefinitionKind {
             Self::NestedAgents => "nested_agents",
             Self::Instructions => "instructions",
             Self::RuleFile => "rule_file",
-            Self::Agent => "agent",
             Self::Skill => "skill",
         }
     }
 
     /// Whether FullAccess may adopt this kind from the session baseline.
     ///
-    /// Rules and skills are instruction/procedure text. A declarative agent
-    /// definition configures a child execution with its own tool surface, so
-    /// it keeps requiring the persistent human approval even in Full.
+    /// Rules and skills are instruction/procedure text; `AGENTS.md` is
+    /// default project context and is never baseline-adopted.
     pub fn is_full_adoptable(self) -> bool {
-        !matches!(self, Self::Agent | Self::RootAgents | Self::NestedAgents)
+        !matches!(self, Self::RootAgents | Self::NestedAgents)
     }
 
     /// Whether this kind is project instruction loaded without a trust
@@ -110,9 +105,9 @@ impl DefinitionKind {
     /// `AGENTS.md` is the standard coding-agent instruction entry point: it is
     /// project context, not an executable definition. It still goes through
     /// the same bounded, symlink-safe rule reader and structured error path;
-    /// only the human approval gate is removed. Skills, `.leveler/rules/*.md`,
-    /// `.leveler/instructions.md` and declarative agents keep their existing
-    /// approval policy.
+    /// only the human approval gate is removed. Skills,
+    /// `.leveler/rules/*.md` and `.leveler/instructions.md` keep their
+    /// existing approval policy.
     pub fn is_default_loaded(self) -> bool {
         matches!(self, Self::RootAgents | Self::NestedAgents)
     }
@@ -154,8 +149,7 @@ impl DefinitionScope {
 pub struct DefinitionIdentity {
     pub scope: DefinitionScope,
     pub kind: DefinitionKind,
-    /// Store key, e.g. `rule:src/AGENTS.md`, `agent:.leveler/agents/reviewer`,
-    /// `skill:user:codex:foo`.
+    /// Store key, e.g. `rule:src/AGENTS.md`, `skill:user:codex:foo`.
     pub id: String,
     /// Human-facing, workspace-relative (or user-root-relative) label.
     pub display: String,
@@ -163,8 +157,8 @@ pub struct DefinitionIdentity {
 
 impl DefinitionIdentity {
     /// A definition inside the workspace. `relative` is the workspace-relative
-    /// path of the thing being approved: a rule document's path, an agent
-    /// directory, or a skill directory.
+    /// path of the thing being approved: a rule document's path or a skill
+    /// directory.
     pub fn project(kind: DefinitionKind, relative: &str) -> Option<Self> {
         let display = clean_relative(relative)?;
         let normalized = if cfg!(windows) {
@@ -177,22 +171,6 @@ impl DefinitionIdentity {
             kind,
             id: format!("{}:{normalized}", kind.key_prefix()),
             display,
-        })
-    }
-
-    /// A user-scope agent under `<leveler-home>/agents/<name>`.
-    pub fn user_agent(name: &str) -> Option<Self> {
-        let display = clean_relative(name)?;
-        let normalized = if cfg!(windows) {
-            display.to_lowercase()
-        } else {
-            display.clone()
-        };
-        Some(Self {
-            scope: DefinitionScope::User,
-            kind: DefinitionKind::Agent,
-            id: format!("agent:user:{normalized}"),
-            display: format!("agents/{display}"),
         })
     }
 
@@ -223,10 +201,6 @@ impl DefinitionIdentity {
         leveler_extensions::single_digest(bytes)
     }
 
-    pub fn agent_digest(manifest: &[u8], instructions: &[u8]) -> String {
-        leveler_extensions::agent_digest(manifest, instructions)
-    }
-
     pub fn skill_package_digest(parts: &[SkillPackagePart]) -> String {
         leveler_extensions::skill_package_digest(parts)
     }
@@ -245,8 +219,8 @@ pub fn project_domain(root: &std::path::Path) -> String {
     normalize_absolute(&canonical)
 }
 
-/// The user domain is one global namespace: user agents and user-wide skills
-/// follow the person, not a project.
+/// The user domain is one global namespace: user-wide skills follow the
+/// person, not a project.
 pub const USER_DOMAIN: &str = "user";
 
 fn normalize_absolute(path: &std::path::Path) -> String {
@@ -423,24 +397,11 @@ mod tests {
     }
 
     #[test]
-    fn agent_digest_covers_both_files_and_resists_concatenation() {
-        let a = DefinitionIdentity::agent_digest(b"m1", b"i1");
-        assert_ne!(a, DefinitionIdentity::agent_digest(b"m1", b"i2"));
-        assert_ne!(a, DefinitionIdentity::agent_digest(b"m2", b"i1"));
-        // Length framing keeps ("ab","c") distinct from ("a","bc").
-        assert_ne!(
-            DefinitionIdentity::agent_digest(b"ab", b"c"),
-            DefinitionIdentity::agent_digest(b"a", b"bc")
-        );
-    }
-
-    #[test]
     fn user_identities_are_global_and_source_tagged() {
         let codex = DefinitionIdentity::user_skill("codex", "foo").unwrap();
         let native = DefinitionIdentity::user_skill("leveler", "foo").unwrap();
         assert_ne!(codex.id, native.id);
         assert_eq!(codex.scope, DefinitionScope::User);
-        assert!(DefinitionIdentity::user_agent("reviewer").is_some());
     }
 
     #[test]

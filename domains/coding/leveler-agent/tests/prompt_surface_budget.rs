@@ -861,7 +861,6 @@ async fn initial_baseline_inventory() {
         eprintln!("{}", report(name, request));
     }
     for absent in [
-        "save_agent",
         "save_skill",
         "spawn_agent",
         "request_user_input",
@@ -997,9 +996,6 @@ async fn progressive_initial_surface_inventory() {
         "browser_act",
         "browser_inspect",
         "spawn_agent",
-        "list_agents",
-        "save_agent",
-        "delete_agent",
         "save_skill",
         "delete_skill",
         "request_user_input",
@@ -1229,9 +1225,6 @@ async fn full_access_uses_the_progressive_initial_surface() {
         "web_fetch",
         "load_skill",
         "spawn_agent",
-        "list_agents",
-        "save_agent",
-        "delete_agent",
         "save_skill",
         "delete_skill",
         "request_user_input",
