@@ -9,6 +9,17 @@ use leveler_model::{ToolCall, ToolDefinition};
 /// Primary name for mid-turn clarification.
 pub(crate) const REQUEST_USER_INPUT_TOOL: &str = "request_user_input";
 
+/// Accepted argument-contract version stamped on structured argument
+/// diagnostics so a log line can be joined to the parser that produced it.
+pub(crate) const USER_INPUT_SCHEMA_VERSION: u32 = 1;
+
+/// Maximum questions in one clarification interaction (schema + parser).
+pub(crate) const USER_INPUT_MAX_QUESTIONS: usize = 16;
+
+/// Maximum characters of one option label (schema `maxLength` + parser). A
+/// larger string is refused, never truncated.
+pub(crate) const USER_INPUT_MAX_OPTION_CHARS: usize = 1024;
+
 /// The first command word of an `effect` target when it names a tool the
 /// runtime itself executes.
 ///
@@ -140,6 +151,14 @@ fn effect_target_refusal(target: &str, what: &str) -> String {
 /// `questions` is the multi-question form: one interaction the user answers
 /// as a set, shown as tabs. `question`/`options` remain the single-question
 /// form so a model that asks one thing keeps working unchanged.
+///
+/// Schema/parser agreement: the parser enforces every type, required,
+/// additionalProperties and conditional-options rule below, plus checks JSON
+/// Schema cannot express alone (non-blank/unique option labels, the option
+/// length bound, integer range, min_choices <= max_choices, and rejecting a
+/// non-empty top-level `options` alongside `questions`). One documented
+/// compatibility difference remains: the schema marks `kind` required while
+/// the parser treats an omitted `kind` as `single` for pre-kind callers.
 fn user_input_input_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
@@ -150,14 +169,14 @@ fn user_input_input_schema() -> serde_json::Value {
             },
             "options": {
                 "type": "array",
-                "items": { "type": "string" },
-                "description": "2-4 mutually exclusive choices, one short line each. Omit for a free-text answer."
+                "items": { "type": "string", "maxLength": USER_INPUT_MAX_OPTION_CHARS as u64 },
+                "description": "2-4 mutually exclusive choices, one short plain-string line each (not objects). Omit for a free-text answer."
             },
             "questions": {
                 "type": "array",
                 "description": "Several questions answered in one interaction, one tab each.",
                 "minItems": 1,
-                "maxItems": 16,
+                "maxItems": USER_INPUT_MAX_QUESTIONS,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -167,6 +186,7 @@ fn user_input_input_schema() -> serde_json::Value {
                         },
                         "question": {
                             "type": "string",
+                            "minLength": 1,
                             "description": "The full question, one short sentence."
                         },
                         "kind": {
@@ -176,8 +196,8 @@ fn user_input_input_schema() -> serde_json::Value {
                         },
                         "options": {
                             "type": "array",
-                            "items": { "type": "string" },
-                            "description": "2-4 mutually exclusive choices for single or multi, one short line each."
+                            "items": { "type": "string", "maxLength": USER_INPUT_MAX_OPTION_CHARS as u64 },
+                            "description": "2-4 mutually exclusive choices for single or multi, one short plain-string line each (not objects)."
                         },
                         "allow_other": {
                             "type": "boolean",
@@ -185,15 +205,38 @@ fn user_input_input_schema() -> serde_json::Value {
                         },
                         "min_choices": {
                             "type": "integer",
+                            "minimum": 0,
                             "description": "multi only: fewest picks the user must make (default 0)."
                         },
                         "max_choices": {
                             "type": "integer",
+                            "minimum": 0,
                             "description": "multi only: most picks the user may make (default: all options)."
                         }
                     },
                     "required": ["question", "kind"],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "allOf": [
+                        {
+                            "if": {
+                                "properties": { "kind": { "enum": ["single", "multi"] } },
+                                "required": ["kind"]
+                            },
+                            "then": {
+                                "required": ["options"],
+                                "properties": { "options": { "minItems": 1 } }
+                            }
+                        },
+                        {
+                            "if": {
+                                "properties": { "kind": { "const": "text" } },
+                                "required": ["kind"]
+                            },
+                            "then": {
+                                "properties": { "options": { "maxItems": 0 } }
+                            }
+                        }
+                    ]
                 }
             }
         },
@@ -3275,6 +3318,20 @@ mod tests {
         assert_eq!(
             kinds.iter().filter_map(|k| k.as_str()).collect::<Vec<_>>(),
             vec!["single", "multi", "text"]
+        );
+        // The authoritative option contract is a plain string (never an object),
+        // and single/multi structurally require at least one choice.
+        assert_eq!(item["properties"]["options"]["items"]["type"], "string");
+        assert_eq!(
+            tool.input_schema["properties"]["options"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(item["additionalProperties"], false);
+        assert!(
+            item["allOf"][0]["then"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == "options")),
+            "single/multi must declare options required: {item}"
         );
         // Neither form may be forced on the model: a single-question call
         // omits `questions`, and a multi-question call may omit the headline.

@@ -484,8 +484,10 @@ function validateEnvelope(envelope,authorizeAttachment){
   }
   if(command.type==='answer_clarification'){
     if(Object.keys(command).some(key=>!['type','request_id','answer','attachments','session_id'].includes(key))||!string(command.request_id,256)||typeof command.answer!=='string'||command.answer.length>100000)throw new Error('Invalid clarification');
-    if((!command.answer&&!(Array.isArray(command.attachments)&&command.attachments.length>0)))throw new Error('Empty clarification answer');
     if(command.attachments!==undefined&&(!Array.isArray(command.attachments)||command.attachments.length>16||command.attachments.some(ref=>ref?.kind!=='image'||!validRef(ref)||!authorizeAttachment?.(envelope.session_id,ref))))throw new Error('Invalid or unregistered attachment');
+    // An empty answer with no attachments is the explicit skip, the same
+    // contract the TUI's Esc sends; the runtime settles it as `skipped`.
+    // An answer made only of pictures is still a real answer.
   }
   if(command.type==='query_session_history'&&command.session_id!==envelope.session_id)throw new Error('Invalid history query');
   if(command.type==='query_tool_output'){

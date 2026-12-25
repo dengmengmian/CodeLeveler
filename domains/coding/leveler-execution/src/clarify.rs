@@ -169,6 +169,33 @@ pub fn answered_result_text(text: &str, images: usize) -> String {
 pub const SKIPPED_NOTE: &str =
     "The user saw this question and chose to skip it; proceed using your best judgment.";
 
+/// What an unattended question says to the model. It is the absence of a
+/// user reply, never an answer; the live handler and replay projection share
+/// this one spelling.
+pub const UNATTENDED_NOTE: &str = "No user is available to answer in this unattended run — this is NOT a user reply. Continue \
+     only if the task can be completed without this information; otherwise finish what is safely \
+     possible and state explicitly what is missing instead of guessing.";
+
+/// What a timed-out question says to the model. Like [`UNATTENDED_NOTE`], it
+/// records the absence of a user reply, not an empty answer.
+pub const TIMED_OUT_NOTE: &str = "The user did not respond in time — this is NOT a user reply. Continue only if the task can \
+     proceed without the answer; otherwise state explicitly what is missing.";
+
+/// Rebuild the clean tool-result text for a durable clarification terminal from
+/// its structured `clarification_answered` fields. Replay uses this as the
+/// authoritative source instead of a historical preview that may have carried
+/// runtime diagnostic text appended to the user's answer. Outcomes with no
+/// replayable text (`cancelled`, unknown) return `None`.
+pub fn settled_result_text(outcome: &str, answer: &str, images: usize) -> Option<String> {
+    match outcome {
+        "answered" => Some(answered_result_text(answer, images)),
+        "skipped" => Some(SKIPPED_NOTE.to_string()),
+        "unattended" => Some(UNATTENDED_NOTE.to_string()),
+        "timed_out" => Some(TIMED_OUT_NOTE.to_string()),
+        _ => None,
+    }
+}
+
 /// How a clarification request ended. `Answered` is the ONLY variant that may
 /// be presented to the model as the user speaking; every other variant must
 /// surface as "no user reply", never as an (empty) answer. This is the
@@ -279,5 +306,28 @@ mod tests {
             decision_result_text(&ClarifyOutcome::Skipped).unwrap(),
             SKIPPED_NOTE
         );
+    }
+
+    /// Replay rebuilds the clean result from the structured terminal row, so a
+    /// legacy preview with appended diagnostics is never re-projected.
+    #[test]
+    fn a_settled_outcome_rebuilds_the_clean_model_result() {
+        assert_eq!(
+            settled_result_text("answered", "merge吧", 0).as_deref(),
+            Some("merge吧")
+        );
+        assert_eq!(
+            settled_result_text("skipped", "", 0).as_deref(),
+            Some(SKIPPED_NOTE)
+        );
+        assert_eq!(
+            settled_result_text("unattended", "", 0).as_deref(),
+            Some(UNATTENDED_NOTE)
+        );
+        assert_eq!(
+            settled_result_text("timed_out", "", 0).as_deref(),
+            Some(TIMED_OUT_NOTE)
+        );
+        assert_eq!(settled_result_text("cancelled", "", 0), None);
     }
 }

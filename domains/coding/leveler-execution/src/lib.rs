@@ -75,7 +75,8 @@ pub use checkpoint::Checkpoint;
 pub use clarify::{
     AutoClarify, ClarificationImage, ClarificationImageRef, ClarificationQuestion,
     ClarificationQuestionKind, ClarificationReply, ClarificationRequest, Clarifier, ClarifyOutcome,
-    SKIPPED_NOTE, answered_result_text, decision_result_text,
+    SKIPPED_NOTE, TIMED_OUT_NOTE, UNATTENDED_NOTE, answered_result_text, decision_result_text,
+    settled_result_text,
 };
 pub use command::{
     CommandRunner, CommandStop, ManagedProcess, OutputChunk, OutputStream, OutputTee, ProcessError,

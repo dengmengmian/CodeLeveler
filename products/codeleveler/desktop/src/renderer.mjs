@@ -6338,6 +6338,22 @@ function renderInteractions() {
       }
     });
     const actions = el('div', 'interaction-actions');
+    const skip = el('button', 'button secondary', '跳过');
+    skip.type = 'button';
+    skip.title = '跳过这个问题，让 Agent 按当前信息继续';
+    skip.disabled = loading || staged.some(item => item.status === 'uploading');
+    skip.addEventListener('click', () => action(async () => {
+      if (clarificationItems(request.id).length) {
+        composerError('请先移除已添加的图片后再跳过');
+        return;
+      }
+      // Empty answer with no pictures is the explicit skip — the same wire
+      // contract as the TUI's Esc. It is not a user answer.
+      await deliver({ type: 'answer_clarification', request_id: request.id, answer: '', attachments: [] });
+      clarificationAttachments.delete(request.id);
+      clarificationDrafts.delete(request.id);
+      await refreshMetadata();
+    }));
     const submit = el('button', 'button primary', '提交回答');
     submit.disabled = loading || staged.some(item => item.status === 'uploading');
     submit.addEventListener('click', () => action(async () => {
@@ -6361,7 +6377,7 @@ function renderInteractions() {
       clarificationAttachments.delete(request.id);
       await refreshMetadata();
     }));
-    actions.append(submit);
+    actions.append(skip, submit);
     card.append(actions);
     cards.push(card);
   }

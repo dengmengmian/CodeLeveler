@@ -1673,6 +1673,119 @@ mod tests {
         }
     }
 
+    /// A legacy session row stored the diagnostic inside the question tool's
+    /// preview. Replaying the durable turn projects the structured answer row
+    /// instead, while a row without that structured source stays unchanged.
+    #[tokio::test]
+    async fn a_legacy_question_preview_replays_without_diagnostic_text() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        event(
+            &db,
+            &sid,
+            t0,
+            EngineEvent::TurnStarted {
+                turn_id: TurnId::generate(),
+                kind: TurnKind::Chat,
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(10),
+            EngineEvent::ToolCallStarted {
+                call_id: "q1".into(),
+                name: "request_user_input".into(),
+                arguments: serde_json::json!({
+                    "questions": [{
+                        "header": "拉取方式",
+                        "kind": "single",
+                        "question": "本地有未提交改动，你希望如何处理？",
+                        "options": [{"question": "stash"}, {"question": "commit"}, {"question": "discard"}],
+                    }],
+                })
+                .to_string(),
+                parallel: false,
+                risk: None,
+                agent_id: None,
+                model_step: None,
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(20),
+            EngineEvent::ClarificationRequested {
+                id: leveler_core::ClarificationId::new("req-1"),
+                question: "拉取方式".into(),
+                options: Vec::new(),
+                call_id: "q1".into(),
+                tool: "request_user_input".into(),
+                questions: Vec::new(),
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(30),
+            EngineEvent::ClarificationAnswered {
+                id: leveler_core::ClarificationId::new("req-1"),
+                answer: "拉取方式: mrge吧".into(),
+                images: Vec::new(),
+                outcome: "answered".into(),
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(40),
+            EngineEvent::ToolCallFinished {
+                call_id: "q1".into(),
+                name: "request_user_input".into(),
+                is_error: false,
+                preview: "拉取方式: mrge吧\n\nNote: 1 question field(s) were adjusted: \
+                          questions[0] had 3 non-string option(s) removed."
+                    .into(),
+                agent_id: None,
+                applied_diff: None,
+                exit_code: None,
+                stop: None,
+            },
+        )
+        .await;
+        event(
+            &db,
+            &sid,
+            t0 + ms(50),
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Completed,
+                reason: None,
+                failure: None,
+                stop: Some(StopReason::Answered),
+                warnings: Vec::new(),
+                verification: None,
+            },
+        )
+        .await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        let preview = entries
+            .iter()
+            .find_map(|entry| match &entry.event {
+                RuntimeEvent::ToolCallCompleted { id, preview, .. } if id.as_str() == "q1" => {
+                    Some(preview.clone())
+                }
+                _ => None,
+            })
+            .expect("the answered question replays to the client");
+        assert_eq!(preview, "拉取方式: mrge吧");
+        assert!(!preview.contains("Note:"), "{preview}");
+    }
+
     async fn session() -> (Database, SessionId) {
         let db = Database::connect_in_memory().await.unwrap();
         let rec = SessionRecord::new("/repo", "history", "m/x", now());

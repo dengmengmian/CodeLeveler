@@ -678,6 +678,14 @@ pub struct EventBridge {
     /// the presence of warnings: a plain Chat answer can carry an unrelated
     /// review warning without ever attempting a declaration.
     registration_refused: bool,
+    /// Clarification request id -> tool call id, recorded from the durable
+    /// structured rows so replay can rebuild an answered tool result from
+    /// `clarification_answered` instead of a legacy mixed preview.
+    clarification_calls: HashMap<String, String>,
+    /// Clarification tool call id -> authoritative clean result text. A later
+    /// `tool_call_finished` for the same call projects this instead of its
+    /// stored preview, which in old rows could carry internal diagnostics.
+    clarification_results: HashMap<String, String>,
     /// A TaskFinished event is the one terminal authority. Once projected,
     /// post-terminal timing/cleanup events can never move the client back to a
     /// busy state, and the interactive wrapper knows not to emit a duplicate.
@@ -859,6 +867,8 @@ impl EventBridge {
             round_after_closeout_nudge: false,
             child_roles: HashMap::new(),
             registration_refused: false,
+            clarification_calls: HashMap::new(),
+            clarification_results: HashMap::new(),
             terminal_published: false,
             terminal_publisher: None,
             progress: None,
@@ -1242,6 +1252,17 @@ impl EventBridge {
                         Instant::now()
                     }
                 };
+                // A clarification's durable answer row is the authority for
+                // what the user said. Old rows appended internal argument
+                // diagnostics to the tool preview; project the structured
+                // answer instead of re-exposing that mixed text (no text
+                // matching is involved, and a row without the structured fact
+                // keeps its stored preview untouched).
+                let preview = match self.clarification_results.remove(&id) {
+                    Some(clean) if !is_error => clean,
+                    _ => preview,
+                };
+                self.clarification_calls.retain(|_, call| call != &id);
                 // A user-acknowledged crash marker is a recovery fact, not a
                 // tool outcome: it says the interrupted call's result is
                 // unknown and that nothing was replayed. Forwarding it as a
@@ -1777,13 +1798,29 @@ impl EventBridge {
                 });
             }
             EngineEvent::TurnFinished { usage: None, .. } => {}
+            EngineEvent::ClarificationRequested { id, call_id, .. } => {
+                if !call_id.is_empty() {
+                    self.clarification_calls.insert(id.to_string(), call_id);
+                }
+            }
+            EngineEvent::ClarificationAnswered {
+                id,
+                answer,
+                images,
+                outcome,
+            } => {
+                if let Some(call_id) = self.clarification_calls.remove(id.as_str())
+                    && let Some(result) =
+                        leveler_execution::settled_result_text(&outcome, &answer, images.len())
+                {
+                    self.clarification_results.insert(call_id, result);
+                }
+            }
             EngineEvent::SessionMetadataChanged { .. }
             | EngineEvent::TaskCancelRequested { .. }
             | EngineEvent::TaskStarted { .. }
             | EngineEvent::ApprovalRequested { .. }
             | EngineEvent::ApprovalResolved { .. }
-            | EngineEvent::ClarificationRequested { .. }
-            | EngineEvent::ClarificationAnswered { .. }
             | EngineEvent::AcceptanceEvidence { .. }
             | EngineEvent::PhaseChanged { .. }
             | EngineEvent::RequirementReady { .. }
@@ -5059,5 +5096,197 @@ mod projection_equivalence {
             matches!(new_events.as_slice(), [RuntimeEvent::TurnCompleted]),
             "the new window publishes only its own terminal: {new_events:?}"
         );
+    }
+
+    fn drain_events(rx: &mut broadcast::Receiver<RuntimeEvent>) -> Vec<RuntimeEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    fn clarification_started(call_id: &str, name: &str) -> EngineEvent {
+        EngineEvent::ToolCallStarted {
+            call_id: call_id.into(),
+            name: name.into(),
+            arguments: "{}".into(),
+            parallel: false,
+            risk: None,
+            agent_id: None,
+            model_step: None,
+        }
+    }
+
+    fn clarification_finished(
+        call_id: &str,
+        name: &str,
+        is_error: bool,
+        preview: &str,
+    ) -> EngineEvent {
+        EngineEvent::ToolCallFinished {
+            call_id: call_id.into(),
+            name: name.into(),
+            is_error,
+            preview: preview.into(),
+            agent_id: None,
+            applied_diff: None,
+            exit_code: None,
+            stop: None,
+        }
+    }
+
+    /// Old rows appended internal argument diagnostics to the clarification
+    /// tool preview. The durable `clarification_answered` row is the clean
+    /// authority for the user's answer, so replay projects it instead.
+    #[test]
+    fn legacy_mixed_question_preview_projects_the_structured_answer() {
+        let (tx, mut rx) = broadcast::channel(64);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(clarification_started("q1", "request_user_input"));
+        bridge.forward(EngineEvent::ClarificationRequested {
+            id: leveler_core::ClarificationId::new("req-1"),
+            question: "拉取方式".into(),
+            options: Vec::new(),
+            call_id: "q1".into(),
+            tool: "request_user_input".into(),
+            questions: Vec::new(),
+        });
+        bridge.forward(EngineEvent::ClarificationAnswered {
+            id: leveler_core::ClarificationId::new("req-1"),
+            answer: "拉取方式: mrge吧".into(),
+            images: Vec::new(),
+            outcome: "answered".into(),
+        });
+        bridge.forward(clarification_finished(
+            "q1",
+            "request_user_input",
+            false,
+            "拉取方式: mrge吧\n\nNote: 1 question field(s) were adjusted: \
+             questions[0] had 3 non-string option(s) removed.",
+        ));
+        let events = drain_events(&mut rx);
+        let preview = events
+            .iter()
+            .find_map(|event| match event {
+                RuntimeEvent::ToolCallCompleted { id, preview, .. } if id.as_str() == "q1" => {
+                    Some(preview.clone())
+                }
+                _ => None,
+            })
+            .expect("the clarification completion reached the client");
+        assert_eq!(preview, "拉取方式: mrge吧");
+        assert!(!preview.contains("Note:"), "{preview}");
+    }
+
+    /// The replay projection is source-based, never a text-prefix filter: a
+    /// real answer that itself starts with `Note:` stays verbatim.
+    #[test]
+    fn a_user_answer_starting_with_note_is_preserved() {
+        let (tx, mut rx) = broadcast::channel(64);
+        let mut bridge = EventBridge::new(tx);
+        let answer = "Note: 这是用户自己写的说明，不是内部诊断。";
+        bridge.forward(clarification_started("q1", "request_user_input"));
+        bridge.forward(EngineEvent::ClarificationRequested {
+            id: leveler_core::ClarificationId::new("req-1"),
+            question: "补充说明".into(),
+            options: Vec::new(),
+            call_id: "q1".into(),
+            tool: "request_user_input".into(),
+            questions: Vec::new(),
+        });
+        bridge.forward(EngineEvent::ClarificationAnswered {
+            id: leveler_core::ClarificationId::new("req-1"),
+            answer: answer.into(),
+            images: Vec::new(),
+            outcome: "answered".into(),
+        });
+        bridge.forward(clarification_finished(
+            "q1",
+            "request_user_input",
+            false,
+            answer,
+        ));
+        let events = drain_events(&mut rx);
+        let preview = events
+            .iter()
+            .find_map(|event| match event {
+                RuntimeEvent::ToolCallCompleted { id, preview, .. } if id.as_str() == "q1" => {
+                    Some(preview.clone())
+                }
+                _ => None,
+            })
+            .expect("the answer reached the client");
+        assert_eq!(preview, answer);
+    }
+
+    /// A legacy unattended row also carried the appended diagnostic; the
+    /// structured outcome rebuilds the runtime's single clean note.
+    #[test]
+    fn legacy_mixed_unattended_preview_projects_the_clean_note() {
+        let (tx, mut rx) = broadcast::channel(64);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(clarification_started("q1", "request_user_input"));
+        bridge.forward(EngineEvent::ClarificationRequested {
+            id: leveler_core::ClarificationId::new("req-1"),
+            question: "继续吗？".into(),
+            options: Vec::new(),
+            call_id: "q1".into(),
+            tool: "request_user_input".into(),
+            questions: Vec::new(),
+        });
+        bridge.forward(EngineEvent::ClarificationAnswered {
+            id: leveler_core::ClarificationId::new("req-1"),
+            answer: String::new(),
+            images: Vec::new(),
+            outcome: "unattended".into(),
+        });
+        bridge.forward(clarification_finished(
+            "q1",
+            "request_user_input",
+            false,
+            "No user is available ...\n\nNote: 1 question field(s) were adjusted: \
+             questions[0] had 3 non-string option(s) removed.",
+        ));
+        let events = drain_events(&mut rx);
+        let preview = events
+            .iter()
+            .find_map(|event| match event {
+                RuntimeEvent::ToolCallCompleted { id, preview, .. } if id.as_str() == "q1" => {
+                    Some(preview.clone())
+                }
+                _ => None,
+            })
+            .expect("the outcome reached the client");
+        assert_eq!(preview, leveler_execution::UNATTENDED_NOTE);
+    }
+
+    /// Without the structured answered row there is no reliable source for a
+    /// legacy cleanup; the stored preview stays intact rather than being
+    /// edited by string matching.
+    #[test]
+    fn a_preview_without_structured_provenance_is_not_rewritten() {
+        let (tx, mut rx) = broadcast::channel(64);
+        let mut bridge = EventBridge::new(tx);
+        let stored = "answer\n\nNote: 1 question field(s) were adjusted: \
+                      questions[0] had 1 non-string option(s) removed.";
+        bridge.forward(clarification_started("q1", "request_user_input"));
+        bridge.forward(clarification_finished(
+            "q1",
+            "request_user_input",
+            false,
+            stored,
+        ));
+        let events = drain_events(&mut rx);
+        let preview = events
+            .iter()
+            .find_map(|event| match event {
+                RuntimeEvent::ToolCallCompleted { id, preview, .. } if id.as_str() == "q1" => {
+                    Some(preview.clone())
+                }
+                _ => None,
+            })
+            .expect("the preview reached the client");
+        assert_eq!(preview, stored);
     }
 }

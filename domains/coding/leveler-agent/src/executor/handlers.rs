@@ -16,183 +16,588 @@ use super::{
     SubAgentProgressSink,
 };
 use crate::authorization::action_fingerprint;
+use crate::injected_tools::{
+    USER_INPUT_MAX_OPTION_CHARS, USER_INPUT_MAX_QUESTIONS, USER_INPUT_SCHEMA_VERSION,
+};
 use crate::sub_agent::{AgentRole, ChildResult};
 
-/// Read the structured `questions` array of a `request_user_input` call.
-///
-/// The tool input is model-authored. A question that names neither a prompt
-/// nor options cannot be shown; it is collected as a dropped item so the model
-/// is told, never silently discarded. A call with nothing usable at all is a
-/// refusal: opening an empty interaction would ask the person a blank tab.
-fn parse_clarification_questions(arguments: &serde_json::Value) -> Result<ParsedQuestions, String> {
-    let Some(raw) = arguments.get("questions") else {
-        return Ok(ParsedQuestions::default());
-    };
-    let Some(items) = raw.as_array() else {
-        return Err(
-            "request_user_input: `questions` must be an array of question objects — nothing was \
-             asked."
-                .to_string(),
-        );
-    };
-    if items.is_empty() {
-        return Err(
-            "request_user_input: `questions` was an empty array — nothing was asked. Provide at \
-             least one question, or use the top-level `question` field."
-                .to_string(),
-        );
-    }
-    if items.len() > 16 {
-        return Err(format!(
-            "request_user_input: `questions` carries {} items; at most 16 can be asked in one \
-             interaction — nothing was asked.",
-            items.len()
-        ));
-    }
-    let mut parsed = ParsedQuestions::default();
-    for (index, item) in items.iter().enumerate() {
-        let Some(object) = item.as_object() else {
-            parsed
-                .dropped
-                .push(format!("questions[{index}] is not an object"));
-            continue;
-        };
-        let question = object
-            .get("question")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        // A present-but-malformed options value is not "no options": falling
-        // back to free text would silently change the interaction the model
-        // asked for.
-        let options_value = object.get("options");
-        if options_value.is_some_and(|value| !value.is_array()) {
-            parsed.dropped.push(format!(
-                "questions[{index}] has an `options` value that is not an array"
-            ));
-            continue;
-        }
-        let mut malformed_options = 0usize;
-        let options: Vec<String> = options_value
-            .and_then(|value| value.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| match item.as_str() {
-                        Some(text) => {
-                            let text = text.trim();
-                            (!text.is_empty()).then(|| text.to_string())
-                        }
-                        None => {
-                            malformed_options += 1;
-                            None
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if malformed_options > 0 {
-            parsed.adjusted.push(format!(
-                "questions[{index}] had {malformed_options} non-string option(s) removed"
-            ));
-        }
-        if question.is_empty() && options.is_empty() {
-            parsed.dropped.push(format!(
-                "questions[{index}] has neither a non-empty `question` nor any `options`"
-            ));
-            continue;
-        }
-        // A missing kind is the compatibility case (single). An explicit but
-        // unknown kind is not: defaulting it would change the interaction.
-        let kind = match object.get("kind").and_then(|v| v.as_str()) {
-            None => ClarificationQuestionKind::Single,
-            Some("single") => ClarificationQuestionKind::Single,
-            Some("multi") => ClarificationQuestionKind::Multi,
-            Some("text") => ClarificationQuestionKind::Text,
-            Some(other) => {
-                parsed.dropped.push(format!(
-                    "questions[{index}] has unknown kind {other:?} (expected single, multi or text)"
-                ));
-                continue;
-            }
-        };
-        let min_choices = object
-            .get("min_choices")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            .min(u32::MAX as u64) as u32;
-        let max_choices = object
-            .get("max_choices")
-            .and_then(|v| v.as_u64())
-            .map(|n| n.min(u32::MAX as u64) as u32);
-        parsed.questions.push(ClarificationQuestion {
-            header: object
-                .get("header")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string(),
-            question,
-            kind,
-            options,
-            allow_other: object
-                .get("allow_other")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            min_choices,
-            max_choices,
-        });
-    }
-    if parsed.questions.is_empty() {
-        return Err(format!(
-            "request_user_input: none of the {} question item(s) was usable — nothing was asked. {}",
-            items.len(),
-            parsed.dropped.join("; ")
-        ));
-    }
-    Ok(parsed)
-}
+/// Cap on error snippets in the model-facing refusal so a malformed call with
+/// hundreds of bad option entries still returns one bounded tool result. The
+/// structured diagnostic records the full rejected-field count.
+const MAX_REPORTED_ARGUMENT_ERRORS: usize = 8;
 
-/// What one `questions` array yielded, including the items that could not be
-/// shown. The caller reports the dropped items in the tool result so the model
-/// can correct or repeat them.
-#[derive(Debug, Default)]
-struct ParsedQuestions {
+const QUESTION_FIELDS: &[&str] = &[
+    "header",
+    "question",
+    "kind",
+    "options",
+    "allow_other",
+    "min_choices",
+    "max_choices",
+];
+
+/// The complete structured input of one `request_user_input` call, after the
+/// schema contract has been validated. Producing this type means every field
+/// is usable as sent; the caller never patches a partially valid request.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ParsedUserInput {
+    question: String,
+    options: Vec<String>,
     questions: Vec<ClarificationQuestion>,
-    dropped: Vec<String>,
-    adjusted: Vec<String>,
 }
 
-impl ParsedQuestions {
-    /// A model-facing note naming every item that was not shown and every
-    /// field that had to be repaired. `None` when every item was usable as
-    /// sent.
-    fn dropped_note(&self) -> Option<String> {
-        if self.dropped.is_empty() && self.adjusted.is_empty() {
-            return None;
-        }
-        let mut note = String::new();
-        if !self.dropped.is_empty() {
-            note.push_str(&format!(
-                "Note: {} question item(s) were NOT shown to the user: {}. If one of them was \
-                 essential, ask it again with non-empty `question`/`kind` fields.",
-                self.dropped.len(),
-                self.dropped.join("; ")
-            ));
-        }
-        if !self.adjusted.is_empty() {
-            if !note.is_empty() {
-                note.push(' ');
-            }
-            note.push_str(&format!(
-                "Note: {} question field(s) were adjusted: {}.",
-                self.adjusted.len(),
-                self.adjusted.join("; ")
-            ));
-        }
-        Some(note)
+/// A structured refusal raised before any interaction was opened. The message
+/// is the model-facing tool error; the remaining fields are the developer
+/// diagnostic written to the controlled trace, never to user-visible content.
+#[derive(Debug, PartialEq, Eq)]
+struct ArgumentRejection {
+    message: String,
+    error_kind: &'static str,
+    question_index: Option<usize>,
+    rejected_fields: usize,
+}
+
+#[derive(Debug, Default)]
+struct ValidationErrors {
+    messages: Vec<String>,
+    kinds: Vec<&'static str>,
+    rejected_fields: usize,
+    question_index: Option<usize>,
+}
+
+impl ValidationErrors {
+    fn push(&mut self, question_index: Option<usize>, kind: &'static str, message: String) {
+        self.push_fields(question_index, kind, 1, message);
     }
+
+    fn push_fields(
+        &mut self,
+        question_index: Option<usize>,
+        kind: &'static str,
+        fields: usize,
+        message: String,
+    ) {
+        if self.kinds.is_empty() {
+            self.question_index = question_index;
+        }
+        self.messages.push(message);
+        self.kinds.push(kind);
+        self.rejected_fields += fields;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    fn into_rejection(self) -> ArgumentRejection {
+        let mut shown = self
+            .messages
+            .iter()
+            .take(MAX_REPORTED_ARGUMENT_ERRORS)
+            .cloned()
+            .collect::<Vec<_>>();
+        if self.messages.len() > MAX_REPORTED_ARGUMENT_ERRORS {
+            shown.push(format!(
+                "… and {} more error(s)",
+                self.messages.len() - MAX_REPORTED_ARGUMENT_ERRORS
+            ));
+        }
+        ArgumentRejection {
+            message: format!(
+                "request_user_input: {}. Fix the arguments and retry — nothing was asked.",
+                shown.join("; ")
+            ),
+            error_kind: self.kinds.first().copied().unwrap_or("invalid_arguments"),
+            question_index: self.question_index,
+            rejected_fields: self.rejected_fields,
+        }
+    }
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// Parse one option list. Every entry is a non-blank, unique string no longer
+/// than [`MAX_OPTION_CHARS`]; any violation refuses the entire call so a
+/// choice question can never lose its options and still look answerable.
+fn parse_option_list(
+    value: &serde_json::Value,
+    path: &str,
+    question_index: Option<usize>,
+    errors: &mut ValidationErrors,
+) -> Option<Vec<String>> {
+    let Some(items) = value.as_array() else {
+        errors.push(
+            question_index,
+            "invalid_option_type",
+            format!(
+                "{path} must be an array of strings (got {})",
+                json_type_name(value)
+            ),
+        );
+        return None;
+    };
+    let mut options = Vec::with_capacity(items.len());
+    let mut valid = true;
+    for (index, item) in items.iter().enumerate() {
+        let Some(raw) = item.as_str() else {
+            valid = false;
+            errors.push(
+                question_index,
+                "invalid_option_type",
+                format!(
+                    "{path}[{index}] must be a string (got {}); each option is a plain choice \
+                     label, not an object",
+                    json_type_name(item)
+                ),
+            );
+            continue;
+        };
+        let label = raw.trim();
+        if label.is_empty() {
+            valid = false;
+            errors.push(
+                question_index,
+                "blank_option",
+                format!("{path}[{index}] must not be blank"),
+            );
+            continue;
+        }
+        let chars = label.chars().count();
+        if chars > USER_INPUT_MAX_OPTION_CHARS {
+            valid = false;
+            errors.push(
+                question_index,
+                "option_too_long",
+                format!(
+                    "{path}[{index}] exceeds {USER_INPUT_MAX_OPTION_CHARS} characters \
+                     ({chars} given)"
+                ),
+            );
+            continue;
+        }
+        if let Some(previous) = options.iter().position(|existing| existing == label) {
+            valid = false;
+            errors.push(
+                question_index,
+                "duplicate_option",
+                format!("{path}[{index}] duplicates {path}[{previous}]"),
+            );
+            continue;
+        }
+        options.push(label.to_string());
+    }
+    valid.then_some(options)
+}
+
+/// Parse `min_choices` / `max_choices`. `Some(None)` means omitted;
+/// `Some(Some(n))` is a valid JSON integer in `u32`; `None` is a
+/// field-addressed refusal. Any other type or out-of-range value is rejected
+/// rather than replaced by a silent default.
+fn optional_u32_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    index: usize,
+    errors: &mut ValidationErrors,
+) -> Option<Option<u32>> {
+    let value = object.get(field)?;
+    match value.as_u64().and_then(|n| u32::try_from(n).ok()) {
+        Some(n) => Some(Some(n)),
+        None => {
+            errors.push(
+                Some(index),
+                "invalid_field_type",
+                format!(
+                    "questions[{index}].{field} must be a non-negative integer no larger than \
+                     {} (got {})",
+                    u32::MAX,
+                    json_type_name(value)
+                ),
+            );
+            None
+        }
+    }
+}
+
+/// Validate one `questions[i]` item against the shared injected-tool schema.
+/// Unknown fields and every wrong type are refused; the only compatibility
+/// default is a missing `kind`, which the pre-kind callers relied on.
+fn parse_question_item(
+    index: usize,
+    item: &serde_json::Value,
+    errors: &mut ValidationErrors,
+) -> Option<ClarificationQuestion> {
+    let Some(object) = item.as_object() else {
+        errors.push(
+            Some(index),
+            "invalid_question_item",
+            format!(
+                "questions[{index}] must be an object (got {})",
+                json_type_name(item)
+            ),
+        );
+        return None;
+    };
+    let before = errors.messages.len();
+    let unknown: Vec<&str> = object
+        .keys()
+        .filter(|key| !QUESTION_FIELDS.contains(&key.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        errors.push_fields(
+            Some(index),
+            "unknown_field",
+            unknown.len(),
+            format!(
+                "questions[{index}] has unknown field(s) {}; allowed fields are {}",
+                unknown
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                QUESTION_FIELDS.join(", ")
+            ),
+        );
+    }
+    let question = match object.get("question") {
+        Some(serde_json::Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
+        Some(serde_json::Value::String(_)) => {
+            errors.push(
+                Some(index),
+                "missing_required",
+                format!("questions[{index}].question must not be blank"),
+            );
+            String::new()
+        }
+        Some(other) => {
+            errors.push(
+                Some(index),
+                "invalid_field_type",
+                format!(
+                    "questions[{index}].question must be a string (got {})",
+                    json_type_name(other)
+                ),
+            );
+            String::new()
+        }
+        None => {
+            errors.push(
+                Some(index),
+                "missing_required",
+                format!("questions[{index}].question is required"),
+            );
+            String::new()
+        }
+    };
+    let header = match object.get("header") {
+        None => String::new(),
+        Some(serde_json::Value::String(text)) => text.trim().to_string(),
+        Some(other) => {
+            errors.push(
+                Some(index),
+                "invalid_field_type",
+                format!(
+                    "questions[{index}].header must be a string (got {})",
+                    json_type_name(other)
+                ),
+            );
+            String::new()
+        }
+    };
+    // Compatibility: pre-kind callers omitted `kind` and asked one choice
+    // question, so absence defaults to `single` (the schema marks it required).
+    // An explicit unknown kind is different and must be refused.
+    let kind = match object.get("kind") {
+        None => Some(ClarificationQuestionKind::Single),
+        Some(serde_json::Value::String(text)) => match text.as_str() {
+            "single" => Some(ClarificationQuestionKind::Single),
+            "multi" => Some(ClarificationQuestionKind::Multi),
+            "text" => Some(ClarificationQuestionKind::Text),
+            other => {
+                errors.push(
+                    Some(index),
+                    "invalid_kind",
+                    format!(
+                        "questions[{index}].kind is {other:?}; expected \"single\", \"multi\" or \
+                         \"text\""
+                    ),
+                );
+                None
+            }
+        },
+        Some(other) => {
+            errors.push(
+                Some(index),
+                "invalid_field_type",
+                format!(
+                    "questions[{index}].kind must be a string (got {})",
+                    json_type_name(other)
+                ),
+            );
+            None
+        }
+    };
+    let kind_label = match kind {
+        Some(ClarificationQuestionKind::Single) => "single",
+        Some(ClarificationQuestionKind::Multi) => "multi",
+        Some(ClarificationQuestionKind::Text) => "text",
+        None => "",
+    };
+    let mut options = Vec::new();
+    match object.get("options") {
+        None => {
+            if matches!(
+                kind,
+                Some(ClarificationQuestionKind::Single) | Some(ClarificationQuestionKind::Multi)
+            ) {
+                errors.push(
+                    Some(index),
+                    "missing_required",
+                    format!(
+                        "questions[{index}].options is required for kind \"{kind_label}\" and \
+                         must be a non-empty array of strings"
+                    ),
+                );
+            }
+        }
+        Some(value) => {
+            let path = format!("questions[{index}].options");
+            if let Some(parsed) = parse_option_list(value, &path, Some(index), errors) {
+                if parsed.is_empty() {
+                    if matches!(
+                        kind,
+                        Some(ClarificationQuestionKind::Single)
+                            | Some(ClarificationQuestionKind::Multi)
+                    ) {
+                        errors.push(
+                            Some(index),
+                            "empty_options",
+                            format!(
+                                "questions[{index}].options must contain at least one option for \
+                                 kind \"{kind_label}\""
+                            ),
+                        );
+                    }
+                } else if kind == Some(ClarificationQuestionKind::Text) {
+                    errors.push(
+                        Some(index),
+                        "options_not_allowed",
+                        format!(
+                            "questions[{index}].options is only valid for kind \"single\" or \
+                             \"multi\", not \"text\""
+                        ),
+                    );
+                } else {
+                    options = parsed;
+                }
+            }
+        }
+    }
+    let allow_other = match object.get("allow_other") {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(other) => {
+            errors.push(
+                Some(index),
+                "invalid_field_type",
+                format!(
+                    "questions[{index}].allow_other must be a boolean (got {})",
+                    json_type_name(other)
+                ),
+            );
+            false
+        }
+    };
+    let min = optional_u32_field(object, "min_choices", index, errors);
+    let max = optional_u32_field(object, "max_choices", index, errors);
+    if let (Some(Some(min)), Some(Some(max))) = (min, max)
+        && min > max
+    {
+        errors.push(
+            Some(index),
+            "invalid_choices_range",
+            format!("questions[{index}].min_choices ({min}) exceeds max_choices ({max})"),
+        );
+    }
+    let min_choices = min.flatten().unwrap_or(0);
+    let max_choices = max.flatten();
+    if errors.messages.len() != before || kind.is_none() {
+        return None;
+    }
+    Some(ClarificationQuestion {
+        header,
+        question,
+        kind: kind.unwrap_or_default(),
+        options,
+        allow_other,
+        min_choices,
+        max_choices,
+    })
+}
+
+/// Validate a complete `request_user_input` / `ask_user` argument object
+/// against the shared injected-tool schema. Every violation is collected into
+/// one refusal; a partially valid call is never opened as an interaction.
+fn parse_user_input_arguments(
+    arguments: &serde_json::Value,
+) -> Result<ParsedUserInput, ArgumentRejection> {
+    let mut errors = ValidationErrors::default();
+    let Some(root) = arguments.as_object() else {
+        errors.push(
+            None,
+            "invalid_arguments",
+            format!(
+                "arguments must be a JSON object (got {})",
+                json_type_name(arguments)
+            ),
+        );
+        return Err(errors.into_rejection());
+    };
+    let unknown: Vec<&str> = root
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "question" | "options" | "questions"))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        errors.push_fields(
+            None,
+            "unknown_field",
+            unknown.len(),
+            format!(
+                "unknown top-level field(s) {}; allowed fields are question, options, questions",
+                unknown
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+    let mut question = String::new();
+    if let Some(value) = root.get("question") {
+        match value.as_str() {
+            Some(text) => question = text.trim().to_string(),
+            None => errors.push(
+                None,
+                "invalid_field_type",
+                format!(
+                    "`question` must be a string (got {})",
+                    json_type_name(value)
+                ),
+            ),
+        }
+    }
+    let mut options = Vec::new();
+    let options_present = root.contains_key("options");
+    if let Some(value) = root.get("options")
+        && let Some(parsed) = parse_option_list(value, "options", None, &mut errors)
+    {
+        options = parsed;
+    }
+    let mut questions = Vec::new();
+    match root.get("questions") {
+        None => {
+            if question.is_empty() && options.is_empty() && errors.is_empty() {
+                errors.push(
+                    None,
+                    "nothing_asked",
+                    "needs a non-empty `question`, `options`, or a usable `questions` item"
+                        .to_string(),
+                );
+            }
+        }
+        Some(raw) => {
+            let items = match raw.as_array() {
+                Some(items) => Some(items),
+                None => {
+                    errors.push(
+                        None,
+                        "invalid_questions",
+                        format!(
+                            "`questions` must be an array of question objects (got {})",
+                            json_type_name(raw)
+                        ),
+                    );
+                    None
+                }
+            };
+            if let Some(items) = items {
+                if items.is_empty() {
+                    errors.push(
+                        None,
+                        "empty_questions",
+                        "`questions` was an empty array. Provide at least one question, or use \
+                         the top-level `question` field"
+                            .to_string(),
+                    );
+                } else if items.len() > USER_INPUT_MAX_QUESTIONS {
+                    errors.push(
+                        None,
+                        "too_many_questions",
+                        format!(
+                            "`questions` carries {} items; at most {USER_INPUT_MAX_QUESTIONS} \
+                             can be asked in one interaction",
+                            items.len()
+                        ),
+                    );
+                } else {
+                    if options_present && !options.is_empty() {
+                        errors.push(
+                            None,
+                            "conflicting_shape",
+                            "`options` belongs to the single-question shape and cannot be \
+                             combined with `questions`; put options on each question"
+                                .to_string(),
+                        );
+                    }
+                    for (index, item) in items.iter().enumerate() {
+                        if let Some(parsed) = parse_question_item(index, item, &mut errors) {
+                            questions.push(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.into_rejection());
+    }
+    Ok(ParsedUserInput {
+        question,
+        options,
+        questions,
+    })
+}
+
+/// Write the refusal to the controlled developer trace. Only structural facts
+/// (indices, kinds, counts and field-addressed text) are recorded — never the
+/// user's answer, credentials, or option bodies.
+fn log_argument_rejection(
+    call: &ToolCall,
+    request_id: &ClarificationId,
+    rejection: &ArgumentRejection,
+) {
+    tracing::warn!(
+        event = "clarification_arguments_rejected",
+        tool = %call.name,
+        schema_version = USER_INPUT_SCHEMA_VERSION,
+        request_id = %request_id,
+        call_id = %call.id,
+        error_kind = rejection.error_kind,
+        question_index = ?rejection.question_index,
+        rejected_fields = rejection.rejected_fields,
+        outcome = "rejected",
+        detail = %rejection.message
+    );
 }
 
 /// Plain words for why a run ended, for a parent model rather than a log.
@@ -308,46 +713,27 @@ impl Executor {
         if cancellation.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let mut question = call
-            .arguments
-            .get("question")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let options: Vec<String> = call
-            .arguments
-            .get("options")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let questions = match parse_clarification_questions(&call.arguments) {
+        let request_id = ClarificationId::generate();
+        let ParsedUserInput {
+            mut question,
+            options,
+            questions,
+        } = match parse_user_input_arguments(&call.arguments) {
             Ok(parsed) => parsed,
-            Err(message) => {
+            Err(rejection) => {
+                // A schema violation is a real tool error the model must repair;
+                // it never opens an interaction and never becomes an adjustment
+                // note glued onto a user answer. Developers keep the structured
+                // facts in the controlled trace.
+                log_argument_rejection(call, &request_id, &rejection);
                 return Ok(AskUserReply {
-                    content: message,
+                    content: rejection.message,
                     answer: None,
                     images: Vec::new(),
                     is_error: true,
                 });
             }
         };
-        if question.is_empty() && options.is_empty() && questions.questions.is_empty() {
-            return Ok(AskUserReply {
-                content: "request_user_input needs a non-empty `question`, `options`, or a usable \
-                          `questions` item — nothing was asked."
-                    .to_string(),
-                answer: None,
-                images: Vec::new(),
-                is_error: true,
-            });
-        }
-        let dropped_note = questions.dropped_note();
-        let questions = questions.questions;
         // A multi-question call may omit the headline. The interaction still
         // needs one: it is the transcript row's summary and the engine's
         // record of what was asked. Derive it from the tab labels rather than
@@ -367,7 +753,7 @@ impl Executor {
                 .join(" / ");
         }
         let request = ClarificationRequest {
-            id: ClarificationId::generate(),
+            id: request_id,
             turn_id: None,
             tool: call.name.clone(),
             call_id: call.id.to_string(),
@@ -392,7 +778,8 @@ impl Executor {
                 // An answer made only of pictures still carries a truthful
                 // one-sentence result; the pictures themselves follow as user
                 // content for providers that cannot nest images in a tool
-                // result.
+                // result. The user's words are the entire result: no internal
+                // validation or adjustment text is appended to them.
                 let content = leveler_execution::answered_result_text(&text, reply.images.len());
                 let images = reply
                     .images
@@ -415,7 +802,8 @@ impl Executor {
                 });
                 (content, answer, images)
             }
-            crate::executor::ClarifyOutcome::Answered(_) | crate::executor::ClarifyOutcome::Skipped => {
+            crate::executor::ClarifyOutcome::Answered(_)
+            | crate::executor::ClarifyOutcome::Skipped => {
                 // One spelling of the skip note, shared with the durable
                 // recovery path that replays it.
                 (
@@ -425,25 +813,16 @@ impl Executor {
                 )
             }
             crate::executor::ClarifyOutcome::Unattended => (
-                "No user is available to answer in this unattended run — this is NOT a user reply. \
-                 Continue only if the task can be completed without this information; otherwise \
-                 finish what is safely possible and state explicitly what is missing instead of guessing."
-                    .to_string(),
+                leveler_execution::UNATTENDED_NOTE.to_string(),
                 None,
                 Vec::new(),
             ),
             crate::executor::ClarifyOutcome::TimedOut => (
-                "The user did not respond in time — this is NOT a user reply. Continue only if the \
-                 task can proceed without the answer; otherwise state explicitly what is missing."
-                    .to_string(),
+                leveler_execution::TIMED_OUT_NOTE.to_string(),
                 None,
                 Vec::new(),
             ),
             crate::executor::ClarifyOutcome::Cancelled => return Err(AgentError::Cancelled),
-        };
-        let content = match dropped_note {
-            Some(note) => format!("{content}\n\n{note}"),
-            None => content,
         };
         Ok(AskUserReply {
             content,
@@ -1414,16 +1793,29 @@ mod reviewer_wall_budget_tests {
 
 #[cfg(test)]
 mod clarification_question_tests {
-    use super::parse_clarification_questions;
+    use super::{USER_INPUT_MAX_OPTION_CHARS, parse_user_input_arguments};
     use leveler_execution::{ClarificationQuestion, ClarificationQuestionKind};
     use serde_json::json;
 
+    fn rejected(args: &serde_json::Value) -> super::ArgumentRejection {
+        parse_user_input_arguments(args).expect_err("this argument shape must be refused")
+    }
+
     #[test]
-    fn no_questions_key_is_the_legacy_single_question_shape() {
-        let args = json!({"question": "选哪个？", "options": ["A", "B"]});
-        let parsed = parse_clarification_questions(&args).unwrap();
+    fn legacy_single_shape_keeps_string_options_in_order() {
+        let args = json!({"question": "选哪个？", "options": ["  B  ", "A"]});
+        let parsed = parse_user_input_arguments(&args).unwrap();
         assert!(parsed.questions.is_empty());
-        assert!(parsed.dropped.is_empty());
+        assert_eq!(parsed.question, "选哪个？");
+        assert_eq!(parsed.options, vec!["B".to_string(), "A".to_string()]);
+    }
+
+    #[test]
+    fn legacy_single_free_text_needs_no_options() {
+        let parsed = parse_user_input_arguments(&json!({"question": "你的名字？"})).unwrap();
+        assert_eq!(parsed.question, "你的名字？");
+        assert!(parsed.options.is_empty());
+        assert!(parsed.questions.is_empty());
     }
 
     #[test]
@@ -1440,7 +1832,7 @@ mod clarification_question_tests {
             }],
         });
         assert_eq!(
-            parse_clarification_questions(&args).unwrap().questions,
+            parse_user_input_arguments(&args).unwrap().questions,
             vec![ClarificationQuestion {
                 header: "验证范围".into(),
                 question: "需要跑哪些验证？".into(),
@@ -1453,129 +1845,234 @@ mod clarification_question_tests {
         );
     }
 
-    /// A missing kind is the compatibility case: the model asked a choice
-    /// question and omitted the label, so it reads as single. An explicit but
-    /// unknown kind is not the same fact — mapping `checkbox` to single would
-    /// silently change the interaction the model asked for.
     #[test]
-    fn a_missing_kind_reads_as_single() {
+    fn multiple_questions_keep_their_own_option_groups() {
+        let args = json!({
+            "question": "需要你的选择",
+            "questions": [
+                {"header": "一", "question": "第一问", "kind": "single", "options": ["A", "B"]},
+                {"header": "二", "question": "第二问", "kind": "multi", "options": ["C", "D", "E"]},
+                {"header": "三", "question": "第三问", "kind": "text"}
+            ],
+        });
+        let parsed = parse_user_input_arguments(&args).unwrap();
+        assert_eq!(parsed.question, "需要你的选择");
+        assert_eq!(parsed.questions.len(), 3);
+        assert_eq!(parsed.questions[0].options, vec!["A", "B"]);
+        assert_eq!(parsed.questions[1].options, vec!["C", "D", "E"]);
+        assert_eq!(parsed.questions[2].kind, ClarificationQuestionKind::Text);
+        assert!(parsed.questions[2].options.is_empty());
+    }
+
+    /// A missing kind is the compatibility case: pre-kind callers asked a
+    /// choice question and omitted the label. An explicit unknown kind is a
+    /// different fact and is refused.
+    #[test]
+    fn a_missing_kind_reads_as_single_and_unknown_kind_is_refused() {
         let args = json!({"questions": [{"question": "选哪个？", "options": ["A"]}]});
-        let parsed = parse_clarification_questions(&args).unwrap();
-        assert_eq!(parsed.questions[0].kind, ClarificationQuestionKind::Single);
-    }
-
-    #[test]
-    fn an_unknown_kind_is_dropped_with_a_visible_note() {
-        let args = json!({
-            "questions": [{"question": "选哪个？", "kind": "checkbox", "options": ["A"]}],
-        });
-        let error = parse_clarification_questions(&args)
-            .expect_err("an unusable item must be refused, not asked");
-        assert!(error.contains("checkbox"), "{error}");
-        assert!(error.contains("questions[0]"), "{error}");
-        assert!(error.contains("nothing was asked"), "{error}");
-    }
-
-    /// A malformed options value is not "no options": the user would silently
-    /// receive a free-text tab where the model asked for choices.
-    #[test]
-    fn a_non_array_options_value_is_dropped_with_a_visible_note() {
-        let args = json!({
-            "questions": [
-                {"question": "选哪个？", "kind": "single", "options": "A,B"},
-                {"question": "保留吗？", "kind": "single", "options": ["是", "否"]},
-            ],
-        });
-        let parsed = parse_clarification_questions(&args).unwrap();
-        assert_eq!(parsed.questions.len(), 1);
-        assert_eq!(parsed.questions[0].question, "保留吗？");
-        let note = parsed.dropped_note().expect("the drop is reported");
-        assert!(note.contains("questions[0]"), "{note}");
-        assert!(note.contains("options"), "{note}");
-    }
-
-    /// A non-string option cannot be shown. It is removed visibly; the usable
-    /// choices stay, so one malformed entry does not discard the question.
-    #[test]
-    fn a_non_string_option_is_reported_while_valid_choices_stay() {
-        let args = json!({
-            "questions": [{"question": "选哪个？", "kind": "single", "options": ["A", 7, "B"]}],
-        });
-        let parsed = parse_clarification_questions(&args).unwrap();
         assert_eq!(
-            parsed.questions[0].options,
-            vec!["A".to_string(), "B".to_string()]
+            parse_user_input_arguments(&args).unwrap().questions[0].kind,
+            ClarificationQuestionKind::Single
         );
-        let note = parsed.dropped_note().expect("the removal is reported");
-        assert!(note.contains("option"), "{note}");
-        assert!(note.contains("questions[0]"), "{note}");
+        let error = rejected(&json!({
+            "questions": [{"question": "选哪个？", "kind": "checkbox", "options": ["A"]}],
+        }));
+        assert!(error.message.contains("checkbox"), "{}", error.message);
+        assert!(error.message.contains("questions[0]"), "{}", error.message);
     }
 
-    /// A question with neither a prompt nor options is not shown, but the
-    /// model is told which item was dropped. Silence is the defect; an empty
-    /// tab is the other failure this avoids.
+    /// The real session shape: the model sent three option objects with a
+    /// `question` field instead of plain strings. Dropping all three opened a
+    /// question that silently lost the choices the model asked for, and the
+    /// diagnostic note later appeared inside the user's answer.
     #[test]
-    fn an_empty_question_is_dropped_with_a_visible_note() {
+    fn object_options_are_refused_instead_of_silently_removed() {
         let args = json!({
-            "questions": [
-                {"header": "空", "kind": "single"},
-                {"header": "真", "question": "有内容吗？", "kind": "text"},
-            ],
+            "questions": [{
+                "header": "拉取方式",
+                "kind": "single",
+                "question": "本地有未提交改动，你希望如何处理？",
+                "options": [
+                    {"question": "临时 stash 本地改动，快进拉取后再恢复？"},
+                    {"question": "先提交本地改动，再 pull 远端？"},
+                    {"question": "放弃本地未提交改动，直接快进？"}
+                ]
+            }],
         });
-        let parsed = parse_clarification_questions(&args).unwrap();
-        assert_eq!(parsed.questions.len(), 1);
-        assert_eq!(parsed.questions[0].header, "真");
-        let note = parsed.dropped_note().expect("the drop is reported");
-        assert!(note.contains("questions[0]"), "{note}");
-        assert!(note.contains("NOT shown"), "{note}");
+        let rejection = rejected(&args);
+        assert!(
+            rejection.message.contains("questions[0].options[0]"),
+            "{rejection:?}"
+        );
+        assert!(
+            rejection.message.contains("must be a string"),
+            "{rejection:?}"
+        );
+        assert!(
+            rejection.message.contains("nothing was asked"),
+            "{rejection:?}"
+        );
+        assert_eq!(rejection.error_kind, "invalid_option_type");
+        assert_eq!(rejection.question_index, Some(0));
+        assert_eq!(rejection.rejected_fields, 3);
+        assert!(
+            !rejection.message.contains("were adjusted") && !rejection.message.contains("Note:"),
+            "the refusal must be a tool error, not a user-facing diagnostic: {rejection:?}"
+        );
     }
 
-    /// Options are model-authored: blank entries are not choices.
+    /// A formal object option shape is still outside the authoritative string
+    /// contract. Refuse it with the field path rather than coercing it.
     #[test]
-    fn blank_options_are_dropped_and_trimmed() {
+    fn label_value_object_option_is_refused_with_its_field_path() {
         let args = json!({
-            "questions": [{"question": "选哪个？", "options": ["  A  ", "", "   ", "B"]}],
+            "question": "Merge or cancel?",
+            "options": [
+                {"label": "Merge", "value": "merge"},
+                {"label": "Cancel", "value": "cancel"}
+            ]
         });
-        assert_eq!(
-            parse_clarification_questions(&args).unwrap().questions[0].options,
-            vec!["A".to_string(), "B".to_string()]
+        let rejection = rejected(&args);
+        assert!(rejection.message.contains("options[0]"), "{rejection:?}");
+        assert!(
+            rejection.message.contains("must be a string"),
+            "{rejection:?}"
+        );
+        assert_eq!(rejection.rejected_fields, 2);
+    }
+
+    /// A single/multi choice with no options would silently become a text
+    /// question in the client. That changes what the model asked for.
+    #[test]
+    fn choice_question_without_options_is_refused() {
+        for args in [
+            json!({"questions": [{"question": "选哪个？", "kind": "single"}]}),
+            json!({"questions": [{"question": "选哪些？", "kind": "multi", "options": []}]}),
+        ] {
+            let rejection = rejected(&args);
+            assert!(rejection.message.contains("options"), "{rejection:?}");
+            assert!(
+                rejection.message.contains("nothing was asked"),
+                "{rejection:?}"
+            );
+        }
+    }
+
+    /// The schema declares `additionalProperties: false`; an unknown field
+    /// that could change the interaction must not be silently ignored.
+    #[test]
+    fn unknown_fields_are_refused_at_both_levels() {
+        let error = rejected(&json!({
+            "questions": [{
+                "question": "选哪个？",
+                "kind": "single",
+                "options": ["A", "B"],
+                "multi_select": true
+            }],
+        }));
+        assert!(error.message.contains("multi_select"), "{}", error.message);
+        let root = rejected(&json!({
+            "question": "选哪个？",
+            "options": ["A", "B"],
+            "extra": true
+        }));
+        assert!(root.message.contains("`extra`"), "{}", root.message);
+        assert_eq!(root.error_kind, "unknown_field");
+    }
+
+    #[test]
+    fn missing_or_wrong_typed_fields_are_refused() {
+        for args in [
+            json!({"questions": [{"question": "选哪个？", "kind": "single", "options": ["A"], "header": 7}]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "single", "options": ["A"], "allow_other": "yes"}]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "single", "options": ["A"], "min_choices": "one"}]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "single", "options": ["A"], "max_choices": -1}]}),
+            json!({"questions": [{"question": 7, "kind": "single", "options": ["A"]}]}),
+            json!({"questions": [{"kind": "single", "options": ["A"]}]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "text", "options": ["A"]}]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "multi", "options": ["A", "B"], "min_choices": 2, "max_choices": 1}]}),
+            json!({"questions": ["not an object"]}),
+            json!({"questions": [{"question": "选哪个？", "kind": "single", "options": "A,B"}]}),
+        ] {
+            let rejection = rejected(&args);
+            assert!(
+                rejection.message.starts_with("request_user_input:"),
+                "{rejection:?}"
+            );
+            assert!(
+                rejection.message.contains("nothing was asked"),
+                "{rejection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_duplicate_and_oversized_options_are_refused() {
+        let blank = rejected(&json!({
+            "questions": [{"question": "选哪个？", "kind": "single", "options": ["A", "", "B"]}],
+        }));
+        assert!(blank.message.contains("options[1]"), "{}", blank.message);
+
+        let duplicate = rejected(&json!({
+            "questions": [{"question": "选哪个？", "kind": "single", "options": ["A", " A ", "B"]}],
+        }));
+        assert!(
+            duplicate
+                .message
+                .contains("duplicates questions[0].options[0]"),
+            "{}",
+            duplicate.message
+        );
+
+        let long = "x".repeat(USER_INPUT_MAX_OPTION_CHARS + 1);
+        let oversized = rejected(&json!({
+            "questions": [{"question": "选哪个？", "kind": "single", "options": ["A", long]}],
+        }));
+        assert!(
+            oversized.message.contains("exceeds"),
+            "{}",
+            oversized.message
         );
     }
 
     /// Nothing usable is a refusal, not an empty interaction. Each shape names
     /// the field so the model can repair it without guessing.
     #[test]
-    fn a_questions_value_with_nothing_usable_is_refused() {
+    fn unusable_shapes_are_refused_with_nothing_asked() {
         for args in [
+            json!({}),
             json!({"questions": "two"}),
             json!({"questions": []}),
             json!({"questions": [1, 2]}),
             json!({"questions": [{"kind": "text"}]}),
+            json!([]),
         ] {
-            let error = parse_clarification_questions(&args)
-                .expect_err("an unusable questions value must be refused");
+            let rejection = rejected(&args);
             assert!(
-                error.contains("request_user_input"),
-                "the refusal names the tool: {error}"
+                rejection.message.contains("request_user_input"),
+                "the refusal names the tool: {rejection:?}"
             );
-            assert!(error.contains("nothing was asked"), "{error}");
+            assert!(
+                rejection.message.contains("nothing was asked"),
+                "{rejection:?}"
+            );
         }
     }
 
-    /// A single malformed item among valid ones is reported, not fatal: the
-    /// user can still answer the usable questions, and the model learns what
-    /// was left out.
+    /// One invalid item refuses the whole interaction: the user never sees a
+    /// subset of the questions the model thought it asked.
     #[test]
-    fn a_partial_drop_keeps_the_usable_questions() {
-        let args = json!({
+    fn one_invalid_item_refuses_the_whole_call() {
+        let rejection = rejected(&json!({
             "questions": [
                 {"question": "保留吗？", "kind": "single", "options": ["是", "否"]},
-                {"kind": "text"},
+                {"kind": "text"}
             ],
-        });
-        let parsed = parse_clarification_questions(&args).unwrap();
-        assert_eq!(parsed.questions.len(), 1);
-        assert_eq!(parsed.dropped.len(), 1);
-        assert!(parsed.dropped[0].contains("questions[1]"));
+        }));
+        assert!(rejection.message.contains("questions[1]"), "{rejection:?}");
+        assert!(
+            rejection.message.contains("nothing was asked"),
+            "{rejection:?}"
+        );
     }
 }

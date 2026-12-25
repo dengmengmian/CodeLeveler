@@ -6687,6 +6687,23 @@ mod tests {
         );
     }
 
+    /// Opening words never decide what is a diagnostic: a person's answer that
+    /// itself starts with `Note:` must render exactly as they wrote it.
+    #[test]
+    fn an_answer_starting_with_note_is_rendered_verbatim() {
+        let mut c = call(
+            "request_user_input",
+            r#"{"question":"补充说明是什么？","options":["没有"]}"#,
+            ToolStatus::Ok,
+        );
+        c.preview = Some("Note: 这是用户自己的说明，不是运行时诊断。".into());
+        let text = render_group_text(&group(vec![c]), 120, Locale::Zh).join("\n");
+        assert!(
+            text.contains("→ Note: 这是用户自己的说明，不是运行时诊断。"),
+            "a real user answer must not be filtered by its prefix: {text}"
+        );
+    }
+
     fn clarification_call(
         arguments: serde_json::Value,
         preview: impl Into<String>,

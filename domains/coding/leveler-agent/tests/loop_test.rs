@@ -7090,6 +7090,24 @@ impl leveler_agent::Clarifier for RecordingClarifier {
     }
 }
 
+/// Captures the full request the runtime presented and answers with a fixed
+/// user reply, so assertions can observe both halves without a UI.
+struct FixedClarifier {
+    asked: Arc<Mutex<Vec<leveler_agent::ClarificationRequest>>>,
+    outcome: leveler_agent::ClarifyOutcome,
+}
+
+#[async_trait]
+impl leveler_agent::Clarifier for FixedClarifier {
+    async fn clarify(
+        &self,
+        request: &leveler_agent::ClarificationRequest,
+    ) -> leveler_agent::ClarifyOutcome {
+        self.asked.lock().unwrap().push(request.clone());
+        self.outcome.clone()
+    }
+}
+
 #[tokio::test]
 async fn slash_skill_injects_full_body_into_turn() {
     // `/demo` must put SKILL.md body into the model transcript without load_skill.
@@ -7234,6 +7252,224 @@ async fn a_clarification_and_its_answer_reach_the_event_stream() {
         !result.2,
         "an answered question is not an error: {result:?}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The real regression: object options were dropped, the question still
+/// opened, and the adjustment note was appended to the user's answer. The
+/// schema contract now refuses the call before any interaction opens, reports
+/// a real tool error to the model, and leaves no diagnostic in the result the
+/// transcript/UI projects.
+#[tokio::test]
+async fn object_options_refuse_the_call_without_opening_or_leaking_a_note() {
+    let dir = std::env::temp_dir().join(format!(
+        "leveler-agent-qcontract-{}",
+        std::process::id() as u64 * 71 + 13
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let workspace = Workspace::new(&dir).unwrap();
+    let tool_context =
+        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
+
+    let responses = vec![
+        assistant_tool_call(
+            "q1",
+            "request_user_input",
+            serde_json::json!({
+                "questions": [{
+                    "header": "拉取方式",
+                    "kind": "single",
+                    "question": "本地有未提交改动，你希望如何处理？",
+                    "options": [
+                        {"question": "临时 stash 本地改动，快进拉取后再恢复？"},
+                        {"question": "先提交本地改动，再 pull 远端？"},
+                        {"question": "放弃本地未提交改动，直接快进？"}
+                    ]
+                }]
+            }),
+        ),
+        assistant_text("recovered"),
+    ];
+    let runtime = Arc::new(MockRuntime::new(responses));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        tool_context,
+        ModelRef::new("mock", "m"),
+        10,
+    )
+    .with_clarifier(Arc::new(FixedClarifier {
+        asked: asked.clone(),
+        outcome: leveler_agent::ClarifyOutcome::Answered(leveler_agent::ClarificationReply::text(
+            "should not be asked",
+        )),
+    }));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    executor
+        .run(
+            "solve the task",
+            &mut |event| {
+                if let leveler_agent::AgentEvent::ToolResult {
+                    name,
+                    preview,
+                    is_error,
+                    ..
+                } = event
+                    && name == "request_user_input"
+                {
+                    sink.lock().unwrap().push((preview, is_error));
+                }
+            },
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "an invalid question call must not open any user interaction"
+    );
+    let events = events.lock().unwrap().clone();
+    assert_eq!(
+        events.len(),
+        1,
+        "one refusal result was recorded: {events:?}"
+    );
+    let (preview, is_error) = &events[0];
+    assert!(is_error, "the refusal is a real tool error: {preview}");
+    assert!(preview.contains("questions[0].options[0]"), "{preview}");
+    assert!(preview.contains("must be a string"), "{preview}");
+    assert!(preview.contains("nothing was asked"), "{preview}");
+    assert!(!preview.contains("Note:"), "{preview}");
+    assert!(!preview.contains("were adjusted"), "{preview}");
+    assert!(
+        !preview.contains("non-string option(s) removed"),
+        "{preview}"
+    );
+
+    let requests = runtime.recorded_requests();
+    let second = requests.get(1).expect("the model gets a second round");
+    let tool_text = second
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .find_map(|part| match part {
+            ContentPart::ToolResult { result } if result.call_id.as_str() == "q1" => {
+                Some(result.content.clone())
+            }
+            _ => None,
+        })
+        .expect("the refusal reaches the model as the tool result");
+    assert!(tool_text.contains("questions[0].options[0]"), "{tool_text}");
+    assert!(!tool_text.contains("Note:"), "{tool_text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Valid choice options survive in order, and the user's own reply is the
+/// entire tool result — no internal diagnostic is appended to it.
+#[tokio::test]
+async fn valid_options_and_user_answer_survive_without_diagnostic_text() {
+    let dir = std::env::temp_dir().join(format!(
+        "leveler-agent-qvalid-{}",
+        std::process::id() as u64 * 73 + 17
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let workspace = Workspace::new(&dir).unwrap();
+    let tool_context =
+        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
+
+    let responses = vec![
+        assistant_tool_call(
+            "q1",
+            "request_user_input",
+            serde_json::json!({
+                "questions": [{
+                    "header": "拉取方式",
+                    "kind": "single",
+                    "question": "本地有 9 个未提交改动文件，你希望如何处理？",
+                    "options": [
+                        "临时 stash 后快进拉取再恢复",
+                        "先提交本地改动再 pull 远端",
+                        "放弃本地未提交改动"
+                    ]
+                }]
+            }),
+        ),
+        assistant_text("done"),
+    ];
+    let runtime = Arc::new(MockRuntime::new(responses));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        tool_context,
+        ModelRef::new("mock", "m"),
+        10,
+    )
+    .with_clarifier(Arc::new(FixedClarifier {
+        asked: asked.clone(),
+        outcome: leveler_agent::ClarifyOutcome::Answered(leveler_agent::ClarificationReply::text(
+            "留到下一轮处理",
+        )),
+    }));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    executor
+        .run(
+            "solve the task",
+            &mut |event| {
+                if let leveler_agent::AgentEvent::ToolResult {
+                    name,
+                    preview,
+                    is_error,
+                    ..
+                } = event
+                    && name == "request_user_input"
+                {
+                    sink.lock().unwrap().push((preview, is_error));
+                }
+            },
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].questions[0].options,
+        vec![
+            "临时 stash 后快进拉取再恢复".to_string(),
+            "先提交本地改动再 pull 远端".to_string(),
+            "放弃本地未提交改动".to_string()
+        ]
+    );
+    let events = events.lock().unwrap().clone();
+    let (preview, is_error) = events.first().expect("a tool result was recorded");
+    assert!(!is_error);
+    assert_eq!(preview, "留到下一轮处理");
+    assert!(!preview.contains("Note:") && !preview.contains("adjusted"));
+
+    let requests = runtime.recorded_requests();
+    let second = requests.get(1).expect("the model gets the answer");
+    let tool_text = second
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .find_map(|part| match part {
+            ContentPart::ToolResult { result } if result.call_id.as_str() == "q1" => {
+                Some(result.content.clone())
+            }
+            _ => None,
+        })
+        .expect("the answer reaches the model");
+    assert_eq!(tool_text, "留到下一轮处理");
     std::fs::remove_dir_all(&dir).ok();
 }
 

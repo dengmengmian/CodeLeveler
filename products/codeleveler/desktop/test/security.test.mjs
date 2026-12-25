@@ -353,7 +353,8 @@ test('clarification answers and goals may carry registered pictures',()=>{
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'use this',attachments:[image],session_id:'s1'}),()=>true));
  // An image-only answer is a real answer for an open question.
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'',attachments:[image],session_id:'s1'}),()=>true));
- assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'',attachments:[],session_id:'s1'}),()=>true));
+ // An empty answer with no pictures is the explicit skip (same contract as TUI Esc).
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'',attachments:[],session_id:'s1'}),()=>true));
  assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'x',attachments:[{...image,kind:'text_file'}],session_id:'s1'}),()=>true));
  assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'x',attachments:[image],session_id:'s1'}),()=>false));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'run_goal',session_id:'s1',content:'fix layout',attachments:[image],require_new_turn:false}),()=>true));
