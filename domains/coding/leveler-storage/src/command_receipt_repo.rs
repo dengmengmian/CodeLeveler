@@ -71,6 +71,19 @@ impl<'a> CommandReceiptRepository<'a> {
         }
     }
 
+    /// Whether any durable command receipt already owns this logical command
+    /// identity. Used by a host that needs to report whether an identified
+    /// session creation actually inserted a new aggregate or replayed one.
+    pub async fn receipt_exists(&self, command_id: &CommandId) -> Result<bool, StorageError> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id = ?1)",
+        )
+        .bind(command_id.as_str())
+        .fetch_one(self.db.pool())
+        .await?;
+        Ok(exists != 0)
+    }
+
     /// Classify an existing terminal receipt without creating or claiming one.
     /// `None` means either unseen or explicitly retryable (`failed`), so the
     /// caller must perform normal command validation before calling `admit`.

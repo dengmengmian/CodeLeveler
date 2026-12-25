@@ -16,11 +16,12 @@ use leveler_client_protocol::{CommandId, PermissionProfile as WireMode, RuntimeE
 use leveler_local_transport::{
     CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
 };
-use leveler_storage::{SessionIdentity, SessionRepository};
+use leveler_storage::{SessionAutomaticBehavior, SessionIdentity, SessionRepository};
+use sha2::{Digest, Sha256};
 
 use crate::bot::BotError;
 use crate::bot::policy::{self, BotRuntimeContext};
-use crate::bot::store::{BotRecord, BotStore};
+use crate::bot::store::{BotCommandClaim, BotRecord, BotStore};
 
 use super::InProcessRuntimeClient;
 
@@ -94,28 +95,7 @@ impl InProcessRuntimeClient {
             }
             BotRequest::Create { request_id, create } => {
                 let store = self.bot_store()?;
-                if let Some(request_id) = request_id.as_ref()
-                    && let Some(result) = store.command_result(request_id.as_str())?
-                    && let Some(id) = result.get("bot_id").and_then(serde_json::Value::as_str)
-                {
-                    let record = store.get(&BotId::new(id))?.ok_or_else(|| {
-                        BotError::not_found(format!(
-                            "Bot {id} from the recorded create no longer exists"
-                        ))
-                    })?;
-                    return Ok(BotResponse::Bot {
-                        bot: Box::new(self.bot_view(&store, &record).await?),
-                    });
-                }
-                let record = self.create_bot(&store, create).await?;
-                if let Some(request_id) = request_id {
-                    store.record_command_result(
-                        request_id.as_str(),
-                        Some(&record.id),
-                        "create",
-                        &serde_json::json!({"bot_id": record.id}),
-                    )?;
-                }
+                let record = self.create_bot(&store, create, request_id.as_ref()).await?;
                 Ok(BotResponse::Bot {
                     bot: Box::new(self.bot_view(&store, &record).await?),
                 })
@@ -153,7 +133,15 @@ impl InProcessRuntimeClient {
                 {
                     Ok(record) => record,
                     Err(error) => {
-                        self.restore_policy(&record);
+                        // A concurrent writer may have committed a different
+                        // config after this request read its snapshot. Restore
+                        // the policy of the CURRENT committed row, not the
+                        // stale pre-update snapshot (which could widen or keep
+                        // stale scopes until the next turn).
+                        match store.get(&record.id) {
+                            Ok(Some(current)) => self.restore_policy(&current),
+                            _ => self.restore_policy(&record),
+                        }
                         return Err(error);
                     }
                 };
@@ -284,50 +272,108 @@ impl InProcessRuntimeClient {
                 // a tampered SOUL must never leave a created session behind.
                 store.read_soul(&record)?;
                 self.require_accessible(&record, "open")?;
-                if let Some(request_id) = request_id.as_ref()
-                    && let Some(result) = store.command_result(request_id.as_str())?
-                    && let Some(stored) =
-                        result.get("session_id").and_then(serde_json::Value::as_str)
+                if let Some(session_id) = session_id.as_ref()
+                    && !self
+                        .session_belongs_to_bot(session_id, &record.id, &store)
+                        .await?
                 {
-                    let session_id = SessionId::new(stored.to_owned());
-                    let belongs = self
-                        .session_belongs_to_bot(&session_id, &record.id, &store)
-                        .await?;
-                    if belongs {
-                        self.mark_bot_session(&session_id, &record.id);
-                        return Ok(BotResponse::Chat {
-                            bot_id: record.id.clone(),
-                            session_id,
-                            created: false,
-                            bot: Box::new(self.bot_view(&store, &record).await?),
-                        });
+                    return Err(BotError::not_found(format!(
+                        "session {session_id} is not a conversation of Bot {}",
+                        record.name
+                    )));
+                }
+                let actor = "user:local";
+                let fingerprint = if request_id.is_some() {
+                    Some(command_fingerprint(&serde_json::json!({
+                        "action": "open_chat",
+                        "bot_id": record.id,
+                        "session_id": session_id.as_ref().map(ToString::to_string),
+                        "new_session": new_session,
+                    }))?)
+                } else {
+                    None
+                };
+                if let (Some(request_id), Some(fingerprint)) =
+                    (request_id.as_ref(), fingerprint.as_deref())
+                {
+                    match store.begin_command(
+                        request_id.as_str(),
+                        actor,
+                        "open_chat",
+                        fingerprint,
+                    )? {
+                        BotCommandClaim::Completed(result) => {
+                            let stored = result
+                                .get("session_id")
+                                .and_then(serde_json::Value::as_str)
+                                .ok_or_else(|| {
+                                    BotError::internal(
+                                        "corrupt open_chat receipt: missing session_id",
+                                    )
+                                })?;
+                            let session_id = SessionId::new(stored.to_owned());
+                            if !self
+                                .session_belongs_to_bot(&session_id, &record.id, &store)
+                                .await?
+                            {
+                                return Err(BotError::not_found(format!(
+                                    "session {session_id} from the recorded open no longer belongs to Bot {}",
+                                    record.name
+                                )));
+                            }
+                            self.mark_bot_session(&session_id, &record.id);
+                            return Ok(BotResponse::Chat {
+                                bot_id: record.id.clone(),
+                                session_id,
+                                created: false,
+                                bot: Box::new(self.bot_view(&store, &record).await?),
+                            });
+                        }
+                        BotCommandClaim::Pending | BotCommandClaim::Fresh => {}
                     }
                 }
-                let (session_id, created) = if let Some(session_id) = session_id {
-                    if !self
-                        .session_belongs_to_bot(&session_id, &record.id, &store)
-                        .await?
-                    {
-                        return Err(BotError::not_found(format!(
-                            "session {session_id} is not a conversation of Bot {}",
-                            record.name
-                        )));
+                let outcome: Result<(SessionId, bool), BotError> = async {
+                    if let Some(session_id) = session_id {
+                        Ok((session_id, false))
+                    } else if !new_session {
+                        match self.default_bot_session(&record.id).await? {
+                            Some(session_id) => Ok((session_id, false)),
+                            None => self.create_bot_session(&record, request_id.as_ref()).await,
+                        }
+                    } else {
+                        self.create_bot_session(&record, request_id.as_ref()).await
                     }
-                    (session_id, false)
-                } else if !new_session {
-                    match self.default_bot_session(&record.id).await? {
-                        Some(session_id) => (session_id, false),
-                        None => (self.create_bot_session(&record).await?, true),
+                }
+                .await;
+                let (session_id, created) = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        // The runtime rejected/failed the open before attaching
+                        // this command's outcome; release the pending claim so
+                        // the caller can retry safely after resolving the cause.
+                        if let (Some(request_id), Some(fingerprint)) =
+                            (request_id.as_ref(), fingerprint.as_deref())
+                        {
+                            let _ = store.abort_pending_command(
+                                request_id.as_str(),
+                                actor,
+                                "open_chat",
+                                fingerprint,
+                            );
+                        }
+                        return Err(error);
                     }
-                } else {
-                    (self.create_bot_session(&record).await?, true)
                 };
                 self.mark_bot_session(&session_id, &record.id);
-                if let Some(request_id) = request_id {
-                    store.record_command_result(
+                if let (Some(request_id), Some(fingerprint)) =
+                    (request_id.as_ref(), fingerprint.as_deref())
+                {
+                    store.complete_command(
                         request_id.as_str(),
                         Some(&record.id),
+                        actor,
                         "open_chat",
+                        fingerprint,
                         &serde_json::json!({"session_id": session_id, "created": created}),
                     )?;
                 }
@@ -453,7 +499,11 @@ impl InProcessRuntimeClient {
             .map(|linked| SessionId::new(linked.session.id)))
     }
 
-    async fn create_bot_session(&self, record: &BotRecord) -> Result<SessionId, BotError> {
+    async fn create_bot_session(
+        &self,
+        record: &BotRecord,
+        request_id: Option<&CommandId>,
+    ) -> Result<(SessionId, bool), BotError> {
         if record.lifecycle != BotLifecycle::Active {
             return Err(BotError::blocked(format!(
                 "Bot {} is {}; resume it before starting a new conversation",
@@ -474,9 +524,25 @@ impl InProcessRuntimeClient {
                     .unwrap_or_else(|| "(none)".to_owned())
             )));
         }
-        let request_id = CommandId::generate();
+        // Reuse the caller's logical command identity for the Runtime's own
+        // identified session creation. A crash after the session row commits
+        // therefore replays the same session instead of creating another one.
+        let had_creation_receipt = if let Some(request_id) = request_id {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?;
+            leveler_storage::CommandReceiptRepository::new(&db)
+                .receipt_exists(request_id)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?
+        } else {
+            false
+        };
+        let session_request_id = request_id.cloned().unwrap_or_else(CommandId::generate);
         let request = CreateSessionRequest {
-            request_id: Some(request_id),
+            request_id: Some(session_request_id),
             workspace: CreateWorkspaceSelection::RuntimeDefault,
             goal: "interactive session".to_owned(),
             model: record.config.model.clone(),
@@ -501,7 +567,12 @@ impl InProcessRuntimeClient {
                 .map_err(|error| BotError::internal(error.to_string()))?;
             let repository = SessionRepository::new(&db);
             match repository
-                .set_identity(&session_id, &identity, leveler_core::now())
+                .set_identity_with_automatic_behavior(
+                    &session_id,
+                    &identity,
+                    SessionAutomaticBehavior::disabled(),
+                    leveler_core::now(),
+                )
                 .await
             {
                 Ok(_) => Ok(()),
@@ -530,7 +601,7 @@ impl InProcessRuntimeClient {
                 serde_json::json!({"session_id": session_id}),
             );
         }
-        Ok(session_id)
+        Ok((session_id, !had_creation_receipt))
     }
 
     async fn cancel_bot_turns(&self, bot_id: &BotId) -> Result<(), BotError> {
@@ -815,7 +886,12 @@ impl InProcessRuntimeClient {
         })
     }
 
-    async fn create_bot(&self, store: &BotStore, create: BotCreate) -> Result<BotRecord, BotError> {
+    async fn create_bot(
+        &self,
+        store: &BotStore,
+        create: BotCreate,
+        request_id: Option<&CommandId>,
+    ) -> Result<BotRecord, BotError> {
         let app_home = self.app.layout.home().root();
         let workspace = match create.workspace.as_deref() {
             Some(raw) => canonical_workspace(Path::new(raw), app_home)?,
@@ -846,19 +922,45 @@ impl InProcessRuntimeClient {
             knowledge_write: create.knowledge_write.unwrap_or_default(),
         };
         self.validate_model(&config)?;
-        let record = store.create(
+        let fingerprint = if request_id.is_some() {
+            Some(command_fingerprint(&serde_json::json!({
+                "action": "create",
+                "name": &create.name,
+                "description": &create.description,
+                "soul": create.soul.as_deref(),
+                "config": &config,
+            }))?)
+        } else {
+            None
+        };
+        let actor = "user:local";
+        let (record, created) = store.create_with_receipt(
             &create.name,
             &create.description,
             config,
             create.soul.as_deref(),
-            "user:local",
+            actor,
+            request_id
+                .zip(fingerprint.as_deref())
+                .map(|(id, fingerprint)| (id.as_str(), fingerprint)),
         )?;
+        if !created {
+            return Ok(record);
+        }
         if let Err(error) = self.app.sync_bot_mindspace_policy(&record) {
             if let Err(cleanup) = store.delete_row(&record.id, "user:local") {
                 tracing::error!(%cleanup, bot = %record.id, "could not roll back Bot after policy sync failure");
             }
             if let Err(cleanup) = store.remove_home_files(&record.id) {
                 tracing::warn!(%cleanup, bot = %record.id, "could not remove rolled-back Bot home");
+            }
+            if let (Some(request_id), Some(fingerprint)) = (request_id, fingerprint.as_deref()) {
+                let _ = store.remove_completed_command(
+                    request_id.as_str(),
+                    actor,
+                    "create",
+                    fingerprint,
+                );
             }
             return Err(BotError::blocked(format!(
                 "Bot knowledge access policy could not be initialized: {error}"
@@ -949,6 +1051,12 @@ impl InProcessRuntimeClient {
 struct LivePending {
     kind: BotInteractionKind,
     request_id: String,
+}
+
+fn command_fingerprint(payload: &serde_json::Value) -> Result<String, BotError> {
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|error| BotError::internal(format!("serialize Bot command: {error}")))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
 fn resolve_bot(store: &BotStore, bot_ref: &str) -> Result<BotRecord, BotError> {

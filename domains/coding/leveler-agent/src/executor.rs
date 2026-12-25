@@ -1870,6 +1870,9 @@ pub struct Executor {
     /// A child's rendered role/review brief, injected into its system prompt.
     /// `None` for executors without one.
     agent_brief: Option<String>,
+    /// Compact host-supplied current-session reminder rendered after the
+    /// transcript as RequestEphemeral context. `None` for no reminder.
+    session_reminder: Option<String>,
 }
 
 /// A bounded listing of the workspace for the system prompt.
@@ -1984,6 +1987,7 @@ impl Executor {
             goal_binder: None,
             agent_id: None,
             agent_brief: None,
+            session_reminder: None,
         }
     }
 
@@ -2744,6 +2748,7 @@ impl Executor {
             goal_binder: None,
             agent_id: None,
             agent_brief: None,
+            session_reminder: None,
         }
     }
 
@@ -2808,6 +2813,13 @@ impl Executor {
     /// user's request and project rules; it can never grant permissions.
     pub fn with_agent_brief(mut self, brief: Option<String>) -> Self {
         self.agent_brief = brief;
+        self
+    }
+
+    /// Host-supplied compact reminder for the current request. It travels as
+    /// RequestEphemeral trailing context, never as user intent or authority.
+    pub fn with_session_reminder(mut self, reminder: Option<String>) -> Self {
+        self.session_reminder = reminder;
         self
     }
 
@@ -3330,6 +3342,16 @@ impl Executor {
         Vec<leveler_skills::SkillReferenceGrant>,
     ) {
         let mut blocks = self.system_segments_with(request, rules);
+        if let Some(reminder) = &self.session_reminder {
+            blocks.push(PromptSegment::control(
+                "session_reminder",
+                PromptSource::Assignment,
+                PromptAuthority::UserSelectedProcedure,
+                SegmentLifecycle::RequestEphemeral,
+                false,
+                reminder.clone(),
+            ));
+        }
         // The index is computed first only so the delivery audit can record
         // what was discoverable; the prompt block order is unchanged.
         let index = self.skill_index_delivery();
@@ -5811,6 +5833,32 @@ mod authority_classification {
         assert!(
             segments.iter().any(|segment| segment.name == "base"
                 && segment.authority == PromptAuthority::CoreContract)
+        );
+    }
+
+    #[test]
+    fn session_reminder_is_ephemeral_trailing_context_not_prefix_or_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = parent(dir.path());
+        executor.session_reminder = Some("CURRENT IDENTITY REMINDER (test)".into());
+        let context = executor.turn_control_context("inspect", "inspect", false);
+        let reminder = context
+            .blocks
+            .iter()
+            .find(|segment| segment.name == "session_reminder")
+            .expect("session reminder block");
+        assert_eq!(reminder.lifecycle, SegmentLifecycle::RequestEphemeral);
+        assert_eq!(reminder.authority, PromptAuthority::UserSelectedProcedure);
+        assert_eq!(reminder.source, PromptSource::Assignment);
+        assert!(
+            !context.prefix_text().contains("CURRENT IDENTITY REMINDER"),
+            "a stale transcript must not carry the request reminder in the cached prefix"
+        );
+        assert!(
+            context
+                .trailing_text()
+                .contains("CURRENT IDENTITY REMINDER"),
+            "the current reminder must follow the transcript on the control channel"
         );
     }
 

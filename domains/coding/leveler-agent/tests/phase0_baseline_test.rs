@@ -290,6 +290,7 @@ async fn harness(responses: Vec<ModelResponse>) -> Harness {
     let session = SessionId::new(record.id);
     let factory = ExecutorFactory {
         session_brief: None,
+        session_reminder: None,
         context_usage_anchor: None,
         browser_scope_cleanup: None,
         tool_discovery: None,

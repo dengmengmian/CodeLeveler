@@ -272,6 +272,7 @@ async fn fixture(schedule: Vec<Option<&str>>, script: Vec<Scripted>, declare: bo
         },
         factory: ExecutorFactory {
             session_brief: None,
+            session_reminder: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
