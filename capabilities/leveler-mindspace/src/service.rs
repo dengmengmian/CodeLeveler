@@ -24,8 +24,8 @@ use crate::model::{
     AccessPolicy, Node, NodeStatus, Space, SpaceKind, SpaceStatus, now_utc_rfc3339,
 };
 use crate::proposal::{CommitOutcome, commit_proposal, scope_key};
-use crate::reconcile::{ReconcileReport, reconcile};
-use crate::state::StateStore;
+use crate::reconcile::{ReconcileReport, reconcile_under_lease};
+use crate::state::{ScopeLease, StateStore};
 use crate::vault::Vault;
 
 #[derive(Debug, Clone)]
@@ -517,9 +517,71 @@ impl MindSpaceService {
     }
 
     pub fn reconcile(&self) -> MindSpaceResult<ReconcileReport> {
-        let mut report = self.reconcile_inner()?;
+        let now_unix = chrono::Utc::now().timestamp();
         let now = now_utc_rfc3339();
-        match self.recover_asset_imports(&now) {
+        let lease = self.state.acquire_scope_lease(
+            &self.scope_key(),
+            &owner_token(),
+            now_unix,
+            self.lease_duration(),
+        )?;
+        let result = self.reconcile_holding_lease(&lease, now_unix, &now);
+        let _ = self.state.release_scope_lease(
+            &lease.scope_key,
+            &lease.owner,
+            lease.generation,
+        );
+        result
+    }
+
+    /// Acquire this Space's scope lease for a file operation that mutates
+    /// Vault bytes and then converges state/index under the same lease.
+    pub(crate) fn acquire_file_lease(&self) -> MindSpaceResult<(ScopeLease, i64, String)> {
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let lease = self.state.acquire_scope_lease(
+            &self.scope_key(),
+            &owner_token(),
+            now_unix,
+            self.lease_duration(),
+        )?;
+        Ok((lease, now_unix, now))
+    }
+
+    pub(crate) fn release_file_lease(&self, lease: &ScopeLease) {
+        let _ = self.state.release_scope_lease(
+            &lease.scope_key,
+            &lease.owner,
+            lease.generation,
+        );
+    }
+
+    /// Converge state/index while holding the lease from [`Self::acquire_file_lease`].
+    pub(crate) fn reconcile_holding_lease(
+        &self,
+        lease: &ScopeLease,
+        now_unix: i64,
+        now: &str,
+    ) -> MindSpaceResult<ReconcileReport> {
+        let mut report = self.reconcile_with_lease_source(now, |index| {
+            reconcile_under_lease(
+                &self.state,
+                &self.vault,
+                &self.blobs,
+                index,
+                &self.config.conflicts_dir(),
+                &self.space.space_id,
+                lease,
+                now_unix,
+                now,
+            )
+        })?;
+        self.finish_reconcile(&mut report, now);
+        Ok(report)
+    }
+
+    fn finish_reconcile(&self, report: &mut ReconcileReport, now: &str) {
+        match self.recover_asset_imports(now) {
             Ok(asset_report) => {
                 for (import_id, error) in asset_report.failed {
                     report.warnings.push(format!(
@@ -533,7 +595,7 @@ impl MindSpaceService {
                     .push(format!("asset import recovery could not run: {error}"));
             }
         }
-        match self.relocate_missing_assets(&now) {
+        match self.relocate_missing_assets(now) {
             Ok(count) if count > 0 => {
                 tracing::info!(
                     count,
@@ -547,43 +609,21 @@ impl MindSpaceService {
                     .push(format!("asset relocation pass failed: {error}"));
             }
         }
-        Ok(report)
     }
 
-    fn reconcile_inner(&self) -> MindSpaceResult<ReconcileReport> {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now = now_utc_rfc3339();
-        let owner = owner_token();
+    fn reconcile_with_lease_source(
+        &self,
+        now: &str,
+        run: impl Fn(Option<&SearchIndex>) -> MindSpaceResult<ReconcileReport>,
+    ) -> MindSpaceResult<ReconcileReport> {
         let index_result = SearchIndex::open_existing(&self.config.index_db_path());
         match &index_result {
-            Ok(index) => reconcile(
-                &self.state,
-                &self.vault,
-                &self.blobs,
-                Some(index),
-                &self.config.conflicts_dir(),
-                &self.space.space_id,
-                &owner,
-                self.lease_duration(),
-                now_unix,
-                &now,
-            ),
+            Ok(index) => run(Some(index)),
             Err(MindSpaceError::Unsupported(message)) => {
                 Err(MindSpaceError::Unsupported(message.clone()))
             }
             Err(_) => {
-                let mut report = reconcile(
-                    &self.state,
-                    &self.vault,
-                    &self.blobs,
-                    None,
-                    &self.config.conflicts_dir(),
-                    &self.space.space_id,
-                    &owner,
-                    self.lease_duration(),
-                    now_unix,
-                    &now,
-                )?;
+                let mut report = run(None)?;
                 // Index was missing/corrupt: rebuild it from the freshly
                 // reconciled state and Vault.
                 match rebuild_index_from_state(
@@ -591,7 +631,7 @@ impl MindSpaceService {
                     &self.vault,
                     &self.space.space_id,
                     &self.config.index_db_path(),
-                    &now,
+                    now,
                 ) {
                     Ok(_) => {
                         report.index_synced = true;
@@ -604,7 +644,7 @@ impl MindSpaceService {
                             &self.space.space_id,
                             true,
                             Some(&error.to_string()),
-                            &now,
+                            now,
                         );
                     }
                 }

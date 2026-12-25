@@ -270,6 +270,40 @@ pub fn reconcile(
     result
 }
 
+/// Converge under a scope lease the caller already holds.
+///
+/// File operations mutate the Vault and reconcile in one serialized step, so
+/// they pass their lease instead of acquiring a second one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_under_lease(
+    state: &StateStore,
+    vault: &Vault,
+    blobs: &BlobStore,
+    index: Option<&SearchIndex>,
+    conflicts_dir: &std::path::Path,
+    space_id: &str,
+    lease: &crate::state::ScopeLease,
+    now_unix: i64,
+    now: &str,
+) -> MindSpaceResult<ReconcileReport> {
+    let space = state
+        .get_space(space_id)?
+        .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
+    let scope = scope_key(space_id);
+    reconcile_with_lease(
+        state,
+        vault,
+        blobs,
+        index,
+        conflicts_dir,
+        &space,
+        &scope,
+        lease,
+        now_unix,
+        now,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconcile_with_lease(
     state: &StateStore,
@@ -513,6 +547,11 @@ fn reconcile_with_lease(
             }
             _ => {}
         }
+        if file.hash != node.content_hash
+            && record_secret_refusal(state, space_id, &file, Some(&node.node_id), now)?
+        {
+            continue;
+        }
         if file.hash == node.content_hash {
             if node.status == NodeStatus::Deleted {
                 let mut revived = node.clone();
@@ -663,6 +702,11 @@ fn reconcile_with_lease(
                 updated.path = file.path.clone();
                 updated.updated_at = now.to_owned();
                 let has_content_change = file.hash != existing.content_hash;
+                if has_content_change
+                    && record_secret_refusal(state, space_id, &file, Some(&declared), now)?
+                {
+                    continue;
+                }
                 let (new_node, problems) = if has_content_change {
                     let (node, problems) = store_external_change(
                         state,
@@ -758,6 +802,9 @@ fn reconcile_with_lease(
                 continue;
             }
             // Adopt a pre-existing frontmatter identity without rewriting the file.
+            if record_secret_refusal(state, space_id, &file, Some(&declared), now)? {
+                continue;
+            }
             let adopted = adopt_existing_identity(state, blobs, space, &file, &declared, now)?;
             nodes_by_id.insert(adopted.node_id.clone(), adopted);
             path_content.insert(
@@ -975,6 +1022,31 @@ enum AdoptError {
     ExchangeConflict,
     Temporary { detail: String },
     Fatal(MindSpaceError),
+}
+
+/// Refuse external bytes that contain a detected credential shape. The Vault
+/// file belongs to the user and stays untouched; state, revisions and the
+/// derived index keep the last admitted content.
+fn record_secret_refusal(
+    state: &StateStore,
+    space_id: &str,
+    file: &GoodFile,
+    node_id: Option<&str>,
+    now: &str,
+) -> MindSpaceResult<bool> {
+    let Err(detection) = crate::secret::ensure_no_secret(&file.text) else {
+        return Ok(false);
+    };
+    state.upsert_vault_issue(
+        space_id,
+        &file.path,
+        "secret_detected",
+        &format!("external content refused: {detection}"),
+        Some(&file.hash),
+        node_id,
+        now,
+    )?;
+    Ok(true)
 }
 
 fn adopt_new_file(

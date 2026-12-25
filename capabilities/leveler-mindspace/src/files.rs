@@ -16,10 +16,23 @@ use crate::exchange::hash_bytes;
 use crate::markdown::parse_document;
 use crate::model::validate_markdown_path;
 use crate::service::MindSpaceService;
+use crate::state::ScopeLease;
 use crate::user::{
     authorize_write, segment_is_safe, validate_user_directory, validate_user_filename_stem,
 };
 use crate::vault::Vault;
+
+/// Serialize a Vault mutation and its convergence on the same per-Space scope
+/// lease used by proposal commit, reconcile, forget, asset import and backup.
+fn with_file_lease<T>(
+    service: &MindSpaceService,
+    f: impl FnOnce(&ScopeLease) -> MindSpaceResult<T>,
+) -> MindSpaceResult<T> {
+    let (lease, _, _) = service.acquire_file_lease()?;
+    let result = f(&lease);
+    service.release_file_lease(&lease);
+    result
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileOperationOutcome {
@@ -246,25 +259,27 @@ pub fn create_directory(
             parent.as_deref().unwrap_or("(vault root)")
         )));
     }
-    let target = parent_abs.join(&name);
-    if path_exists_no_follow(&target)? {
-        return Ok(FileOperationOutcome {
-            status: "conflicted".to_owned(),
-            action: "create_directory".to_owned(),
-            path: Some(relative),
-            reason: Some("target directory already exists".to_owned()),
-            ..FileOperationOutcome::default()
-        });
-    }
-    std::fs::create_dir(&target).map_err(|source| MindSpaceError::Io {
-        path: target.clone(),
-        source,
-    })?;
-    sync_parent(&target);
-    Ok(FileOperationOutcome::applied(
-        "create_directory",
-        Some(relative),
-    ))
+    with_file_lease(service, |_lease| {
+        let target = parent_abs.join(&name);
+        if path_exists_no_follow(&target)? {
+            return Ok(FileOperationOutcome {
+                status: "conflicted".to_owned(),
+                action: "create_directory".to_owned(),
+                path: Some(relative),
+                reason: Some("target directory already exists".to_owned()),
+                ..FileOperationOutcome::default()
+            });
+        }
+        std::fs::create_dir(&target).map_err(|source| MindSpaceError::Io {
+            path: target.clone(),
+            source,
+        })?;
+        sync_parent(&target);
+        Ok(FileOperationOutcome::applied(
+            "create_directory",
+            Some(relative),
+        ))
+    })
 }
 
 fn rename_or_move_node_inner(
@@ -278,6 +293,7 @@ fn rename_or_move_node_inner(
     session_id: Option<&str>,
     _now: &str,
     action: &str,
+    lease: &ScopeLease,
 ) -> MindSpaceResult<FileOperationOutcome> {
     let space_id = service.space().space_id.clone();
     let node = service
@@ -355,7 +371,11 @@ fn rename_or_move_node_inner(
     }
     sync_parent(&new_abs);
     sync_parent(&old_abs);
-    let report = service.reconcile()?;
+    let report = service.reconcile_holding_lease(
+        lease,
+        chrono::Utc::now().timestamp(),
+        &crate::model::now_utc_rfc3339(),
+    )?;
     if !report.warnings.is_empty() {
         // Reconcile warnings are informative; state convergence still decides
         // the authoritative result below.
@@ -408,26 +428,29 @@ pub fn rename_node(
     principal: &str,
     session_id: Option<&str>,
 ) -> MindSpaceResult<FileOperationOutcome> {
-    let space_id = service.space().space_id.clone();
-    let node = service
-        .state()
-        .get_node(&space_id, node_id)?
-        .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
     let stem = validate_user_filename_stem(new_name)?;
-    let new_path = join_relative(parent_of(&node.path), &format!("{stem}.md"));
-    let now = crate::model::now_utc_rfc3339();
-    rename_or_move_node_inner(
-        service,
-        node_id,
-        &new_path,
-        Some(stem),
-        expected_hash,
-        expected_revision,
-        principal,
-        session_id,
-        &now,
-        "rename_node",
-    )
+    with_file_lease(service, |lease| {
+        let space_id = service.space().space_id.clone();
+        let node = service
+            .state()
+            .get_node(&space_id, node_id)?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
+        let new_path = join_relative(parent_of(&node.path), &format!("{stem}.md"));
+        let now = crate::model::now_utc_rfc3339();
+        rename_or_move_node_inner(
+            service,
+            node_id,
+            &new_path,
+            Some(stem.clone()),
+            expected_hash,
+            expected_revision,
+            principal,
+            session_id,
+            &now,
+            "rename_node",
+            lease,
+        )
+    })
 }
 
 pub fn move_node(
@@ -439,27 +462,30 @@ pub fn move_node(
     principal: &str,
     session_id: Option<&str>,
 ) -> MindSpaceResult<FileOperationOutcome> {
-    let space_id = service.space().space_id.clone();
-    let node = service
-        .state()
-        .get_node(&space_id, node_id)?
-        .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
     let directory = validate_user_directory(target_directory)?;
-    let stem = stem_of(&node.path);
-    let new_path = format!("{directory}/{stem}.md");
-    let now = crate::model::now_utc_rfc3339();
-    rename_or_move_node_inner(
-        service,
-        node_id,
-        &new_path,
-        None,
-        expected_hash,
-        expected_revision,
-        principal,
-        session_id,
-        &now,
-        "move_node",
-    )
+    with_file_lease(service, |lease| {
+        let space_id = service.space().space_id.clone();
+        let node = service
+            .state()
+            .get_node(&space_id, node_id)?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
+        let stem = stem_of(&node.path);
+        let new_path = format!("{directory}/{stem}.md");
+        let now = crate::model::now_utc_rfc3339();
+        rename_or_move_node_inner(
+            service,
+            node_id,
+            &new_path,
+            None,
+            expected_hash,
+            expected_revision,
+            principal,
+            session_id,
+            &now,
+            "move_node",
+            lease,
+        )
+    })
 }
 
 fn rewrite_target_path(
@@ -737,6 +763,7 @@ fn move_directory_inner(
     principal: &str,
     session_id: Option<&str>,
     action: &str,
+    lease: &ScopeLease,
 ) -> MindSpaceResult<FileOperationOutcome> {
     let old_dir = validate_user_directory(directory)?;
     let new_dir = validate_user_directory(new_directory)?;
@@ -854,7 +881,11 @@ fn move_directory_inner(
     }
     sync_parent(&new_abs);
     sync_parent(&old_abs);
-    let report = service.reconcile()?;
+    let report = service.reconcile_holding_lease(
+        lease,
+        chrono::Utc::now().timestamp(),
+        &crate::model::now_utc_rfc3339(),
+    )?;
     let result = FileOperationOutcome {
         status: "applied".to_owned(),
         action: action.to_owned(),
@@ -894,14 +925,17 @@ pub fn rename_directory(
     let directory = validate_user_directory(directory)?;
     let name = validate_folder_name(new_name)?;
     let new_dir = join_relative(parent_of(&directory), &name);
-    move_directory_inner(
-        service,
-        &directory,
-        &new_dir,
-        principal,
-        session_id,
-        "rename_directory",
-    )
+    with_file_lease(service, |lease| {
+        move_directory_inner(
+            service,
+            &directory,
+            &new_dir,
+            principal,
+            session_id,
+            "rename_directory",
+            lease,
+        )
+    })
 }
 
 pub fn move_directory(
@@ -919,14 +953,17 @@ pub fn move_directory(
         .unwrap_or(&directory)
         .to_owned();
     let new_dir = format!("{parent}/{name}");
-    move_directory_inner(
-        service,
-        &directory,
-        &new_dir,
-        principal,
-        session_id,
-        "move_directory",
-    )
+    with_file_lease(service, |lease| {
+        move_directory_inner(
+            service,
+            &directory,
+            &new_dir,
+            principal,
+            session_id,
+            "move_directory",
+            lease,
+        )
+    })
 }
 
 fn trash_paths(
@@ -961,61 +998,67 @@ pub fn delete_node(
     principal: &str,
     session_id: Option<&str>,
 ) -> MindSpaceResult<FileOperationOutcome> {
-    let space_id = service.space().space_id.clone();
-    let node = service
-        .state()
-        .get_node(&space_id, node_id)?
-        .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
-    if node.status == crate::model::NodeStatus::Deleted {
-        return Ok(FileOperationOutcome {
-            status: "unchanged".to_owned(),
+    with_file_lease(service, |lease| {
+        let space_id = service.space().space_id.clone();
+        let node = service
+            .state()
+            .get_node(&space_id, node_id)?
+            .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
+        if node.status == crate::model::NodeStatus::Deleted {
+            return Ok(FileOperationOutcome {
+                status: "unchanged".to_owned(),
+                action: "delete_node".to_owned(),
+                path: Some(node.path),
+                node_id: Some(node.node_id),
+                ..FileOperationOutcome::default()
+            });
+        }
+        authorize_write(service, principal, &node.path)?;
+        if let Some(conflict) = verify_node_base(service, &node, expected_hash, expected_revision)? {
+            let mut conflict = conflict;
+            conflict.action = "delete_node".to_owned();
+            return Ok(conflict);
+        }
+        let absolute = service.vault().absolute_for_node_path(&node.path)?;
+        let trash_id = crate::ids::new_id("op")?;
+        let (payload, meta) = trash_paths(service.vault(), &trash_id, false)?;
+        std::fs::rename(&absolute, &payload).map_err(|source| MindSpaceError::Io {
+            path: absolute.clone(),
+            source,
+        })?;
+        let now = crate::model::now_utc_rfc3339();
+        let metadata = serde_json::json!({
+            "kind": "node",
+            "node_id": node.node_id,
+            "original_path": node.path,
+            "deleted_at": now,
+            "session_id": session_id,
+        });
+        write_bytes_atomic(&meta, serde_json::to_string_pretty(&metadata)?.as_bytes())?;
+        sync_parent(&payload);
+        let report = service.reconcile_holding_lease(
+            lease,
+            chrono::Utc::now().timestamp(),
+            &crate::model::now_utc_rfc3339(),
+        )?;
+        let _ = report;
+        service.state().record_audit(
+            Some(&space_id),
+            Some("user"),
+            "user_node_trashed",
+            Some("node"),
+            Some(&node.node_id),
+            Some(&serde_json::json!({"path": node.path, "trash_id": trash_id})),
+            &now,
+        )?;
+        Ok(FileOperationOutcome {
+            status: "applied".to_owned(),
             action: "delete_node".to_owned(),
             path: Some(node.path),
             node_id: Some(node.node_id),
+            trash_id: Some(trash_id),
             ..FileOperationOutcome::default()
-        });
-    }
-    authorize_write(service, principal, &node.path)?;
-    if let Some(conflict) = verify_node_base(service, &node, expected_hash, expected_revision)? {
-        let mut conflict = conflict;
-        conflict.action = "delete_node".to_owned();
-        return Ok(conflict);
-    }
-    let absolute = service.vault().absolute_for_node_path(&node.path)?;
-    let trash_id = crate::ids::new_id("op")?;
-    let (payload, meta) = trash_paths(service.vault(), &trash_id, false)?;
-    std::fs::rename(&absolute, &payload).map_err(|source| MindSpaceError::Io {
-        path: absolute.clone(),
-        source,
-    })?;
-    let now = crate::model::now_utc_rfc3339();
-    let metadata = serde_json::json!({
-        "kind": "node",
-        "node_id": node.node_id,
-        "original_path": node.path,
-        "deleted_at": now,
-        "session_id": session_id,
-    });
-    write_bytes_atomic(&meta, serde_json::to_string_pretty(&metadata)?.as_bytes())?;
-    sync_parent(&payload);
-    let report = service.reconcile()?;
-    let _ = report;
-    service.state().record_audit(
-        Some(&space_id),
-        Some("user"),
-        "user_node_trashed",
-        Some("node"),
-        Some(&node.node_id),
-        Some(&serde_json::json!({"path": node.path, "trash_id": trash_id})),
-        &now,
-    )?;
-    Ok(FileOperationOutcome {
-        status: "applied".to_owned(),
-        action: "delete_node".to_owned(),
-        path: Some(node.path),
-        node_id: Some(node.node_id),
-        trash_id: Some(trash_id),
-        ..FileOperationOutcome::default()
+        })
     })
 }
 
@@ -1027,51 +1070,57 @@ pub fn delete_directory(
 ) -> MindSpaceResult<FileOperationOutcome> {
     let directory = validate_user_directory(directory)?;
     authorize_write(service, principal, &format!("{directory}/"))?;
-    if directory_has_managed_assets(service, &directory)? {
-        return Err(MindSpaceError::InvalidModel(
-            "directory contains managed asset originals; delete or move assets through their own authority first"
-                .to_owned(),
-        ));
-    }
-    let vault = service.vault();
-    let absolute = vault.absolute_for_relative(&directory)?;
-    if !absolute.is_dir() {
-        return Err(MindSpaceError::NotFound(format!(
-            "directory does not exist: {directory}"
-        )));
-    }
-    let trash_id = crate::ids::new_id("op")?;
-    let (payload, meta) = trash_paths(vault, &trash_id, true)?;
-    std::fs::rename(&absolute, &payload).map_err(|source| MindSpaceError::Io {
-        path: absolute.clone(),
-        source,
-    })?;
-    let now = crate::model::now_utc_rfc3339();
-    let metadata = serde_json::json!({
-        "kind": "directory",
-        "original_path": directory,
-        "deleted_at": now,
-        "session_id": session_id,
-    });
-    write_bytes_atomic(&meta, serde_json::to_string_pretty(&metadata)?.as_bytes())?;
-    sync_parent(&payload);
-    let report = service.reconcile()?;
-    let _ = report;
-    service.state().record_audit(
-        Some(&service.space().space_id),
-        Some("user"),
-        "user_directory_trashed",
-        Some("directory"),
-        None,
-        Some(&serde_json::json!({"path": directory, "trash_id": trash_id})),
-        &now,
-    )?;
-    Ok(FileOperationOutcome {
-        status: "applied".to_owned(),
-        action: "delete_directory".to_owned(),
-        path: Some(directory),
-        trash_id: Some(trash_id),
-        ..FileOperationOutcome::default()
+    with_file_lease(service, |lease| {
+        if directory_has_managed_assets(service, &directory)? {
+            return Err(MindSpaceError::InvalidModel(
+                "directory contains managed asset originals; delete or move assets through their own authority first"
+                    .to_owned(),
+            ));
+        }
+        let vault = service.vault();
+        let absolute = vault.absolute_for_relative(&directory)?;
+        if !absolute.is_dir() {
+            return Err(MindSpaceError::NotFound(format!(
+                "directory does not exist: {directory}"
+            )));
+        }
+        let trash_id = crate::ids::new_id("op")?;
+        let (payload, meta) = trash_paths(vault, &trash_id, true)?;
+        std::fs::rename(&absolute, &payload).map_err(|source| MindSpaceError::Io {
+            path: absolute.clone(),
+            source,
+        })?;
+        let now = crate::model::now_utc_rfc3339();
+        let metadata = serde_json::json!({
+            "kind": "directory",
+            "original_path": directory,
+            "deleted_at": now,
+            "session_id": session_id,
+        });
+        write_bytes_atomic(&meta, serde_json::to_string_pretty(&metadata)?.as_bytes())?;
+        sync_parent(&payload);
+        let report = service.reconcile_holding_lease(
+            lease,
+            chrono::Utc::now().timestamp(),
+            &crate::model::now_utc_rfc3339(),
+        )?;
+        let _ = report;
+        service.state().record_audit(
+            Some(&service.space().space_id),
+            Some("user"),
+            "user_directory_trashed",
+            Some("directory"),
+            None,
+            Some(&serde_json::json!({"path": directory, "trash_id": trash_id})),
+            &now,
+        )?;
+        Ok(FileOperationOutcome {
+            status: "applied".to_owned(),
+            action: "delete_directory".to_owned(),
+            path: Some(directory.clone()),
+            trash_id: Some(trash_id),
+            ..FileOperationOutcome::default()
+        })
     })
 }
 
@@ -1083,83 +1132,89 @@ pub fn restore_trash(
     if crate::ids::validate_id("op", trash_id).is_err() {
         return Err(MindSpaceError::InvalidModel("invalid trash_id".to_owned()));
     }
-    let vault = service.vault();
-    let root = vault.canonical_root()?;
-    let mut found: Option<(bool, PathBuf, PathBuf, serde_json::Value)> = None;
-    for directory in [false, true] {
-        let (payload, meta) = trash_paths(vault, trash_id, directory)?;
-        if meta.is_file() && payload.exists() {
-            let bytes = read_file_bounded(vault, &meta)?;
-            let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-                MindSpaceError::InvalidModel(format!("trash metadata: {error}"))
-            })?;
-            found = Some((directory, payload, meta, parsed));
-            break;
+    with_file_lease(service, |lease| {
+        let vault = service.vault();
+        let root = vault.canonical_root()?;
+        let mut found: Option<(bool, PathBuf, PathBuf, serde_json::Value)> = None;
+        for directory in [false, true] {
+            let (payload, meta) = trash_paths(vault, trash_id, directory)?;
+            if meta.is_file() && payload.exists() {
+                let bytes = read_file_bounded(vault, &meta)?;
+                let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+                    MindSpaceError::InvalidModel(format!("trash metadata: {error}"))
+                })?;
+                found = Some((directory, payload, meta, parsed));
+                break;
+            }
         }
-    }
-    let Some((is_directory, payload, meta, metadata)) = found else {
-        return Err(MindSpaceError::NotFound(format!("trash entry {trash_id}")));
-    };
-    let original_path = metadata
-        .get("original_path")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| MindSpaceError::InvalidModel("trash metadata missing path".to_owned()))?
-        .to_owned();
-    let relative = if is_directory {
-        validate_user_directory(&original_path)?
-    } else {
-        validate_markdown_path(&original_path)?
-    };
-    authorize_write(service, principal, &relative)?;
-    let target = if is_directory {
-        vault.absolute_for_relative(&relative)?
-    } else {
-        vault.absolute_for_node_path(&relative)?
-    };
-    if path_exists_no_follow(&target)? {
-        return Ok(FileOperationOutcome {
-            status: "conflicted".to_owned(),
-            action: "restore_trash".to_owned(),
-            path: Some(relative),
-            reason: Some("original path is occupied; restore refused".to_owned()),
-            trash_id: Some(trash_id.to_owned()),
-            ..FileOperationOutcome::default()
-        });
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
-            path: parent.to_path_buf(),
+        let Some((is_directory, payload, meta, metadata)) = found else {
+            return Err(MindSpaceError::NotFound(format!("trash entry {trash_id}")));
+        };
+        let original_path = metadata
+            .get("original_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| MindSpaceError::InvalidModel("trash metadata missing path".to_owned()))?
+            .to_owned();
+        let relative = if is_directory {
+            validate_user_directory(&original_path)?
+        } else {
+            validate_markdown_path(&original_path)?
+        };
+        authorize_write(service, principal, &relative)?;
+        let target = if is_directory {
+            vault.absolute_for_relative(&relative)?
+        } else {
+            vault.absolute_for_node_path(&relative)?
+        };
+        if path_exists_no_follow(&target)? {
+            return Ok(FileOperationOutcome {
+                status: "conflicted".to_owned(),
+                action: "restore_trash".to_owned(),
+                path: Some(relative),
+                reason: Some("original path is occupied; restore refused".to_owned()),
+                trash_id: Some(trash_id.to_owned()),
+                ..FileOperationOutcome::default()
+            });
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| MindSpaceError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        std::fs::rename(&payload, &target).map_err(|source| MindSpaceError::Io {
+            path: payload.clone(),
             source,
         })?;
-    }
-    std::fs::rename(&payload, &target).map_err(|source| MindSpaceError::Io {
-        path: payload.clone(),
-        source,
-    })?;
-    let _ = std::fs::remove_file(&meta);
-    sync_parent(&target);
-    let report = service.reconcile()?;
-    let _ = report;
-    let node_id = metadata
-        .get("node_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let _ = root;
-    service.state().record_audit(
-        Some(&service.space().space_id),
-        Some("user"),
-        "user_trash_restored",
-        Some(if is_directory { "directory" } else { "node" }),
-        node_id.as_deref(),
-        Some(&serde_json::json!({"path": relative, "trash_id": trash_id})),
-        &crate::model::now_utc_rfc3339(),
-    )?;
-    Ok(FileOperationOutcome {
-        status: "applied".to_owned(),
-        action: "restore_trash".to_owned(),
-        path: Some(relative),
-        node_id,
-        trash_id: Some(trash_id.to_owned()),
-        ..FileOperationOutcome::default()
+        let _ = std::fs::remove_file(&meta);
+        sync_parent(&target);
+        let report = service.reconcile_holding_lease(
+            lease,
+            chrono::Utc::now().timestamp(),
+            &crate::model::now_utc_rfc3339(),
+        )?;
+        let _ = report;
+        let node_id = metadata
+            .get("node_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let _ = root;
+        service.state().record_audit(
+            Some(&service.space().space_id),
+            Some("user"),
+            "user_trash_restored",
+            Some(if is_directory { "directory" } else { "node" }),
+            node_id.as_deref(),
+            Some(&serde_json::json!({"path": relative, "trash_id": trash_id})),
+            &crate::model::now_utc_rfc3339(),
+        )?;
+        Ok(FileOperationOutcome {
+            status: "applied".to_owned(),
+            action: "restore_trash".to_owned(),
+            path: Some(relative),
+            node_id,
+            trash_id: Some(trash_id.to_owned()),
+            ..FileOperationOutcome::default()
+        })
     })
 }
