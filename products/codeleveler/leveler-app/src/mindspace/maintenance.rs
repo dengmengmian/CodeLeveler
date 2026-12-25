@@ -23,6 +23,7 @@ use leveler_mindspace::backup::{
 use super::MindSpaceRuntime;
 use super::cutover::{self, BackendStatus, CutoverDirection, CutoverOutcome, CutoverPreflight};
 use crate::config_manager::ReloadOrigin;
+use std::path::{Path, PathBuf};
 
 fn map_cutover_direction(direction: CutoverDirection) -> UiMindSpaceCutoverDirection {
     match direction {
@@ -203,6 +204,39 @@ impl super::MindSpaceSettings {
     }
 }
 
+fn usable_new_space_path(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            std::fs::read_dir(path)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false)
+        }
+        Ok(_) => false,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Find an empty or not-yet-created directory for a new Space. Product
+/// defaults stay unchanged when usable; an occupied path falls back to the
+/// first free numbered sibling without touching the existing data.
+fn available_new_space_path(base: &Path) -> PathBuf {
+    if usable_new_space_path(base) {
+        return base.to_path_buf();
+    }
+    let parent = base.parent().unwrap_or_else(|| Path::new(""));
+    let stem = base
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("mindspace");
+    for index in 2..=9999 {
+        let candidate = parent.join(format!("{stem}-{index}"));
+        if usable_new_space_path(&candidate) {
+            return candidate;
+        }
+    }
+    base.to_path_buf()
+}
+
 impl MindSpaceRuntime {
     /// Configured MindSpace paths for maintenance actions. Works even when
     /// the active route is Legacy Memory so a user can still inspect or back
@@ -238,6 +272,18 @@ impl MindSpaceRuntime {
                 .into_owned()
         };
         (display(settings.vault_path), display(settings.state_path))
+    }
+
+    /// Create-form suggestions always start from product defaults instead of
+    /// another Space's configured paths, and never point at an occupied
+    /// directory. Existing data is only inspected, never modified.
+    pub(super) fn suggested_new_space_paths(&self) -> (String, String) {
+        let vault = available_new_space_path(&leveler_mindspace::config::default_vault_path());
+        let state = available_new_space_path(&self.home_root.join("mindspace"));
+        (
+            vault.to_string_lossy().into_owned(),
+            state.to_string_lossy().into_owned(),
+        )
     }
 
     /// Called only for a non-empty note or an accepted capture, never a query.
@@ -987,5 +1033,78 @@ mod setup_tests {
         watcher.stop_watcher().await;
         watcher.shutdown_workers().await;
         first.shutdown_workers().await;
+    }
+
+    #[test]
+    fn new_space_suggestions_use_first_free_directory_without_creating_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("leveler-mindspace");
+        assert_eq!(available_new_space_path(&base), base);
+        assert!(!base.exists());
+
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(available_new_space_path(&base), base);
+        std::fs::write(base.join("note.md"), "keep").unwrap();
+        let second = dir.path().join("leveler-mindspace-2");
+        assert_eq!(available_new_space_path(&base), second);
+        assert!(!second.exists());
+
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(second.join("keep"), "occupied").unwrap();
+        let third = dir.path().join("leveler-mindspace-3");
+        assert_eq!(available_new_space_path(&base), third);
+
+        let file_base = dir.path().join("file-target");
+        std::fs::write(&file_base, "not a directory").unwrap();
+        assert_eq!(
+            available_new_space_path(&file_base),
+            dir.path().join("file-target-2")
+        );
+        let empty_second = dir.path().join("file-target-2");
+        std::fs::create_dir_all(&empty_second).unwrap();
+        assert_eq!(available_new_space_path(&file_base), empty_second);
+    }
+
+    #[test]
+    fn create_suggestions_ignore_existing_space_paths_and_skip_occupied_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let occupied_state = home.join("mindspace");
+        std::fs::create_dir_all(&occupied_state).unwrap();
+        std::fs::write(occupied_state.join("state.sqlite"), "existing state").unwrap();
+        let old_vault = home.join("Documents").join("MindSpace");
+        let config = format!(
+            "[mindspace]\nenabled = true\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
+            old_vault.display(),
+            occupied_state.display()
+        );
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let runtime = runtime(home);
+        let (vault, state) = runtime.suggested_new_space_paths();
+        assert_eq!(
+            PathBuf::from(&state),
+            home.join("mindspace-2"),
+            "occupied default state must fall back to an unused sibling"
+        );
+        assert_ne!(PathBuf::from(&vault), old_vault);
+        assert!(
+            PathBuf::from(&vault)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("leveler-mindspace")),
+            "create default should be the new product default, got {vault}"
+        );
+        let status = runtime.query_status(None);
+        assert_eq!(status.suggested_state_path.as_deref(), Some(state.as_str()));
+        assert_eq!(status.suggested_vault_path.as_deref(), Some(vault.as_str()));
+        assert_eq!(
+            status.vault_path.as_deref(),
+            Some(old_vault.to_string_lossy().as_ref()),
+            "open-existing form keeps the configured explicit path"
+        );
+        assert_eq!(
+            status.state_path.as_deref(),
+            Some(occupied_state.to_string_lossy().as_ref())
+        );
     }
 }

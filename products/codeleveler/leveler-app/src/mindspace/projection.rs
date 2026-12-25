@@ -480,6 +480,7 @@ pub(crate) fn build_status(
         .last_error
         .clone();
     let activity = activity_view(runtime, watcher_error.clone());
+    let (suggested_vault_path, suggested_state_path) = runtime.suggested_new_space_paths();
     let mut status = UiMindSpaceStatus {
         backend,
         enabled: settings.enabled,
@@ -489,6 +490,8 @@ pub(crate) fn build_status(
         vault_layout: runtime.layout_name().unwrap_or("unknown").to_owned(),
         vault_path: None,
         state_path: None,
+        suggested_vault_path: Some(suggested_vault_path),
+        suggested_state_path: Some(suggested_state_path),
         active_space_id: active_space_id.clone(),
         selected_space_id: selected_space_id
             .map(str::to_owned)

@@ -23,8 +23,24 @@ pub(super) fn start(state: &mut AppState, create: bool) {
         focus: usize::from(!create),
         ..Default::default()
     };
-    setup.fields[1].replace(status.vault_path.as_deref().unwrap_or_default());
-    setup.fields[2].replace(status.state_path.as_deref().unwrap_or_default());
+    let vault = if create {
+        status
+            .suggested_vault_path
+            .as_deref()
+            .or(status.vault_path.as_deref())
+    } else {
+        status.vault_path.as_deref()
+    };
+    let state_path = if create {
+        status
+            .suggested_state_path
+            .as_deref()
+            .or(status.state_path.as_deref())
+    } else {
+        status.state_path.as_deref()
+    };
+    setup.fields[1].replace(vault.unwrap_or_default());
+    setup.fields[2].replace(state_path.unwrap_or_default());
     state.mindspace.error = None;
     state.mindspace.notice = None;
     state.mindspace.setup = Some(Box::new(setup));

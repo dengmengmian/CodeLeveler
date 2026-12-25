@@ -228,6 +228,13 @@ pub struct UiMindSpaceStatus {
     /// MindSpace state directory (never inside the Vault).
     #[serde(default)]
     pub state_path: Option<String>,
+    /// Suggested Vault path for creating a new Space: the product default, or
+    /// its first unused numbered sibling when the default is already occupied.
+    #[serde(default)]
+    pub suggested_vault_path: Option<String>,
+    /// Suggested state path for creating a new Space (same rule as Vault).
+    #[serde(default)]
+    pub suggested_state_path: Option<String>,
     #[serde(default)]
     pub active_space_id: Option<String>,
     /// The Space this response projects (selected request or bound default).

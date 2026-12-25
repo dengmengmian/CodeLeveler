@@ -14361,6 +14361,22 @@
             "null"
           ]
         },
+        "suggested_state_path": {
+          "description": "Suggested state path for creating a new Space (same rule as Vault).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggested_vault_path": {
+          "description": "Suggested Vault path for creating a new Space: the product default, or its first unused numbered sibling when the default is already occupied.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "vault_layout": {
           "default": "",
           "type": "string"

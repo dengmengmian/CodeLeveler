@@ -399,6 +399,81 @@ auto_dream = false
     await cleanupFixture(legacy);
   }
 
+  // ---- Scenario C: old explicit config + occupied default state + missing vault
+  mark('scenario-c: stale explicit config can create into suggested fresh defaults');
+  const stale = await makeFixture('stale');
+  try {
+    const oldVault = path.join(stale.home, 'Documents', 'MindSpace');
+    const occupiedState = path.join(stale.levelerHome, 'mindspace');
+    const newVault = path.join(stale.home, 'Documents', 'leveler-mindspace');
+    const expectedState = path.join(stale.levelerHome, 'mindspace-2');
+    const init = cli(stale, ['mindspace', 'init', '--vault', oldVault, '--state', occupiedState, '--name', '旧默认验收空间', '--json']);
+    const createdOld = cli(stale, ['mindspace', 'notes', 'create', '旧数据笔记', '--vault', oldVault, '--state', occupiedState, '--content', '# 旧数据笔记\n\n保留。\n', '--json']);
+    const oldNoteBytes = await readFile(path.join(oldVault, createdOld.outcome.path));
+    await rm(oldVault, { recursive: true, force: true });
+    const oldStateHash = sha256(await readFile(path.join(occupiedState, 'state.sqlite')));
+    await writeFile(path.join(stale.levelerHome, 'config.toml'), configText(`
+[mindspace]
+enabled = true
+vault_path = "${oldVault}"
+state_path = "${occupiedState}"
+space_id = "${init.space_id}"
+auto_capture = false
+auto_dream = false
+`), { mode: 0o600 });
+    assert.equal(await exists(newVault), false);
+    assert.equal(await exists(expectedState), false);
+
+    const page = await openMindspace(stale);
+    await waitSetupReady(page);
+    await page.getByRole('button', { name: '创建知识空间' }).click();
+    const dialog = page.locator('.ms-setup-dialog');
+    await dialog.waitFor({ state: 'visible' });
+    const shown = {
+      vault: await dialog.getByRole('textbox', { name: '笔记与资料目录' }).inputValue(),
+      state: await dialog.getByRole('textbox', { name: '状态目录' }).inputValue(),
+    };
+    record('create_dialog_uses_new_default_vault_and_skips_occupied_state_for_existing_config',
+      shown.vault === newVault
+        && path.basename(shown.vault) === 'leveler-mindspace'
+        && shown.state === expectedState
+        && shown.state !== occupiedState,
+      shown);
+    await shot(page, 'stale-existing-config-create-dialog');
+    await dialog.getByRole('textbox', { name: '空间名称' }).fill('新默认验收空间');
+    await dialog.getByRole('button', { name: '创建并启用' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 30000 });
+    await waitWorkspaceReady(page);
+    const savedConfig = await readFile(path.join(stale.levelerHome, 'config.toml'), 'utf8');
+    const savedSpaceId = /space_id = "([^"]+)"/.exec(savedConfig)?.[1];
+    record('existing_stale_config_can_create_new_space_without_overwriting_old_data',
+      await exists(path.join(newVault, 'Home.md'))
+        && await exists(path.join(expectedState, 'state.sqlite'))
+        && !(await exists(oldVault))
+        && sha256(await readFile(path.join(occupiedState, 'state.sqlite'))) === oldStateHash
+        && savedConfig.includes(`vault_path = "${newVault}"`)
+        && savedConfig.includes(`state_path = "${expectedState}"`)
+        && savedSpaceId != null && savedSpaceId !== init.space_id,
+      {
+        vault: shown.vault,
+        state: shown.state,
+        old_note_len: oldNoteBytes.length,
+        old_state_sha256: oldStateHash,
+        saved_space_id: savedSpaceId,
+        savedConfig: savedConfig.split('\n').filter(line => /vault_path|state_path|space_id/.test(line)),
+      });
+    await shot(page, 'stale-new-space-created');
+    evidence.scenarios.stale = {
+      old_vault: oldVault,
+      new_vault: newVault,
+      occupied_state: occupiedState,
+      suggested_state: expectedState,
+      old_space_id: init.space_id,
+    };
+  } finally {
+    await cleanupFixture(stale);
+  }
+
   record('no_renderer_errors', evidence.errors.length === 0, evidence.errors);
   evidence.passed = checks.every(item => item.passed);
   evidence.finished_at = new Date().toISOString();

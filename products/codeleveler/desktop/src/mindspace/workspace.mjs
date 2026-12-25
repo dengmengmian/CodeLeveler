@@ -535,7 +535,9 @@ export function createMindspaceWorkspace(ctx) {
     if (!status) return '';
     return JSON.stringify([
       status.backend, status.enabled, status.initialized, status.reason ?? '',
-      status.vault_layout, status.vault_path ?? '', status.state_path ?? '', status.selected_space_id ?? '', status.active_space_id ?? '',
+      status.vault_layout, status.vault_path ?? '', status.state_path ?? '',
+      status.suggested_vault_path ?? '', status.suggested_state_path ?? '',
+      status.selected_space_id ?? '', status.active_space_id ?? '',
       status.counts ?? {}, status.health ?? {},
       (status.spaces ?? []).map(space => [space.space_id, space.name, space.kind, space.bound, space.node_count, space.counts]),
       (status.directories ?? []).map(dir => [dir.path, dir.name, dir.node_count, dir.system]),
@@ -3768,9 +3770,16 @@ export function createMindspaceWorkspace(ctx) {
       return input;
     }
     const name = create ? field('空间名称', '我的知识空间') : null;
-    const vault = field('笔记与资料目录', state.status?.vault_path, true);
-    const database = field('状态目录', state.status?.state_path, true);
-    const hint = create ? '两个目录都需要使用新路径或空文件夹。状态目录保存索引和数据库，请放在笔记目录之外。'
+    const initialVault = create
+      ? (state.status?.suggested_vault_path || state.status?.vault_path)
+      : state.status?.vault_path;
+    const initialState = create
+      ? (state.status?.suggested_state_path || state.status?.state_path)
+      : state.status?.state_path;
+    const vault = field('笔记与资料目录', initialVault, true);
+    const database = field('状态目录', initialState, true);
+    const hint = create
+      ? '两个目录都需要使用新路径或空文件夹。若默认目录已被现有知识空间占用，会自动建议带序号的新空目录，不会修改原数据。状态目录保存索引和数据库，请放在笔记目录之外。'
       : '请选择创建空间时使用的两个目录。仅有 Markdown 文件的文件夹无法直接打开。';
     const actions = el('div', 'ms-modal-actions');
     const cancel = el('button', 'button secondary', '取消');
