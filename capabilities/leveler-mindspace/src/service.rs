@@ -138,6 +138,9 @@ pub struct AutoCommitReport {
 pub struct MindSpaceService {
     config: MindSpaceConfig,
     space: Space,
+    /// Trusted principal this service instance acts for. Constructed by the
+    /// host from its authenticated identity, never from model or client text.
+    principal_id: String,
     state: StateStore,
     vault: Vault,
     blobs: BlobStore,
@@ -396,6 +399,18 @@ impl MindSpaceService {
         config: &MindSpaceConfig,
         space_id: Option<&str>,
     ) -> MindSpaceResult<Self> {
+        Self::open_existing_as(config, space_id, None)
+    }
+
+    /// Open an existing Space as a trusted principal. `None` uses the Space
+    /// owner principal (the ordinary user path); a product actor such as a
+    /// Bot supplies its own stable principal and is subject to the Space's
+    /// AccessPolicy for reads, search, recall and writes.
+    pub fn open_existing_as(
+        config: &MindSpaceConfig,
+        space_id: Option<&str>,
+        principal_id: Option<&str>,
+    ) -> MindSpaceResult<Self> {
         config.validate()?;
         if let Some(recovery) = crate::backup::recover_interrupted_restore(config)? {
             tracing::warn!(
@@ -478,9 +493,15 @@ impl MindSpaceService {
             }
         }
         let blobs = BlobStore::new(&config.revisions_dir());
+        let principal_id = principal_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| space.principal_id.clone());
         Ok(Self {
             config: config.clone(),
             space,
+            principal_id,
             state,
             vault: new_vault,
             blobs,
@@ -493,6 +514,35 @@ impl MindSpaceService {
 
     pub fn space(&self) -> &Space {
         &self.space
+    }
+
+    /// Trusted principal this service instance acts for.
+    pub fn principal_id(&self) -> &str {
+        &self.principal_id
+    }
+
+    /// Whether the Space's AccessPolicy grants this service's principal the
+    /// requested action on `path`. Fail closed when the policy is missing or
+    /// unreadable; an owner principal is allowed by the policy itself.
+    pub fn access_allowed(&self, action: &str, path: Option<&str>) -> bool {
+        let policy = self
+            .space
+            .default_policy_id
+            .as_deref()
+            .and_then(|id| self.state.get_access_policy(id).ok().flatten());
+        policy.is_some_and(|policy| policy.allows(&self.principal_id, action, path))
+    }
+
+    /// Like [`Self::access_allowed`] but surfaces a storage error instead of
+    /// silently denying, for callers that must distinguish unavailable policy.
+    pub fn checked_access(&self, action: &str, path: Option<&str>) -> MindSpaceResult<bool> {
+        let Some(policy_id) = self.space.default_policy_id.as_deref() else {
+            return Ok(false);
+        };
+        let Some(policy) = self.state.get_access_policy(policy_id)? else {
+            return Ok(false);
+        };
+        Ok(policy.allows(&self.principal_id, action, path))
     }
 
     pub fn state(&self) -> &StateStore {
@@ -526,11 +576,9 @@ impl MindSpaceService {
             self.lease_duration(),
         )?;
         let result = self.reconcile_holding_lease(&lease, now_unix, &now);
-        let _ = self.state.release_scope_lease(
-            &lease.scope_key,
-            &lease.owner,
-            lease.generation,
-        );
+        let _ = self
+            .state
+            .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation);
         result
     }
 
@@ -549,11 +597,9 @@ impl MindSpaceService {
     }
 
     pub(crate) fn release_file_lease(&self, lease: &ScopeLease) {
-        let _ = self.state.release_scope_lease(
-            &lease.scope_key,
-            &lease.owner,
-            lease.generation,
-        );
+        let _ = self
+            .state
+            .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation);
     }
 
     /// Converge state/index while holding the lease from [`Self::acquire_file_lease`].
@@ -675,7 +721,14 @@ impl MindSpaceService {
             let path = crate::model::validate_markdown_path(id_or_path)?;
             self.state.get_node_by_path(&self.space.space_id, &path)?
         };
-        node.ok_or_else(|| MindSpaceError::NotFound(format!("node {id_or_path}")))
+        let node = node.ok_or_else(|| MindSpaceError::NotFound(format!("node {id_or_path}")))?;
+        if !self.access_allowed("read", Some(&node.path)) {
+            return Err(MindSpaceError::Forbidden(format!(
+                "principal {} may not read {} in space {}",
+                self.principal_id, node.path, self.space.space_id
+            )));
+        }
+        Ok(node)
     }
 
     pub fn search(&self, query: &str, options: &SearchOptions) -> MindSpaceResult<SearchResponse> {
@@ -694,7 +747,8 @@ impl MindSpaceService {
             match self.state.get_node(&self.space.space_id, &hit.node_id)? {
                 Some(node)
                     if node.status != NodeStatus::Deleted
-                        && node.content_hash == hit.content_hash =>
+                        && node.content_hash == hit.content_hash
+                        && self.access_allowed("read", Some(&node.path)) =>
                 {
                     filtered.push(hit);
                 }
@@ -750,6 +804,7 @@ impl MindSpaceService {
             };
             if node.content_hash != hit.content_hash
                 || !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
+                || !self.access_allowed("read", Some(&node.path))
             {
                 continue;
             }

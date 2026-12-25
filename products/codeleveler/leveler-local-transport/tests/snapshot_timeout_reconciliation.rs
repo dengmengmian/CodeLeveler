@@ -40,6 +40,7 @@ impl SlowRuntime {
         Self {
             events: StdMutex::new(events),
             snapshot: StdMutex::new(UiSessionSnapshot {
+                identity: None,
                 history: None,
                 id: SessionId::new("s1"),
                 execution_workspace: None,

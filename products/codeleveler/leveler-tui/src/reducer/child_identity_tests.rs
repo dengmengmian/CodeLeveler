@@ -81,10 +81,7 @@ fn a_delegated_child_carries_its_identity_in_the_tree_and_the_activity_lane() {
     );
 
     let rows = crate::activity::summaries(&s);
-    assert!(
-        rows.iter().any(|r| r.title.contains("Euclid")),
-        "{rows:#?}"
-    );
+    assert!(rows.iter().any(|r| r.title.contains("Euclid")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.title.contains("Newton")), "{rows:#?}");
 }
 

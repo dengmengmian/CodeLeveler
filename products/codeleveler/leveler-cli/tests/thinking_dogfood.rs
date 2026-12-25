@@ -59,6 +59,7 @@ fn snapshot(
 ) -> UiSessionSnapshot {
     let current = session_override.unwrap_or(configured);
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: leveler_client_protocol::SessionId::new("s1"),
         goal: "dogfood".into(),
@@ -84,6 +85,7 @@ fn snapshot(
 /// Thinking Level, and every other field is the schema's own empty value.
 fn blank() -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,
@@ -136,6 +138,7 @@ fn with_model(mut session: UiSessionSnapshot) -> UiSessionSnapshot {
 /// A model whose thinking cannot be adjusted at all.
 fn unsupported_snapshot() -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         thinking: Some(leveler_client_protocol::UiThinkingState {
             configured: ThinkingLevel::Auto,
             session_override: None,

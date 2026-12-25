@@ -3443,6 +3443,7 @@ dependencies = [
  "leveler-tools",
  "leveler-vcs",
  "notify",
+ "rusqlite",
  "schemars 0.8.22",
  "serde",
  "serde_json",

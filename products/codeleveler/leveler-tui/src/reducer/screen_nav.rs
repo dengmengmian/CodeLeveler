@@ -121,6 +121,7 @@ pub(super) fn wheel_page(state: &mut AppState, notches: isize) {
         Screen::Trust => crate::trust::wheel(state, notches),
         Screen::Skills => crate::skills::wheel(state, notches),
         Screen::Schedules => crate::schedules::wheel(state, notches),
+        Screen::Bots => crate::bots::wheel(state, notches),
         Screen::Memory => crate::memory::wheel(state, notches),
         Screen::Find => crate::find::wheel(state, notches),
         Screen::Help => {
@@ -225,6 +226,7 @@ pub(super) fn select_row(state: &mut AppState, key: &str) -> Vec<Effect> {
         Screen::Trust => crate::trust::select_row(state, key),
         Screen::Skills => crate::skills::select_row(state, key),
         Screen::Schedules => crate::schedules::select_row(state, key),
+        Screen::Bots => crate::bots::select_row(state, key),
         Screen::Memory => crate::memory::select_row(state, key),
         Screen::Find => crate::find::select_row(state, key),
         Screen::Help => {
@@ -780,6 +782,7 @@ pub(super) fn handle_screen_key(state: &mut AppState, key: KeyEvent) -> Vec<Effe
             }
         }
         Screen::Schedules => return crate::schedules::handle_key(state, &key),
+        Screen::Bots => return crate::bots::handle_key(state, &key),
         Screen::PendingSteer => return crate::pending_steer::key(state, key).unwrap_or_default(),
         Screen::Memory => return crate::memory::handle_key(state, &key),
         Screen::Clean => match key.code {
@@ -850,6 +853,7 @@ pub(crate) fn back(state: &mut AppState) -> Vec<Effect> {
         // The schedule page's back is one level, not always the whole page:
         // form → detail → list → conversation, the same rule Esc follows.
         Screen::Schedules => crate::schedules::back(state),
+        Screen::Bots => crate::bots::back(state),
         // Both pages drop their in-flight query on the way out, so a late
         // answer is not attributed to a later visit. Their inner levels are the
         // same ones Esc leaves: detail/form first, then the page.

@@ -134,6 +134,7 @@ impl AgentRuntime {
             .cloned()
             .unwrap_or_default();
         UiSessionSnapshot {
+            identity: None,
             history: None,
             id: session.clone(),
             execution_workspace: None,
@@ -1920,7 +1921,9 @@ async fn unattended_policy_is_not_attached_when_the_session_cannot_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_session_binding_blocks_before_policy_or_goal() {
     for change in ["mode", "contract", "model"] {
-        let runtime = Arc::new(AgentRuntime::new(SessionId::new(format!("sess-agent-{change}"))));
+        let runtime = Arc::new(AgentRuntime::new(SessionId::new(format!(
+            "sess-agent-{change}"
+        ))));
         let fixture = fixture(
             &runtime,
             agent_action(),

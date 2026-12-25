@@ -64,6 +64,7 @@ fn opened() -> AppState {
         &mut s,
         Action::Runtime(RuntimeEvent::SessionOpened {
             session: UiSessionSnapshot {
+                identity: None,
                 history: None,
                 id: SessionId::new("stats"),
                 execution_workspace: None,

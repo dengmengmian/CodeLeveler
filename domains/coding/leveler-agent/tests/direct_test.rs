@@ -374,6 +374,7 @@ async fn harness_with_overrides(
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
@@ -1854,6 +1855,7 @@ async fn interrupted_direct_task_resumes_from_the_persisted_transcript() {
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
@@ -2549,6 +2551,7 @@ async fn unlaunchable_review_leaves_a_persisted_trace() {
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
@@ -3891,6 +3894,7 @@ async fn the_step_ceiling_is_per_drive_and_resume_continues_task_spend() {
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
@@ -5887,6 +5891,7 @@ async fn a_refused_completion_survives_a_process_restart_and_completes_on_resume
             },
         },
         factory: ExecutorFactory {
+            session_brief: None,
             context_usage_anchor: None,
             browser_scope_cleanup: None,
             tool_discovery: None,

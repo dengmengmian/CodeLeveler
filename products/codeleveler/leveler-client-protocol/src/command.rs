@@ -126,6 +126,17 @@ pub enum ClientCommand {
         requester_session_id: SessionId,
         query_id: CommandId,
     },
+    /// Read or manage persistent Bot identities, configuration, SOUL and
+    /// linked Runtime sessions. Trusted-local only: a service token cannot
+    /// create, edit or grant a Bot, and SOUL changes need a local person.
+    ///
+    /// Answers with [`crate::RuntimeEvent::BotManaged`] carrying the same
+    /// `query_id`.
+    ManageBots {
+        requester_session_id: SessionId,
+        query_id: CommandId,
+        request: Box<crate::bot::BotRequest>,
+    },
     /// Ask the runtime for one best-effort prediction of the user's next
     /// prompt. The request is advisory UI chrome: it starts no task, persists
     /// no message, and may produce no event when there is insufficient context.
@@ -1743,6 +1754,10 @@ impl ClientCommand {
                 ..
             }
             | ClientCommand::QuerySettings {
+                requester_session_id,
+                ..
+            }
+            | ClientCommand::ManageBots {
                 requester_session_id,
                 ..
             }

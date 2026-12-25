@@ -92,6 +92,7 @@ impl ScriptedRuntime {
 
     fn snapshot_with(session: &SessionId, shells: Vec<UiUserShell>) -> UiSessionSnapshot {
         UiSessionSnapshot {
+            identity: None,
             history: None,
             id: session.clone(),
             execution_workspace: None,

@@ -625,9 +625,35 @@ fn header_status_line(state: &AppState, width: usize) -> Line<'static> {
             crate::foreign_session::short_native_id(&origin.native_id)
         )
     });
+    // A Bot session keeps its identity visible: the user must be able to
+    // distinguish a persistent Bot conversation from ordinary Chat.
+    let bot = state
+        .session_identity
+        .as_ref()
+        .filter(|identity| identity.kind == "bot")
+        .map(|identity| {
+            let name: String = identity
+                .name
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let name = name.trim();
+            if name.is_empty() {
+                format!("bot:{}", identity.id)
+            } else {
+                format!("Bot {name}")
+            }
+        });
     // Richest → sparsest plain-text candidates; first that fits wins.
-    let texts: Vec<String> = match origin {
-        Some(origin) => vec![
+    let texts: Vec<String> = match (origin, bot) {
+        (Some(origin), Some(bot)) => vec![
+            format!("CodeLeveler{ver} · {bot} · {origin} · {base_repo} ·  {branch}"),
+            format!("CodeLeveler{ver} · {bot} ·  {branch}"),
+            format!("CodeLeveler · {bot}"),
+            format!("CodeLeveler{ver}"),
+            "CodeLeveler".to_string(),
+        ],
+        (Some(origin), None) => vec![
             format!("CodeLeveler{ver} · {origin} · {full_repo} ·  {branch}"),
             format!("CodeLeveler{ver} · {origin} · {base_repo} ·  {branch}"),
             format!("CodeLeveler{ver} · {origin} ·  {branch}"),
@@ -635,7 +661,15 @@ fn header_status_line(state: &AppState, width: usize) -> Line<'static> {
             format!("CodeLeveler{ver}"),
             "CodeLeveler".to_string(),
         ],
-        None => vec![
+        (None, Some(bot)) => vec![
+            format!("CodeLeveler{ver} · {bot} · {full_repo} ·  {branch}"),
+            format!("CodeLeveler{ver} · {bot} · {base_repo} ·  {branch}"),
+            format!("CodeLeveler{ver} · {bot} ·  {branch}"),
+            format!("CodeLeveler · {bot} ·  {branch}"),
+            format!("CodeLeveler · {bot}"),
+            "CodeLeveler".to_string(),
+        ],
+        (None, None) => vec![
             format!("CodeLeveler{ver} · {full_repo} ·  {branch}"),
             format!("CodeLeveler{ver} · {base_repo} ·  {branch}"),
             format!("CodeLeveler{ver} ·  {branch}"),

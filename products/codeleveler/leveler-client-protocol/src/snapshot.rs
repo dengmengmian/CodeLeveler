@@ -175,6 +175,7 @@ mod tests {
     #[test]
     fn snapshot_carries_product_axes_when_set() {
         let mut snap = UiSessionSnapshot {
+            identity: None,
             history: None,
             id: crate::SessionId::new("s1"),
             execution_workspace: None,
@@ -260,6 +261,7 @@ mod tests {
     #[test]
     fn snapshot_omits_thinking_when_unset() {
         let snap = UiSessionSnapshot {
+            identity: None,
             history: None,
             id: crate::SessionId::new("s1"),
             execution_workspace: None,
@@ -951,6 +953,11 @@ pub struct UiSessionSnapshot {
     /// A provisioned chat-owned execution directory, independent of project identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_workspace: Option<String>,
+    /// Durable product identity attached to this session (a Bot, when any).
+    /// The Runtime owns execution; this field only names who the session
+    /// belongs to so clients can distinguish Bot conversations from Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::bot::UiSessionIdentity>,
     pub goal: String,
     /// Display title (rename / first-message naming). Additive: an older
     /// runtime omits it and clients fall back to `goal`.

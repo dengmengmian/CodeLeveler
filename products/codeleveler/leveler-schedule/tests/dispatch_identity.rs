@@ -51,6 +51,7 @@ impl ForeignExecutionRuntime {
 
     fn snapshot_with(&self, shells: Vec<UiUserShell>) -> UiSessionSnapshot {
         UiSessionSnapshot {
+            identity: None,
             history: None,
             id: self.session.clone(),
             execution_workspace: None,

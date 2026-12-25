@@ -1552,6 +1552,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         Screen::Trust => crate::trust::render_screen(frame, area, state),
         Screen::Skills => crate::skills::render_screen(frame, area, state),
         Screen::Schedules => crate::schedules::render_screen(frame, area, state),
+        Screen::Bots => crate::bots::render_screen(frame, area, state),
         Screen::Output => render_output_screen(frame, area, state),
     }
     crate::workspace::paint_footer(frame, state, &geom);

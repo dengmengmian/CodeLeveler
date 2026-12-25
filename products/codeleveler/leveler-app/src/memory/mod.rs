@@ -512,6 +512,18 @@ impl MemoryRuntime {
         if content.is_empty() {
             return Ok(None);
         }
+        // Legacy memory is still a plaintext model-visible store. A
+        // credential-shape must never be written or indexed there merely
+        // because the user asked to remember a note; refuse instead of
+        // silently redacting and pretending the note was stored.
+        let (_, found) = leveler_core::sanitize_model_visible(&content);
+        if !found.is_empty() {
+            return Err(
+                "Refused: the note contains a credential-shaped secret, so nothing was saved. \
+                 Use the secret custody flow for credentials, or remove the value from the note."
+                    .to_owned(),
+            );
+        }
         tokio::task::spawn_blocking(move || {
             storage
                 .save_remember_note(&content)

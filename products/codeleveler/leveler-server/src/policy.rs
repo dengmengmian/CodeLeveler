@@ -467,6 +467,26 @@ mod tests {
     }
 
     #[test]
+    fn service_tokens_cannot_manage_bots() {
+        let command = ClientCommand::ManageBots {
+            requester_session_id: SessionId::new(leveler_client_protocol::bot::WORKSPACE_CHANNEL),
+            query_id: CommandId::new("bots-1"),
+            request: Box::new(leveler_client_protocol::bot::BotRequest::List),
+        };
+        for scope in [Scope::Read, Scope::Write, Scope::Admin] {
+            assert!(matches!(
+                Policy {
+                    allow_full_access: true,
+                    auto_approve: true,
+                    deny_network: false,
+                }
+                .authorize_command(&command, scope),
+                Err(PolicyError::Denied(_))
+            ));
+        }
+    }
+
+    #[test]
     fn set_permission_profile_honours_full_access_policy() {
         let command = ClientCommand::SetPermissionProfile {
             session_id: sid(),

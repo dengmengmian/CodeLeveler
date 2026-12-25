@@ -882,6 +882,7 @@ fn submits(effects: &[Effect]) -> Vec<ClientCommand> {
 
 fn idle_snapshot() -> leveler_client_protocol::UiSessionSnapshot {
     leveler_client_protocol::UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

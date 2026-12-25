@@ -65,6 +65,9 @@ impl ViewImageTool {
             Ok(workspace) => workspace,
             Err(error) => return Err(format!("读取图片失败:{error}")),
         };
+        if let Some(reason) = context.read_scope_denied(path) {
+            return Err(reason);
+        }
         let (_path, file) = match workspace.open_read(path) {
             Ok(opened) => opened,
             Err(leveler_execution::WorkspaceError::ReadOpen {

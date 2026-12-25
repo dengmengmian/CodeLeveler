@@ -35,6 +35,7 @@ fn state() -> AppState {
 
 fn snapshot(goal: &str, status: &str) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

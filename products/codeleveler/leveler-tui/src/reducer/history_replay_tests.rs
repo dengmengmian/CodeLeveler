@@ -52,6 +52,7 @@ fn message(role: UiRole, text: &str) -> UiMessage {
 
 fn snapshot(messages: Vec<UiMessage>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

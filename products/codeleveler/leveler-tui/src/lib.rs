@@ -18,6 +18,7 @@ pub mod activity;
 mod activity_stream;
 mod artifact_ref;
 pub mod away_summary;
+pub mod bots;
 pub mod btw;
 pub mod clean;
 pub mod clipboard;

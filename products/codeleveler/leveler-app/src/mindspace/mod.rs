@@ -8,7 +8,7 @@
 //! bounded recall brief into prompt composition. Legacy `~/.leveler/memory` is
 //! never touched while MindSpace is the selected backend.
 
-mod access;
+pub(crate) mod access;
 pub(crate) mod asset;
 pub mod cutover;
 mod dream;
@@ -2160,6 +2160,19 @@ impl MindSpaceRuntime {
         session_scope: Option<&str>,
         recall_query: Option<&str>,
     ) -> Option<Arc<str>> {
+        self.prompt_brief_as(session_scope, None, recall_query, true)
+            .await
+    }
+
+    /// Recall brief rendered for a trusted principal. `None` principal is the
+    /// owner. A restricted principal skips document-asset recall.
+    pub(crate) async fn prompt_brief_as(
+        &self,
+        session_scope: Option<&str>,
+        principal_id: Option<&str>,
+        recall_query: Option<&str>,
+        include_assets: bool,
+    ) -> Option<Arc<str>> {
         let session_scope = session_scope?;
         let binding = self.resolve_binding().ok().flatten()?;
         let settings = self.settings();
@@ -2180,15 +2193,21 @@ impl MindSpaceRuntime {
         }
         let query = query?;
         let session_for_blocking = session_scope.to_owned();
+        let principal = principal_id.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
-            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
-                .map_err(|error| error.to_string())?;
-            match recall::render_recall_brief(
+            let service = MindSpaceService::open_existing_as(
+                &binding.config,
+                Some(&binding.space_id),
+                principal.as_deref(),
+            )
+            .map_err(|error| error.to_string())?;
+            match recall::render_recall_brief_with_assets(
                 &service,
                 &session_for_blocking,
                 &query,
                 settings.recall_limit,
                 settings.recall_max_bytes,
+                include_assets,
             ) {
                 Ok(brief) => Ok(brief),
                 Err(first_error) if first_error.contains("index") => {
@@ -2197,12 +2216,13 @@ impl MindSpaceRuntime {
                     service
                         .rebuild_index()
                         .map_err(|error| format!("{first_error}; rebuild failed: {error}"))?;
-                    recall::render_recall_brief(
+                    recall::render_recall_brief_with_assets(
                         &service,
                         &session_for_blocking,
                         &query,
                         settings.recall_limit,
                         settings.recall_max_bytes,
+                        include_assets,
                     )
                 }
                 Err(error) => Err(error),
@@ -2211,6 +2231,145 @@ impl MindSpaceRuntime {
         .await
         .ok()?
         .ok()?
+    }
+
+    /// Synchronize one Bot principal's AccessPolicy rules on every registered
+    /// Space with its configured read/write prefixes. A narrowed config removes
+    /// old rules in the same write. Safe to call when MindSpace is disabled or
+    /// not initialized; the next enabled recall/write synchronizes again.
+    pub(crate) fn sync_bot_access_policy(
+        &self,
+        principal_id: &str,
+        read_prefixes: &[String],
+        write_prefixes: &[String],
+    ) -> Result<(), String> {
+        if !self.enabled() {
+            return Ok(());
+        }
+        let settings = self.settings();
+        let config = self.resolved_config(&settings)?;
+        let state_db = config.state_db_path();
+        if !state_db.is_file() {
+            return Ok(());
+        }
+        let state = StateStore::open_existing(&state_db)
+            .map_err(|error| format!("MindSpace state unavailable: {error}"))?;
+        let now = now_utc_rfc3339();
+        for space in state
+            .list_spaces()
+            .map_err(|error| format!("MindSpace spaces unavailable: {error}"))?
+        {
+            let Some(policy_id) = space.default_policy_id.as_deref() else {
+                continue;
+            };
+            let Some(mut policy) = state
+                .get_access_policy(policy_id)
+                .map_err(|error| format!("MindSpace access policy unavailable: {error}"))?
+            else {
+                continue;
+            };
+            let before = policy.clone();
+            policy.rules.retain(|rule| rule.subject.id != principal_id);
+            for prefix in read_prefixes {
+                let resource_prefix = (prefix != "*").then(|| prefix.clone());
+                policy.rules.push(leveler_mindspace::model::AccessRule {
+                    subject: leveler_mindspace::model::AccessSubject {
+                        kind: "principal".to_owned(),
+                        id: principal_id.to_owned(),
+                    },
+                    actions: vec!["read".to_owned()],
+                    resource_prefix,
+                });
+            }
+            for prefix in write_prefixes {
+                let resource_prefix = (prefix != "*").then(|| prefix.clone());
+                policy.rules.push(leveler_mindspace::model::AccessRule {
+                    subject: leveler_mindspace::model::AccessSubject {
+                        kind: "principal".to_owned(),
+                        id: principal_id.to_owned(),
+                    },
+                    actions: vec!["write".to_owned()],
+                    resource_prefix,
+                });
+            }
+            if policy != before {
+                state
+                    .insert_access_policy(&now, &policy)
+                    .map_err(|error| format!("MindSpace access policy update failed: {error}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve the concrete Vault roots a Bot may read for command read
+    /// confinement. Returns `(vault_root, allowed_roots, has_global_read)`.
+    /// `None` when MindSpace is not enabled or no Space is bound.
+    pub(crate) fn bot_knowledge_roots(
+        &self,
+        read_prefixes: &[String],
+    ) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
+        let binding = self.resolve_binding().ok().flatten()?;
+        let vault = dunce::canonicalize(&binding.config.vault_path)
+            .unwrap_or_else(|_| binding.config.vault_path.clone());
+        if read_prefixes.iter().any(|prefix| prefix == "*") {
+            return Some((vault.clone(), vec![vault], true));
+        }
+        let mut roots = Vec::new();
+        for prefix in read_prefixes {
+            let relative = prefix.trim_end_matches('/');
+            let candidate = vault.join(relative);
+            let resolved = dunce::canonicalize(&candidate).unwrap_or(candidate);
+            if !resolved.starts_with(&vault) {
+                continue;
+            }
+            let root = if resolved.is_file() {
+                resolved.parent().map(Path::to_path_buf).unwrap_or(resolved)
+            } else {
+                resolved
+            };
+            if !roots.iter().any(|existing| existing == &root) {
+                roots.push(root);
+            }
+        }
+        Some((vault, roots, false))
+    }
+
+    /// Remember a note under an explicit trusted principal. The existing
+    /// AccessPolicy write gate is enforced inside `create_user_note`.
+    pub(crate) fn remember_active_as(
+        &self,
+        principal_id: &str,
+        session_id: Option<&str>,
+        content: &str,
+    ) -> leveler_client_protocol::UiMindSpaceActionResult {
+        let body = content.trim();
+        if body.is_empty() {
+            return projection::action_failed("remember_note", "note is empty");
+        }
+        let opened = match self.open_service_for_space(None) {
+            Ok(opened) => opened,
+            Err(error) => return projection::action_failed("remember_note", error),
+        };
+        use leveler_mindspace::user::{UserNoteDraft, create_user_note};
+
+        let now = now_utc_rfc3339();
+        let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
+        let (title, filename) = r3::remember_title_and_filename(body, language, &now);
+        match create_user_note(
+            &opened.service,
+            UserNoteDraft {
+                directory: None,
+                filename: Some(filename),
+                title,
+                content: body.to_owned(),
+            },
+            principal_id,
+            session_id,
+            &now,
+        ) {
+            Ok(outcome) => r3::user_outcome_action("remember_note", outcome),
+            Err(error) => projection::action_failed_error("remember_note", &error),
+        }
     }
 }
 

@@ -603,6 +603,9 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::EditorFinished(result) => {
+            if state.bots.soul_edit.is_some() {
+                return crate::bots::finish_soul_edit(state, result);
+            }
             match result {
                 // An empty buffer is a decision, not a failure: the user wiped
                 // the prompt in the editor and meant to start over.
@@ -802,6 +805,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 && matches!(command, ClientCommand::ManageMcp { .. });
             let schedules_page_error = state.active_screen == Screen::Schedules
                 && matches!(command, ClientCommand::ManageSchedule { .. });
+            let bots_page_error = matches!(command, ClientCommand::ManageBots { .. });
             // The scope picker's facts query is not a command the person
             // issued: a failure leaves the picker usable and says why, rather
             // than writing a command-rejection row into the conversation.
@@ -841,6 +845,8 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 crate::mcp::observe_command_failure(state, Some(&message));
             } else if schedules_page_error {
                 crate::schedules::observe_command_failure(state, Some(&message));
+            } else if bots_page_error {
+                crate::bots::observe_command_failure(state, Some(&message));
             } else {
                 // One durable fact in the conversation, one transient row
                 // above the input. The row retires when this invocation stops
@@ -931,6 +937,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 && matches!(command, ClientCommand::ManageMcp { .. });
             let schedules_page_error = state.active_screen == Screen::Schedules
                 && matches!(command, ClientCommand::ManageSchedule { .. });
+            let bots_page_error = matches!(command, ClientCommand::ManageBots { .. });
             if !resynced {
                 // Delivery is uncertain: the runtime may already be executing.
                 // Fail closed until reconnect/snapshot establishes authority;
@@ -943,6 +950,8 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 crate::mcp::observe_command_failure(state, None);
             } else if schedules_page_error {
                 crate::schedules::observe_command_failure(state, None);
+            } else if bots_page_error {
+                crate::bots::observe_command_failure(state, None);
             } else {
                 state.notification = Some(Notification {
                     level: NotificationLevel::Error,
@@ -3982,6 +3991,7 @@ fn page_tail_queries(state: &mut AppState) -> Vec<Effect> {
         state,
         std::time::Instant::now(),
     ));
+    effects.extend(crate::bots::tail_queries(state, std::time::Instant::now()));
     // The memory page's capture/Dream counters move while the page is open,
     // and its preview follows the selection. Both are read-only queries.
     effects.extend(crate::memory::tail_queries(

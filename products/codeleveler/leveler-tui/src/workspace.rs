@@ -151,6 +151,7 @@ pub fn tab_label(screen: Screen, t: &UiText) -> &'static str {
         Screen::Goal => w.goal,
         Screen::Plan => w.plan,
         Screen::Schedules => w.schedules,
+        Screen::Bots => "Bots",
         Screen::Trace => w.trace,
         Screen::Diff => w.diff,
         Screen::Review => w.review,
@@ -184,7 +185,8 @@ pub fn page_class(screen: Screen) -> PageClass {
         | Screen::Trace
         | Screen::Help
         | Screen::Team
-        | Screen::Schedules => PageClass::ListDetail,
+        | Screen::Schedules
+        | Screen::Bots => PageClass::ListDetail,
         Screen::Sessions
         | Screen::ForeignSessions
         | Screen::Skills
@@ -472,6 +474,10 @@ fn page_status(state: &AppState) -> Option<String> {
             let count = state.schedule.items.len();
             (count > 0).then(|| count_items(w, count))
         }
+        Screen::Bots => {
+            let count = state.bots.list.len();
+            (count > 0).then(|| count_items(w, count))
+        }
         Screen::Context => {
             let loaded = state.context.loaded.as_ref()?;
             let capacity = loaded
@@ -630,6 +636,7 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Tasks => !state.tasks.detail_open,
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
+        Screen::Bots => state.bots.form.is_none() && state.bots.confirm_delete.is_none(),
         Screen::Settings => !state.settings.detail_open && !state.settings.filter_focus,
         Screen::Help => state.help.detail.is_none(),
         Screen::Clean => !state.clean.details,
@@ -740,6 +747,14 @@ fn ensure(state: &mut AppState, screen: Screen) -> Vec<Effect> {
                     crate::schedules::list_effect(state),
                     crate::schedules::status_effect(state),
                 ]
+            } else {
+                Vec::new()
+            }
+        }
+        Screen::Bots => {
+            if state.bots.last_refresh.is_none() && state.bots.list_query.is_none() {
+                state.bots.last_refresh = Some(std::time::Instant::now());
+                vec![crate::bots::list_effect_public(state)]
             } else {
                 Vec::new()
             }
@@ -1085,6 +1100,7 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                 page.footer_list.to_string()
             }
         }
+        Screen::Bots => "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause · a archive · d delete · Esc back".to_owned(),
         Screen::Output => t.output_screen_hint.to_string(),
     };
     Some(hint)

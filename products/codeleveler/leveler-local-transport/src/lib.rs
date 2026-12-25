@@ -1339,13 +1339,22 @@ mod transport {
     /// not that a person at this machine chose FullAccess or asked the daemon
     /// to retire. FullAccess is equivalent to direct execution (no sandbox, no
     /// approvals), and the retirement controls belong to the runtime owner.
+    fn is_workspace_channel(id: &str) -> bool {
+        matches!(
+            id,
+            leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+                | leveler_client_protocol::bot::WORKSPACE_CHANNEL
+        )
+    }
+
     fn requires_trusted_local_control(command: &leveler_client_protocol::ClientCommand) -> bool {
         command
             .session_id()
-            .is_some_and(|id| id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL)
+            .is_some_and(|id| is_workspace_channel(id.as_str()))
             || matches!(
                 command,
                 ClientCommand::ConfigureMindSpace { .. }
+                    | ClientCommand::ManageBots { .. }
                     | leveler_client_protocol::ClientCommand::SetPermissionProfile {
                         mode: PermissionProfile::FullAccess,
                         ..
@@ -1443,6 +1452,7 @@ mod transport {
                             | ClientCommand::QuerySettings { .. }
                             | ClientCommand::ManageMcp { .. }
                             | ClientCommand::ManageSchedule { .. }
+                            | ClientCommand::ManageBots { .. }
                     )
                 {
                     return send_result(
@@ -1465,8 +1475,7 @@ mod transport {
                 // A raw send carries no transport-assigned source. An untrusted
                 // transport must use Deliver so the runtime can enforce the
                 // source boundary on approval decisions.
-                if !transport_trusted
-                    && matches!(&command, ClientCommand::ApprovalDecision { .. })
+                if !transport_trusted && matches!(&command, ClientCommand::ApprovalDecision { .. })
                 {
                     return send_result(
                         &mut stream,
@@ -1527,6 +1536,7 @@ mod transport {
                             | ClientCommand::QuerySettings { .. }
                             | ClientCommand::ManageMcp { .. }
                             | ClientCommand::ManageSchedule { .. }
+                            | ClientCommand::ManageBots { .. }
                     )
                 {
                     return send_result(
@@ -1767,14 +1777,15 @@ mod transport {
                 session_id,
                 client_kind,
             } => {
-                if session_id.as_ref().is_some_and(|id| {
-                    id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
-                }) && (!transport_trusted || client_kind == ClientKind::Remote)
+                if session_id
+                    .as_ref()
+                    .is_some_and(|id| is_workspace_channel(id.as_str()))
+                    && (!transport_trusted || client_kind == ClientKind::Remote)
                 {
                     return send_result(
                         &mut stream,
                         Err(ClientError::Runtime(
-                            "knowledge workspace requires trusted local access".into(),
+                            "knowledge/Bot workspace requires trusted local access".into(),
                         )),
                     )
                     .await;
@@ -2447,6 +2458,18 @@ mod transport {
                 .map_err(transport_client_error)
         }
 
+        /// Wait for the trusted-local Bot management stream. No chat snapshot
+        /// or durable chat record exists for this channel.
+        pub async fn subscribe_bots(
+            &self,
+        ) -> Result<broadcast::Receiver<RuntimeEvent>, ClientError> {
+            let channel = SessionId::new(leveler_client_protocol::bot::WORKSPACE_CHANNEL);
+            self.ensure_session_subscription(&channel)
+                .await
+                .map(|events| events.subscribe())
+                .map_err(transport_client_error)
+        }
+
         /// Read a session snapshot while preserving whether the failure was a
         /// liveness timeout. Timeouts are retryable reads; every other failure
         /// keeps its typed client meaning.
@@ -2698,6 +2721,7 @@ mod transport {
                         | ClientCommand::ConfigureMindSpace { .. }
                         | ClientCommand::ManageMcp { .. }
                         | ClientCommand::ManageSchedule { .. }
+                        | ClientCommand::ManageBots { .. }
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
                         | ClientCommand::RunUserShell { .. }
@@ -2740,6 +2764,7 @@ mod transport {
                         | ClientCommand::ConfigureMindSpace { .. }
                         | ClientCommand::ManageMcp { .. }
                         | ClientCommand::ManageSchedule { .. }
+                        | ClientCommand::ManageBots { .. }
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
                         | ClientCommand::RunUserShell { .. }
@@ -3847,7 +3872,11 @@ mod transport {
         events: broadcast::Sender<RuntimeEvent>,
         shutdown: &CancellationToken,
     ) {
-        if session_id.as_str() == leveler_client_protocol::mindspace::WORKSPACE_CHANNEL {
+        if matches!(
+            session_id.as_str(),
+            leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+                | leveler_client_protocol::bot::WORKSPACE_CHANNEL
+        ) {
             return;
         }
         let mut delay = Duration::from_millis(250);
@@ -4965,6 +4994,7 @@ mod tests {
                 last_approval: Mutex::new(None),
                 last_attach: Mutex::new(None),
                 snapshot: Arc::new(Mutex::new(UiSessionSnapshot {
+                    identity: None,
                     history: None,
                     id: SessionId::new("s1"),
                     execution_workspace: None,
@@ -7982,6 +8012,45 @@ mod tests {
             runtime.creates.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "the rejected TCP create must never have reached the runtime"
+        );
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn tcp_peer_cannot_manage_bots_or_subscribe_to_the_bot_channel() {
+        let (addr, runtime, shutdown) = tcp_server("bot-service-token").await;
+        let requester = SessionId::new(leveler_client_protocol::bot::WORKSPACE_CHANNEL);
+        let response = tcp_request(
+            addr,
+            "bot-service-token",
+            WireRequest::Send(ClientCommand::ManageBots {
+                requester_session_id: requester.clone(),
+                query_id: leveler_client_protocol::CommandId::generate(),
+                request: Box::new(leveler_client_protocol::bot::BotRequest::List),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(response, WireResponse::Error(_)),
+            "a service token on TCP must not manage Bots: {response:?}"
+        );
+        assert!(
+            runtime.commands.lock().unwrap().is_empty(),
+            "the denied Bot command never reached the runtime"
+        );
+        let subscribed = tcp_request(
+            addr,
+            "bot-service-token",
+            WireRequest::Subscribe {
+                session_id: Some(requester),
+                client_kind: ClientKind::LocalInteractive,
+            },
+        )
+        .await;
+        assert!(
+            matches!(subscribed, Ok(WireResponse::Error(_))) || subscribed.is_err(),
+            "a remote/service subscriber cannot enter the Bot workspace channel: {subscribed:?}"
         );
         shutdown.cancel();
     }

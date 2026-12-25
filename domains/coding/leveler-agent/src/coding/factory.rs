@@ -112,6 +112,10 @@ pub struct ExecutorFactory {
     /// Host-supplied release of one Agent's browser/profile scope when a
     /// delegated child finishes. `None` for hosts without a browser.
     pub browser_scope_cleanup: Option<crate::executor::ScopeCleanup>,
+    /// Host-provided session identity/assignment brief (persistent Bot SOUL,
+    /// when this turn belongs to one). Generic: the factory does not know what
+    /// produced the text, and it never grants authority.
+    pub session_brief: Option<String>,
 }
 
 impl ExecutorFactory {
@@ -190,6 +194,7 @@ impl ExecutorFactory {
         .with_sub_agent_policies(child_policies)
         .with_delegation(self.allow_delegation)
         .with_host_input(self.allow_host_input)
+        .with_agent_brief(self.session_brief.clone())
         // Every profile carries only the limits explicitly selected by its caller.
         .with_step_limits(profile_step_limits(&profile));
         if let Some(anchor) = &self.context_usage_anchor {

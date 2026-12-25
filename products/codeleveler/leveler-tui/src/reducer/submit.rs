@@ -1027,6 +1027,8 @@ pub(super) fn handle_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         }
         "trust" => crate::trust::open(state),
         "schedules" => crate::schedules::open(state),
+        "bots" => crate::bots::open(state),
+        "bot" => crate::bots::slash_bot(state, command),
         "memory" => crate::memory::open(state),
         "mindspace" => crate::mindspace::open(state),
         "remember" => remember_memory(state, command),

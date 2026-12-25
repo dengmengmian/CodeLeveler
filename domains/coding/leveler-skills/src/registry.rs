@@ -769,6 +769,33 @@ impl SkillRegistry {
         self.entries.iter().find(|e| e.name == name)
     }
 
+    /// Narrow the registry to an explicit allowlist of skill names.
+    ///
+    /// A restricted principal sees and loads only these skills; an untrusted
+    /// package outside the list is hidden too, so it cannot trigger a trust
+    /// prompt unrelated to the bounded surface.
+    pub fn restricted_to(&self, allowed: &[String]) -> Self {
+        let keep = |name: &str| allowed.iter().any(|item| item == name);
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .filter(|entry| keep(&entry.name))
+                .cloned()
+                .collect(),
+            problems: self.problems.clone(),
+            untrusted: Vec::new(),
+            untrusted_skills: self
+                .untrusted_skills
+                .iter()
+                .filter(|skill| keep(&skill.name))
+                .cloned()
+                .collect(),
+            trust: self.trust.clone(),
+            preferences: self.preferences.clone(),
+        }
+    }
+
     /// The index: names + descriptions of every usable skill.
     pub fn summaries(&self) -> Vec<SkillSummary> {
         self.entries.iter().filter_map(summary_for).collect()

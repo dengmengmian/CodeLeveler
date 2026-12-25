@@ -44,6 +44,7 @@ fn app_with(theme: Theme) -> AppState {
         },
     );
     let snap = UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("summary"),
         execution_workspace: None,

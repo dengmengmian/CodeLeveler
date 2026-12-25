@@ -19,6 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 fn snapshot(repo: Option<&str>) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

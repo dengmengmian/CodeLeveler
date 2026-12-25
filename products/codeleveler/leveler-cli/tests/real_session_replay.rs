@@ -88,6 +88,7 @@ fn boot() -> Boot {
 
 fn snapshot(id: &str, goal: &str, repo: Option<&str>, model: &str) -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new(id),
         execution_workspace: None,

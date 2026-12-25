@@ -336,15 +336,25 @@ fn store_for(context: &ToolContext) -> Result<SkillStore, ToolError> {
     }))
 }
 
+fn narrow_registry(context: &ToolContext, registry: SkillRegistry) -> SkillRegistry {
+    match context.policy.allowed_skills() {
+        Some(allowed) => registry.restricted_to(allowed),
+        None => registry,
+    }
+}
+
 fn registry_for(context: &ToolContext) -> Result<SkillRegistry, ToolError> {
     let root = context.require_workspace()?.root();
     let environment = &context.execution.environment;
-    Ok(SkillRegistry::load(
-        &SkillRoots::for_project_in(root, &|key| environment.var_os(key)),
-        context.execution.definition_trust.as_ref(),
-        &leveler_skills::PreferencesState::load(
-            &leveler_core::LevelerHome::resolve(environment),
-            Some(root),
+    Ok(narrow_registry(
+        context,
+        SkillRegistry::load(
+            &SkillRoots::for_project_in(root, &|key| environment.var_os(key)),
+            context.execution.definition_trust.as_ref(),
+            &leveler_skills::PreferencesState::load(
+                &leveler_core::LevelerHome::resolve(environment),
+                Some(root),
+            ),
         ),
     ))
 }
@@ -356,10 +366,13 @@ fn load_registry_for(context: &ToolContext) -> Result<SkillRegistry, ToolError> 
     let root = context.require_workspace()?.root();
     let home = leveler_core::LevelerHome::resolve(&context.execution.environment);
     let trust = current_skill_trust(context)?;
-    Ok(SkillRegistry::load(
-        &SkillRoots::for_project_in(root, &|key| context.execution.environment.var_os(key)),
-        &trust,
-        &leveler_skills::PreferencesState::load(&home, Some(root)),
+    Ok(narrow_registry(
+        context,
+        SkillRegistry::load(
+            &SkillRoots::for_project_in(root, &|key| context.execution.environment.var_os(key)),
+            &trust,
+            &leveler_skills::PreferencesState::load(&home, Some(root)),
+        ),
     ))
 }
 

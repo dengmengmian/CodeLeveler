@@ -34,6 +34,7 @@ fn golden_path() -> PathBuf {
 
 fn snapshot() -> UiSessionSnapshot {
     UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s_golden"),
         execution_workspace: None,

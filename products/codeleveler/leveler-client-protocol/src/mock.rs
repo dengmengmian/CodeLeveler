@@ -29,6 +29,7 @@ impl MockRuntimeClient {
     pub fn new(session_id: SessionId) -> Self {
         let (events, _) = broadcast::channel(1024);
         let snapshot = UiSessionSnapshot {
+            identity: None,
             history: None,
             id: session_id,
             execution_workspace: None,

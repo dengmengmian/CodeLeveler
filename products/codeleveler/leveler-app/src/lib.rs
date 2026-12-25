@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 mod active_turns;
 pub mod agent_options;
+pub mod bot;
 pub mod browser_config;
 pub mod browser_profiles;
 mod budget;
@@ -149,6 +150,9 @@ pub enum AppError {
     Engine(String),
     #[error("schedule error: {0}")]
     Schedule(#[from] leveler_schedule::ScheduleError),
+    /// A persistent Bot domain refusal (missing, paused, conflict, policy).
+    #[error("{0}")]
+    Bot(String),
     /// An earlier tool call was interrupted before its outcome was recorded.
     /// Continuing would risk running it twice, so the task stops here until
     /// the user acknowledges the crash window.
@@ -1154,6 +1158,10 @@ pub struct Application {
     memory: memory::MemoryRuntime,
     /// Optional MindSpace knowledge backend runtime (disabled by default).
     mindspace: mindspace::MindSpaceRuntime,
+    /// Lazy persistent Bot domain store (`<home>/bots/bots.db` + SOUL files).
+    /// Unavailable storage fails closed for Bot operations and Bot sessions
+    /// while ordinary Chat keeps working.
+    bot_store: std::sync::OnceLock<Result<Arc<bot::BotStore>, String>>,
     /// The live permission profile of each session, keyed by session scope.
     ///
     /// The persisted `sessions.mode` column is the durable record; this is the
@@ -1700,6 +1708,7 @@ impl Application {
             review_live: Default::default(),
             memory,
             mindspace,
+            bot_store: std::sync::OnceLock::new(),
             secret_vault: std::sync::Arc::new(leveler_execution::secret_vault::SecretVault::new()),
             plaintext_disclosures: std::sync::Arc::new(
                 plaintext_disclosure::PlaintextDisclosures::new(),
@@ -2630,6 +2639,21 @@ impl Application {
         &self.memory
     }
 
+    /// Open (once) the persistent Bot store under the resolved home.
+    pub(crate) fn bot_store(&self) -> Result<Arc<bot::BotStore>, bot::BotError> {
+        let stored = self.bot_store.get_or_init(|| {
+            bot::BotStore::open(self.layout.home().root())
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        match stored {
+            Ok(store) => Ok(store.clone()),
+            Err(error) => Err(bot::BotError::internal(format!(
+                "Bot store unavailable: {error}"
+            ))),
+        }
+    }
+
     /// Compose one turn's model-visible tool surface from what this host can
     /// actually do.
     ///
@@ -2651,6 +2675,25 @@ impl Application {
         session_scope: Option<&str>,
         recall_query: Option<&str>,
     ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
+        let bot_context = match session_scope {
+            Some(scope) => {
+                self.bot_runtime_context(&leveler_core::SessionId::new(scope.to_owned()))
+                    .await?
+            }
+            None => None,
+        };
+        if let Some(bot) = &bot_context
+            && self.layout.primary_workspace().is_none()
+        {
+            return Err(AppError::Bot(format!(
+                "Bot {} requires a workspace; this runtime has no primary workspace",
+                bot.record.name
+            )));
+        }
+        let bot_knowledge = bot_context.as_ref().and_then(|bot| {
+            self.mindspace
+                .bot_knowledge_roots(&bot.record.config.knowledge_read)
+        });
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
         let workspace = match managed {
@@ -2718,7 +2761,7 @@ impl Application {
         let live_profile = self.permission_profile_for(session_scope, session_contract, mode);
         let live_mode = live_profile.get();
         let tool_context = tool_context.with_permission_profile(live_profile);
-        let tool_context = match session_scope {
+        let mut tool_context = match session_scope {
             Some(scope) => tool_context
                 .with_session_scope(scope)
                 // Full adoption follows the LIVE mode, not the caller's
@@ -2726,11 +2769,67 @@ impl Application {
                 .with_session_definition_trust(self.definition_trust_for_session(scope, live_mode)),
             None => tool_context,
         };
+        if let Some(bot) = &bot_context {
+            // Instance constraints: workspace write ceiling, command read
+            // horizon and the file-tool policy all remain in force under Full
+            // or an exact-call approval.
+            tool_context = tool_context.with_hard_write_root(bot.workspace.clone());
+            let mut read_roots = vec![bot.workspace.clone()];
+            let vault = bot_knowledge.as_ref().map(|(vault, _, _)| vault.clone());
+            if let Some((_, roots, _)) = &bot_knowledge {
+                read_roots.extend(roots.iter().cloned());
+            }
+            tool_context = tool_context
+                .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
+            tool_context = tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
+                bot.workspace.clone(),
+                vault,
+                bot_knowledge
+                    .as_ref()
+                    .map(|(_, roots, _)| roots.clone())
+                    .unwrap_or_default(),
+            ));
+            tool_context = tool_context.with_tool_allowlists(
+                crate::bot::policy::effective_allowed_tools(&bot.record.config),
+                bot.record.config.allowed_mcp.clone(),
+                bot.record.config.allowed_skills.clone(),
+            );
+        }
         // Knowledge backend routing is exclusive per workspace/session. When
         // MindSpace is enabled (even if fail-closed disabled due to missing
         // initialization), legacy memory files/index are never injected.
         let mindspace_enabled = self.mindspace.enabled();
-        let tool_context = if mindspace_enabled {
+        let tool_context = if let Some(bot) = &bot_context {
+            // Bot knowledge access is principal-scoped in the shared MindSpace
+            // and bounded to explicitly configured path prefixes. Legacy memory
+            // injection is never used for a Bot.
+            if mindspace_enabled {
+                // The access policy was synchronized when this turn resolved
+                // its Bot context; an unsynchronizable policy already failed
+                // that step closed before any knowledge was read.
+                let include_assets = bot
+                    .record
+                    .config
+                    .knowledge_read
+                    .iter()
+                    .any(|prefix| prefix == "*");
+                match self
+                    .mindspace
+                    .prompt_brief_as(
+                        session_scope,
+                        Some(&bot.principal),
+                        recall_query,
+                        include_assets,
+                    )
+                    .await
+                {
+                    Some(brief) => tool_context.with_memory_index(brief),
+                    None => tool_context,
+                }
+            } else {
+                tool_context
+            }
+        } else if mindspace_enabled {
             let route = self.mindspace.route(session_scope);
             if route.backend == mindspace::KnowledgeBackend::MindSpace {
                 let tool_context = match self.mindspace.access_resource() {
@@ -2811,7 +2910,10 @@ impl Application {
                 leveler_core::SessionId::new(scope.to_string()),
             )));
         }
-        let registry = if self.layout.primary_workspace().is_none() {
+        let registry = if let Some(bot) = &bot_context {
+            registry
+                .filtered_subset(|name| crate::bot::policy::tool_in_scope(name, &bot.record.config))
+        } else if self.layout.primary_workspace().is_none() {
             let mut subset = registry.workspace_independent_subset();
             if managed_workspace {
                 for name in ["read", "edit", "write", "command", "secret_apply"] {
@@ -3048,6 +3150,28 @@ impl Application {
         recall_query: Option<&str>,
     ) -> Result<leveler_agent::coding::CodingRuntime, AppError> {
         self.reconcile_execution_services().await?;
+        // A Bot turn resolves its durable identity before anything else. Its
+        // configured permission mode is a ceiling; the session can only be
+        // stricter, never wider. The live cell is moved to that effective mode
+        // before the tool surface is composed.
+        let bot_context = match session_scope {
+            Some(scope) => {
+                self.bot_runtime_context(&leveler_core::SessionId::new(scope.to_owned()))
+                    .await?
+            }
+            None => None,
+        };
+        let mode = match &bot_context {
+            Some(bot) => {
+                crate::bot::policy::clamp_runtime_mode(mode, bot.record.config.permission_mode)
+            }
+            None => mode,
+        };
+        if let Some(scope) = session_scope
+            && bot_context.is_some()
+        {
+            self.set_live_permission_profile(scope, mode);
+        }
         // One generation for the whole turn: provider clients, models, MCP
         // servers and tool policy all come from this snapshot, so a reload in
         // the middle of the turn cannot mix two configurations.
@@ -3081,6 +3205,14 @@ impl Application {
         // Attach external MCP tools (connect once, cached across turns).
         for tool in self.mcp_tools(&snapshot, tool_context.policy.mode()).await {
             registry.register(tool);
+        }
+        if let Some(bot) = &bot_context {
+            // Harness controls and MCP tools are attached after the base
+            // surface; apply the Bot scope once more to the final registry.
+            // Admission enforces the same allowlists for late-discovered tools.
+            registry = registry.filtered_subset(|name| {
+                crate::bot::policy::tool_in_scope(name, &bot.record.config)
+            });
         }
         use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
         // One host fact controls both registration and disclosure: a store
@@ -3130,17 +3262,29 @@ impl Application {
         // permitted, and the model must be able to tell "not allowed" from
         // "not reachable yet" — deriving permission from availability made
         // `capability enable` answer "not permitted" for a mode that permits it.
-        let permitted = CapabilityId::ALL
+        let base_permitted: Vec<CapabilityId> = CapabilityId::ALL
             .into_iter()
             .filter(|id| match id {
                 CapabilityId::MultiAgent => {
-                    self.project_config().agents.delegation
-                        && snapshot.loaded.agents_delegation
+                    self.project_config().agents.delegation && snapshot.loaded.agents_delegation
                 }
                 CapabilityId::Authoring => unrestricted || !read_only,
                 _ => true,
             })
             .collect();
+        // A Bot's explicit tool/skill/MCP configuration is its own authority
+        // boundary: capability disclosure can never offer a pack its config
+        // does not grant, even though the host could technically provide it.
+        let permitted: Vec<CapabilityId> = match &bot_context {
+            Some(bot) => {
+                let allowed = crate::bot::policy::permitted_capabilities(&bot.record.config);
+                base_permitted
+                    .into_iter()
+                    .filter(|id| allowed.contains(id))
+                    .collect()
+            }
+            None => base_permitted,
+        };
         // A configured MCP server that is not up yet leaves the pack with no
         // tools; say so instead of presenting the gap as "nothing configured".
         let mut unavailable = std::collections::BTreeMap::new();
@@ -3173,27 +3317,38 @@ impl Application {
                 .await
                 .map_err(AppError::Engine)?;
         }
+        let default_active = match &bot_context {
+            Some(bot) => {
+                let mut active =
+                    crate::bot::policy::default_active_capabilities(&bot.record.config);
+                if !host_input {
+                    active.retain(|id| *id != CapabilityId::HostInteraction);
+                }
+                active
+            }
+            None => {
+                // Secret custody is part of the first surface. A credential
+                // can be pasted into the first message of a session; hiding
+                // the only safe placement path behind an enable round trip
+                // would leave the model holding a reference it cannot act on,
+                // and invite it to write the reference as text instead.
+                let mut active = vec![CapabilityId::Secrets];
+                if host_input {
+                    // A human-attached turn gets the structured question tool
+                    // on its FIRST request. `host_interaction` exposes exactly
+                    // that tool (`request_user_input`; `ask_user` is only a
+                    // parser alias), so this is the narrow tool exposure the
+                    // product needs, not a broader pack. Headless runs keep it
+                    // hidden: advertising a channel that can only answer
+                    // "unattended" would be a fake capability.
+                    active.push(CapabilityId::HostInteraction);
+                }
+                active
+            }
+        };
         let capabilities = Arc::new(
             CapabilityDisclosure::for_session(available, permitted, activation)
-                .with_default_active({
-                    // Secret custody is part of the first surface. A credential
-                    // can be pasted into the first message of a session; hiding
-                    // the only safe placement path behind an enable round trip
-                    // would leave the model holding a reference it cannot act on,
-                    // and invite it to write the reference as text instead.
-                    let mut active = vec![CapabilityId::Secrets];
-                    if host_input {
-                        // A human-attached turn gets the structured question tool
-                        // on its FIRST request. `host_interaction` exposes exactly
-                        // that tool (`request_user_input`; `ask_user` is only a
-                        // parser alias), so this is the narrow tool exposure the
-                        // product needs, not a broader pack. Headless runs keep it
-                        // hidden: advertising a channel that can only answer
-                        // "unattended" would be a fake capability.
-                        active.push(CapabilityId::HostInteraction);
-                    }
-                    active
-                })
+                .with_default_active(default_active)
                 .map_err(AppError::Engine)?
                 .with_unavailable(unavailable),
         );
@@ -3256,7 +3411,14 @@ impl Application {
                 // An explicit delegation kill-switch is a capability boundary,
                 // not a permission prompt, so FullAccess does not override it.
                 allow_delegation: self.project_config().agents.delegation
-                    && snapshot.loaded.agents_delegation,
+                    && snapshot.loaded.agents_delegation
+                    && bot_context.as_ref().is_none_or(|bot| {
+                        bot.record
+                            .config
+                            .allowed_tools
+                            .iter()
+                            .any(|tool| tool == "spawn_agent")
+                    }),
                 // The same host fact the capability disclosure reads: only a
                 // turn with a real answerer may offer the question tool. The
                 // two must agree, or the candidate surface and the advertised
@@ -3278,6 +3440,13 @@ impl Application {
                         })
                     }))
                 },
+                session_brief: bot_context.as_ref().map(|bot| {
+                    crate::bot::policy::identity_brief(
+                        &bot.record,
+                        bot.record.soul_version,
+                        &bot.soul,
+                    )
+                }),
             },
             approver,
             clarifier,

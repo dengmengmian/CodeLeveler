@@ -1,0 +1,550 @@
+//! Headless `/bots` page checks through the real reducer and painted frame:
+//! runtime projection, `/bot` disambiguation, create/edit and SOUL flows,
+//! delete confirmation, scoped conversation entry and Bot identity badge.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use leveler_client_protocol::bot::{
+    BotConfig, BotId, BotInteractionKind, BotInteractionState, BotInteractionView, BotLifecycle,
+    BotRequest, BotResponse, BotRuntimeState, BotSessionView, BotView,
+};
+use leveler_client_protocol::{
+    ClientCommand, CommandId, PermissionContract, PermissionProfile, RuntimeEvent, SessionId,
+    UiSessionIdentity, UiSessionSnapshot,
+};
+use leveler_tui::action::{Action, Effect};
+use leveler_tui::reducer::reduce;
+use leveler_tui::render::render;
+use leveler_tui::screen::Screen;
+use leveler_tui::state::{AppState, Boot};
+use leveler_tui::theme::Theme;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use unicode_width::UnicodeWidthStr;
+
+fn fresh_state() -> AppState {
+    AppState::new(
+        Theme::no_color(),
+        Boot {
+            session_id: SessionId::new("bots-page"),
+            user: "u".into(),
+            version: "0".into(),
+            show_welcome: false,
+            draft_path: None,
+            history_path: None,
+            context_window: 0,
+            locale: leveler_tui::Locale::Zh,
+            untrusted_config: Vec::new(),
+            model_notice: None,
+            thinking: None,
+        },
+    )
+}
+
+fn press(state: &mut AppState, code: KeyCode) -> Vec<Effect> {
+    reduce(state, Action::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+fn bot_view(
+    id: &str,
+    name: &str,
+    lifecycle: BotLifecycle,
+    accessible: bool,
+    runtime: BotRuntimeState,
+) -> BotView {
+    BotView {
+        id: BotId::new(id),
+        name: name.into(),
+        description: "Keeps shared work honest".into(),
+        lifecycle,
+        config: BotConfig {
+            model: None,
+            workspace: "/tmp/workspace-a".into(),
+            permission_mode: PermissionProfile::RequestApproval,
+            allowed_tools: vec!["read".into(), "command".into()],
+            allowed_skills: vec![],
+            allowed_mcp: vec![],
+            knowledge_read: vec!["*".into()],
+            knowledge_write: vec!["00-Inbox/".into()],
+        },
+        config_version: 3,
+        soul: "# Alpha SOUL\n\nKeep context bounded.\n".into(),
+        soul_error: None,
+        soul_version: 2,
+        soul_sha256: "a".repeat(64),
+        accessible_here: accessible,
+        runtime_state: runtime,
+        sessions: vec![BotSessionView {
+            session_id: SessionId::new("bot-session-1"),
+            title: Some("Alpha chat".into()),
+            goal: "interactive session".into(),
+            status: "running".into(),
+            model: None,
+            runtime_state: BotRuntimeState::NeedsUser,
+            pending_count: 1,
+            updated_at: "2026-12-25T00:00:00Z".into(),
+            archived: false,
+        }],
+        pending: vec![BotInteractionView {
+            interaction_id: "int_1".into(),
+            bot_id: BotId::new(id),
+            session_id: SessionId::new("bot-session-1"),
+            kind: BotInteractionKind::Approval,
+            request_id: "appr_1".into(),
+            tool: Some("command".into()),
+            summary: "Run a risky command".into(),
+            state: BotInteractionState::Pending,
+            created_at: "2026-12-25T00:00:00Z".into(),
+            updated_at: "2026-12-25T00:00:00Z".into(),
+            resolved_at: None,
+        }],
+        created_at: "2026-12-25T00:00:00Z".into(),
+        updated_at: "2026-12-25T00:00:00Z".into(),
+        archived_at: None,
+    }
+}
+
+fn apply_response(state: &mut AppState, query_id: CommandId, response: BotResponse) -> Vec<Effect> {
+    let requester_session_id = state.session_id.clone();
+    reduce(
+        state,
+        Action::Runtime(RuntimeEvent::BotManaged {
+            requester_session_id,
+            query_id,
+            response: Box::new(response),
+        }),
+    )
+}
+
+fn list_query(effects: &[Effect]) -> Option<CommandId> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Send(ClientCommand::ManageBots {
+            query_id, request, ..
+        }) if matches!(request.as_ref(), BotRequest::List) => Some(query_id.clone()),
+        _ => None,
+    })
+}
+
+fn render_text(state: &mut AppState, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| render(frame, state)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        let mut x = 0;
+        while x < buffer.area.width {
+            let symbol = buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" ");
+            out.push_str(symbol);
+            x += UnicodeWidthStr::width(symbol).max(1) as u16;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn refresh_list(state: &mut AppState, bots: Vec<BotView>) {
+    state.composer.replace("/bots");
+    let effects = press(state, KeyCode::Enter);
+    let query = list_query(&effects).expect("list query");
+    apply_response(state, query, BotResponse::List { bots });
+}
+
+#[test]
+fn bots_page_paints_real_runtime_state_pending_and_workspace_access() {
+    let mut state = fresh_state();
+    refresh_list(
+        &mut state,
+        vec![
+            bot_view(
+                "bot_alpha",
+                "Alpha Bot",
+                BotLifecycle::Active,
+                true,
+                BotRuntimeState::NeedsUser,
+            ),
+            bot_view(
+                "bot_beta",
+                "Beta Bot",
+                BotLifecycle::Paused,
+                false,
+                BotRuntimeState::Unknown,
+            ),
+        ],
+    );
+    assert_eq!(state.active_screen, Screen::Bots);
+    assert_eq!(state.bots.list.len(), 2);
+    assert_eq!(state.bots.selected, 0);
+
+    let text = render_text(&mut state, 100, 30);
+    assert!(text.contains("Bots"), "{text}");
+    assert!(text.contains("Alpha Bot"), "{text}");
+    assert!(text.contains("active"), "{text}");
+    assert!(text.contains("needs user"), "{text}");
+    assert!(text.contains("[1!]"), "pending marker is visible: {text}");
+    assert!(text.contains("待处理"), "pending interaction row: {text}");
+    assert!(text.contains("Alpha SOUL"), "{text}");
+    assert!(text.contains("Beta Bot"), "{text}");
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.bots.selected, 1);
+    let beta_text = render_text(&mut state, 100, 30);
+    assert!(beta_text.contains("当前 Runtime 不服务"), "{beta_text}");
+
+    // A click selects the painted row, and narrow frames still render it.
+    let mut second = fresh_state();
+    refresh_list(
+        &mut second,
+        vec![bot_view(
+            "bot_alpha",
+            "Alpha Bot",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::Running,
+        )],
+    );
+    let narrow = render_text(&mut second, 32, 14);
+    assert!(narrow.contains("Alpha"), "{narrow}");
+    assert_eq!(second.screen_rows.len(), 1);
+    assert_eq!(second.screen_rows[0].1, "bot_alpha");
+    let key = second.screen_rows[0].1.clone();
+    leveler_tui::bots::select_row(&mut second, &key);
+    assert_eq!(second.bots.selected, 0);
+}
+
+#[test]
+fn slash_bot_reports_ambiguous_names_with_candidates_and_never_picks_one() {
+    let mut state = fresh_state();
+    state.composer.replace("/bot Shared Name");
+    let effects = press(&mut state, KeyCode::Enter);
+    let (query, bot_ref) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) => match request.as_ref() {
+                BotRequest::OpenChat { bot_ref, .. } => Some((query_id.clone(), bot_ref.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("slash /bot sends OpenChat");
+    assert_eq!(bot_ref, "Shared Name");
+    assert_eq!(state.bots.chat_query.as_ref(), Some(&query));
+
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Error {
+            code: "ambiguous".into(),
+            message: "multiple Bots are named `Shared Name`".into(),
+            current_version: None,
+            candidates: vec![
+                leveler_client_protocol::bot::BotCandidate {
+                    id: BotId::new("bot_one"),
+                    name: "Shared Name".into(),
+                    lifecycle: BotLifecycle::Active,
+                    workspace: "/w1".into(),
+                },
+                leveler_client_protocol::bot::BotCandidate {
+                    id: BotId::new("bot_two"),
+                    name: "Shared Name".into(),
+                    lifecycle: BotLifecycle::Paused,
+                    workspace: "/w2".into(),
+                },
+            ],
+        },
+    );
+    assert!(state.bots.chat_query.is_none(), "the query latch releases");
+    let notice = state.notification.as_ref().expect("visible refusal");
+    assert!(
+        notice.message.contains("multiple Bots"),
+        "{}",
+        notice.message
+    );
+    assert!(notice.message.contains("bot_one"), "{}", notice.message);
+    assert!(notice.message.contains("bot_two"), "{}", notice.message);
+}
+
+#[test]
+fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
+    let mut state = fresh_state();
+    refresh_list(&mut state, Vec::new());
+    press(&mut state, KeyCode::Char('c'));
+    assert!(state.bots.form.is_some());
+    for ch in "Form Bot".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    press(&mut state, KeyCode::Tab);
+    for ch in "Maker".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    let effects = press(&mut state, KeyCode::Enter);
+    let (query, create) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) => match request.as_ref() {
+                BotRequest::Create { create, .. } => Some((query_id.clone(), create.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("create command");
+    assert_eq!(create.name, "Form Bot");
+    assert_eq!(create.description, "Maker");
+    assert_eq!(
+        create.permission_mode,
+        Some(PermissionProfile::RequestApproval),
+        "new Bots default to RequestApproval"
+    );
+    assert!(state.bots.form.as_ref().unwrap().submitting);
+
+    let mut created = bot_view(
+        "bot_form",
+        "Form Bot",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    created.description = "Maker".into();
+    created.soul = "# Form Bot\n".into();
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Bot {
+            bot: Box::new(created),
+        },
+    );
+    assert!(state.bots.form.is_none(), "success closes the form");
+    assert_eq!(state.bots.list.len(), 1);
+    assert_eq!(state.bots.list[0].name, "Form Bot");
+    assert!(
+        state
+            .bots
+            .notice
+            .as_deref()
+            .is_some_and(|text| text.contains("Form Bot")),
+        "{:?}",
+        state.bots.notice
+    );
+
+    // A rejected create keeps the form editable with the error visible.
+    press(&mut state, KeyCode::Char('c'));
+    for ch in "Bad Bot".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    let effects = press(&mut state, KeyCode::Enter);
+    let query = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots { query_id, .. }) => Some(query_id.clone()),
+            _ => None,
+        })
+        .expect("create command");
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Error {
+            code: "invalid".into(),
+            message: "unknown tool `nope`".into(),
+            current_version: None,
+            candidates: Vec::new(),
+        },
+    );
+    let form = state.bots.form.as_ref().expect("form stays open on error");
+    assert!(!form.submitting);
+    assert_eq!(form.error.as_deref(), Some("unknown tool `nope`"));
+    let text = render_text(&mut state, 100, 30);
+    assert!(text.contains("unknown tool"), "{text}");
+}
+
+#[test]
+fn chat_entry_opens_the_typed_session_and_shows_the_bot_identity_badge() {
+    let mut state = fresh_state();
+    let alpha = bot_view(
+        "bot_alpha",
+        "Alpha Bot",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    refresh_list(&mut state, vec![alpha.clone()]);
+    let effects = press(&mut state, KeyCode::Enter);
+    let query = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) if matches!(request.as_ref(), BotRequest::OpenChat { .. }) => Some(query_id.clone()),
+            _ => None,
+        })
+        .expect("Enter opens the Bot chat");
+    let effects = apply_response(
+        &mut state,
+        query,
+        BotResponse::Chat {
+            bot_id: BotId::new("bot_alpha"),
+            session_id: SessionId::new("bot-session-1"),
+            created: false,
+            bot: Box::new(alpha),
+        },
+    );
+    assert_eq!(state.active_screen, Screen::Conversation);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(ClientCommand::OpenSessionFor { session_id, .. })
+                if session_id.as_str() == "bot-session-1"
+        )),
+        "switching to the Bot conversation asks the host for its typed session: {effects:?}"
+    );
+
+    let snapshot = UiSessionSnapshot {
+        identity: Some(UiSessionIdentity {
+            kind: "bot".into(),
+            id: "bot_alpha".into(),
+            name: "Alpha Bot".into(),
+        }),
+        history: None,
+        id: SessionId::new("bot-session-1"),
+        execution_workspace: None,
+        repository: Some("/tmp/workspace-a".into()),
+        task_status: None,
+        task_terminal: None,
+        goal: "interactive session".into(),
+        title: Some("Alpha chat".into()),
+        model: None,
+        configured_model: None,
+        model_switch: None,
+        mode: PermissionProfile::RequestApproval,
+        permission_contract: PermissionContract::V2,
+        branch: Some("main".into()),
+        status: "idle".into(),
+        finalization_stage: None,
+        messages: Vec::new(),
+        pending_interactions: Vec::new(),
+        available_models: Vec::new(),
+        vision: false,
+        last_sequence: Some(4),
+        latest_turn_ordinal: None,
+        active_tools: Vec::new(),
+        interrupted_tool_calls: Vec::new(),
+        active_background_tasks: Vec::new(),
+        background_tasks: Vec::new(),
+        plan: None,
+        diff: None,
+        checkpoints: Vec::new(),
+        recaps: Vec::new(),
+        user_shells: Vec::new(),
+        completion_report: None,
+        thinking: None,
+        work_profile: None,
+        collaboration: None,
+        execution_task: None,
+        children: Vec::new(),
+        foreign_origin: None,
+        startup_recovery: None,
+    };
+    let _ = reduce(
+        &mut state,
+        Action::Runtime(RuntimeEvent::SessionOpened { session: snapshot }),
+    );
+    assert_eq!(
+        state.session_identity.as_ref().map(|id| id.name.as_str()),
+        Some("Alpha Bot")
+    );
+    let text = render_text(&mut state, 120, 30);
+    assert!(
+        text.contains("Bot Alpha Bot"),
+        "header carries identity: {text}"
+    );
+
+    // An ordinary session snapshot clears the identity badge.
+    state.session_identity = None;
+    let text = render_text(&mut state, 120, 30);
+    assert!(!text.contains("Bot Alpha Bot"), "{text}");
+}
+
+#[test]
+fn soul_editor_and_delete_confirmation_use_typed_commands() {
+    let mut state = fresh_state();
+    let alpha = bot_view(
+        "bot_alpha",
+        "Alpha Bot",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    refresh_list(&mut state, vec![alpha]);
+
+    let effects = press(&mut state, KeyCode::Char('s'));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::OpenExternalEditor { text } if text == "# Alpha SOUL\n\nKeep context bounded.\n"
+    )));
+    assert!(state.bots.soul_edit.is_some());
+    let effects = reduce(
+        &mut state,
+        Action::EditorFinished(Ok("# Alpha SOUL v2\n".into())),
+    );
+    let (query, set_soul) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) => match request.as_ref() {
+                BotRequest::SetSoul {
+                    expected_version,
+                    expected_soul_sha256,
+                    soul,
+                    ..
+                } => Some((
+                    query_id.clone(),
+                    (
+                        *expected_version,
+                        expected_soul_sha256.clone(),
+                        soul.clone(),
+                    ),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("SOUL update command");
+    assert_eq!(set_soul.0, 3);
+    assert_eq!(set_soul.1, Some("a".repeat(64)));
+    assert_eq!(set_soul.2, "# Alpha SOUL v2\n");
+    let mut updated = bot_view(
+        "bot_alpha",
+        "Alpha Bot",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    updated.soul = "# Alpha SOUL v2\n".into();
+    updated.soul_version = 3;
+    updated.config_version = 4;
+    updated.soul_sha256 = "b".repeat(64);
+    let _ = apply_response(
+        &mut state,
+        query,
+        BotResponse::Bot {
+            bot: Box::new(updated),
+        },
+    );
+
+    // Delete requires confirmation and never fires on n/Esc.
+    let effects = press(&mut state, KeyCode::Char('d'));
+    assert!(effects.is_empty());
+    assert_eq!(state.bots.confirm_delete.as_deref(), Some("bot_alpha"));
+    let text = render_text(&mut state, 100, 24);
+    assert!(text.contains("确认删除 Bot"), "{text}");
+    assert!(press(&mut state, KeyCode::Char('n')).is_empty());
+    assert!(state.bots.confirm_delete.is_none());
+    press(&mut state, KeyCode::Char('d'));
+    let effects = press(&mut state, KeyCode::Char('y'));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Send(ClientCommand::ManageBots { request, .. })
+            if matches!(request.as_ref(), BotRequest::Delete { .. })
+    )));
+}

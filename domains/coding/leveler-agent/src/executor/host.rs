@@ -282,6 +282,16 @@ impl Executor {
                 kind: RefusalKind::Permission,
             });
         }
+        // A bounded product execution's tool allowlist is structural: it is
+        // checked before policy resolution and approval, so neither Full nor
+        // an approved call can reach a tool the instance does not grant.
+        if let Some(reason) = ctx.policy.tool_access_denied(&call.name) {
+            return Err(AdmitError::Refused {
+                reason,
+                call,
+                kind: RefusalKind::Permission,
+            });
+        }
         // A delegated child never owns the user's global scheduler. Schedules
         // are user-global: a child that inherited `schedule_manage` could
         // create, edit or remove automations unrelated to the task it was
@@ -1232,11 +1242,10 @@ impl Executor {
         // top of this function — a definition write reaches here only under a
         // profile that asks. The proposal is validated first: a contradiction
         // is refused to the model, never put to the user as a question.
-        let definition_write = leveler_tools::tools::is_skill_definition_write(&call.name).then(
-            || {
+        let definition_write =
+            leveler_tools::tools::is_skill_definition_write(&call.name).then(|| {
                 leveler_tools::tools::skill_authoring_preflight(&call.name, &call.arguments, ctx)
-            },
-        );
+            });
         if let Some(proposal) = definition_write {
             let description = match proposal {
                 Ok(description) => description,
@@ -1314,8 +1323,7 @@ impl Executor {
                     .as_ref()
                     .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent) =>
             {
-                approval_reason
-                    .get_or_insert_with(|| "该操作需要真人在交互界面中确认".to_string());
+                approval_reason.get_or_insert_with(|| "该操作需要真人在交互界面中确认".to_string());
             }
             leveler_execution::RuleDecision::Allow => {
                 return PolicyResolution::Allow(ResolvedExecutionPolicy::new(

@@ -52,6 +52,7 @@ serde_yaml = { workspace = true }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 fs2 = { workspace = true }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

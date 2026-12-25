@@ -1110,6 +1110,7 @@ fn parallel_commands_keep_independent_identity() {
 fn a_reconnect_restores_the_running_clock_and_output() {
     let mut s = state();
     let mut snap = leveler_client_protocol::UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,
@@ -1348,6 +1349,7 @@ fn background_command_identity_is_complete_live_and_restored() {
     );
     assert!(live_label.contains("甲乙  丙丁") && live_label.contains('\n'));
     let mut snap = leveler_client_protocol::UiSessionSnapshot {
+        identity: None,
         history: None,
         id: SessionId::new("s1"),
         execution_workspace: None,

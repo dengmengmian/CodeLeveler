@@ -2194,6 +2194,12 @@ impl Executor {
             if self.registry.get(&name).is_some() || current.get(&name).is_some() {
                 continue;
             }
+            // An instance-level tool/MCP allowlist is structural: a tool the
+            // bounded execution may never call is not even discovered or
+            // advertised, rather than being shown and refused at admission.
+            if self.tool_context.policy.tool_access_denied(&name).is_some() {
+                continue;
+            }
             // Exposure is not authority: a pack the turn may not see yet is
             // still recorded, so enabling it later in the same turn exposes
             // the tool it already discovered.
@@ -2611,13 +2617,15 @@ impl Executor {
             commit_co_author: self.commit_co_author,
             runtime: self.runtime.clone(),
             capabilities: self.capabilities.as_ref().map(|state| {
-                Arc::new(if profile.read_only()
-                    && matches!(role, AgentRole::Reviewer | AgentRole::Investigator)
-                {
-                    state.for_review_child()
-                } else {
-                    state.for_child()
-                })
+                Arc::new(
+                    if profile.read_only()
+                        && matches!(role, AgentRole::Reviewer | AgentRole::Investigator)
+                    {
+                        state.for_review_child()
+                    } else {
+                        state.for_child()
+                    },
+                )
             }),
             registry,
             context_usage_anchor: None,
@@ -2792,6 +2800,14 @@ impl Executor {
     /// Product kill-switch: when false, `spawn_agent` is not in the tool list.
     pub fn with_delegation(mut self, allow: bool) -> Self {
         self.policy.allow_delegation = allow;
+        self
+    }
+
+    /// Host-provided identity/assignment brief for this session. It is
+    /// injected as lower-authority context below the runtime contract, the
+    /// user's request and project rules; it can never grant permissions.
+    pub fn with_agent_brief(mut self, brief: Option<String>) -> Self {
+        self.agent_brief = brief;
         self
     }
 
@@ -3838,6 +3854,17 @@ impl Executor {
         .await
     }
 
+    /// Apply the host's explicit Skill allowlist, when one is in force.
+    fn narrow_skills(
+        &self,
+        registry: leveler_skills::SkillRegistry,
+    ) -> leveler_skills::SkillRegistry {
+        match self.tool_context.policy.allowed_skills() {
+            Some(allowed) => registry.restricted_to(allowed),
+            None => registry,
+        }
+    }
+
     /// The per-turn index of skills available to this agent: name + scope +
     /// description only, so progressive disclosure still holds. Rebuilt each
     /// turn, so a skill created or edited between turns is visible on the next
@@ -3859,14 +3886,14 @@ impl Executor {
         let loadable = self.capability_exposed(crate::capability::CapabilityId::Skills, true);
         let root = self.tool_context.execution.workspace.as_ref()?.root();
         let environment = &self.tool_context.execution.environment;
-        let registry = leveler_skills::SkillRegistry::load(
+        let registry = self.narrow_skills(leveler_skills::SkillRegistry::load(
             &leveler_skills::SkillRoots::for_project_in(root, &|key| environment.var_os(key)),
             &self.definition_trust(),
             &leveler_skills::PreferencesState::load(
                 &leveler_core::LevelerHome::resolve(environment),
                 Some(root),
             ),
-        );
+        ));
         let summaries = registry.model_summaries();
         let untrusted = registry.untrusted_summaries();
         let discovered = summaries.len() + untrusted.len();
@@ -3920,14 +3947,14 @@ impl Executor {
             return without_selection(audit);
         };
         let environment = &self.tool_context.execution.environment;
-        let registry = leveler_skills::SkillRegistry::load(
+        let registry = self.narrow_skills(leveler_skills::SkillRegistry::load(
             &leveler_skills::SkillRoots::for_project_in(root, &|key| environment.var_os(key)),
             &self.definition_trust(),
             &leveler_skills::PreferencesState::load(
                 &leveler_core::LevelerHome::resolve(environment),
                 Some(root),
             ),
-        );
+        ));
         let Some(command) =
             registry.resolve_command_request(request, leveler_skills::RESERVED_SLASH_NAMES)
         else {
@@ -5395,10 +5422,7 @@ mod ownership_authority_tests {
 
         let without = reviewer.with_review_investigation(false);
         assert!(
-            without
-                .admit_spawn_call(None, None, &[])
-                .await
-                .is_err(),
+            without.admit_spawn_call(None, None, &[]).await.is_err(),
             "the comparison arm must refuse a spawn it never advertised"
         );
     }
