@@ -158,6 +158,17 @@
     "id": {
       "$ref": "#/definitions/SessionId"
     },
+    "identity": {
+      "description": "Durable product identity attached to this session (a Bot, when any). The Runtime owns execution; this field only names who the session belongs to so clients can distinguish Bot conversations from Chat.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/UiSessionIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "interrupted_tool_calls": {
       "description": "Tool calls whose outcome a crash left unknown. Non-empty means the next turn is blocked behind the crash-recovery gate until the user acknowledges it; nothing is replayed by that acknowledgement. Additive: an older runtime reports none.",
       "type": "array",
@@ -428,6 +439,560 @@
           ],
           "format": "uint32",
           "minimum": 0.0
+        }
+      }
+    },
+    "BotCandidate": {
+      "type": "object",
+      "required": [
+        "id",
+        "lifecycle",
+        "name",
+        "workspace"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "$ref": "#/definitions/BotLifecycle"
+        },
+        "name": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        }
+      }
+    },
+    "BotConfig": {
+      "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
+      "type": "object",
+      "required": [
+        "permission_mode",
+        "workspace"
+      ],
+      "properties": {
+        "allowed_mcp": {
+          "description": "Allowlisted MCP server names. Empty grants no MCP tool.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_skills": {
+          "description": "Allowlisted Skill names. Empty grants no Skill discovery or load.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_tools": {
+          "description": "Allowlisted capability tools. Harness lifecycle controls are separate and always present. An empty list grants no capability tool.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "knowledge_read": {
+          "description": "MindSpace relative path prefixes this Bot may read. `\"*\"` means all user knowledge; empty means none.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "knowledge_write": {
+          "description": "MindSpace relative path prefixes this Bot may contribute to. Empty means read-only knowledge access.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model": {
+          "description": "Explicit model for new Bot sessions; `None` follows the configured default.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permission_mode": {
+          "description": "Maximum permission tier for Bot sessions. Default: RequestApproval.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PermissionProfile"
+            }
+          ]
+        },
+        "workspace": {
+          "description": "Existing workspace directory this Bot works in.",
+          "type": "string"
+        }
+      }
+    },
+    "BotInteractionKind": {
+      "type": "string",
+      "enum": [
+        "approval",
+        "clarification"
+      ]
+    },
+    "BotInteractionState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "approved",
+            "denied",
+            "answered",
+            "skipped",
+            "cancelled"
+          ]
+        },
+        {
+          "description": "A live Runtime waiter currently owns the request.",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "The Runtime no longer holds the request (for example after a restart). It is not approved and cannot be approved from this record; a fresh Runtime request is required to reconfirm the action.",
+          "type": "string",
+          "enum": [
+            "invalidated"
+          ]
+        }
+      ]
+    },
+    "BotInteractionView": {
+      "description": "Durable view of one Runtime approval/clarification associated with a Bot session. Final authority stays with the Runtime; this row only records what the user may need to see after a disconnect or restart.",
+      "type": "object",
+      "required": [
+        "bot_id",
+        "created_at",
+        "interaction_id",
+        "kind",
+        "request_id",
+        "session_id",
+        "state",
+        "summary",
+        "updated_at"
+      ],
+      "properties": {
+        "bot_id": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "interaction_id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/BotInteractionKind"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "resolved_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "state": {
+          "$ref": "#/definitions/BotInteractionState"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "BotLifecycle": {
+      "oneOf": [
+        {
+          "description": "Accepts new sessions and turns.",
+          "type": "string",
+          "enum": [
+            "active"
+          ]
+        },
+        {
+          "description": "Existing work may finish, but new execution requests are refused until resumed.",
+          "type": "string",
+          "enum": [
+            "paused"
+          ]
+        },
+        {
+          "description": "Kept as history; new sessions and turns are refused.",
+          "type": "string",
+          "enum": [
+            "archived"
+          ]
+        }
+      ]
+    },
+    "BotMemoryResult": {
+      "description": "Result of a Bot-initiated MindSpace note contribution through the existing user note / commit authority.",
+      "type": "object",
+      "required": [
+        "message",
+        "ok"
+      ],
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "bots",
+            "type"
+          ],
+          "properties": {
+            "bots": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotView"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "list"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "bot",
+            "type"
+          ],
+          "properties": {
+            "bot": {
+              "$ref": "#/definitions/BotView"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "bot"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "bot",
+            "bot_id",
+            "created",
+            "session_id",
+            "type"
+          ],
+          "properties": {
+            "bot": {
+              "$ref": "#/definitions/BotView"
+            },
+            "bot_id": {
+              "type": "string"
+            },
+            "created": {
+              "type": "boolean"
+            },
+            "session_id": {
+              "$ref": "#/definitions/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "chat"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "bot_id",
+            "type"
+          ],
+          "properties": {
+            "bot_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "deleted"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "bot_id",
+            "result",
+            "type"
+          ],
+          "properties": {
+            "bot_id": {
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/definitions/BotMemoryResult"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "memory"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "message",
+            "type"
+          ],
+          "properties": {
+            "candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotCandidate"
+              }
+            },
+            "code": {
+              "description": "Stable error category for client decisions (`invalid`, `conflict`, `not_found`, `ambiguous`, `wrong_workspace`, `blocked`).",
+              "type": "string"
+            },
+            "current_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "BotRuntimeState": {
+      "description": "Host-observed runtime state of a Bot or one of its sessions.\n\nDerived from real Runtime facts (active turn ownership, pending live interaction requests, durable recovery state); never from UI optimism.",
+      "type": "string",
+      "enum": [
+        "idle",
+        "running",
+        "needs_user",
+        "unknown"
+      ]
+    },
+    "BotSessionView": {
+      "description": "How a Bot relates to one Runtime session.",
+      "type": "object",
+      "required": [
+        "goal",
+        "pending_count",
+        "runtime_state",
+        "session_id",
+        "status",
+        "updated_at"
+      ],
+      "properties": {
+        "archived": {
+          "default": false,
+          "type": "boolean"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "runtime_state": {
+          "$ref": "#/definitions/BotRuntimeState"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "status": {
+          "description": "Durable session status as reported by the Runtime store.",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "BotView": {
+      "description": "Host-side projection of one persistent Bot and its related Runtime facts.",
+      "type": "object",
+      "required": [
+        "accessible_here",
+        "config",
+        "config_version",
+        "created_at",
+        "description",
+        "id",
+        "lifecycle",
+        "name",
+        "runtime_state",
+        "soul",
+        "soul_sha256",
+        "soul_version",
+        "updated_at"
+      ],
+      "properties": {
+        "accessible_here": {
+          "description": "Whether the runtime answering this query owns the Bot's workspace and can create/open sessions for it.",
+          "type": "boolean"
+        },
+        "archived_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "$ref": "#/definitions/BotConfig"
+        },
+        "config_version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "$ref": "#/definitions/BotLifecycle"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pending": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotInteractionView"
+          }
+        },
+        "runtime_state": {
+          "$ref": "#/definitions/BotRuntimeState"
+        },
+        "sessions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotSessionView"
+          }
+        },
+        "soul": {
+          "type": "string"
+        },
+        "soul_error": {
+          "description": "Present when the authoritative SOUL file failed its committed hash / integrity check. The Bot is not runnable in that state; the projection still lets the owner see and repair it through the explicit CAS API.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "soul_sha256": {
+          "type": "string"
+        },
+        "soul_version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "updated_at": {
+          "type": "string"
         }
       }
     },
@@ -2264,6 +2829,33 @@
               "type": "string",
               "enum": [
                 "settings_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The answer to [`crate::ClientCommand::ManageBots`]. Domain failures are carried inside the response; only a transport failure leaves no answer.",
+          "type": "object",
+          "required": [
+            "query_id",
+            "requester_session_id",
+            "response",
+            "type"
+          ],
+          "properties": {
+            "query_id": {
+              "$ref": "#/definitions/CommandId"
+            },
+            "requester_session_id": {
+              "$ref": "#/definitions/SessionId"
+            },
+            "response": {
+              "$ref": "#/definitions/BotResponse"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "bot_managed"
               ]
             }
           }
@@ -16304,6 +16896,26 @@
         }
       }
     },
+    "UiSessionIdentity": {
+      "description": "Typed identity attached to a Runtime session snapshot. `kind` is an extension point; R1 emits only `\"bot\"`.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
     "UiSessionObservation": {
       "description": "Session-level observation header + aggregates from durable stores.",
       "type": "object",
@@ -16628,6 +17240,17 @@
         },
         "id": {
           "$ref": "#/definitions/SessionId"
+        },
+        "identity": {
+          "description": "Durable product identity attached to this session (a Bot, when any). The Runtime owns execution; this field only names who the session belongs to so clients can distinguish Bot conversations from Chat.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiSessionIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "interrupted_tool_calls": {
           "description": "Tool calls whose outcome a crash left unknown. Non-empty means the next turn is blocked behind the crash-recovery gate until the user acknowledges it; nothing is replayed by that acknowledgement. Additive: an older runtime reports none.",
