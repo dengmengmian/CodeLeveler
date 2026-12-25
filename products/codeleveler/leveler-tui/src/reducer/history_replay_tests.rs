@@ -2745,8 +2745,15 @@ fn tool_images_paint_pixels_only_for_capable_terminals() {
             text
         };
         reduce(&mut s, mouse(MouseEventKind::Moved));
+        assert!(!title(&mut s).contains("3/5"));
+        reduce(&mut s, mouse(MouseEventKind::Down(MouseButton::Left)));
         assert!(title(&mut s).contains("3/5"));
         reduce(&mut s, mouse(MouseEventKind::Down(MouseButton::Left)));
+        assert!(!title(&mut s).contains("3/5"));
+        reduce(&mut s, mouse(MouseEventKind::Moved));
+        assert!(!title(&mut s).contains("3/5"));
+        reduce(&mut s, mouse(MouseEventKind::Down(MouseButton::Left)));
+        assert!(title(&mut s).contains("3/5"));
         reduce(
             &mut s,
             Action::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),

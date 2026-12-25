@@ -344,13 +344,10 @@ pub(crate) fn mouse(state: &mut AppState, event: MouseEvent) -> bool {
     }
     let gallery = &mut state.tool_gallery;
     match event.kind {
-        MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
-            let click = event.kind == MouseEventKind::Down(MouseButton::Left);
+        MouseEventKind::Down(MouseButton::Left) => {
             if gallery.pinned {
-                if click {
-                    gallery.preview = None;
-                    gallery.pinned = false;
-                }
+                gallery.preview = None;
+                gallery.pinned = false;
                 return true;
             }
             gallery.preview = gallery
@@ -358,9 +355,10 @@ pub(crate) fn mouse(state: &mut AppState, event: MouseEvent) -> bool {
                 .iter()
                 .find(|t| t.rect.contains((event.column, event.row).into()))
                 .cloned();
-            gallery.pinned = click && gallery.preview.is_some();
+            gallery.pinned = gallery.preview.is_some();
             gallery.pinned
         }
+        MouseEventKind::Moved => gallery.pinned,
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             gallery.preview = None;
             gallery.pinned = false;
