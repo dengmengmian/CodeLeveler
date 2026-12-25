@@ -31,9 +31,47 @@ impl MindSpaceRuntime {
         &self,
         requested_space: Option<&str>,
     ) -> Result<OpenedSpace, String> {
+        self.open_service_for_space_mode(requested_space, false)
+    }
+
+    /// Read-only query access. An initialized but disabled Space remains
+    /// browsable without enabling the memory backend; mutations still use
+    /// `open_service_for_space` and therefore stay disabled.
+    pub(crate) fn open_service_for_read(
+        &self,
+        requested_space: Option<&str>,
+    ) -> Result<OpenedSpace, String> {
+        self.open_service_for_space_mode(requested_space, true)
+    }
+
+    fn open_service_for_space_mode(
+        &self,
+        requested_space: Option<&str>,
+        allow_disabled: bool,
+    ) -> Result<OpenedSpace, String> {
         let settings = self.settings();
-        if !settings.enabled {
+        if !settings.enabled && !allow_disabled {
             return Err("MindSpace is disabled".to_owned());
+        }
+        if !settings.enabled {
+            let binding = self
+                .resolve_binding_for_read(true)?
+                .ok_or_else(|| "MindSpace is disabled".to_owned())?;
+            let requested = requested_space
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if requested.is_some_and(|space_id| space_id != binding.space_id) {
+                return Err("requested Space is not the configured Space".to_owned());
+            }
+            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                .map_err(|error| format!("MindSpace Space could not be opened: {error}"))?;
+            if !projection::space_allows_read(&service, service.space()) {
+                return Err(format!(
+                    "principal is not authorized to read space {}",
+                    service.space().space_id
+                ));
+            }
+            return Ok(OpenedSpace { service });
         }
         let config = self.resolved_config(&settings)?;
         let state_db = config.state_db_path();
@@ -113,7 +151,7 @@ impl MindSpaceRuntime {
     }
 
     pub(crate) fn query_status(&self, requested_space: Option<&str>) -> UiMindSpaceStatus {
-        match self.open_service_for_space(requested_space) {
+        match self.open_service_for_read(requested_space) {
             Ok(opened) => projection::build_status(
                 self,
                 Some(&opened.service),
@@ -122,12 +160,13 @@ impl MindSpaceRuntime {
             ),
             Err(error) => {
                 let mut status = projection::build_status(self, None, None, Some(error));
-                status.active_space_id = self
-                    .resolve_binding()
-                    .ok()
-                    .flatten()
-                    .map(|binding| binding.space_id)
-                    .or(status.active_space_id);
+                if status.active_space_id.is_none() {
+                    status.active_space_id = self
+                        .resolve_binding_for_read(true)
+                        .ok()
+                        .flatten()
+                        .map(|binding| binding.space_id);
+                }
                 status
             }
         }
@@ -140,7 +179,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceNodePage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::list_nodes(&opened.service, directory, limit, offset)
     }
 
@@ -150,7 +189,7 @@ impl MindSpaceRuntime {
         node_id: &str,
         max_content_bytes: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceNodeDetail, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::read_node(&opened.service, node_id, max_content_bytes)
     }
 
@@ -160,7 +199,7 @@ impl MindSpaceRuntime {
         node_id: &str,
         revision_id: &str,
     ) -> Result<leveler_client_protocol::UiMindSpaceRevisionDetail, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::read_revision(&opened.service, node_id, revision_id)
     }
 
@@ -171,7 +210,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceSearchPage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::search_nodes(&opened.service, query, limit, offset)
     }
 
@@ -181,7 +220,7 @@ impl MindSpaceRuntime {
         max_nodes: u16,
         max_edges: u16,
     ) -> Result<leveler_client_protocol::UiMindSpaceGraph, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::graph(&opened.service, max_nodes, max_edges)
     }
 
@@ -192,7 +231,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceProposalPage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::list_proposals(&opened.service, state_filter, limit, offset)
     }
 
@@ -201,7 +240,7 @@ impl MindSpaceRuntime {
         requested_space: Option<&str>,
         proposal_id: &str,
     ) -> Result<leveler_client_protocol::UiMindSpaceProposalDetail, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::read_proposal(&opened.service, proposal_id)
     }
 
@@ -213,7 +252,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceIssuePage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::list_issues(&opened.service, status, kind, limit, offset)
     }
 
@@ -222,7 +261,7 @@ impl MindSpaceRuntime {
         requested_space: Option<&str>,
         issue_id: &str,
     ) -> Result<leveler_client_protocol::UiMindSpaceIssue, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::read_issue(&opened.service, issue_id)
     }
 
@@ -230,7 +269,7 @@ impl MindSpaceRuntime {
         &self,
         requested_space: Option<&str>,
     ) -> Result<leveler_client_protocol::UiMindSpaceHealth, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         let watcher_error = self
             .watcher_status
             .lock()
@@ -244,7 +283,7 @@ impl MindSpaceRuntime {
         &self,
         requested_space: Option<&str>,
     ) -> Result<leveler_client_protocol::UiMindSpaceMigrationPlan, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::migration_plan(&opened.service)
     }
 

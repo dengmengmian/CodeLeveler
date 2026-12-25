@@ -5,8 +5,8 @@ import {
   managedFrontmatterLineNumbers, managedMetadataSignature, sameManagedMetadata, sanitizeProposalDiffLines, withoutManagedMetadataLines,
 } from '../src/mindspace/frontmatter.mjs';
 import {
-  describeActionFailure, describeActionResult, describeSaveFailure, describeTransportFailure,
-  isUserSafeErrorCode, noteSaveUiState,
+  describeActionFailure, describeActionResult, describeSaveFailure, describeSetupFailure,
+  describeTransportFailure, initializationStateCopy, isUserSafeErrorCode, noteSaveUiState,
 } from '../src/mindspace/errors.mjs';
 import { sanitizePersisted, createTab, tabKeyFor } from '../src/mindspace/store.mjs';
 
@@ -208,4 +208,27 @@ test('proposal diff and previews hide system metadata while preserving user cont
     { kind: 'add', text: '正文 mkp_title 字面量', old_line: null, new_line: 3 },
   ], {});
   assert.deepEqual(fallback.map(line => line.text), ['正文 mkp_title 字面量']);
+});
+
+
+test('V1.3.1 initialization states and setup failures map structured codes to Chinese copy', () => {
+  const raw = 'IO error at /Users/example/private/path: Permission denied (os error 13)';
+  assert.equal(initializationStateCopy({ initialization_state: 'initialized_disabled' }).title, '已找到知识空间');
+  assert.equal(initializationStateCopy({ initialization_state: 'initialization_incomplete' }).title, '知识空间初始化未完成');
+  const invalid = initializationStateCopy({ initialization_state: 'invalid_or_inaccessible', error_code: 'STATE_UNAVAILABLE' });
+  assert.equal(invalid.title, '无法打开知识空间');
+  assert.match(invalid.desc, /无法访问知识空间状态目录/);
+  assert.ok(!invalid.desc.includes('/Users/'));
+  const conflict = describeSetupFailure({ ok: false, status: 'failed', error_code: 'DIRECTORY_NOT_EMPTY', message: raw }, { create: true });
+  assert.match(conflict.message, /目标文件夹包含其他内容/);
+  assert.ok(!conflict.message.includes('DIRECTORY_NOT_EMPTY'));
+  assert.ok(!conflict.message.includes('/Users/'));
+  const permission = describeSetupFailure({ ok: false, status: 'failed', error_code: 'PERMISSION_DENIED', message: raw });
+  assert.match(permission.message, /无法写入所选目录/);
+  const fallback = describeSetupFailure({ ok: false, status: 'failed', message: 'panic at src/main.rs:1' });
+  assert.ok(!fallback.message.includes('panic'));
+  assert.equal(fallback.detail, 'panic at src/main.rs:1');
+  const unknown = describeSetupFailure({ ok: false, status: 'failed', error_code: 'STATE_INCOMPLETE', message: raw });
+  assert.match(unknown.message, /上次创建未完成/);
+  assert.match(unknown.message, /不会被删除/);
 });

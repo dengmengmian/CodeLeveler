@@ -83,6 +83,11 @@ Notes and assets default to `~/Documents/leveler-mindspace`. The database and in
 default to `<LevelerHome>/mindspace`. Neither directory may contain the other.
 An existing Space keeps the paths saved in config; the previous default
 `~/Documents/MindSpace` is not detected or migrated automatically.
+An initialized Space with `enabled = false` is recognized as an existing Space
+instead of being treated as uninitialized: it can be opened read-only without
+changing the active memory backend, and enabled only through the formal
+cutover preflight. `leveler mindspace status` reads the same global
+`[mindspace]` configuration when explicit path flags are omitted.
 To reopen a Space, select the original pair of directories. A folder of plain
 Markdown files alone is insufficient. Confirmation saves the global selection
 for both interfaces. Switching preserves the old files in place and does not

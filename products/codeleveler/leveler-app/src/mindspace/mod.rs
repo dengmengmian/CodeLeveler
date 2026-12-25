@@ -12,6 +12,7 @@ mod access;
 pub(crate) mod asset;
 pub mod cutover;
 mod dream;
+mod initialization;
 pub(crate) mod maintenance;
 mod observation;
 mod organizer;
@@ -52,6 +53,29 @@ use crate::language::Language;
 use crate::memory::MemoryRuntime;
 
 pub(crate) use observation::ImportOutcome;
+
+/// Structured setup failure returned by the Runtime authority. Stable codes
+/// drive client copy; the message is diagnostic and must not be used as a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MindSpaceSetupError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl MindSpaceSetupError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for MindSpaceSetupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
 
 const CAPTURE_RECOVERY_SESSION_LIMIT: usize = 16;
 const DECISION_LEASE: Duration = Duration::from_secs(5 * 60);
@@ -364,12 +388,28 @@ impl MindSpaceRuntime {
     }
 
     fn resolve_binding(&self) -> Result<Option<ResolvedBinding>, String> {
+        self.resolve_binding_for_read(false)
+    }
+
+    /// Resolve an existing Space for read-only browsing. When `allow_disabled`
+    /// is true and MindSpace is disabled, the configured/default paths are
+    /// inspected without enabling the backend or writing a workspace binding.
+    pub(super) fn resolve_binding_for_read(
+        &self,
+        allow_disabled: bool,
+    ) -> Result<Option<ResolvedBinding>, String> {
         let settings = self.settings();
-        if !settings.enabled {
+        if !settings.enabled && !allow_disabled {
             return Ok(None);
         }
-        let config = self.resolved_config(&settings)?;
-        if let Err(error) = leveler_mindspace::backup::recover_interrupted_restore(&config) {
+        let mut effective = settings.clone();
+        if !settings.enabled {
+            self.setup_defaults(&mut effective);
+        }
+        let config = self.resolved_config(&effective)?;
+        if settings.enabled
+            && let Err(error) = leveler_mindspace::backup::recover_interrupted_restore(&config)
+        {
             return Err(format!(
                 "MindSpace interrupted restore recovery failed: {error}"
             ));
@@ -403,6 +443,20 @@ impl MindSpaceRuntime {
             }
             (Some(space), _) => space.space_id.clone(),
             (None, Some(requested)) => requested,
+            (None, None) if !settings.enabled => {
+                let spaces = state
+                    .list_spaces()
+                    .map_err(|error| format!("MindSpace state unavailable: {error}"))?;
+                if spaces.len() == 1 {
+                    spaces[0].space_id.clone()
+                } else {
+                    return Err(
+                        "workspace has no MindSpace Space binding; set [mindspace].space_id to the \
+                         explicitly initialized Space id"
+                            .to_owned(),
+                    );
+                }
+            }
             (None, None) => {
                 return Err(
                     "workspace has no MindSpace Space binding; set [mindspace].space_id to the \
@@ -411,10 +465,26 @@ impl MindSpaceRuntime {
                 );
             }
         };
+        if !settings.enabled
+            && let Ok(Some(space)) = state.get_space(&target_space_id)
+        {
+            let configured = dunce::canonicalize(&config.vault_path)
+                .unwrap_or_else(|_| config.vault_path.clone())
+                .to_string_lossy()
+                .into_owned();
+            if configured != space.vault_path {
+                return Err(format!(
+                    "MindSpace Vault/state identity mismatch: configured {} but Space {} is bound to {}",
+                    config.vault_path.display(),
+                    space.space_id,
+                    space.vault_path
+                ));
+            }
+        }
         drop(state);
         let service = MindSpaceService::open_existing(&config, Some(&target_space_id))
             .map_err(|error| format!("MindSpace Space could not be opened: {error}"))?;
-        if bound.is_none() {
+        if settings.enabled && bound.is_none() {
             service
                 .state()
                 .bind_workspace(&workspace_key, &service.space().space_id)

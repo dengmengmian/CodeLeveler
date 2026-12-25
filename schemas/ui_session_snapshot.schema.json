@@ -12812,6 +12812,17 @@
         }
       }
     },
+    "UiMindSpaceInitializationState": {
+      "description": "Authoritative initialization state projected by the Runtime for the active paths or the product defaults. Clients render setup/activation flows from this value instead of inferring from `enabled`/`initialized` alone.",
+      "type": "string",
+      "enum": [
+        "uninitialized",
+        "initialized_disabled",
+        "initialized_enabled",
+        "initialization_incomplete",
+        "invalid_or_inaccessible"
+      ]
+    },
     "UiMindSpaceIssue": {
       "type": "object",
       "required": [
@@ -14308,11 +14319,28 @@
             "null"
           ]
         },
+        "error_code": {
+          "description": "Stable classification for an initialization/status failure. Diagnostic text stays in `error` and is never used as the UI copy key.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "health": {
           "$ref": "#/definitions/UiMindSpaceHealthSummary"
         },
         "index": {
           "$ref": "#/definitions/UiMindSpaceIndexHealth"
+        },
+        "initialization_state": {
+          "description": "Authoritative setup/activation state for the current configuration.",
+          "default": "uninitialized",
+          "allOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceInitializationState"
+            }
+          ]
         },
         "initialized": {
           "type": "boolean"

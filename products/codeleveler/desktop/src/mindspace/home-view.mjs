@@ -2,7 +2,7 @@
 // workspace. It never reads SQLite; every number comes from QueryMindSpace.
 import { el, iconNode } from '../ui.mjs';
 import { formatCount, formatTime } from './store.mjs';
-import { localizeRuntimeError } from './errors.mjs';
+import { localizeRuntimeError, initializationStateCopy } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 
 export function renderHomeView(ws, host) {
@@ -10,18 +10,44 @@ export function renderHomeView(ws, host) {
   host.append(root);
   let destroyed = false;
 
-  function paint() {
-    if (destroyed) return;
-    root.replaceChildren();
-    const status = ws.state.status;
-    const active = status?.backend === 'mindspace' && status.initialized;
-    if (status && !active) {
-      const setup = el('section', 'ms-setup');
+  function pathSummary(status) {
+    const list = el('dl', 'ms-found-paths');
+    if (status?.vault_path) {
+      list.append(el('dt', undefined, '笔记与资料目录'), el('dd', undefined, status.vault_path));
+    }
+    if (status?.state_path) {
+      list.append(el('dt', undefined, '状态目录'), el('dd', undefined, status.state_path));
+    }
+    return list;
+  }
+
+  function paintInactiveStatus(status) {
+    const state = status.initialization_state;
+    const copy = initializationStateCopy(status);
+    if (state === 'initialized_disabled') {
+      const setup = el('section', 'ms-setup ms-found-space');
       const symbol = el('div', 'ms-setup-mark');
       symbol.append(iconNode('folderTree', { size: 32 }));
-      setup.append(symbol, el('h1', undefined, '知识空间'),
-        el('p', undefined, '在本地整理笔记与资料，或打开已有的知识空间。'),
-        ws.spaceActions());
+      const name = status.active_space?.name || status.spaces?.find(space => space.space_id === status.selected_space_id)?.name || '我的知识空间';
+      setup.append(
+        symbol,
+        el('h1', undefined, copy.title),
+        el('p', 'ms-found-name', name),
+        el('p', undefined, copy.desc),
+      );
+      if (status.vault_path || status.state_path) setup.append(pathSummary(status));
+      const actions = el('div', 'ms-row ms-found-actions');
+      const open = el('button', 'button primary');
+      open.type = 'button';
+      open.append(iconNode('folderOpen', { size: 16 }), el('span', undefined, '打开知识空间'));
+      open.addEventListener('click', () => ws.openDisabledSpace());
+      const enable = el('button', 'button secondary');
+      enable.type = 'button';
+      enable.append(iconNode('checkCircle', { size: 16 }), el('span', undefined, '启用记忆'));
+      enable.addEventListener('click', () => ws.openEnableMemory());
+      actions.append(open, enable);
+      setup.append(actions);
+      setup.append(el('p', 'ms-muted ms-small', '打开知识空间只进行只读浏览，不会改变当前记忆后端；启用记忆会进入正式切换预检与确认流程。'));
       const details = el('div', 'ms-setup-status');
       const maintenance = el('button', undefined, '打开备份与切换');
       maintenance.type = 'button';
@@ -29,6 +55,63 @@ export function renderHomeView(ws, host) {
       details.append(maintenance);
       setup.append(details);
       root.append(setup);
+      return;
+    }
+    const incomplete = state === 'initialization_incomplete';
+    const invalid = state === 'invalid_or_inaccessible';
+    const setup = el('section', `ms-setup${incomplete ? ' ms-setup-recovery' : ''}${invalid ? ' ms-setup-error' : ''}`);
+    const symbol = el('div', 'ms-setup-mark');
+    symbol.append(iconNode(incomplete ? 'alert' : invalid ? 'alert' : 'folderTree', { size: 32 }));
+    setup.append(
+      symbol,
+      el('h1', undefined, copy.title),
+    );
+    if (invalid) {
+      setup.append(el('p', undefined, '知识空间状态暂时无法读取。请检查目录权限或选择有效的知识空间。'));
+      const message = el('p', 'ms-error-line');
+      message.setAttribute('role', 'alert');
+      message.textContent = copy.desc;
+      setup.append(message);
+    } else {
+      setup.append(el('p', undefined, copy.desc));
+    }
+    if (status.vault_path || status.state_path) setup.append(pathSummary(status));
+    if (incomplete) {
+      const actions = el('div', 'ms-row ms-found-actions');
+      const recover = el('button', 'button primary');
+      recover.type = 'button';
+      recover.append(iconNode('refresh', { size: 16 }), el('span', undefined, '恢复初始化'));
+      recover.addEventListener('click', () => ws.openRecoveryDialog());
+      const open = el('button', 'button secondary');
+      open.type = 'button';
+      open.append(iconNode('folderOpen', { size: 16 }), el('span', undefined, '打开已有知识空间'));
+      open.addEventListener('click', () => ws.openSpaceDialog(false));
+      actions.append(recover, open);
+      setup.append(actions);
+    } else {
+      setup.append(ws.spaceActions());
+    }
+    const details = el('div', 'ms-setup-status');
+    const retry = el('button', 'button secondary small', '重新读取状态');
+    retry.type = 'button';
+    retry.addEventListener('click', () => ws.reloadStatus(true));
+    details.append(retry);
+    const maintenance = el('button', undefined, '打开备份与切换');
+    maintenance.type = 'button';
+    maintenance.addEventListener('click', () => ws.openMaintenance('maintenance'));
+    details.append(maintenance);
+    setup.append(details);
+    root.append(setup);
+  }
+
+  function paint() {
+    if (destroyed) return;
+    root.replaceChildren();
+    const status = ws.state.status;
+    const browsing = ws.statusBrowsing?.() ?? false;
+    const readable = ws.statusReadable?.() ?? (status?.backend === 'mindspace' && status.initialized);
+    if (status && !readable) {
+      paintInactiveStatus(status);
       return;
     }
     root.append(el('h1', 'ms-home-title', '知识首页'));
@@ -47,6 +130,15 @@ export function renderHomeView(ws, host) {
       root.append(box);
       return;
     }
+    if (browsing) {
+      const banner = el('div', 'ms-banner ms-banner-warning ms-browse-banner');
+      banner.append(el('span', 'ms-banner-text', '当前为只读浏览：知识空间尚未启用为当前记忆后端。'));
+      const enable = el('button', 'button primary small', '启用记忆');
+      enable.type = 'button';
+      enable.addEventListener('click', () => ws.openEnableMemory());
+      banner.append(enable);
+      root.append(banner);
+    }
     if (status.error) {
       const copy = localizeRuntimeError(status.error, { context: 'query' });
       const banner = el('div', 'ms-banner ms-banner-warning');
@@ -63,10 +155,12 @@ export function renderHomeView(ws, host) {
       if ((counts.nodes ?? 0) === 0 && (counts.assets ?? 0) === 0) {
         const empty = el('div', 'ms-inline-empty');
         empty.append(el('p', undefined, '暂无笔记'));
-        const create = el('button', 'button primary small', '新建笔记');
-        create.type = 'button';
-        create.addEventListener('click', () => ws.createNewNote());
-        empty.append(create);
+        if (!browsing) {
+          const create = el('button', 'button primary small', '新建笔记');
+          create.type = 'button';
+          create.addEventListener('click', () => ws.createNewNote());
+          empty.append(create);
+        }
         recentCard.append(empty);
       } else {
         recentCard.append(el('p', 'ms-muted ms-small', '暂无最近打开的笔记'));

@@ -209,6 +209,21 @@ pub struct UiMindSpaceAuditEntry {
     pub created_at: String,
 }
 
+/// Authoritative initialization state projected by the Runtime for the active
+/// paths or the product defaults. Clients render setup/activation flows from
+/// this value instead of inferring from `enabled`/`initialized` alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiMindSpaceInitializationState {
+    #[default]
+    Uninitialized,
+    InitializedDisabled,
+    InitializedEnabled,
+    InitializationIncomplete,
+    InvalidOrInaccessible,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UiMindSpaceStatus {
@@ -216,6 +231,13 @@ pub struct UiMindSpaceStatus {
     pub backend: String,
     pub enabled: bool,
     pub initialized: bool,
+    /// Authoritative setup/activation state for the current configuration.
+    #[serde(default)]
+    pub initialization_state: UiMindSpaceInitializationState,
+    /// Stable classification for an initialization/status failure. Diagnostic
+    /// text stays in `error` and is never used as the UI copy key.
+    #[serde(default)]
+    pub error_code: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]

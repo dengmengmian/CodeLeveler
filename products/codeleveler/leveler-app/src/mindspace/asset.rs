@@ -31,7 +31,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<UiMindSpaceAssetPage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::list_assets(&opened.service, parse_status, limit, offset)
     }
 
@@ -42,15 +42,14 @@ impl MindSpaceRuntime {
         max_original_bytes: u32,
         max_chunks: u16,
     ) -> Result<UiMindSpaceAssetDetail, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         let mut detail =
             projection::read_asset(&opened.service, asset_id, max_original_bytes, max_chunks)?;
         detail.visual_analyses = super::visual::analysis_views(&opened.service, asset_id)?;
         let (models, default_model, unavailable_reason) =
             super::visual::vision_models_for_runtime(self);
         let unavailable_code =
-            super::visual::vision_unavailable_code(&models, &unavailable_reason)
-                .map(str::to_owned);
+            super::visual::vision_unavailable_code(&models, &unavailable_reason).map(str::to_owned);
         detail.vision_models = models;
         detail.default_vision_model = default_model;
         detail.vision_unavailable_reason = unavailable_reason;
@@ -65,7 +64,7 @@ impl MindSpaceRuntime {
         limit: u16,
         offset: u32,
     ) -> Result<UiMindSpaceAssetSearchPage, String> {
-        let opened = self.open_service_for_space(requested_space)?;
+        let opened = self.open_service_for_read(requested_space)?;
         projection::search_assets(&opened.service, query, limit, offset)
     }
 

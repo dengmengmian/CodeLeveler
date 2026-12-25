@@ -11325,11 +11325,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 state_path,
             } => {
                 let outcome = if self.active.load().0 > 0 {
-                    Err("请等待正在运行的任务结束后再切换知识空间。".to_owned())
+                    Err(crate::mindspace::MindSpaceSetupError::new(
+                        "BUSY",
+                        "请等待正在运行的任务结束后再切换知识空间。",
+                    ))
                 } else {
                     self.app
                         .mindspace()
-                        .configure_space(create, &name, &vault_path, &state_path)
+                        .configure_space_detailed(create, &name, &vault_path, &state_path)
                         .await
                 };
                 let result = match outcome {
@@ -11340,7 +11343,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         message: "知识空间已启用".into(),
                         ..Default::default()
                     },
-                    Err(error) => mindspace_failed_action("configure_space", &error),
+                    Err(error) => {
+                        let mut result = mindspace_failed_action("configure_space", &error.message);
+                        result.error_code = Some(error.code.to_owned());
+                        result
+                    }
                 };
                 let _ = self
                     .events_for(&session_id)

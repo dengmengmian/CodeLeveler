@@ -24,15 +24,25 @@ use crate::cli::{
     MindspaceProposalsCommand,
 };
 
-fn build_config(paths: &MindspacePaths) -> MindSpaceConfig {
-    let mut config = MindSpaceConfig::default();
+fn build_config(paths: &MindspacePaths) -> anyhow::Result<MindSpaceConfig> {
+    let global = leveler_app::GlobalConfig::load()?;
+    let home_root = leveler_app::GlobalConfig::path()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+        .or_else(|| {
+            leveler_mindspace::config::default_state_path()
+                .parent()
+                .and_then(|path| path.parent())
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut config = global.mindspace_config(&home_root);
     if let Some(vault) = &paths.vault {
         config.vault_path = vault.clone();
     }
     if let Some(state) = &paths.state {
         config.state_path = state.clone();
     }
-    config
+    Ok(config)
 }
 
 fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
@@ -81,7 +91,7 @@ pub async fn cmd_mindspace(
             kind,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let kind = SpaceKind::parse(&kind).map_err(anyhow::Error::msg)?;
             let name = name.unwrap_or_else(|| "MindSpace".to_owned());
             let space = init_space(&config, &name, kind)?;
@@ -97,7 +107,7 @@ pub async fn cmd_mindspace(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceCommand::Status { paths, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let status = leveler_mindspace::status(&config)?;
             if json {
                 print_json(&status)?;
@@ -124,7 +134,7 @@ pub async fn cmd_mindspace(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceCommand::Reconcile { paths, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let report = service.reconcile()?;
             if json {
@@ -151,7 +161,7 @@ pub async fn cmd_mindspace(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceCommand::RebuildIndex { paths, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let report = service.rebuild_index()?;
             if json {
@@ -169,7 +179,7 @@ pub async fn cmd_mindspace(
         }
         MindspaceCommand::Nodes { command } => match command {
             MindspaceNodesCommand::List { paths, limit, json } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let nodes: Vec<_> = service.list_nodes(false)?.into_iter().take(limit).collect();
                 if json {
@@ -188,7 +198,7 @@ pub async fn cmd_mindspace(
                 Ok(std::process::ExitCode::SUCCESS)
             }
             MindspaceNodesCommand::Show { paths, node, json } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let node = service.get_node(&node)?;
                 if json {
@@ -211,7 +221,7 @@ pub async fn cmd_mindspace(
             depth,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let graph = service.graph(&node_id, depth)?;
             if json {
@@ -246,7 +256,7 @@ pub async fn cmd_mindspace(
             include_archived,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let response = service.search(
                 &query,
@@ -278,7 +288,7 @@ pub async fn cmd_mindspace(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceCommand::Health { paths, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let report = service.health()?;
             if json {
@@ -307,7 +317,7 @@ pub async fn cmd_mindspace(
             limit,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let status = status
                 .as_deref()
@@ -349,7 +359,7 @@ pub async fn cmd_mindspace(
                 proposal_state,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let state = proposal_state
                     .as_deref()
@@ -382,7 +392,7 @@ pub async fn cmd_mindspace(
                 proposal,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let proposal = service
                     .state()
@@ -461,7 +471,7 @@ pub async fn cmd_mindspace(
                 proposal,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let outcome = service.commit_proposal(&proposal)?;
                 let view = match &outcome {
@@ -503,7 +513,7 @@ pub async fn cmd_mindspace(
                 proposal,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
                 let events = service.state().list_proposal_events(&proposal)?;
                 if json {
@@ -525,7 +535,7 @@ pub async fn cmd_mindspace(
         MindspaceCommand::Notes { command } => cmd_notes(command).await,
         MindspaceCommand::Issues { command } => cmd_issues(command).await,
         MindspaceCommand::AutoCommit { paths, mode, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let enabled = match mode.trim().to_ascii_lowercase().as_str() {
                 "on" | "true" | "enable" | "enabled" => true,
@@ -565,7 +575,7 @@ pub async fn cmd_mindspace(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceCommand::MigrateLayout { paths, apply, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let outcome = leveler_mindspace::layout::migrate_layout(&service, apply)?;
             if json {
@@ -606,7 +616,7 @@ pub async fn cmd_mindspace(
             purge_revisions,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let target = if target.starts_with("nd_") {
                 ForgetTarget::Node { node_id: target }
@@ -638,7 +648,7 @@ pub async fn cmd_mindspace(
         }
         MindspaceCommand::Backup { command } => match command {
             MindspaceBackupCommand::Create { paths, json } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let outcome =
                     leveler_mindspace::backup::create_backup(&config, paths.space.as_deref())?;
                 if json {
@@ -670,7 +680,7 @@ pub async fn cmd_mindspace(
                 backup_root,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let root = backup_root.unwrap_or_else(|| config.backup_dir());
                 let backups = leveler_mindspace::backup::list_backups(&root)?;
                 if json {
@@ -700,7 +710,7 @@ pub async fn cmd_mindspace(
                 backup_root,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let root = backup_root.unwrap_or_else(|| config.backup_dir());
                 let report = leveler_mindspace::backup::verify_backup(&root, &backup_id)?;
                 if json {
@@ -738,7 +748,7 @@ pub async fn cmd_mindspace(
                 allow_forget_revival,
                 json,
             } => {
-                let config = build_config(&paths);
+                let config = build_config(&paths)?;
                 let root = backup_root.unwrap_or_else(|| config.backup_dir());
                 let options = leveler_mindspace::backup::RestoreOptions {
                     replace_existing: replace,
@@ -1107,7 +1117,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             limit,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let mut nodes = service.list_nodes(false)?;
             if let Some(directory) = directory
@@ -1136,7 +1146,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceNotesCommand::Show { paths, node, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let node = service.get_node(&node)?;
             let (bytes, _) = service.vault().read_node_file(&node.path)?;
@@ -1170,7 +1180,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             file,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let body = read_note_body(content, file)?;
             let principal = service.space().principal_id.clone();
@@ -1197,7 +1207,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             expected_revision,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let body = read_note_body(content, file)?;
             let node_id = service.get_node(&node)?.node_id;
@@ -1215,7 +1225,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             user_outcome_exit("edit", &outcome, json)
         }
         MindspaceNotesCommand::Revisions { paths, node, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let node = service.get_node(&node)?;
             let revisions = service
@@ -1244,7 +1254,7 @@ async fn cmd_notes(command: MindspaceNotesCommand) -> anyhow::Result<std::proces
             expected_revision,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let node_id = service.get_node(&node)?.node_id;
             let principal = service.space().principal_id.clone();
@@ -1280,7 +1290,7 @@ async fn cmd_issues(command: MindspaceIssuesCommand) -> anyhow::Result<std::proc
             kind,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let status = status
                 .as_deref()
@@ -1315,7 +1325,7 @@ async fn cmd_issues(command: MindspaceIssuesCommand) -> anyhow::Result<std::proc
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceIssuesCommand::Show { paths, issue, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let space_id = &service.space().space_id;
             let issue = service
@@ -1426,7 +1436,7 @@ fn decide_issue_cli(
     reason: Option<String>,
     json: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let config = build_config(&paths);
+    let config = build_config(&paths)?;
     let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
     let space_id = service.space().space_id.clone();
     let current = service
@@ -1464,7 +1474,7 @@ fn decide_cli(
     reason: Option<&str>,
     json: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let config = build_config(paths);
+    let config = build_config(paths)?;
     let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
     let current = service
         .state()
@@ -1510,7 +1520,7 @@ async fn cmd_assets(
             offset,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let mut assets = service.list_assets(false)?;
             if let Some(filter) = parse_status.as_deref() {
@@ -1554,7 +1564,7 @@ async fn cmd_assets(
             chunks,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let asset = service.get_asset(&asset_id)?;
             let (state_code, available, detail) = service.inspect_asset(&asset);
@@ -1661,7 +1671,7 @@ async fn cmd_assets(
             reference_only,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let mode = if reference_only {
                 AssetImportMode::ExternalReference
@@ -1722,7 +1732,7 @@ async fn cmd_assets(
             offset,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let response = service.search_assets(&query, limit, offset)?;
             if json {
@@ -1756,7 +1766,7 @@ async fn cmd_assets(
             Ok(std::process::ExitCode::SUCCESS)
         }
         MindspaceAssetsCommand::Status { paths, json } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let assets = service.list_assets(false)?;
             let failed = assets
@@ -1800,7 +1810,7 @@ async fn cmd_assets(
             asset_id,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let asset = service.retry_asset_parse(&asset_id, &now_utc_rfc3339())?;
             if json {
@@ -1823,7 +1833,7 @@ async fn cmd_assets(
             asset_id,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let asset = service.extract_external_asset(&asset_id, &now_utc_rfc3339())?;
             if json {
@@ -1848,7 +1858,7 @@ async fn cmd_assets(
             keep_original,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let outcome = service.forget_asset(
                 &asset_id,
@@ -1876,7 +1886,7 @@ async fn cmd_assets(
             asset_id,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let ids: Vec<String> = match asset_id {
                 Some(id) => vec![id],
@@ -1936,7 +1946,7 @@ async fn cmd_assets(
             expected_hash,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let _ = leveler_app::mindspace_visual::recover_explicit(
                 config.clone(),
                 paths.space.clone(),
@@ -2039,7 +2049,7 @@ async fn cmd_assets(
             expected_hash,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let service = MindSpaceService::open_existing(&config, paths.space.as_deref())?;
             let asset = service.get_asset(&asset_id)?;
             if let Some(expected) = expected_hash.as_deref()
@@ -2105,7 +2115,7 @@ async fn cmd_assets(
             task,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let outcome = leveler_app::mindspace_visual::cancel_explicit(
                 config,
                 paths.space.clone(),
@@ -2129,7 +2139,7 @@ async fn cmd_assets(
             task,
             json,
         } => {
-            let config = build_config(&paths);
+            let config = build_config(&paths)?;
             let mut analyses = leveler_app::mindspace_visual::show_explicit(
                 config,
                 paths.space.clone(),

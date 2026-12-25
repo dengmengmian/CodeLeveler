@@ -57,6 +57,16 @@ const ERROR_CODE_COPY = {
   BUSY: '知识服务正忙，请稍后重试',
   INDEX_UNAVAILABLE: '知识索引暂不可用',
   CONFIGURATION: '知识空间配置不可用',
+  ALREADY_INITIALIZED: '知识空间已存在，可直接打开',
+  STATE_INCOMPLETE: '上次创建未完成，请检查并恢复',
+  STATE_UNAVAILABLE: '无法访问知识空间状态目录',
+  VAULT_MISSING: '无法找到知识空间笔记目录',
+  SPACE_MISMATCH: '知识空间信息不一致，当前未进行任何覆盖',
+  SPACE_NOT_FOUND: '未找到已配置的知识空间',
+  SPACE_AMBIGUOUS: '存在多个知识空间，请选择要使用的空间',
+  SPACE_ARCHIVED: '该知识空间已归档',
+  INVALID_PATH: '请选择有效的本地文件夹',
+  DIRECTORY_NOT_EMPTY: '目标文件夹包含其他内容，请选择新位置',
   BACKUP_INVALID: '备份内容无法验证',
   UNSUPPORTED: '当前操作不受支持',
   SECRET_DETECTED: '内容中检测到密钥，未保存',
@@ -225,6 +235,74 @@ export function localizeRuntimeError(input, { context = 'default' } = {}) {
     detail: raw || null,
     code: clean(input && typeof input === 'object' ? (input.error_code ?? input.code ?? input.kind) : '') || null,
   };
+}
+
+const SETUP_CODE_COPY = {
+  ALREADY_INITIALIZED: '该目录已包含已初始化的知识空间，请直接打开；不会重复创建或覆盖。',
+  DIRECTORY_NOT_EMPTY: '目标文件夹包含其他内容，请选择新位置，未改动任何文件。',
+  PERMISSION_DENIED: '无法写入所选目录，请检查权限，未改动任何文件。',
+  STATE_INCOMPLETE: '上次创建未完成，请检查并恢复；已有内容不会被删除。',
+  STATE_UNAVAILABLE: '无法访问知识空间状态目录，请检查目录权限或数据库状态。',
+  VAULT_MISSING: '无法找到知识空间笔记目录，请检查路径或选择已有知识空间。',
+  SPACE_MISMATCH: '知识空间信息不一致，当前未进行任何覆盖；请选择同一空间的两个目录。',
+  SPACE_NOT_FOUND: '未找到已配置的知识空间，请重新选择目录。',
+  SPACE_AMBIGUOUS: '存在多个知识空间，请明确选择要使用的一个。',
+  SPACE_ARCHIVED: '该知识空间已归档，无法作为当前空间使用。',
+  INVALID_PATH: '请选择有效的本地文件夹，两个目录不能相互包含。',
+  INVALID_INPUT: '请输入有效的知识空间名称。',
+  BUSY: '知识空间正在处理任务或有未完成操作，请稍后重试。',
+  INDEX_UNAVAILABLE: '知识空间索引尚未就绪，请检查状态目录后重试。',
+  CONFIGURATION: '知识空间配置不可用，请检查配置文件。',
+  CONFLICT: '创建过程发生并发冲突，请刷新知识空间状态后核对，不会自动重试覆盖。',
+  IO_ERROR: '写入未完成，请检查磁盘与访问权限；已有内容未被覆盖。',
+  FILE_NOT_FOUND: '目标路径不存在，请检查后重试。',
+};
+
+/**
+ * Structured copy for create/open Space actions. The raw diagnostic message
+ * stays in `detail` for the controlled log sink and is never rendered.
+ */
+export function describeSetupFailure(result = {}, { create = true } = {}) {
+  const code = clean(result.error_code);
+  const detail = actionDetail(result);
+  if (code && SETUP_CODE_COPY[code]) {
+    return { message: SETUP_CODE_COPY[code], detail: withCode(code, detail ?? ''), code };
+  }
+  if (clean(result.status) === 'conflict' || clean(result.conflict_kind)) {
+    return { message: '知识空间状态发生冲突，当前未进行任何覆盖；请刷新后核对。', detail, code: code || null };
+  }
+  return {
+    message: create
+      ? '创建知识空间未完成，请检查路径和权限后重试。'
+      : '打开知识空间未完成，请检查目录是否属于同一知识空间。',
+    detail,
+    code: code || null,
+  };
+}
+
+/** Copy for the authoritative initialization-state card and banners. */
+export function initializationStateCopy(status = {}) {
+  const state = clean(status?.initialization_state);
+  if (state === 'initialized_enabled') {
+    return { title: '知识空间已启用', desc: '当前使用 MindSpace 作为知识后端。' };
+  }
+  if (state === 'initialized_disabled') {
+    return { title: '已找到知识空间', desc: '知识空间已经创建，但尚未启用为当前记忆后端。' };
+  }
+  if (state === 'initialization_incomplete') {
+    return { title: '知识空间初始化未完成', desc: '上次创建未完成，请检查并恢复；已有内容不会被删除。' };
+  }
+  if (state === 'invalid_or_inaccessible') {
+    const code = clean(status?.error_code);
+    return {
+      title: '无法打开知识空间',
+      desc: (code && ERROR_CODE_COPY[code]) || '知识空间状态暂时无法读取。请检查目录权限或选择有效的知识空间。',
+    };
+  }
+  if (state === 'uninitialized') {
+    return { title: '知识空间尚未初始化', desc: '创建新知识空间，或打开已有知识空间。' };
+  }
+  return null;
 }
 
 export function visionUnavailableCopy({ code = null, reason = null } = {}) {

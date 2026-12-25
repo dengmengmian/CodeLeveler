@@ -562,42 +562,72 @@ fn add_activity_blockers(inspection: &MindSpaceInspection, blockers: &mut Vec<St
     }
 }
 
-fn setup_error(language: Language, zh: &str, detail: impl std::fmt::Display) -> String {
-    match language {
+type SetupResult<T> = Result<T, super::MindSpaceSetupError>;
+
+fn setup_error(
+    language: Language,
+    code: &'static str,
+    zh: &str,
+    detail: impl std::fmt::Display,
+) -> super::MindSpaceSetupError {
+    let message = match language {
         Language::En => detail.to_string(),
         Language::Zh => {
             tracing::debug!(%detail, "MindSpace setup failed");
             zh.to_owned()
         }
+    };
+    super::MindSpaceSetupError::new(code, message)
+}
+
+fn mindspace_error_code(error: &leveler_mindspace::MindSpaceError) -> &'static str {
+    match error {
+        leveler_mindspace::MindSpaceError::Io { source, .. } => match source.kind() {
+            std::io::ErrorKind::PermissionDenied => "PERMISSION_DENIED",
+            std::io::ErrorKind::NotFound => "FILE_NOT_FOUND",
+            _ => "IO_ERROR",
+        },
+        leveler_mindspace::MindSpaceError::StateDb(_) => "STATE_UNAVAILABLE",
+        leveler_mindspace::MindSpaceError::NotInitialized(_) => "STATE_INCOMPLETE",
+        other => other.code(),
     }
 }
 
-fn require_idle(inspection: &MindSpaceInspection, language: Language) -> Result<(), String> {
+fn require_idle(inspection: &MindSpaceInspection, language: Language) -> SetupResult<()> {
     let mut blockers = inspection.errors.clone();
     add_activity_blockers(inspection, &mut blockers);
     if !blockers.is_empty() {
-        let hint = if inspection.errors.is_empty() {
-            "知识空间正在处理任务或有未完成的操作，请等待任务结束或在设置中检查状态后再切换。"
+        let (code, hint) = if inspection.errors.is_empty() {
+            (
+                "BUSY",
+                "知识空间正在处理任务或有未完成的操作，请等待任务结束或在设置中检查状态后再切换。",
+            )
         } else {
-            "无法检查知识空间状态，请确认目录可访问且数据完整。"
+            (
+                "STATE_UNAVAILABLE",
+                "无法检查知识空间状态，请确认目录可访问且数据完整。",
+            )
         };
-        return Err(setup_error(language, hint, blockers.join("; ")));
+        return Err(setup_error(language, code, hint, blockers.join("; ")));
     }
     Ok(())
 }
 
-fn check_empty(path: &Path, language: Language) -> Result<(), String> {
+fn check_empty(path: &Path, language: Language) -> SetupResult<()> {
     match std::fs::read_dir(path) {
         Ok(mut entries) => {
             if entries.next().is_some() {
                 Err(match language {
-                    Language::Zh => format!(
-                        "目录中已有文件，请选择空目录或打开已有知识空间。\n{}",
-                        path.display()
+                    Language::Zh => super::MindSpaceSetupError::new(
+                        "DIRECTORY_NOT_EMPTY",
+                        format!("目标文件夹包含其他内容，请选择新位置。\n{}", path.display()),
                     ),
-                    Language::En => format!(
-                        "Choose an empty directory to create a new Space: {}",
-                        path.display()
+                    Language::En => super::MindSpaceSetupError::new(
+                        "DIRECTORY_NOT_EMPTY",
+                        format!(
+                            "Choose an empty directory to create a new Space: {}",
+                            path.display()
+                        ),
                     ),
                 })
             } else {
@@ -607,10 +637,130 @@ fn check_empty(path: &Path, language: Language) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(setup_error(
             language,
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "PERMISSION_DENIED"
+            } else {
+                "IO_ERROR"
+            },
             "无法读取目录，请检查路径和访问权限。",
             format!("Cannot read directory {}: {error}", path.display()),
         )),
     }
+}
+
+fn directory_entries(path: &Path) -> Option<Vec<std::ffi::OsString>> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            std::fs::read_dir(path).ok().map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name())
+                    .collect()
+            })
+        }
+        _ => None,
+    }
+}
+
+fn directory_is_empty_or_missing(path: &Path) -> bool {
+    directory_entries(path).is_some_and(|entries| entries.is_empty())
+}
+
+/// Recognize only the residue a crashed MindSpace initialization can leave:
+/// a valid state database with no registered Space and/or an empty canonical
+/// Vault layout (optionally its generated Home file). Anything containing
+/// user notes or unknown files is never treated as recoverable.
+fn recoverable_partial_space(target: &MindSpaceConfig) -> bool {
+    let Some(state_entries) = directory_entries(&target.state_path) else {
+        return false;
+    };
+    let mut state_nonempty = false;
+    for name in &state_entries {
+        let name = name.to_string_lossy();
+        if name == "." || name == ".." {
+            continue;
+        }
+        state_nonempty = true;
+        match name.as_ref() {
+            "state.sqlite" => {
+                let Ok(store) = StateStore::inspect_existing(&target.state_db_path()) else {
+                    return false;
+                };
+                let Ok(spaces) = store.list_spaces() else {
+                    return false;
+                };
+                if !spaces.is_empty() {
+                    return false;
+                }
+            }
+            "index.sqlite" => {
+                if !target.index_db_path().is_file() {
+                    return false;
+                }
+            }
+            "state.sqlite-wal" | "state.sqlite-shm" | "state.sqlite-journal" => {
+                if !target.state_path.join(name.as_ref()).is_file() {
+                    return false;
+                }
+            }
+            "revisions" | "capture" => {
+                if !directory_is_empty_or_missing(&target.state_path.join(name.as_ref())) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    let Some(vault_entries) = directory_entries(&target.vault_path) else {
+        return false;
+    };
+    let mut vault_nonempty = false;
+    for name in &vault_entries {
+        let name = name.to_string_lossy();
+        if name == "." || name == ".." {
+            continue;
+        }
+        vault_nonempty = true;
+        match name.as_ref() {
+            "Home.md" | "首页.md" => {
+                if !target.vault_path.join(name.as_ref()).is_file() {
+                    return false;
+                }
+            }
+            ".mindspace" => {
+                if !directory_is_empty_or_missing(&target.vault_path.join(".mindspace")) {
+                    return false;
+                }
+            }
+            "00-Inbox" | "01-Projects" | "02-Areas" | "03-Knowledge" | "04-Resources"
+            | "05-Navigation" | "90-Templates" | "00-收件箱" | "01-项目" | "02-领域"
+            | "03-知识" | "04-资源" | "05-导航" | "90-模板" => {
+                let dir = target.vault_path.join(name.as_ref());
+                if !dir.is_dir() || !directory_is_empty_or_missing(&dir) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    state_nonempty || vault_nonempty
+}
+
+fn existing_initialized_space_id(target: &MindSpaceConfig) -> Option<String> {
+    if !target.vault_path.is_dir()
+        || !target.state_db_path().is_file()
+        || target.state_db_path().is_symlink()
+    {
+        return None;
+    }
+    let store = StateStore::inspect_existing(&target.state_db_path()).ok()?;
+    let canonical = dunce::canonicalize(&target.vault_path).ok()?;
+    store
+        .find_space_by_vault_path(&canonical.to_string_lossy())
+        .ok()
+        .flatten()
+        .map(|space| space.space_id)
 }
 
 fn prepare_space(
@@ -618,7 +768,7 @@ fn prepare_space(
     workspace: &Path,
     name: Option<&str>,
     language: Language,
-) -> Result<String, String> {
+) -> SetupResult<String> {
     use leveler_mindspace::{SpaceKind, init_space};
     if let Some(name) = name {
         if name.is_empty()
@@ -627,19 +777,40 @@ fn prepare_space(
         {
             return Err(setup_error(
                 language,
+                "INVALID_INPUT",
                 "请输入有效的知识空间名称。",
                 "Invalid knowledge space name",
             ));
         }
-        check_empty(&target.vault_path, language)?;
-        check_empty(&target.state_path, language)?;
+        if let Some(existing) = existing_initialized_space_id(target) {
+            return Err(setup_error(
+                language,
+                "ALREADY_INITIALIZED",
+                "该目录已包含已初始化的知识空间，请直接打开；不会重复创建或覆盖。",
+                format!("Space {existing} is already initialized for this Vault and state"),
+            ));
+        }
+        let recover_partial = recoverable_partial_space(target);
+        if !recover_partial {
+            check_empty(&target.vault_path, language)?;
+            check_empty(&target.state_path, language)?;
+        }
         // On a case-insensitive volume two new paths can resolve to one directory.
         // Resolve both empty roots before writing any Vault files or SQLite state.
         let prepare_root = |path: &Path| {
             std::fs::create_dir_all(path)
                 .and_then(|()| std::fs::canonicalize(path))
                 .map_err(|error| {
-                    setup_error(language, "无法创建目录，请检查路径和写入权限。", error)
+                    setup_error(
+                        language,
+                        if error.kind() == std::io::ErrorKind::PermissionDenied {
+                            "PERMISSION_DENIED"
+                        } else {
+                            "IO_ERROR"
+                        },
+                        "无法创建目录，请检查路径和写入权限。",
+                        error,
+                    )
                 })
         };
         let roots = MindSpaceConfig::for_paths(
@@ -649,15 +820,19 @@ fn prepare_space(
         roots.validate().map_err(|error| {
             setup_error(
                 language,
+                "INVALID_PATH",
                 "请选择两个互不包含的独立目录，状态目录应放在本机非同步目录中。",
                 error,
             )
         })?;
-        check_empty(&roots.vault_path, language)?;
-        check_empty(&roots.state_path, language)?;
-        init_space(target, name, SpaceKind::Personal).map_err(|error| {
+        if !recoverable_partial_space(&roots) {
+            check_empty(&roots.vault_path, language)?;
+            check_empty(&roots.state_path, language)?;
+        }
+        init_space(&roots, name, SpaceKind::Personal).map_err(|error| {
             setup_error(
                 language,
+                mindspace_error_code(&error),
                 "无法创建知识空间，请检查两个目录的写入权限。",
                 error,
             )
@@ -669,27 +844,57 @@ fn prepare_space(
         || !target.state_db_path().is_file()
         || target.state_db_path().is_symlink()
     {
+        let code = if !target.vault_path.is_dir() {
+            "VAULT_MISSING"
+        } else {
+            "STATE_UNAVAILABLE"
+        };
         return Err(setup_error(
             language,
+            code,
             "请选择已有知识空间的笔记目录和原始状态目录，状态目录须包含 state.sqlite 文件。",
             "Select an existing MindSpace Vault and its original state directory",
         ));
     }
-    let canonical = dunce::canonicalize(&target.vault_path)
-        .map_err(|error| setup_error(language, "无法访问笔记目录，请检查路径和权限。", error))?;
-    let state = StateStore::inspect_existing(&target.state_db_path()).map_err(|error| {
+    let canonical = dunce::canonicalize(&target.vault_path).map_err(|error| {
         setup_error(
             language,
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "PERMISSION_DENIED"
+            } else {
+                "IO_ERROR"
+            },
+            "无法访问笔记目录，请检查路径和权限。",
+            error,
+        )
+    })?;
+    let state = StateStore::inspect_existing(&target.state_db_path()).map_err(|error| {
+        let code = mindspace_error_code(&error);
+        setup_error(
+            language,
+            if code == "CONFIGURATION" {
+                "STATE_UNAVAILABLE"
+            } else {
+                code
+            },
             "状态目录中的数据库无效或版本不兼容，请选择原始状态目录。",
             format!("Invalid MindSpace state: {error}"),
         )
     })?;
     let space = state
         .find_space_by_vault_path(&canonical.to_string_lossy())
-        .map_err(|error| setup_error(language, "无法读取知识空间，请检查状态目录。", error))?
+        .map_err(|error| {
+            setup_error(
+                language,
+                "STATE_UNAVAILABLE",
+                "无法读取知识空间，请检查状态目录。",
+                error,
+            )
+        })?
         .ok_or_else(|| {
             setup_error(
                 language,
+                "SPACE_MISMATCH",
                 "笔记目录与状态目录不匹配，请选择同一知识空间的两个目录。",
                 "The selected Vault is not registered in this state directory",
             )
@@ -697,6 +902,7 @@ fn prepare_space(
     if space.status != leveler_mindspace::model::SpaceStatus::Active {
         return Err(setup_error(
             language,
+            "SPACE_ARCHIVED",
             "这个知识空间已归档。",
             "The selected Space is archived",
         ));
@@ -705,17 +911,24 @@ fn prepare_space(
     resolve_space_id(&state, Some(&id), Some(workspace)).map_err(|error| {
         setup_error(
             language,
+            "SPACE_MISMATCH",
             "工作区绑定的知识空间与所选目录不一致，请检查原有绑定。",
             error,
         )
     })?;
     drop(state);
     let service = MindSpaceService::open_existing(target, Some(&id)).map_err(|error| {
-        setup_error(language, "无法打开知识空间，请检查目录和写入权限。", error)
+        setup_error(
+            language,
+            mindspace_error_code(&error),
+            "无法打开知识空间，请检查目录和写入权限。",
+            error,
+        )
     })?;
     if !super::projection::space_allows_read(&service, service.space()) {
         return Err(setup_error(
             language,
+            "PERMISSION_DENIED",
             "无权读取这个知识空间。",
             "Access denied for the selected Space",
         ));
@@ -725,13 +938,19 @@ fn prepare_space(
     // A freshly initialized Space (including a CLI-created one) has no index.
     if inspection.index_status.as_deref() != Some("ready") {
         service.reconcile().map_err(|error| {
-            setup_error(language, "无法建立索引，请检查状态目录后重试。", error)
+            setup_error(
+                language,
+                "INDEX_UNAVAILABLE",
+                "无法建立索引，请检查状态目录后重试。",
+                error,
+            )
         })?;
         let ready = inspect_mindspace(target, Some(&id), Some(workspace));
         require_idle(&ready, language)?;
         if ready.index_status.as_deref() != Some("ready") {
             return Err(setup_error(
                 language,
+                "INDEX_UNAVAILABLE",
                 "知识空间索引尚未就绪，请检查状态目录。",
                 "MindSpace index is not ready after reconciliation",
             ));
@@ -758,11 +977,11 @@ pub(super) fn configure_space(
     runtime: &super::MindSpaceRuntime,
     setup: Setup,
     language: Language,
-) -> Result<Option<String>, String> {
+) -> SetupResult<Option<String>> {
     use crate::config_edit::EditError;
     enum Decision {
         Reload,
-        Rejected(String),
+        Rejected(super::MindSpaceSetupError),
     }
     use Decision::{Rejected, Reload};
     let home_root = &runtime.home_root;
@@ -778,7 +997,12 @@ pub(super) fn configure_space(
                     automatic,
                 } => {
                     let (memory, mut settings) = crate::GlobalConfig::from_toml_str(&text)
-                        .map_err(|error| Rejected(error.to_string()))?
+                        .map_err(|error| {
+                            Rejected(super::MindSpaceSetupError::new(
+                                "CONFIGURATION",
+                                error.to_string(),
+                            ))
+                        })?
                         .memory_settings();
                     if !settings.can_initialize(memory, *automatic)
                         || !settings
@@ -787,7 +1011,9 @@ pub(super) fn configure_space(
                         return Err(Reload);
                     }
                     runtime.setup_defaults(&mut settings);
-                    let target = runtime.resolved_config(&settings).map_err(Rejected)?;
+                    let target = runtime.resolved_config(&settings).map_err(|error| {
+                        Rejected(super::MindSpaceSetupError::new("CONFIGURATION", error))
+                    })?;
                     let name = match language {
                         Language::Zh => "我的知识空间",
                         Language::En => "My Knowledge Space",
@@ -798,15 +1024,17 @@ pub(super) fn configure_space(
                     target.validate().map_err(|error| {
                         Rejected(setup_error(
                             language,
+                            "INVALID_PATH",
                             "笔记目录和状态目录不能相互包含，状态目录应放在本机非同步目录中。",
                             error,
                         ))
                     })?;
                     let current = parse_route_config(&text, home_root);
                     if !current.valid {
-                        return Err(Rejected(
-                            "Cannot update invalid global configuration".to_owned(),
-                        ));
+                        return Err(Rejected(super::MindSpaceSetupError::new(
+                            "CONFIGURATION",
+                            "Cannot update invalid global configuration",
+                        )));
                     }
                     if current.mindspace_enabled
                         && let (Some(vault), Some(state)) = (current.vault_path, current.state_path)
@@ -832,7 +1060,12 @@ pub(super) fn configure_space(
                 .entry("mindspace")
                 .or_insert_with(|| Item::Table(Table::new()))
                 .as_table_mut()
-                .ok_or_else(|| Rejected("[mindspace] must be a TOML table".to_owned()))?;
+                .ok_or_else(|| {
+                    Rejected(super::MindSpaceSetupError::new(
+                        "CONFIGURATION",
+                        "[mindspace] must be a TOML table",
+                    ))
+                })?;
             // The config editor may retry if an external writer changed the text.
             let id = prepare_space(
                 &target,
@@ -844,7 +1077,10 @@ pub(super) fn configure_space(
             if let Some(previous) = &prepared
                 && previous != &id
             {
-                return Err(Rejected("Selected Space changed during setup".to_owned()));
+                return Err(Rejected(super::MindSpaceSetupError::new(
+                    "CONFLICT",
+                    "Selected Space changed during setup",
+                )));
             }
             prepared = Some(id.clone());
             table["enabled"] = value(true);
@@ -856,7 +1092,12 @@ pub(super) fn configure_space(
         |candidate| {
             crate::GlobalConfig::from_toml_str(candidate)
                 .map(|_| ())
-                .map_err(|_| Rejected("Invalid MindSpace configuration".to_owned()))
+                .map_err(|_| {
+                    Rejected(super::MindSpaceSetupError::new(
+                        "CONFIGURATION",
+                        "Invalid MindSpace configuration",
+                    ))
+                })
         },
     );
     match result {
@@ -865,14 +1106,22 @@ pub(super) fn configure_space(
         Err(EditError::Apply(Rejected(message)) | EditError::Validate(Rejected(message))) => {
             Err(message)
         }
-        Err(EditError::Parse(error) | EditError::Io(error)) => Err(setup_error(
+        Err(EditError::Parse(error)) => Err(setup_error(
             language,
+            "CONFIGURATION",
             "无法保存配置，请检查配置文件和写入权限。",
             error,
         )),
-        Err(EditError::ConcurrentModification) => {
-            Err("Configuration changed during MindSpace setup".to_owned())
-        }
+        Err(EditError::Io(error)) => Err(setup_error(
+            language,
+            "IO_ERROR",
+            "无法保存配置，请检查配置文件和写入权限。",
+            error,
+        )),
+        Err(EditError::ConcurrentModification) => Err(super::MindSpaceSetupError::new(
+            "CONFLICT",
+            "Configuration changed during MindSpace setup",
+        )),
     }
 }
 

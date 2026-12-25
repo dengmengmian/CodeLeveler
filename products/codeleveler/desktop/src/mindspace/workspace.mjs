@@ -15,7 +15,8 @@ import { renderMaintenanceView } from './maintenance-view.mjs';
 import { buildRelatedEntities } from './related.mjs';
 import {
   availabilityLabel, describeActionFailure, describeActionResult, describeSaveFailure,
-  describeTransportFailure, localizeRuntimeError, noteSaveUiState, parseStatusNotice,
+  describeSetupFailure, describeTransportFailure, initializationStateCopy, localizeRuntimeError,
+  noteSaveUiState, parseStatusNotice,
   visionUnavailableCopy, visualErrorCopy,
 } from './errors.mjs';
 import { appendTechnicalDetail, recordDiagnostic } from './error-view.mjs';
@@ -112,6 +113,7 @@ export function createMindspaceWorkspace(ctx) {
     open: false, host: null, shell: null, refs: {},
     openStorageWhenReady: false,
     status: null, statusQuery: null, statusLoading: false, statusError: null, statusSig: '',
+    browsingExisting: false,
     spaceId: null,
     tabs: [createTab('home')], activeKey: 'home', history: ['home'], historyIndex: 0, viewTokens: {},
     explorerOpen: true, inspectorOpen: true, narrowInspectorShown: false, inspectorTab: 'related',
@@ -143,6 +145,14 @@ export function createMindspaceWorkspace(ctx) {
   }
   function statusActive() {
     return state.status?.backend === 'mindspace' && Boolean(state.status?.initialized);
+  }
+  function statusBrowsing() {
+    return Boolean(state.browsingExisting)
+      && state.status?.initialization_state === 'initialized_disabled'
+      && Boolean(state.status?.initialized);
+  }
+  function statusReadable() {
+    return statusActive() || statusBrowsing();
   }
   function activeTab() {
     return state.tabs.find(tab => tab.key === state.activeKey) ?? state.tabs[0] ?? null;
@@ -353,7 +363,7 @@ export function createMindspaceWorkspace(ctx) {
       if (state.action?.queryId !== queryId) return;
       state.action = null;
       abortPending({ outcome: 'unknown', timeout: true });
-      if (meta?.kind !== 'note-save') setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
+      if (meta?.kind !== 'note-save' && meta?.kind !== 'setup') setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新权威状态；请确认后手动重试，系统不会自动重放该操作。`);
       refreshStatus();
       bumpActiveView();
       paintAll();
@@ -368,7 +378,7 @@ export function createMindspaceWorkspace(ctx) {
       abortPending(error);
       const failure = describeTransportFailure(label, error);
       if (failure.detail) recordDiagnostic(`transport:${label}`, failure.detail);
-      if (meta?.kind !== 'note-save') setBanner('error', failure.message, null);
+      if (meta?.kind !== 'note-save' && meta?.kind !== 'setup') setBanner('error', failure.message, null);
       refreshStatus();
       bumpActiveView();
       paintAll();
@@ -436,6 +446,9 @@ export function createMindspaceWorkspace(ctx) {
         break;
       case 'mind_space_issue_reassessment_finished':
         handleIssueReassessmentFinished(data);
+        break;
+      case 'mind_space_cutover_finished':
+        refreshStatus();
         break;
       default:
         break;
@@ -534,7 +547,8 @@ export function createMindspaceWorkspace(ctx) {
   function statusSignature(status) {
     if (!status) return '';
     return JSON.stringify([
-      status.backend, status.enabled, status.initialized, status.reason ?? '',
+      status.backend, status.enabled, status.initialized, status.initialization_state ?? '',
+      status.error_code ?? '', status.reason ?? '',
       status.vault_layout, status.vault_path ?? '', status.state_path ?? '',
       status.suggested_vault_path ?? '', status.suggested_state_path ?? '',
       status.selected_space_id ?? '', status.active_space_id ?? '',
@@ -565,11 +579,16 @@ export function createMindspaceWorkspace(ctx) {
         refreshStatus(null);
         return;
       }
-      const selected = status.initialized && status.backend === 'mindspace'
-        ? status.selected_space_id || status.active_space_id : null;
-      const keepMaintenance = selected !== state.spaceId && state.activeKey === 'maintenance'
+      const enabledNow = status.backend === 'mindspace' || status.initialization_state === 'initialized_enabled';
+      if (enabledNow) state.browsingExisting = false;
+      const browseEnabled = state.browsingExisting && status.initialization_state === 'initialized_disabled';
+      const selected = status.initialized && (enabledNow || browseEnabled)
+        ? status.selected_space_id || status.active_space_id || status.active_space?.space_id || null
+        : null;
+      const changedSpace = selected !== state.spaceId;
+      const keepMaintenance = changedSpace && state.activeKey === 'maintenance'
         && state.maintenanceTab === 'maintenance';
-      if (selected !== state.spaceId) {
+      if (changedSpace) {
         if (spaceSwitchBlocked()) {
           setBanner('warning', '知识空间已变更。请先处理未保存的笔记，再重新载入空间。');
           paintBanner();
@@ -595,14 +614,15 @@ export function createMindspaceWorkspace(ctx) {
       } else if (firstLoad && selected) {
         activateTabInternal(state.activeKey);
       }
-      if (statusActive() && !wasActive) {
+      const readableNow = statusReadable();
+      if (readableNow && (changedSpace || !wasActive)) {
         refreshExplorerData();
         refreshSuggestions();
       }
       if (previousSig !== signature || firstLoad) {
         if (state.activeKey === 'home') bumpView('home');
         if (state.activeKey === 'maintenance') bumpView('maintenance');
-        if (statusActive() && !state.proposalsAll.loaded && !state.proposalsAll.loading) refreshSuggestions();
+        if (readableNow && !state.proposalsAll.loaded && !state.proposalsAll.loading) refreshSuggestions();
         paintAll();
       } else {
         paintExplorerFoot();
@@ -664,7 +684,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function refreshAssets() {
     if (state.explorer.assetsQuery) return;
-    if (state.status && !statusActive()) {
+    if (state.status && !statusReadable()) {
       state.explorer.assetsLoaded = true;
       return;
     }
@@ -948,6 +968,10 @@ export function createMindspaceWorkspace(ctx) {
   function setNoteMode(nodeId, mode) {
     const note = ensureNoteState(nodeId);
     const next = mode === 'source' ? 'source' : (mode === 'read' ? 'read' : 'edit');
+    if (next !== 'read' && statusBrowsing()) {
+      toast('当前为只读浏览，启用记忆后才能编辑。', { tone: 'info', holdMs: 2400 });
+      return;
+    }
     if (next !== 'read') {
       if (!note.detail) return;
       if (note.detail.content_truncated) {
@@ -1710,7 +1734,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   async function importAsset(referenceOnly = false) {
-    if (!statusActive()) return;
+    if (!statusActive()) { if (statusBrowsing()) toast('当前为只读浏览，启用记忆后才能导入资料。', { tone: 'info', holdMs: 2400 }); return; }
     if (state.action) {
       toast('上一个操作仍在等待运行时结果，请稍候。', { tone: 'warning', holdMs: 2600 });
       return;
@@ -1965,13 +1989,13 @@ export function createMindspaceWorkspace(ctx) {
 
   // ----------------------------------------------------------------- graph
   function ensureGraphLoaded() {
-    if (state.status && !statusActive()) return;
+    if (state.status && !statusReadable()) return;
     if (!state.graph.graph && !state.graph.loading && !state.graph.query) refreshGraph();
   }
 
   function refreshGraph() {
     if (state.graph.query) return;
-    if (state.status && !statusActive()) {
+    if (state.status && !statusReadable()) {
       state.graph.graph = { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
       state.graph.loading = false;
       state.graph.error = null;
@@ -2205,7 +2229,7 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- reviews
   function refreshSuggestions() {
-    if (state.status && !statusActive()) return;
+    if (state.status && !statusReadable()) return;
     if (state.proposalsAll.query) return;
     state.proposalsAll.loading = !state.proposalsAll.loaded;
     state.proposalsAll.error = null;
@@ -2233,7 +2257,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshProposals() {
-    if (state.status && !statusActive()) {
+    if (state.status && !statusReadable()) {
       state.reviews.proposalsLoaded = true;
       state.reviews.proposalsLoading = false;
       state.reviews.proposalsQuery = null;
@@ -2320,7 +2344,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function refreshIssues() {
-    if (state.status && !statusActive()) {
+    if (state.status && !statusReadable()) {
       state.reviews.issuesLoaded = true;
       state.reviews.issuesLoading = false;
       state.reviews.issuesQuery = null;
@@ -2912,7 +2936,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function createNewNote(preferred = null) {
-    if (!statusActive()) return;
+    if (!statusActive()) { if (statusBrowsing()) toast('当前为只读浏览，启用记忆后才能编辑。', { tone: 'info', holdMs: 2400 }); return; }
     const NEW_NOTE_BASE_TITLE = '未命名笔记';
     const directory = noteCreationDirectory(preferred?.directory);
     const used = new Set();
@@ -3582,7 +3606,7 @@ export function createMindspaceWorkspace(ctx) {
 
   // --------------------------------------------------------------- dialogs
   function openNewNoteDialog(prefill = null) {
-    if (!statusActive()) return;
+    if (!statusActive()) { if (statusBrowsing()) toast('当前为只读浏览，启用记忆后才能编辑。', { tone: 'info', holdMs: 2400 }); return; }
     const dialog = el('dialog', 'modal ms-note-dialog');
     const card = el('div', 'ms-modal-card');
     const head = el('div', 'ms-modal-head');
@@ -3722,9 +3746,33 @@ export function createMindspaceWorkspace(ctx) {
     return actions;
   }
 
-  function openSpaceDialog(create) {
+  function openDisabledSpace() {
+    if (state.status?.initialization_state !== 'initialized_disabled' || !state.status?.initialized) return;
+    state.browsingExisting = true;
+    refreshStatus();
+  }
+
+  function openEnableMemory() {
+    if (!['initialized_disabled', 'initialized_enabled'].includes(state.status?.initialization_state)) return;
+    state.maintenanceTab = 'maintenance';
+    openMaintenance('maintenance');
+  }
+
+  function openRecoveryDialog() {
+    const status = state.status;
+    if (!status) return;
+    const recovery = status.initialization_state === 'initialization_incomplete';
+    openSpaceDialog(true, {
+      vault: status.vault_path || null,
+      statePath: status.state_path || null,
+      recovery,
+    });
+  }
+
+  function openSpaceDialog(create, options = {}) {
+    const recovery = Boolean(options.recovery);
+    const title = recovery ? '恢复知识空间初始化' : create ? '创建知识空间' : '打开已有知识空间';
     const dialog = el('dialog', 'modal ms-note-dialog ms-setup-dialog');
-    const title = create ? '创建知识空间' : '打开已有知识空间';
     dialog.setAttribute('aria-label', title);
     const card = el('div', 'ms-modal-card');
     const head = el('div', 'ms-modal-head');
@@ -3771,25 +3819,27 @@ export function createMindspaceWorkspace(ctx) {
     }
     const name = create ? field('空间名称', '我的知识空间') : null;
     const initialVault = create
-      ? (state.status?.suggested_vault_path || state.status?.vault_path)
+      ? (options.vault || state.status?.suggested_vault_path || state.status?.vault_path)
       : state.status?.vault_path;
     const initialState = create
-      ? (state.status?.suggested_state_path || state.status?.state_path)
+      ? (options.statePath || state.status?.suggested_state_path || state.status?.state_path)
       : state.status?.state_path;
     const vault = field('笔记与资料目录', initialVault, true);
     const database = field('状态目录', initialState, true);
-    const hint = create
-      ? '两个目录都需要使用新路径或空文件夹。若默认目录已被现有知识空间占用，会自动建议带序号的新空目录，不会修改原数据。状态目录保存索引和数据库，请放在笔记目录之外。'
-      : '请选择创建空间时使用的两个目录。仅有 Markdown 文件的文件夹无法直接打开。';
+    const hint = recovery
+      ? '将保留原目录中已有的内容并补全初始化，不会删除文件；如无法安全恢复，可改用全新的目录。'
+      : create
+        ? '两个目录都需要使用新路径或空文件夹。若默认目录已被现有知识空间占用，会自动建议带序号的新空目录，不会修改原数据。状态目录保存索引和数据库，请放在笔记目录之外。'
+        : '请选择创建空间时使用的两个目录。仅有 Markdown 文件的文件夹无法直接打开。';
     const actions = el('div', 'ms-modal-actions');
     const cancel = el('button', 'button secondary', '取消');
     cancel.type = 'button';
     cancel.addEventListener('click', () => dialog.close());
-    const submit = el('button', 'button primary', create ? '创建并启用' : '打开并启用');
+    const submit = el('button', 'button primary', recovery ? '恢复并启用' : create ? '创建并启用' : '打开并启用');
     submit.type = 'submit';
     actions.append(cancel, submit);
     form.append(el('p', 'ms-muted', hint),
-      el('p', 'ms-setup-notice', '启用后，桌面端和终端都会使用这个空间作为全局知识后端。原有记忆将保留，不会自动迁移。'),
+      el('p', 'ms-setup-notice', create ? '启用后，桌面端和终端都会使用这个空间作为全局知识后端。原有记忆将保留，不会自动迁移。' : '打开并启用会进入正式配置并切换全局知识后端；原有数据不会被搬迁。'),
       error, actions);
     card.append(head, form);
     dialog.append(card);
@@ -3821,26 +3871,62 @@ export function createMindspaceWorkspace(ctx) {
       }
       error.hidden = true;
       const idleLabel = submit.textContent;
-      const fail = (message, detail) => {
-        for (const control of form.elements) control.disabled = false;
-        submit.textContent = idleLabel;
+      let verifyTimer = null;
+      const stopVerify = () => { if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null; } };
+      dialog.addEventListener('close', stopVerify, { once: true });
+      const fail = (message, detail, { keepDisabled = false } = {}) => {
+        for (const control of form.elements) control.disabled = keepDisabled;
+        if (!keepDisabled) submit.textContent = idleLabel;
         showError(message, detail);
       };
       for (const control of form.elements) control.disabled = true;
-      submit.textContent = create ? '正在创建…' : '正在打开…';
+      submit.textContent = create ? (recovery ? '正在恢复…' : '正在创建…') : '正在打开…';
       sendAction({
         type: 'configure_mind_space', create, name: name?.value.trim() ?? '',
         vault_path: vault.value, state_path: database.value,
       }, title, result => {
         if (!result.ok || !['applied', 'unchanged'].includes(result.status)) {
-          const hint = create ? '创建失败，请确认两个目录均为空且可以写入。' : '打开失败，请确认笔记与资料目录和状态目录属于同一空间。';
-          const friendly = actionFailureText(title, result);
-          const message = `${friendly} ${hint}`;
-          fail(message, [result.error_code, result.message, result.reason].filter(Boolean).join(' · '));
+          const failure = describeSetupFailure(result, { create });
+          if (failure.detail) recordDiagnostic(`setup:${title}`, failure.detail);
+          fail(failure.message, failure.detail);
           return;
         }
+        stopVerify();
         loadSpaceState(null);
-      }, info => fail(transportFailureText(title, info), info?.message), { silent: true, meta: { kind: 'setup' } });
+      }, info => {
+        const unknown = Boolean(info?.timeout || info?.outcome === 'unknown' || info?.kind === 'outcome_unknown');
+        if (!unknown) {
+          fail(transportFailureText(title, info), info?.message);
+          return;
+        }
+        stopVerify();
+        fail('无法确认创建结果，正在核对实际状态…', info?.message, { keepDisabled: true });
+        refreshStatus();
+        let tries = 0;
+        verifyTimer = setInterval(() => {
+          tries += 1;
+          if (!state.statusQuery) refreshStatus();
+          const current = state.status;
+          const matched = current?.initialized && current?.enabled
+            && current?.vault_path === vault.value && current?.state_path === database.value;
+          if (matched) {
+            stopVerify();
+            if (dialog.open) dialog.close();
+            bumpView('home');
+            paintAll();
+            return;
+          }
+          if (current?.initialized && current?.enabled && tries >= 2) {
+            stopVerify();
+            fail('知识空间已处于启用状态，请核对当前存储路径；不会重复创建。', info?.message, { keepDisabled: true });
+            return;
+          }
+          if (tries >= 12) {
+            stopVerify();
+            fail('无法确认创建结果。已刷新知识空间状态，请确认当前空间后再决定是否重试。', info?.message, { keepDisabled: false });
+          }
+        }, 500);
+      }, { silent: true, meta: { kind: 'setup' } });
     });
     document.body.append(dialog);
     state.dialogs.add(dialog);
@@ -4066,12 +4152,12 @@ export function createMindspaceWorkspace(ctx) {
       iconName: 'brain', label: 'MindSpace 工作区',
       active: workspaceActive, onClick: () => goWorkspace(),
     }));
-    if (statusActive()) items.append(railButton({
+    if (statusReadable()) items.append(railButton({
       iconName: 'network', label: '知识图谱 · 全局与局部关系',
       active: activeType === 'graph', onClick: () => openGraph(state.graph.scope),
     }));
     const reviewCount = pendingReviewCount();
-    if (statusActive()) items.append(railButton({
+    if (statusReadable()) items.append(railButton({
       iconName: 'inbox', label: reviewCount ? `待确认建议 · ${reviewCount} 项待处理` : '待确认建议',
       active: activeType === 'reviews',
       badgeText: reviewCount > 0 ? (reviewCount > 99 ? '99+' : String(reviewCount)) : '',
@@ -4151,8 +4237,8 @@ export function createMindspaceWorkspace(ctx) {
       restore.addEventListener('click', () => restoreLastDeleted());
       foot.append(restore);
     }
-    const active = statusActive();
-    const dot = el('span', `ms-little-dot${active && state.connected ? '' : ' ms-dot-idle'}`);
+    const active = statusReadable();
+    const dot = el('span', `ms-little-dot${statusActive() && state.connected ? '' : ' ms-dot-idle'}`);
     foot.hidden = !active;
     if (active) foot.append(dot, el('span', undefined, '本地知识空间'));
   }
@@ -4171,7 +4257,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function paintExplorerHead() {
-    state.refs.searchBox.hidden = !statusActive();
+    state.refs.searchBox.hidden = !statusReadable();
     state.refs.explorerActions.hidden = !statusActive();
     paintSpacePicker();
   }
@@ -4204,7 +4290,7 @@ export function createMindspaceWorkspace(ctx) {
       paintExplorerFoot();
       return;
     }
-    if (!statusActive()) {
+    if (!statusReadable()) {
       const copy = mindSpaceInactiveView(status);
       const box = el('div', 'ms-explorer-empty');
       box.append(
@@ -5261,7 +5347,7 @@ export function createMindspaceWorkspace(ctx) {
     } else if (active?.type === 'reviews') {
       middle = state.reviews.mode === 'issues' ? '待处理事项' : 'AI 提案';
     } else if (active?.type === 'maintenance') {
-      middle = state.status ? (statusActive() ? '已启用' : '未启用') : '';
+      middle = state.status ? (statusBrowsing() ? '只读浏览（未启用）' : statusActive() ? '已启用' : '未启用') : '';
     }
     if (middle) bar.append(el('span', 'ms-status-sep', '·'), el('span', 'ms-status-middle', middle));
     const connection = el('span', 'ms-chrome-right');
@@ -5455,6 +5541,12 @@ export function createMindspaceWorkspace(ctx) {
     spaceActions,
     spaceField: () => (state.spaceId ? { space_id: state.spaceId } : {}),
     statusActive,
+    statusBrowsing,
+    statusReadable,
+    openDisabledSpace,
+    openEnableMemory,
+    openRecoveryDialog,
+    openSpaceDialog,
     currentTheme,
     ensureNote: ensureNoteState,
     ensureAsset: ensureAssetState,

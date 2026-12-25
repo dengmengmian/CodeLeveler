@@ -2717,6 +2717,9 @@ pub struct MindSpaceText {
     pub label_events: &'static str,
     pub label_status: &'static str,
     pub unavailable_disabled: &'static str,
+    pub found_disabled: &'static str,
+    pub init_incomplete: &'static str,
+    pub init_invalid: &'static str,
 }
 
 /// `/clean` page copy. Kept in its own struct so the page's words live beside
@@ -4157,6 +4160,9 @@ static ZH: UiText = UiText {
         label_events: "历史",
         label_status: "状态",
         unavailable_disabled: "请选择创建或打开知识空间，可在下一步修改以下目录。",
+        found_disabled: "已找到知识空间：知识空间已创建，但尚未启用为当前记忆后端。按 o 打开并启用，或 c 创建新空间。",
+        init_incomplete: "知识空间初始化未完成：上次创建未完成，按 c 检查并恢复；已有内容不会被删除。",
+        init_invalid: "无法打开知识空间：知识空间状态暂时无法读取。请检查目录权限或按 o 选择有效的知识空间。",
     },
     slash_ghost: SlashGhost {
         btw: "<问题>",
@@ -6284,6 +6290,9 @@ static EN: UiText = UiText {
         label_events: "History",
         label_status: "Status",
         unavailable_disabled: "Create or open a space. You can edit these folders on the next screen.",
+        found_disabled: "Knowledge Space found: it is initialized but not yet enabled as the active memory backend. Press o to open and enable it, or c to create a new space.",
+        init_incomplete: "Knowledge Space initialization is incomplete: the previous creation did not finish. Press c to check and recover; existing content will not be deleted.",
+        init_invalid: "Cannot open Knowledge Space: its state is temporarily unreadable. Check folder permissions or press o to select a valid space.",
     },
     slash_ghost: SlashGhost {
         btw: "<question>",

@@ -292,7 +292,7 @@ impl GlobalMemory {
 ///
 /// An absent enable flag allows setup on the first memory write. Ordinary
 /// startup never creates a Vault or state, and explicit choices are sticky.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalMindspace {
     #[serde(default)]
@@ -1024,6 +1024,32 @@ impl GlobalConfig {
         crate::mindspace::MindSpaceSettings,
     ) {
         (self.memory.resolve().0, self.mindspace.resolve())
+    }
+
+    /// Resolve the global `[mindspace]` settings to the same authoritative
+    /// path rules used by the Runtime: explicit paths win, absent paths use
+    /// the product defaults (`~/Documents/leveler-mindspace` and
+    /// `<LevelerHome>/mindspace`). Relative explicit paths stay inside the
+    /// Leveler home, matching `MindSpaceRuntime::resolve_config_path`.
+    pub fn mindspace_config(&self, home_root: &Path) -> leveler_mindspace::MindSpaceConfig {
+        let settings = self.mindspace.clone().resolve();
+        let resolve = |path: Option<PathBuf>, fallback: PathBuf| -> PathBuf {
+            match path {
+                Some(path) if path.is_absolute() => path,
+                Some(path) => home_root.join(path),
+                None => fallback,
+            }
+        };
+        let defaults = leveler_mindspace::MindSpaceConfig::default();
+        leveler_mindspace::MindSpaceConfig {
+            enabled: settings.enabled,
+            vault_path: resolve(
+                settings.vault_path,
+                leveler_mindspace::config::default_vault_path(),
+            ),
+            state_path: resolve(settings.state_path, home_root.join("mindspace")),
+            ..defaults
+        }
     }
 
     /// Load the global config, or an empty one if the file is absent. A present

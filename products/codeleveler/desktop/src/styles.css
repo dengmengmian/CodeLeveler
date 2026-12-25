@@ -5258,6 +5258,16 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .ms-setup-status { margin-top: 22px; font-size: 12px; color: var(--text-tertiary); }
 .ms-setup-status button { padding: 0; text-decoration: underline; text-underline-offset: 3px; }
 .ms-setup-status button:hover { color: var(--text-primary); }
+.ms-found-space { display: flex; flex-direction: column; align-items: center; max-width: 680px; }
+.ms-found-space .ms-found-name { margin: 0 0 6px; font-size: 18px; font-weight: 650; color: var(--text-primary); }
+.ms-found-paths { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 12px 0 18px; max-width: 100%; font-size: 12px; text-align: left; }
+.ms-found-paths dt { color: var(--text-tertiary); }
+.ms-found-paths dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; user-select: text; }
+.ms-found-actions { justify-content: center; gap: 10px; margin: 0 0 12px; }
+.ms-found-space .ms-muted { margin: 0 0 10px; max-width: 560px; }
+.ms-setup.ms-setup-error .ms-error-line { margin: -10px 0 18px; font-size: 12px; max-width: 560px; overflow-wrap: anywhere; }
+.ms-browse-banner { align-items: center; gap: 12px; }
+.ms-browse-banner .ms-banner-text { flex: 1; }
 .ms-storage { max-width: 700px; margin-top: 10px; }
 .ms-storage h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .ms-storage dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; margin: 18px 0; }

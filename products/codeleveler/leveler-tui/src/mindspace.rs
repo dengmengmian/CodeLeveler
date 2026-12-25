@@ -1811,7 +1811,44 @@ fn header_lines(state: &AppState, width: usize, text: &MindSpaceText) -> Vec<Lin
         return lines;
     };
     if !status.initialized || status.backend != "mindspace" {
-        if let Some(error) = status
+        let state = status.initialization_state;
+        if matches!(
+            state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializedDisabled
+        ) {
+            let name = status
+                .active_space
+                .as_ref()
+                .map(|space| space.name.as_str())
+                .or(status.selected_space_id.as_deref())
+                .unwrap_or("-");
+            push_wrapped(
+                &mut lines,
+                &format!("{} · {name}", text.found_disabled),
+                Style::default().fg(theme.text.primary),
+                width,
+            );
+        } else if matches!(
+            state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializationIncomplete
+        ) {
+            push_wrapped(
+                &mut lines,
+                text.init_incomplete,
+                Style::default().fg(theme.status.warning),
+                width,
+            );
+        } else if matches!(
+            state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InvalidOrInaccessible
+        ) {
+            push_wrapped(
+                &mut lines,
+                text.init_invalid,
+                Style::default().fg(theme.status.error),
+                width,
+            );
+        } else if let Some(error) = status
             .error
             .as_deref()
             .filter(|s| *s != "MindSpace is disabled")

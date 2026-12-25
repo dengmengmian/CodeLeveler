@@ -481,15 +481,18 @@ pub(crate) fn build_status(
         .clone();
     let activity = activity_view(runtime, watcher_error.clone());
     let (suggested_vault_path, suggested_state_path) = runtime.suggested_new_space_paths();
+    let inspection = runtime.inspect_initialization();
     let mut status = UiMindSpaceStatus {
         backend,
         enabled: settings.enabled,
         initialized: false,
+        initialization_state: inspection.state,
+        error_code: inspection.error_code.map(str::to_owned),
         reason: route.reason.clone(),
         output_language,
         vault_layout: runtime.layout_name().unwrap_or("unknown").to_owned(),
-        vault_path: None,
-        state_path: None,
+        vault_path: inspection.vault_path.clone(),
+        state_path: inspection.state_path.clone(),
         suggested_vault_path: Some(suggested_vault_path),
         suggested_state_path: Some(suggested_state_path),
         active_space_id: active_space_id.clone(),
@@ -518,17 +521,37 @@ pub(crate) fn build_status(
         canonical_directories: Vec::new(),
         recent_nodes: Vec::new(),
         auto_commit_history: Vec::new(),
-        error,
+        error: error.clone(),
     };
     let Some(service) = service else {
         // The setup form must be usable before a Vault or State exists.
         let (vault, state) = runtime.setup_paths();
         status.vault_path = Some(vault);
         status.state_path = Some(state);
-        status.error = status.error.or_else(|| route.reason.clone());
+        if matches!(
+            inspection.state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializedDisabled
+        ) {
+            status.initialized = true;
+            status.selected_space_id = inspection.space_id.clone().or(status.selected_space_id);
+        }
+        status.error = error.or_else(|| inspection.error.clone()).or_else(|| {
+            (matches!(
+                inspection.state,
+                leveler_client_protocol::UiMindSpaceInitializationState::Uninitialized
+            ))
+            .then(|| route.reason.clone())
+            .flatten()
+        });
         return status;
     };
     status.initialized = true;
+    status.initialization_state = if settings.enabled {
+        leveler_client_protocol::UiMindSpaceInitializationState::InitializedEnabled
+    } else {
+        leveler_client_protocol::UiMindSpaceInitializationState::InitializedDisabled
+    };
+    status.error_code = None;
     status.vault_path = Some(service.config().vault_path.to_string_lossy().into_owned());
     status.state_path = Some(service.config().state_path.to_string_lossy().into_owned());
     status.selected_space_id = Some(service.space().space_id.clone());

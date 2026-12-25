@@ -2,6 +2,7 @@
 // construction, graph filtering/layout and presentation labels. No DOM and no
 // runtime access lives here so the same rules can be unit tested in Node.
 import { parseFrontmatter } from './frontmatter.mjs';
+import { initializationStateCopy } from './errors.mjs';
 
 export const MS_STORAGE_PREFIX = 'codeleveler.mindspace.workspace.v1.';
 export const TAB_TYPES = ['home', 'note', 'asset', 'graph', 'reviews', 'maintenance'];
@@ -95,6 +96,8 @@ const REVIEW_ACTION_LABELS = {
 // Inactive-backend copy comes from structured status fields only; the raw
 // diagnostic reason is never parsed for routing.
 export function mindSpaceInactiveView(status) {
+  const initialized = initializationStateCopy(status);
+  if (initialized) return initialized;
   if (status?.backend === 'legacy_memory') {
     return { title: '当前使用原有记忆', desc: '创建或打开空间后，笔记和资料会显示在这里。' };
   }

@@ -303,13 +303,15 @@ impl MindSpaceRuntime {
                 session_id: session_id.to_owned(),
                 automatic,
             })
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
         }
         // The write itself verifies the binding. A missing Vault must never
         // turn into permission to write to Legacy Memory.
         Ok(self.enabled())
     }
 
+    #[cfg(test)]
     pub(crate) async fn configure_space(
         &self,
         create: bool,
@@ -317,15 +319,31 @@ impl MindSpaceRuntime {
         vault_path: &str,
         state_path: &str,
     ) -> Result<String, String> {
+        self.configure_space_detailed(create, name, vault_path, state_path)
+            .await
+            .map_err(|error| error.message)
+    }
+
+    pub(crate) async fn configure_space_detailed(
+        &self,
+        create: bool,
+        name: &str,
+        vault_path: &str,
+        state_path: &str,
+    ) -> Result<String, super::MindSpaceSetupError> {
         let target =
             leveler_mindspace::MindSpaceConfig::for_paths(vault_path.into(), state_path.into());
         let name = create.then(|| name.trim().to_owned());
         self.apply_setup(cutover::Setup::Explicit { target, name })
             .await?
-            .ok_or_else(|| "No Space was selected".to_owned())
+            .ok_or_else(|| super::MindSpaceSetupError::new("CONFLICT", "No Space was selected"))
     }
 
-    async fn apply_setup(&self, setup: cutover::Setup) -> Result<Option<String>, String> {
+    async fn apply_setup(
+        &self,
+        setup: cutover::Setup,
+    ) -> Result<Option<String>, super::MindSpaceSetupError> {
+        use super::MindSpaceSetupError;
         let language =
             crate::language::Language::resolve(self.config.snapshot().loaded.lang.as_deref());
         let runtime = self.clone();
@@ -333,15 +351,28 @@ impl MindSpaceRuntime {
             cutover::configure_space(&runtime, setup, language)
         })
         .await
-        .map_err(|error| format!("MindSpace setup failed: {error}"))??;
+        .map_err(|error| {
+            MindSpaceSetupError::new("INTERNAL_ERROR", format!("MindSpace setup failed: {error}"))
+        })??;
         if let crate::config_manager::ReloadOutcome::Failed { error, .. } =
             self.config.reload(ReloadOrigin::Command, true).await
         {
-            return Err(format!("MindSpace configuration reload failed: {error}"));
+            return Err(MindSpaceSetupError::new(
+                "CONFIGURATION",
+                format!("MindSpace configuration reload failed: {error}"),
+            ));
         }
-        self.refresh_watcher().await?;
+        self.refresh_watcher().await.map_err(|error| {
+            MindSpaceSetupError::new(
+                "CONFIGURATION",
+                format!("MindSpace watcher failed: {error}"),
+            )
+        })?;
         if id.is_some() && self.settings().space_id != id {
-            return Err("The selected Space changed while reloading configuration".to_owned());
+            return Err(MindSpaceSetupError::new(
+                "CONFLICT",
+                "The selected Space changed while reloading configuration",
+            ));
         }
         Ok(id)
     }
@@ -944,7 +975,7 @@ mod setup_tests {
         let language = crate::language::Language::resolve(Some("zh"));
         assert!(
             error.contains(match language {
-                crate::language::Language::Zh => "空目录",
+                crate::language::Language::Zh => "其他内容",
                 crate::language::Language::En => "empty directory",
             }),
             "{error}"
@@ -1033,6 +1064,327 @@ mod setup_tests {
         watcher.stop_watcher().await;
         watcher.shutdown_workers().await;
         first.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn initialized_disabled_space_is_recognized_and_readable_without_enabling() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let vault = root.join("notes");
+        let state = root.join("state");
+        let host = runtime(root);
+        let id = host
+            .configure_space(
+                true,
+                "已有空间",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let config_path = root.join("config.toml");
+        let enabled_config = std::fs::read_to_string(&config_path).unwrap();
+        let disabled_config = enabled_config.replace("enabled = true", "enabled = false");
+        assert_ne!(enabled_config, disabled_config);
+        std::fs::write(&config_path, &disabled_config).unwrap();
+        host.shutdown_workers().await;
+        let read_only = runtime(root);
+        let status = read_only.query_status(None);
+        assert!(status.initialized, "{status:?}");
+        assert!(!status.enabled, "{status:?}");
+        assert_eq!(status.backend, "legacy_memory", "{status:?}");
+        assert_eq!(
+            status.initialization_state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializedDisabled,
+            "{status:?}"
+        );
+        assert_eq!(status.active_space.as_ref().unwrap().space_id, id);
+        assert_eq!(status.active_space.as_ref().unwrap().name, "已有空间");
+        assert_eq!(status.vault_path.as_deref(), vault.to_str());
+        assert_eq!(status.state_path.as_deref(), state.to_str());
+        assert!(status.error.is_none(), "{status:?}");
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            disabled_config
+        );
+        let page = read_only.query_nodes(None, None, 10, 0).unwrap();
+        assert!(!page.items.is_empty(), "{page:?}");
+        assert!(
+            read_only.open_service_for_space(None).is_err(),
+            "browsing does not grant mutation access while disabled"
+        );
+        assert!(
+            !read_only
+                .create_note(None, "chat", None, None, "不会写入".into(), "body".into())
+                .ok
+        );
+        read_only.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn initialization_inspection_distinguishes_incomplete_and_mismatched_state() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("residue"), "partial").unwrap();
+        let vault = root.join("notes");
+        let config_path = root.join("config.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
+                vault.display(),
+                state.display()
+            ),
+        )
+        .unwrap();
+        let host = runtime(root);
+        let status = host.query_status(None);
+        assert_eq!(
+            status.initialization_state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializationIncomplete,
+            "{status:?}"
+        );
+        assert_eq!(status.error_code.as_deref(), Some("STATE_INCOMPLETE"));
+        assert!(!status.initialized);
+        assert!(!vault.exists());
+        assert_eq!(
+            std::fs::read_to_string(state.join("residue")).unwrap(),
+            "partial"
+        );
+
+        // A valid state bound to another Vault must be rejected without
+        // changing either backend or the existing configuration.
+        let other_vault = root.join("other-notes");
+        let other_state = root.join("other-state");
+        use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
+        let id = init_space(
+            &MindSpaceConfig::for_paths(other_vault.clone(), other_state.clone()),
+            "Other",
+            SpaceKind::Personal,
+        )
+        .unwrap()
+        .space_id;
+        std::fs::write(
+            &config_path,
+            format!(
+                "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\nspace_id = \"{}\"\n",
+                vault.display(),
+                other_state.display(),
+                id
+            ),
+        )
+        .unwrap();
+        host.shutdown_workers().await;
+        let mismatched = runtime(root);
+        let status = mismatched.query_status(None);
+        assert_eq!(
+            status.initialization_state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InvalidOrInaccessible,
+            "{status:?}"
+        );
+        assert_eq!(status.error_code.as_deref(), Some("VAULT_MISSING"));
+        assert!(!status.initialized);
+        assert!(status.error.is_some());
+        assert!(
+            std::fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("enabled = false")
+        );
+        mismatched.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn setup_errors_carry_structured_codes_and_partial_init_recovers_safely() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = runtime(root);
+        let vault = root.join("notes");
+        let state = root.join("state");
+
+        // Non-empty target is classified without consuming or changing content.
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("Keep.md"), "keep-user-content").unwrap();
+        let error = host
+            .configure_space_detailed(
+                true,
+                "Blocked",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "DIRECTORY_NOT_EMPTY", "{error:?}");
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Keep.md")).unwrap(),
+            "keep-user-content"
+        );
+        assert!(!state.exists());
+
+        // Invalid paths are classified separately from non-empty folders.
+        let error = host
+            .configure_space_detailed(true, "Relative", "relative/vault", state.to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.code, "INVALID_PATH" | "CONFIGURATION"),
+            "{error:?}"
+        );
+
+        // Unknown residue is not treated as recoverable initialization.
+        let residue_state = root.join("residue-state");
+        std::fs::create_dir_all(&residue_state).unwrap();
+        std::fs::write(residue_state.join("unknown.bin"), "x").unwrap();
+        let error = host
+            .configure_space_detailed(
+                true,
+                "Residue",
+                root.join("residue-vault").to_str().unwrap(),
+                residue_state.to_str().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "DIRECTORY_NOT_EMPTY", "{error:?}");
+        assert_eq!(
+            std::fs::read_to_string(residue_state.join("unknown.bin")).unwrap(),
+            "x"
+        );
+
+        // Known partial residue (canonical empty Vault layout + missing state DB)
+        // is recorded as incomplete and can be completed in place without
+        // deleting or overwriting the existing Home file.
+        let partial_vault = root.join("partial-vault");
+        let partial_state = root.join("partial-state");
+        std::fs::create_dir_all(partial_vault.join("03-Knowledge")).unwrap();
+        std::fs::create_dir_all(partial_vault.join("00-Inbox")).unwrap();
+        std::fs::write(partial_vault.join("Home.md"), "# keep home\n").unwrap();
+        std::fs::create_dir_all(&partial_state).unwrap();
+        let partial_config = root.join("partial.toml");
+        std::fs::write(
+            &partial_config,
+            format!(
+                "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
+                partial_vault.display(),
+                partial_state.display()
+            ),
+        )
+        .unwrap();
+        let _ = partial_config;
+        let partial = runtime(root);
+        let status = partial.query_status(None);
+        // The active config above has not been written to root/config.toml yet;
+        // verify recovery through the explicit create path instead.
+        let id = partial
+            .configure_space_detailed(
+                true,
+                "Recovered",
+                partial_vault.to_str().unwrap(),
+                partial_state.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(id.starts_with("sp_"));
+        assert!(
+            std::fs::read_to_string(partial_vault.join("Home.md"))
+                .unwrap()
+                .contains("# keep home\n"),
+            "recovery must preserve the existing home content"
+        );
+        assert!(partial_vault.join("03-Knowledge").is_dir());
+        assert!(partial_state.join("state.sqlite").is_file());
+        assert!(
+            !status.initialized,
+            "initial state must not claim the unrelated default space is initialized"
+        );
+        host.shutdown_workers().await;
+        partial.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn incomplete_state_database_with_no_space_is_detected_and_recovered() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let vault = root.join("notes");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        {
+            let _store =
+                leveler_mindspace::StateStore::open_or_create(&state.join("state.sqlite")).unwrap();
+        }
+        std::fs::write(
+            root.join("config.toml"),
+            format!(
+                "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
+                vault.display(),
+                state.display()
+            ),
+        )
+        .unwrap();
+        let host = runtime(root);
+        let status = host.query_status(None);
+        assert_eq!(
+            status.initialization_state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializationIncomplete,
+            "{status:?}"
+        );
+        assert_eq!(status.error_code.as_deref(), Some("STATE_INCOMPLETE"));
+        let id = host
+            .configure_space_detailed(
+                true,
+                "Recovered State",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(id.starts_with("sp_"));
+        let recovered = host.query_status(None);
+        assert_eq!(
+            recovered.initialization_state,
+            leveler_client_protocol::UiMindSpaceInitializationState::InitializedEnabled
+        );
+        assert_eq!(recovered.active_space.unwrap().name, "Recovered State");
+        host.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn create_on_existing_initialized_space_reports_already_initialized() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let host = runtime(root);
+        let vault = root.join("notes");
+        let state = root.join("state");
+        let id = host
+            .configure_space(
+                true,
+                "Existing",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let config_before = std::fs::read(root.join("config.toml")).unwrap();
+        let state_bytes = std::fs::read(state.join("state.sqlite")).unwrap();
+        let error = host
+            .configure_space_detailed(
+                true,
+                "Duplicate",
+                vault.to_str().unwrap(),
+                state.to_str().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ALREADY_INITIALIZED", "{error:?}");
+        assert_eq!(
+            std::fs::read(root.join("config.toml")).unwrap(),
+            config_before
+        );
+        let status = host.query_status(None);
+        assert_eq!(status.active_space.unwrap().space_id, id);
+        assert_eq!(status.spaces.len(), 1);
+        assert!(!state_bytes.is_empty());
+        host.shutdown_workers().await;
     }
 
     #[test]

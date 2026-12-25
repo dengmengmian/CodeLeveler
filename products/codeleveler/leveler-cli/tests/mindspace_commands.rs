@@ -859,8 +859,14 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
     ));
     assert_eq!(created["outcome"]["status"], "applied", "{created}");
     let node_id = created["outcome"]["node_id"].as_str().unwrap().to_owned();
-    let first_revision = created["outcome"]["revision_id"].as_str().unwrap().to_owned();
-    let first_hash = created["outcome"]["content_hash"].as_str().unwrap().to_owned();
+    let first_revision = created["outcome"]["revision_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first_hash = created["outcome"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let note_path = vault.join("03-Knowledge/cli-note.md");
     let first_content = std::fs::read_to_string(&note_path).unwrap();
     assert!(first_content.contains("first body line"));
@@ -878,11 +884,12 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
             "--json",
         ],
     ));
-    assert!(list
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["node_id"] == node_id));
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["node_id"] == node_id)
+    );
 
     let shown = json(&leveler(
         &root,
@@ -898,7 +905,12 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
             "--json",
         ],
     ));
-    assert!(shown["content"].as_str().unwrap().contains("first body line"));
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .contains("first body line")
+    );
 
     // Stale expected hash is a conflict: non-zero exit, no overwrite.
     let stale = leveler(
@@ -945,11 +957,19 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
         ],
     ));
     assert_eq!(edited["outcome"]["status"], "applied", "{edited}");
-    let second_revision = edited["outcome"]["revision_id"].as_str().unwrap().to_owned();
-    let second_hash = edited["outcome"]["content_hash"].as_str().unwrap().to_owned();
-    assert!(std::fs::read_to_string(&note_path)
+    let second_revision = edited["outcome"]["revision_id"]
+        .as_str()
         .unwrap()
-        .contains("second body line"));
+        .to_owned();
+    let second_hash = edited["outcome"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        std::fs::read_to_string(&note_path)
+            .unwrap()
+            .contains("second body line")
+    );
 
     let revisions = json(&leveler(
         &root,
@@ -987,9 +1007,11 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
         ],
     ));
     assert_eq!(restored["outcome"]["status"], "applied", "{restored}");
-    assert!(std::fs::read_to_string(&note_path)
-        .unwrap()
-        .contains("first body line"));
+    assert!(
+        std::fs::read_to_string(&note_path)
+            .unwrap()
+            .contains("first body line")
+    );
 
     let issues = json(&leveler(
         &root,
@@ -1199,5 +1221,72 @@ fn explicit_paths_override_defaults_and_old_default_is_never_auto_selected() {
     assert!(
         !root.join("home/Documents/leveler-mindspace").exists(),
         "explicit old path must not also create the new default"
+    );
+}
+
+#[test]
+fn cli_status_uses_global_mindspace_config_and_explicit_paths_still_override() {
+    let root = scratch("global-config-status");
+    let vault = root.join("custom-vault-space");
+    let state = root.join("custom-state-space");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "Desktop Created",
+            "--json",
+        ],
+    ));
+    let space_id = init["space_id"].as_str().unwrap();
+    let config_path = root.join("home/leveler/config.toml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str(&format!(
+        "\n[mindspace]\nenabled = false\nvault_path = \"{vault_s}\"\nstate_path = \"{state_s}\"\nspace_id = \"{space_id}\"\n"
+    ));
+    std::fs::write(&config_path, &config).unwrap();
+
+    // No path flags: the CLI reads the same global [mindspace] the Desktop
+    // runtime uses and reports the existing initialized-but-disabled Space.
+    let status = json(&leveler(&root, &["mindspace", "status", "--json"]));
+    assert_eq!(status["initialized"], true, "{status}");
+    assert_eq!(status["enabled"], false, "{status}");
+    assert_eq!(status["vault_path"], vault_s, "{status}");
+    assert_eq!(status["state_path"], state_s, "{status}");
+    assert_eq!(status["spaces"][0]["space_id"], space_id, "{status}");
+    assert_eq!(status["spaces"][0]["name"], "Desktop Created", "{status}");
+
+    // Explicit flags still take priority over the stored configuration.
+    let other_vault = root.join("explicit-vault");
+    let other_state = root.join("explicit-state");
+    let explicit = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "status",
+            "--vault",
+            other_vault.to_str().unwrap(),
+            "--state",
+            other_state.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(explicit["initialized"], false, "{explicit}");
+    assert_eq!(
+        explicit["vault_path"].as_str().unwrap(),
+        other_vault.to_string_lossy(),
+        "{explicit}"
+    );
+    assert_eq!(
+        explicit["state_path"].as_str().unwrap(),
+        other_state.to_string_lossy(),
+        "{explicit}"
     );
 }
