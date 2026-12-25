@@ -86,7 +86,7 @@ fn help_lists_mindspace_subcommands_without_starting_runtime() {
     ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
-    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/Documents/leveler-mindspace").exists());
     assert!(!root.join("home/.leveler/mindspace").exists());
 }
 
@@ -97,7 +97,7 @@ fn status_is_disabled_by_default_and_creates_nothing() {
     assert_eq!(status["initialized"], false, "{status}");
     assert_eq!(status["enabled"], false, "{status}");
     assert_eq!(status["index_status"], "not_initialized", "{status}");
-    assert!(!root.join("home/Documents/MindSpace").exists());
+    assert!(!root.join("home/Documents/leveler-mindspace").exists());
     assert!(!root.join("home/.leveler/mindspace").exists());
 
     // Legacy memory status is unchanged.
@@ -1036,4 +1036,168 @@ fn notes_create_edit_conflict_revisions_restore_and_auto_commit_cli_contract() {
     ));
     assert_eq!(disabled["enabled"], false, "{disabled}");
     assert_eq!(disabled["previous"], true, "{disabled}");
+}
+
+#[test]
+fn default_path_init_uses_leveler_mindspace_and_survives_restart() {
+    let root = scratch("default-path");
+    let old_default = root.join("home/Documents/MindSpace");
+    write_file(&old_default.join("old.md"), "old user content\n");
+    let new_default = root.join("home/Documents/leveler-mindspace");
+
+    let init = json(&leveler(&root, &["mindspace", "init", "--json"]));
+    assert_eq!(
+        std::fs::canonicalize(init["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&new_default).unwrap(),
+        "{init}"
+    );
+    assert!(new_default.join("Home.md").is_file());
+    for dir in [
+        "00-Inbox",
+        "01-Projects",
+        "02-Areas",
+        "03-Knowledge",
+        "04-Resources",
+        "05-Navigation",
+        "90-Templates",
+        ".mindspace",
+    ] {
+        assert!(new_default.join(dir).is_dir(), "missing {dir}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(old_default.join("old.md")).unwrap(),
+        "old user content\n",
+        "default init must not migrate, rename, or rewrite the old default directory"
+    );
+
+    // A fresh process resolves the same default Vault and registered Space.
+    let status = json(&leveler(&root, &["mindspace", "status", "--json"]));
+    assert_eq!(status["initialized"], true, "{status}");
+    assert_eq!(
+        std::fs::canonicalize(status["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&new_default).unwrap(),
+        "{status}"
+    );
+    let health = json(&leveler(&root, &["mindspace", "health", "--json"]));
+    assert_eq!(
+        std::fs::canonicalize(health["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&new_default).unwrap(),
+        "{health}"
+    );
+
+    let created = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "notes",
+            "create",
+            "默认路径笔记",
+            "--content",
+            "# 默认路径笔记\n\n默认目录测试。\n",
+            "--json",
+        ],
+    ));
+    assert_eq!(created["outcome"]["status"], "applied", "{created}");
+    assert!(
+        new_default
+            .join(created["outcome"]["path"].as_str().unwrap())
+            .is_file()
+    );
+    let notes = json(&leveler(&root, &["mindspace", "notes", "list", "--json"]));
+    assert!(
+        notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["title"] == "默认路径笔记"),
+        "{notes}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(old_default.join("old.md")).unwrap(),
+        "old user content\n"
+    );
+}
+
+#[test]
+fn explicit_paths_override_defaults_and_old_default_is_never_auto_selected() {
+    let root = scratch("explicit-paths");
+    let old_default = root.join("home/Documents/MindSpace");
+    write_file(&old_default.join("keep.md"), "keep me\n");
+    let new_default = root.join("home/Documents/leveler-mindspace");
+    let custom_vault = root.join("custom/vault");
+    let custom_state = root.join("custom/state");
+
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            custom_vault.to_str().unwrap(),
+            "--state",
+            custom_state.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        std::fs::canonicalize(init["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&custom_vault).unwrap(),
+        "{init}"
+    );
+    assert!(
+        !new_default.exists(),
+        "explicit paths must not create the default"
+    );
+    assert!(custom_vault.join("Home.md").is_file());
+    assert!(!old_default.join("Home.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(old_default.join("keep.md")).unwrap(),
+        "keep me\n"
+    );
+
+    let status = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "status",
+            "--vault",
+            custom_vault.to_str().unwrap(),
+            "--state",
+            custom_state.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(status["initialized"], true, "{status}");
+    assert_eq!(
+        std::fs::canonicalize(status["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&custom_vault).unwrap(),
+        "{status}"
+    );
+
+    // Explicitly naming the old default path remains honored.
+    let root = scratch("explicit-old");
+    let old_default = root.join("home/Documents/MindSpace");
+    let state = root.join("old-explicit-state");
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            old_default.to_str().unwrap(),
+            "--state",
+            state.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        std::fs::canonicalize(init["vault_path"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&old_default).unwrap(),
+        "{init}"
+    );
+    assert!(old_default.join("Home.md").is_file());
+    assert!(
+        !root.join("home/Documents/leveler-mindspace").exists(),
+        "explicit old path must not also create the new default"
+    );
 }

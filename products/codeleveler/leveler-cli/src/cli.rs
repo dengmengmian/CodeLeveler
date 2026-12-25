@@ -1003,7 +1003,7 @@ pub enum SessionsCommand {
 /// Shared path/space selectors for MindSpace commands.
 #[derive(Debug, Clone, clap::Args)]
 pub struct MindspacePaths {
-    /// Vault root (defaults to ~/Documents/MindSpace).
+    /// Vault root (defaults to ~/Documents/leveler-mindspace).
     #[arg(long, value_name = "PATH")]
     pub vault: Option<PathBuf>,
     /// State directory (defaults to ~/.leveler/mindspace).

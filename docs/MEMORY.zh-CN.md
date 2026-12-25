@@ -105,7 +105,8 @@ MindSpace。前者直接在收件箱创建笔记，后者保存为待整理的�
 `/memory` 仍按当前记忆后端显示内容。
 
 创建时填写名称，选择两个互不包含的新目录或空目录。笔记与资料目录默认为
-`~/Documents/MindSpace`，数据库与索引默认为 `<LevelerHome>/mindspace`。
+`~/Documents/leveler-mindspace`，数据库与索引默认为 `<LevelerHome>/mindspace`。
+已有空间继续使用配置中保存的路径；旧默认目录 `~/Documents/MindSpace` 不会被自动识别或迁移。
 打开已有空间时要选择原来的两处目录，普通 Markdown 文件夹不能直接作为已初始化的空间。
 确认后两端使用同一份全局配置，重新打开时自动加载。切换空间会保留原目录的文件，
 不会自动搬迁笔记或导入旧记忆。

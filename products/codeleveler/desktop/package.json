@@ -44,7 +44,8 @@
     "test:terminal-permissions:finder": "node scripts/terminal-permissions-finder.mjs",
     "test:schedules-layout": "node scripts/schedules-layout.mjs",
     "test:memory": "node scripts/r6-memory.mjs",
-    "test:memory:dogfood": "node scripts/r6-memory-dogfood.mjs"
+    "test:memory:dogfood": "node scripts/r6-memory-dogfood.mjs",
+    "test:mindspace-path": "node scripts/mindspace-default-path.mjs"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",

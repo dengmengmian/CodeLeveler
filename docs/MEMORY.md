@@ -79,8 +79,10 @@ Use Enter to advance, `y` to confirm and Esc to go back. `/memory` continues
 to show the active memory backend.
 
 For a new Space, supply a name and two separate empty or new directories.
-Notes and assets default to `~/Documents/MindSpace`. The database and index
+Notes and assets default to `~/Documents/leveler-mindspace`. The database and index
 default to `<LevelerHome>/mindspace`. Neither directory may contain the other.
+An existing Space keeps the paths saved in config; the previous default
+`~/Documents/MindSpace` is not detected or migrated automatically.
 To reopen a Space, select the original pair of directories. A folder of plain
 Markdown files alone is insufficient. Confirmation saves the global selection
 for both interfaces. Switching preserves the old files in place and does not

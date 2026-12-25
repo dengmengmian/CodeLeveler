@@ -67,7 +67,7 @@ fn home_dir() -> PathBuf {
 }
 
 pub fn default_vault_path() -> PathBuf {
-    home_dir().join("Documents").join("MindSpace")
+    home_dir().join("Documents").join("leveler-mindspace")
 }
 
 pub fn default_state_path() -> PathBuf {
@@ -210,7 +210,7 @@ mod tests {
     fn defaults_are_disabled_and_explicit() {
         let config = MindSpaceConfig::default();
         assert!(!config.enabled);
-        assert!(config.vault_path.ends_with("Documents/MindSpace"));
+        assert!(config.vault_path.ends_with("Documents/leveler-mindspace"));
         assert!(config.state_path.ends_with(".leveler/mindspace"));
         assert!(config.ignore_dirs.iter().any(|dir| dir == ".obsidian"));
     }

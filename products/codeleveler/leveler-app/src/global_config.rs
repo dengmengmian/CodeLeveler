@@ -4055,4 +4055,25 @@ provider = "deepseek"
             );
         }
     }
+
+    #[test]
+    fn explicit_mindspace_paths_are_kept_and_absent_paths_stay_unset_for_defaults() {
+        let bundle = GlobalConfig::from_toml_str("").unwrap().into_bundle();
+        assert_eq!(bundle.mindspace.vault_path, None);
+        assert_eq!(bundle.mindspace.state_path, None);
+
+        let bundle = GlobalConfig::from_toml_str(
+            "[mindspace]\nenabled = true\nvault_path = \"/Users/example/Documents/MindSpace\"\nstate_path = \"/Users/example/.leveler/mindspace\"\n",
+        )
+        .unwrap()
+        .into_bundle();
+        assert_eq!(
+            bundle.mindspace.vault_path.as_deref(),
+            Some(std::path::Path::new("/Users/example/Documents/MindSpace"))
+        );
+        assert_eq!(
+            bundle.mindspace.state_path.as_deref(),
+            Some(std::path::Path::new("/Users/example/.leveler/mindspace"))
+        );
+    }
 }
