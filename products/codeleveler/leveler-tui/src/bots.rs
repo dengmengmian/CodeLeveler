@@ -995,10 +995,14 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     }
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+        .constraints([
+            Constraint::Percentage(38),
+            Constraint::Length(2),
+            Constraint::Percentage(62),
+        ])
         .split(body);
     render_list(frame, columns[0], state, &theme);
-    render_detail(frame, columns[1], state, &theme);
+    render_detail(frame, columns[2], state, &theme);
 }
 
 fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crate::theme::Theme) {

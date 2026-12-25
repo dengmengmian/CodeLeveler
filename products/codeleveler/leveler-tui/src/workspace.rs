@@ -237,6 +237,34 @@ fn card_title(state: &AppState) -> String {
             t.schedules.form_create.to_string()
         };
     }
+    if state.active_screen == Screen::Bots {
+        if state
+            .bots
+            .form
+            .as_ref()
+            .is_some_and(|form| form.editing.is_some())
+        {
+            return if state.locale == crate::i18n::Locale::Zh {
+                "编辑 Bot".to_owned()
+            } else {
+                "Edit Bot".to_owned()
+            };
+        }
+        if state.bots.form.is_some() {
+            return if state.locale == crate::i18n::Locale::Zh {
+                "新建 Bot".to_owned()
+            } else {
+                "Create Bot".to_owned()
+            };
+        }
+        if state.bots.confirm_delete.is_some() {
+            return if state.locale == crate::i18n::Locale::Zh {
+                "删除 Bot".to_owned()
+            } else {
+                "Delete Bot".to_owned()
+            };
+        }
+    }
     if let Some(group) = group_title(state.active_screen, t) {
         return group.to_string();
     }
@@ -1100,7 +1128,28 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                 page.footer_list.to_string()
             }
         }
-        Screen::Bots => "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause · a archive · d delete · Esc back".to_owned(),
+        Screen::Bots => {
+            if state.bots.form.is_some() {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "Tab/↑↓ 切换 · 输入编辑 · Ctrl+U 清空字段 · Enter 保存 · Esc 取消".to_owned()
+                } else {
+                    "Tab/↑↓ move · type to edit · Ctrl+U clear field · Enter save · Esc cancel"
+                        .to_owned()
+                }
+            } else if state.bots.confirm_delete.is_some() {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "y 确认删除 · n/Esc 取消".to_owned()
+                } else {
+                    "y confirm delete · n/Esc cancel".to_owned()
+                }
+            } else {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回".to_owned()
+                } else {
+                    "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back".to_owned()
+                }
+            }
+        }
         Screen::Output => t.output_screen_hint.to_string(),
     };
     Some(hint)
