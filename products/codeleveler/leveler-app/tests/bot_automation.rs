@@ -2153,3 +2153,241 @@ async fn automation_create_is_idempotent_and_mutations_are_versioned() {
     };
     assert!(listed.is_empty());
 }
+
+fn provider_text_for_role(body: &str, role: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(body).expect("provider body is JSON");
+    let mut text = String::new();
+    for message in value
+        .get("messages")
+        .and_then(|messages| messages.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if message.get("role").and_then(|role| role.as_str()) != Some(role) {
+            continue;
+        }
+        match message.get("content") {
+            Some(serde_json::Value::String(content)) => text.push_str(content),
+            Some(serde_json::Value::Array(parts)) => {
+                for part in parts {
+                    if let Some(content) = part.get("text").and_then(|text| text.as_str()) {
+                        text.push_str(content);
+                    }
+                }
+            }
+            _ => {}
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[tokio::test]
+async fn dynamic_run_and_event_payload_stay_out_of_the_stable_provider_prefix() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        text_response("CACHE_MANUAL"),
+        text_response("CACHE_EVENT"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Cache Bot").await;
+    let bot_id = bot.id.to_string();
+    // A rule whose filter cannot match the task waiting event used below, so
+    // it only runs through the manual trigger.
+    let manual_rule = create_automation(
+        &h,
+        &bot_id,
+        "Manual cache probe",
+        BotAutomationTrigger::Event {
+            rule: BotEventRule {
+                kinds: vec![BotEventKind::TaskStateChanged],
+                task_states: vec![BotTaskState::Blocked],
+                ..BotEventRule::default()
+            },
+        },
+        "Report the configured state.",
+        false,
+    )
+    .await;
+    let manual_run = trigger_manual(&h, &bot_id, &manual_rule.id, CommandId::generate()).await;
+    let manual_done = wait_run_terminal(&h, &bot_id, &manual_run.id).await;
+    assert_eq!(
+        manual_done.state,
+        BotAutomationRunState::Completed,
+        "{manual_done:?}"
+    );
+
+    let event_rule = create_automation(
+        &h,
+        &bot_id,
+        "Event cache probe",
+        BotAutomationTrigger::Event {
+            rule: BotEventRule {
+                kinds: vec![BotEventKind::TaskStateChanged],
+                task_states: vec![BotTaskState::Waiting],
+                ..BotEventRule::default()
+            },
+        },
+        "Report the configured state.",
+        false,
+    )
+    .await;
+    let task_id = create_task_waiting(&h, &bot_id, "Distinct event payload title").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let event_done = loop {
+        let runs = runs_for(&h, &bot_id, Some(&event_rule.id)).await;
+        if let Some(run) = runs.into_iter().find(|run| run.state.is_terminal()) {
+            break run;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "event run never settled; provider requests={}",
+            h.main_server.request_count()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        event_done.state,
+        BotAutomationRunState::Completed,
+        "{event_done:?}"
+    );
+    assert_eq!(h.main_server.request_count(), 2);
+
+    let bodies = h.main_server.request_bodies().await;
+    let stable_system = |body: &str| -> String {
+        let value: serde_json::Value = serde_json::from_str(body).expect("provider body is JSON");
+        let message = value["messages"]
+            .as_array()
+            .and_then(|messages| messages.first())
+            .expect("provider request has messages");
+        assert_eq!(
+            message["role"], "system",
+            "cached prefix starts with system"
+        );
+        message["content"].as_str().unwrap_or_default().to_owned()
+    };
+    let trailing_system = |body: &str| -> String {
+        let value: serde_json::Value = serde_json::from_str(body).expect("provider body is JSON");
+        let messages = value["messages"].as_array().expect("messages array");
+        let last = messages.last().expect("trailing message");
+        assert_eq!(last["role"], "system", "ephemeral state is trailing");
+        assert_eq!(
+            messages.iter().filter(|m| m["role"] == "system").count(),
+            2,
+            "only the stable system and trailing ephemeral system"
+        );
+        last["content"].as_str().unwrap_or_default().to_owned()
+    };
+    let system_manual = stable_system(&bodies[0]);
+    let system_event = stable_system(&bodies[1]);
+    let trailing_manual = trailing_system(&bodies[0]);
+    let trailing_event = trailing_system(&bodies[1]);
+    let user_manual = provider_text_for_role(&bodies[0], "user");
+    let user_event = provider_text_for_role(&bodies[1], "user");
+    assert!(!system_manual.is_empty(), "system prompt captured");
+    assert_eq!(
+        system_manual, system_event,
+        "dynamic run and event data must not change the cached system prefix"
+    );
+    assert!(trailing_manual.contains("Execution state"));
+    assert!(trailing_event.contains("Execution state"));
+    for dynamic in ["[automation-run:", task_id.as_str(), "untrusted DATA"] {
+        assert!(
+            !trailing_manual.contains(dynamic) && !trailing_event.contains(dynamic),
+            "dynamic run/event data must stay in the user turn, not the trailing state"
+        );
+    }
+    let tools = |body: &str| -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(body)
+            .expect("provider body is JSON")
+            .get("tools")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    };
+    assert_eq!(tools(&bodies[0]), tools(&bodies[1]));
+    assert!(user_manual.contains(&format!("[automation-run:{}]", manual_run.id)));
+    assert!(user_event.contains(&format!("[automation-run:{}]", event_done.id)));
+    assert!(
+        user_event.contains(task_id.as_str()),
+        "event payload reaches the user turn"
+    );
+    assert!(user_event.contains("untrusted DATA"));
+    assert!(!user_manual.contains(task_id.as_str()));
+    for dynamic in [
+        "[automation-run:",
+        task_id.as_str(),
+        "untrusted DATA",
+        "Distinct event payload title",
+        "Manual cache probe",
+        "Event cache probe",
+    ] {
+        assert!(
+            !system_manual.contains(dynamic),
+            "dynamic value {dynamic:?} leaked into the stable system prefix"
+        );
+    }
+}
+
+#[tokio::test]
+async fn automation_management_refuses_a_bot_from_another_workspace() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![]).await;
+    let foreign_workspace = tempfile::tempdir().unwrap();
+    let foreign = match ask_bots(
+        &h.client,
+        BotRequest::Create {
+            request_id: Some(CommandId::generate()),
+            create: BotCreate {
+                name: "Foreign Workspace Bot".into(),
+                description: String::new(),
+                soul: Some("# Foreign SOUL\n".into()),
+                model: Some(h.main_model.clone()),
+                workspace: Some(foreign_workspace.path().to_string_lossy().into_owned()),
+                permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
+                allowed_tools: Some(vec!["read".into()]),
+                allowed_skills: Some(Vec::new()),
+                allowed_mcp: Some(Vec::new()),
+                knowledge_read: Some(Vec::new()),
+                knowledge_write: Some(Vec::new()),
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    };
+    let foreign_id = foreign.id.to_string();
+    let created = ask_bots(
+        &h.client,
+        BotRequest::AutomationCreate {
+            bot_ref: foreign_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotAutomationCreate {
+                name: "Cross workspace rule".into(),
+                description: String::new(),
+                trigger: event_rule(vec![BotEventKind::TaskStateChanged]),
+                prompt: "Must never be created here.".into(),
+                task_title: None,
+                create_task: false,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: false,
+                allow_external_side_effects: false,
+            },
+        },
+    )
+    .await;
+    let (code, message) = expect_error(created);
+    assert_eq!(code, "wrong_workspace", "{message}");
+    let listed = ask_bots(
+        &h.client,
+        BotRequest::AutomationList {
+            bot_ref: foreign_id,
+        },
+    )
+    .await;
+    let (code, _) = expect_error(listed);
+    assert_eq!(code, "wrong_workspace");
+    assert_eq!(h.main_server.request_count(), 0);
+}
