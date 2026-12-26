@@ -1,0 +1,448 @@
+//! Headless `/bot-tasks` and `/bot-workers` page checks through the real
+//! reducer and painted frame: list projection, task start/cancel/reopen,
+//! Worker cancel/continue/takeover, opening the Worker's Runtime session and
+//! the rendered detail (workspace, session, result, pending).
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use leveler_client_protocol::bot::{BotId, BotRequest, BotResponse, BotRuntimeState};
+use leveler_client_protocol::bot_work::{
+    BotTaskAcceptance, BotTaskCheck, BotTaskId, BotTaskState, BotTaskView, BotWorkerId,
+    BotWorkerResultView, BotWorkerState, BotWorkerView, BotWorkerWorkspaceKind,
+    BotWorkerWorkspaceView,
+};
+use leveler_client_protocol::{
+    ClientCommand, CommandId, PermissionProfile, RuntimeEvent, SessionId,
+};
+use leveler_tui::action::{Action, Effect};
+use leveler_tui::reducer::reduce;
+use leveler_tui::render::render;
+use leveler_tui::screen::Screen;
+use leveler_tui::state::{AppState, Boot};
+use leveler_tui::theme::Theme;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use unicode_width::UnicodeWidthStr;
+
+fn fresh_state() -> AppState {
+    AppState::new(
+        Theme::no_color(),
+        Boot {
+            session_id: SessionId::new("bot-work-page"),
+            user: "u".into(),
+            version: "0".into(),
+            show_welcome: false,
+            draft_path: None,
+            history_path: None,
+            context_window: 0,
+            locale: leveler_tui::Locale::En,
+            untrusted_config: Vec::new(),
+            model_notice: None,
+            thinking: None,
+        },
+    )
+}
+
+fn press(state: &mut AppState, code: KeyCode) -> Vec<Effect> {
+    reduce(state, Action::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+fn type_text(state: &mut AppState, text: &str) {
+    for ch in text.chars() {
+        press(state, KeyCode::Char(ch));
+    }
+}
+
+fn submit_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
+    state.composer.replace(command);
+    press(state, KeyCode::Enter)
+}
+
+fn apply_response(state: &mut AppState, query_id: CommandId, response: BotResponse) -> Vec<Effect> {
+    let requester_session_id = state.session_id.clone();
+    reduce(
+        state,
+        Action::Runtime(RuntimeEvent::BotManaged {
+            requester_session_id,
+            query_id,
+            response: Box::new(response),
+        }),
+    )
+}
+
+fn render_text(state: &mut AppState, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| render(frame, state)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        let mut x = 0;
+        while x < buffer.area.width {
+            let symbol = buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" ");
+            out.push_str(symbol);
+            x += UnicodeWidthStr::width(symbol).max(1) as u16;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn manage_request(effects: &[Effect]) -> Option<(CommandId, BotRequest)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Send(ClientCommand::ManageBots {
+            query_id, request, ..
+        }) => Some((query_id.clone(), request.as_ref().clone())),
+        _ => None,
+    })
+}
+
+fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
+    BotTaskView {
+        id: BotTaskId::new(id),
+        bot_id: BotId::new("bot_alpha"),
+        title: "Ship verified report".into(),
+        description: "Write report.md and verify it".into(),
+        acceptance: vec![BotTaskAcceptance {
+            id: "file-1".into(),
+            description: "report.md exists".into(),
+            check: Some(BotTaskCheck::DeliverableFile {
+                worker_id: BotWorkerId::new("bworker_1"),
+                path: "report.md".into(),
+                min_bytes: 8,
+            }),
+        }],
+        state,
+        version,
+        cancel_requested: false,
+        reason: None,
+        created_by: "user:local".into(),
+        created_at: "2026-12-26T00:00:00Z".into(),
+        updated_at: "2026-12-26T00:01:00Z".into(),
+        started_at: Some("2026-12-26T00:00:10Z".into()),
+        completed_at: None,
+        workspace: None,
+        completion: None,
+        workers: Vec::new(),
+        pending: Vec::new(),
+    }
+}
+
+fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
+    BotWorkerView {
+        id: BotWorkerId::new("bworker_1"),
+        bot_id: BotId::new("bot_alpha"),
+        task_id: BotTaskId::new("btask_1"),
+        title: "Write the report".into(),
+        brief: "Write report.md in the workspace.".into(),
+        state,
+        version: 4,
+        attempt: 2,
+        session_id: Some(SessionId::new("worker-session-1")),
+        model: Some(leveler_model::ModelRef::parse("mock/m").unwrap()),
+        permission_mode: PermissionProfile::RequestApproval,
+        read_only: false,
+        timeout_secs: None,
+        workspace: BotWorkerWorkspaceView {
+            kind: BotWorkerWorkspaceKind::Worktree,
+            path: "/tmp/worktrees/bworker_1".into(),
+            branch: Some("leveler/worker-bworker_1".into()),
+            base_ref: Some("HEAD".into()),
+            base_commit: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            repo_root: Some("/tmp/repo".into()),
+            state: "ready".into(),
+            released_at: None,
+        },
+        cancel_requested: false,
+        cancel_reason: None,
+        controlled_by: controlled.into(),
+        taken_over_at: None,
+        dismissed: false,
+        dismissed_reason: None,
+        pending_count: 0,
+        runtime_state: BotRuntimeState::Running,
+        result: Some(Box::new(BotWorkerResultView {
+            worker_id: BotWorkerId::new("bworker_1"),
+            task_id: BotTaskId::new("btask_1"),
+            attempt: 2,
+            attempt_id: "bworker_1-a2".into(),
+            session_id: Some(SessionId::new("worker-session-1")),
+            state: BotWorkerState::Completed,
+            outcome: "completed".into(),
+            stop: Some("completed".into()),
+            reason: None,
+            warnings: Vec::new(),
+            summary: Some("report.md written and checked".into()),
+            error: None,
+            verification: None,
+            workspace_kind: Some(BotWorkerWorkspaceKind::Worktree),
+            workspace_path: Some("/tmp/worktrees/bworker_1".into()),
+            branch: Some("leveler/worker-bworker_1".into()),
+            base_commit: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            head_commit: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            workspace_dirty: Some(true),
+            modified_files: vec!["report.md".into()],
+            commits: Vec::new(),
+            workspace_error: None,
+            finished_at: Some("2026-12-26T00:02:00Z".into()),
+        })),
+        created_by: "bot:bot_alpha".into(),
+        created_at: "2026-12-26T00:00:20Z".into(),
+        updated_at: "2026-12-26T00:01:30Z".into(),
+        started_at: Some("2026-12-26T00:00:25Z".into()),
+        finished_at: None,
+    }
+}
+
+#[test]
+fn bot_tasks_page_lists_starts_cancels_reopens_and_jumps_to_workers() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-tasks bot_alpha");
+    let (query, request) = manage_request(&effects).expect("task list query");
+    assert!(
+        matches!(request, BotRequest::TaskList { ref bot_ref, include_closed: true } if bot_ref == "bot_alpha")
+    );
+    assert_eq!(state.active_screen, Screen::BotTasks);
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Tasks {
+            tasks: vec![
+                task("btask_a", BotTaskState::Planned, 2),
+                task("btask_b", BotTaskState::Done, 5),
+            ],
+        },
+    );
+    assert_eq!(state.bot_tasks.tasks.len(), 2);
+    let text = render_text(&mut state, 110, 30);
+    assert!(text.contains("Bot Tasks"), "{text}");
+    assert!(text.contains("Ship verified report"), "{text}");
+    assert!(text.contains("Write report.md and verify it"), "{text}");
+    assert!(text.contains("report.md exists"), "{text}");
+
+    // `s` starts the Planned task with its observed CAS version.
+    let effects = press(&mut state, KeyCode::Char('s'));
+    let (query, request) = manage_request(&effects).expect("task start");
+    match &request {
+        BotRequest::TaskStart {
+            task_id,
+            expected_version,
+            ..
+        } => {
+            assert_eq!(task_id.as_str(), "btask_a");
+            assert_eq!(*expected_version, 2);
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Task {
+            task: Box::new(task("btask_a", BotTaskState::Working, 3)),
+        },
+    );
+    assert_eq!(state.bot_tasks.tasks[0].state, BotTaskState::Working);
+
+    // `c` asks for confirmation, then sends TaskCancel with the current version.
+    let effects = press(&mut state, KeyCode::Char('c'));
+    assert!(effects.is_empty());
+    assert!(state.bot_tasks.confirm_cancel);
+    assert!(render_text(&mut state, 110, 30).contains("Cancel this task?"));
+    let effects = press(&mut state, KeyCode::Char('n'));
+    assert!(effects.is_empty());
+    assert!(!state.bot_tasks.confirm_cancel);
+    press(&mut state, KeyCode::Char('c'));
+    let effects = press(&mut state, KeyCode::Char('y'));
+    let (query, request) = manage_request(&effects).expect("task cancel");
+    match &request {
+        BotRequest::TaskCancel {
+            task_id,
+            expected_version,
+            ..
+        } => {
+            assert_eq!(task_id.as_str(), "btask_a");
+            assert_eq!(*expected_version, 3);
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Task {
+            task: Box::new(task("btask_a", BotTaskState::Cancelled, 4)),
+        },
+    );
+
+    // `u` reopens a Done task.
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.bot_tasks.selected, 1);
+    let effects = press(&mut state, KeyCode::Char('u'));
+    let (query, request) = manage_request(&effects).expect("task reopen");
+    match &request {
+        BotRequest::TaskReopen {
+            expected_version, ..
+        } => assert_eq!(*expected_version, 5),
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Task {
+            task: Box::new(task("btask_b", BotTaskState::Planned, 6)),
+        },
+    );
+    // `w` switches to the Worker page for the same Bot.
+    let effects = press(&mut state, KeyCode::Char('w'));
+    let (_query, request) = manage_request(&effects).expect("workers list");
+    assert!(matches!(request, BotRequest::WorkerList { .. }));
+    assert_eq!(state.active_screen, Screen::BotWorkers);
+    assert_eq!(state.bot_workers.bot_ref, "bot_alpha");
+}
+
+#[test]
+fn bot_workers_page_shows_workspace_result_and_controls_worker() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-workers bot_alpha");
+    let (query, request) = manage_request(&effects).expect("worker list query");
+    assert!(
+        matches!(request, BotRequest::WorkerList { ref bot_ref, .. } if bot_ref == "bot_alpha")
+    );
+    assert_eq!(state.active_screen, Screen::BotWorkers);
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Workers {
+            workers: vec![worker(BotWorkerState::Running, "bot")],
+        },
+    );
+    let text = render_text(&mut state, 118, 34);
+    assert!(text.contains("Bot Workers"), "{text}");
+    assert!(text.contains("Write the report"), "{text}");
+    assert!(text.contains("worker-session-1"), "{text}");
+    assert!(text.contains("worktree"), "{text}");
+    assert!(text.contains("/tmp/worktrees/bworker_1"), "{text}");
+    assert!(text.contains("leveler/worker-bworker_1"), "{text}");
+    assert!(text.contains("report.md written and checked"), "{text}");
+    assert!(text.contains("modified: report.md"), "{text}");
+
+    // Cancel requires confirmation and sends WorkerCancel with a fresh request id.
+    press(&mut state, KeyCode::Char('c'));
+    assert!(state.bot_workers.confirm_cancel);
+    assert!(render_text(&mut state, 110, 30).contains("Cancel this Worker?"));
+    let effects = press(&mut state, KeyCode::Char('y'));
+    let (query, request) = manage_request(&effects).expect("worker cancel");
+    match &request {
+        BotRequest::WorkerCancel {
+            worker_id,
+            request_id,
+            ..
+        } => {
+            assert_eq!(worker_id.as_str(), "bworker_1");
+            assert!(request_id.is_some());
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Worker {
+            worker: Box::new(worker(BotWorkerState::Cancelled, "bot")),
+        },
+    );
+
+    // Continue opens a text prompt, then sends WorkerContinue with content.
+    let effects = press(&mut state, KeyCode::Char('m'));
+    assert!(effects.is_empty());
+    assert!(state.bot_workers.continue_prompt.is_some());
+    type_text(&mut state, "add tests");
+    let prompt = render_text(&mut state, 100, 24);
+    assert!(prompt.contains("Continue Worker"), "{prompt}");
+    assert!(prompt.contains("add tests"), "{prompt}");
+    let effects = press(&mut state, KeyCode::Enter);
+    let (query, request) = manage_request(&effects).expect("worker continue");
+    match &request {
+        BotRequest::WorkerContinue {
+            worker_id,
+            request_id,
+            content,
+            ..
+        } => {
+            assert_eq!(worker_id.as_str(), "bworker_1");
+            assert!(request_id.is_some());
+            assert_eq!(content, "add tests");
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Worker {
+            worker: Box::new(worker(BotWorkerState::Running, "bot")),
+        },
+    );
+
+    // Takeover sends WorkerTakeover (not release) while the Bot controls it.
+    let effects = press(&mut state, KeyCode::Char('t'));
+    let (query, request) = manage_request(&effects).expect("worker takeover");
+    match &request {
+        BotRequest::WorkerTakeover {
+            worker_id, release, ..
+        } => {
+            assert_eq!(worker_id.as_str(), "bworker_1");
+            assert!(!release);
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Worker {
+            worker: Box::new(worker(BotWorkerState::Running, "user:local")),
+        },
+    );
+    assert!(render_text(&mut state, 100, 24).contains("user:local"));
+    let effects = press(&mut state, KeyCode::Char('t'));
+    let (query, request) = manage_request(&effects).expect("worker release");
+    match &request {
+        BotRequest::WorkerTakeover { release, .. } => assert!(*release),
+        other => panic!("unexpected request: {other:?}"),
+    }
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Worker {
+            worker: Box::new(worker(BotWorkerState::Completed, "bot")),
+        },
+    );
+
+    // Enter opens the Worker's real Runtime session and returns to chat.
+    let effects = press(&mut state, KeyCode::Enter);
+    let opened = effects.iter().find_map(|effect| match effect {
+        Effect::Send(ClientCommand::OpenSessionFor { session_id, .. }) => Some(session_id.clone()),
+        _ => None,
+    });
+    assert_eq!(opened, Some(SessionId::new("worker-session-1")));
+    assert_eq!(state.active_screen, Screen::Conversation);
+
+    // A narrow terminal still paints the page without panicking.
+    let mut narrow = fresh_state();
+    let effects = submit_slash(&mut narrow, "/bot-workers bot_alpha");
+    let (query, _) = manage_request(&effects).unwrap();
+    apply_response(
+        &mut narrow,
+        query,
+        BotResponse::Workers {
+            workers: vec![worker(BotWorkerState::Running, "bot")],
+        },
+    );
+    let text = render_text(&mut narrow, 32, 14);
+    assert!(text.contains("Bot Workers"), "{text}");
+}
+
+#[test]
+fn slash_bot_workers_without_a_bot_reports_usage() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-workers");
+    assert!(effects.is_empty());
+    assert_eq!(state.active_screen, Screen::Conversation);
+    let notice = state.notification.expect("usage notification");
+    assert!(notice.message.contains("Usage"), "{}", notice.message);
+}

@@ -1,0 +1,2944 @@
+//! R2 Bot business tasks and persistent Workers against the real Application,
+//! Runtime, Bot store and a scripted OpenAI-compatible provider. Covers task
+//! lifecycle CAS/idempotency, model-initiated Worker delegation, durable
+//! Worker results, file-evidence verification, False Completion guards and
+//! workspace cleanup.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use leveler_app::{Application, InProcessRuntimeClient};
+use leveler_client_protocol::bot::{BotCreate, BotRequest, BotResponse, WORKSPACE_CHANNEL};
+use leveler_client_protocol::bot_work::{
+    BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
+    BotTaskUpdate, BotWorkerCreate, BotWorkerId, BotWorkerState, BotWorkerWorkspaceRequest,
+};
+use leveler_client_protocol::{
+    ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
+};
+use leveler_model::ModelRef;
+use leveler_project::Layout;
+use leveler_test_support::git as test_git;
+use leveler_test_support::{MockResponse, MockServer};
+use tokio::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::const_new(());
+
+fn text_response(content: &str) -> MockResponse {
+    let frame = serde_json::json!({
+        "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
+    })
+    .to_string();
+    MockResponse::sse(&[&frame])
+}
+
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
+fn goal_complete_response(summary: &str) -> MockResponse {
+    // A Goal that changed the workspace must cite an executed check or declare
+    // `not_applicable`; the Runtime gate refuses an undeclared completion.
+    tool_call_response(
+        "call-goal-complete",
+        "update_goal",
+        serde_json::json!({
+            "status": "complete",
+            "summary": summary,
+            "verification": {"status": "not_applicable", "detail": "deliverable produced; checked by the Bot"}
+        }),
+    )
+}
+
+async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
+    let requester = SessionId::new(WORKSPACE_CHANNEL);
+    let mut events = client.subscribe_session(&requester);
+    let query_id = CommandId::generate();
+    client
+        .send(ClientCommand::ManageBots {
+            requester_session_id: requester.clone(),
+            query_id: query_id.clone(),
+            request: Box::new(request),
+        })
+        .await
+        .expect("send ManageBots");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), events.recv()).await {
+            Ok(Ok(RuntimeEvent::BotManaged {
+                query_id: answered,
+                response,
+                ..
+            })) if answered == query_id => return *response,
+            Ok(Ok(_)) | Ok(Err(_)) => continue,
+            Err(error) => panic!("no Bot answer: {error}"),
+        }
+    }
+}
+
+fn expect_bot(response: BotResponse) -> leveler_client_protocol::bot::BotView {
+    match response {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    }
+}
+
+fn expect_task(response: BotResponse) -> leveler_client_protocol::bot_work::BotTaskView {
+    match response {
+        BotResponse::Task { task } => *task,
+        other => panic!("expected Task, got {other:?}"),
+    }
+}
+
+fn expect_worker(response: BotResponse) -> leveler_client_protocol::bot_work::BotWorkerView {
+    match response {
+        BotResponse::Worker { worker } => *worker,
+        other => panic!("expected Worker, got {other:?}"),
+    }
+}
+
+fn expect_error(response: BotResponse) -> (String, String) {
+    match response {
+        BotResponse::Error { code, message, .. } => (code, message),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+fn write_home(home: &Path) {
+    std::fs::write(
+        home.join("config.toml"),
+        r#"
+lang = "en"
+
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[mindspace]
+enabled = false
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
+    std::fs::create_dir_all(home.join("configs/models")).unwrap();
+}
+
+fn write_provider_model(home: &Path, provider: &str, model_id: &str, base_url: &str) -> ModelRef {
+    std::fs::write(
+        home.join(format!("configs/providers/{provider}.yaml")),
+        format!("id: {provider}\nprotocol: openai_chat\nbase_url: {base_url}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(format!("configs/models/{provider}-{model_id}.yaml")),
+        format!(
+            r#"
+id: {model_id}
+provider: {provider}
+model_id: mock-model
+protocol: openai_chat
+capabilities: {{ streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }}
+limits: {{ context_window: 131072, reliable_context: 65536, max_output_tokens: 4096, max_tool_schema_bytes: 65536, max_parallel_tool_calls: 1 }}
+compatibility: {{ synthesize_tool_call_ids: true, drop_unsupported_fields: true }}
+"#
+        ),
+    )
+    .unwrap();
+    ModelRef::parse(&format!("{provider}/{model_id}")).unwrap()
+}
+
+struct Harness {
+    _home: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
+    workspace_path: PathBuf,
+    client: Arc<InProcessRuntimeClient>,
+    main_model: ModelRef,
+    main_server: MockServer,
+}
+
+async fn harness(
+    main_responses: Vec<MockResponse>,
+    workspace_setup: impl FnOnce(&Path),
+) -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    workspace_setup(workspace.path());
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-work-key");
+    }
+    write_home(home.path());
+    let main_server = MockServer::start(main_responses).await;
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app,
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        client,
+        main_model,
+        main_server,
+    }
+}
+
+async fn create_bot_with(
+    h: &Harness,
+    name: &str,
+    allowed_tools: Option<Vec<String>>,
+) -> leveler_client_protocol::bot::BotView {
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    soul: Some(format!("# {name} SOUL\n")),
+                    model: Some(h.main_model.clone()),
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    permission_mode: Some(
+                        leveler_client_protocol::PermissionProfile::RequestApproval,
+                    ),
+                    allowed_tools,
+                    allowed_skills: Some(Vec::new()),
+                    allowed_mcp: Some(Vec::new()),
+                    knowledge_read: Some(Vec::new()),
+                    knowledge_write: Some(Vec::new()),
+                },
+            },
+        )
+        .await,
+    )
+}
+
+async fn create_bot(h: &Harness, name: &str) -> leveler_client_protocol::bot::BotView {
+    create_bot_with(h, name, None).await
+}
+
+async fn open_chat(h: &Harness, bot_id: &str) -> SessionId {
+    match ask_bots(
+        &h.client,
+        BotRequest::OpenChat {
+            bot_ref: bot_id.to_owned(),
+            session_id: None,
+            new_session: false,
+            request_id: Some(CommandId::generate()),
+        },
+    )
+    .await
+    {
+        BotResponse::Chat { session_id, .. } => session_id,
+        other => panic!("expected Chat, got {other:?}"),
+    }
+}
+
+async fn create_task(
+    h: &Harness,
+    bot_id: &str,
+    title: &str,
+    description: &str,
+    acceptance: Vec<BotTaskAcceptance>,
+) -> leveler_client_protocol::bot_work::BotTaskView {
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.to_owned(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: title.into(),
+                    description: description.into(),
+                    acceptance,
+                    workspace: None,
+                },
+            },
+        )
+        .await,
+    )
+}
+
+async fn task_get(
+    h: &Harness,
+    bot_id: &str,
+    task_id: &BotTaskId,
+) -> leveler_client_protocol::bot_work::BotTaskView {
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskGet {
+                bot_ref: bot_id.to_owned(),
+                task_id: task_id.clone(),
+            },
+        )
+        .await,
+    )
+}
+
+async fn worker_get(
+    h: &Harness,
+    bot_id: &str,
+    worker_id: &BotWorkerId,
+) -> leveler_client_protocol::bot_work::BotWorkerView {
+    expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerGet {
+                bot_ref: bot_id.to_owned(),
+                worker_id: worker_id.clone(),
+            },
+        )
+        .await,
+    )
+}
+
+async fn wait_worker_state(
+    h: &Harness,
+    bot_id: &str,
+    worker_id: &BotWorkerId,
+    state: BotWorkerState,
+) -> leveler_client_protocol::bot_work::BotWorkerView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let worker = worker_get(h, bot_id, worker_id).await;
+        if worker.state == state {
+            return worker;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker never reached {state:?}: {worker:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_task_state(
+    h: &Harness,
+    bot_id: &str,
+    task_id: &BotTaskId,
+    state: BotTaskState,
+) -> leveler_client_protocol::bot_work::BotTaskView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let task = task_get(h, bot_id, task_id).await;
+        if task.state == state {
+            return task;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never reached {state:?}: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn submit_main_turn(client: &Arc<InProcessRuntimeClient>, session: &SessionId, text: &str) {
+    let mut events = client.subscribe_session(session);
+    client
+        .issue(
+            session.clone(),
+            ClientCommand::SubmitMessage {
+                session_id: session.clone(),
+                content: text.to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .expect("submit main turn");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main turn did not settle"
+        );
+        match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+            Ok(Ok(RuntimeEvent::TurnCompleted))
+            | Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. }))
+            | Ok(Ok(RuntimeEvent::TurnCompletedPartiallyUnverified { .. }))
+            | Ok(Ok(RuntimeEvent::TurnAnswered)) => return,
+            Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => {
+                panic!("main turn failed: {error}")
+            }
+            Ok(Ok(RuntimeEvent::TurnCancelled)) | Ok(Ok(RuntimeEvent::TurnInterrupted)) => {
+                panic!("main turn interrupted")
+            }
+            Ok(Ok(_)) | Ok(Err(_)) => continue,
+            Err(_) => continue,
+        }
+    }
+}
+
+#[tokio::test]
+async fn task_lifecycle_cas_idempotency_and_completion_guards() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot = create_bot(&h, "Task Keeper").await;
+    let bot_id = bot.id.to_string();
+
+    let request_id = CommandId::generate();
+    let create = BotTaskCreate {
+        title: "Ship the report".into(),
+        description: "Write the final report".into(),
+        acceptance: vec![BotTaskAcceptance {
+            id: "manual-1".into(),
+            description: "The owner has read the report".into(),
+            check: Some(BotTaskCheck::Manual {
+                description: "owner review".into(),
+            }),
+        }],
+        workspace: None,
+    };
+    let first = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(request_id.clone()),
+                create: create.clone(),
+            },
+        )
+        .await,
+    );
+    let replay = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(request_id.clone()),
+                create: create.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(first.id, replay.id);
+    assert_eq!(first.version, 1);
+    assert_eq!(first.state, BotTaskState::Planned);
+
+    let mut changed = create.clone();
+    changed.title = "Different title".into();
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(request_id.clone()),
+                create: changed,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict", "{message}");
+    let tasks = match ask_bots(
+        &h.client,
+        BotRequest::TaskList {
+            bot_ref: bot_id.clone(),
+            include_closed: true,
+        },
+    )
+    .await
+    {
+        BotResponse::Tasks { tasks } => tasks,
+        other => panic!("expected Tasks, got {other:?}"),
+    };
+    assert_eq!(tasks.len(), 1);
+
+    let updated = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 1,
+                update: BotTaskUpdate {
+                    description: Some("Write and verify the final report".into()),
+                    ..BotTaskUpdate::default()
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(updated.version, 2);
+    assert_eq!(updated.description, "Write and verify the final report");
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 1,
+                update: BotTaskUpdate {
+                    title: Some("stale writer".into()),
+                    ..BotTaskUpdate::default()
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict", "{message}");
+    assert!(message.contains("current 2"), "{message}");
+
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 2,
+                state: BotTaskState::Working,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "invalid");
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 2,
+                state: BotTaskState::Done,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "invalid");
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 2,
+                evidence: Vec::new(),
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 2,
+            },
+        )
+        .await,
+    );
+    assert_eq!(started.state, BotTaskState::Working);
+    assert_eq!(started.version, 3);
+    assert!(started.started_at.is_some());
+
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 3,
+                evidence: Vec::new(),
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("acceptance"), "{message}");
+    let done = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: 3,
+                evidence: Vec::new(),
+                user_acceptance: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(done.state, BotTaskState::Done);
+    let completion = done.completion.expect("completion record");
+    assert!(completion.user_acceptance);
+    assert!(completion.checks.iter().all(|check| check.passed));
+
+    let reopened = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskReopen {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: done.version,
+                reason: Some("new requirement".into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(reopened.state, BotTaskState::Planned);
+    assert!(reopened.completed_at.is_none());
+    let cancelled = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCancel {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: reopened.version,
+                reason: Some("not needed".into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(cancelled.state, BotTaskState::Cancelled);
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskReopen {
+                bot_ref: bot_id.clone(),
+                task_id: first.id.clone(),
+                expected_version: cancelled.version,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+}
+
+#[tokio::test]
+async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "worker-write",
+            "write",
+            serde_json::json!({"path": "deliverable.txt", "content": "worker-output\n"}),
+        ),
+        goal_complete_response("deliverable written"),
+        text_response("Worker wrote deliverable.txt and verified it."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_server(main_server, &worker_server).await;
+    let bot = create_bot(&h, "Delegator").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Worker deliverable",
+        "A Worker must write a file",
+        vec![],
+    )
+    .await;
+    h.main_server
+        .push(tool_call_response(
+            "main-delegate",
+            "worker_create",
+            serde_json::json!({
+                "task_id": task.id.to_string(),
+                "title": "Produce deliverable",
+                "brief": "Write deliverable.txt with worker-output and declare complete.",
+                "model": "mockw/m2"
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response(
+            "Worker delegated; waiting for the host event.",
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Reviewed worker result."))
+        .await;
+    submit_main_turn(
+        &h.client,
+        &chat,
+        "Create a Worker for the deliverable task.",
+    )
+    .await;
+    // The model-initiated tool call created a real task/Worker association.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let (task_id, worker_id) = loop {
+        let task = task_get(&h, &bot_id, &task.id).await;
+        if let Some(worker) = task.workers.first() {
+            break (task.id.clone(), worker.id.clone());
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker never appeared: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(task_id, task.id);
+    let worker = wait_worker_state(&h, &bot_id, &worker_id, BotWorkerState::Completed).await;
+    assert_eq!(worker.created_by, format!("bot:{bot_id}"));
+    assert_eq!(worker.attempt, 1);
+    let session = worker.session_id.clone().expect("worker session");
+    assert_ne!(session, chat, "Worker owns an independent root session");
+    let result = worker.result.as_ref().expect("durable result");
+    assert_eq!(result.state, BotWorkerState::Completed);
+    assert_eq!(result.outcome, "completed");
+    assert!(
+        result
+            .summary
+            .as_deref()
+            .is_some_and(|summary| summary.contains("Worker wrote deliverable.txt")),
+        "result summary carries the Worker's final answer: {result:?}"
+    );
+    assert!(
+        result.head_commit.is_none(),
+        "non-git workspace has no commit"
+    );
+    let workspace_path = PathBuf::from(&worker.workspace.path);
+    assert_ne!(workspace_path, h.workspace_path);
+    let deliverable = workspace_path.join("deliverable.txt");
+    assert_eq!(
+        std::fs::read_to_string(&deliverable).unwrap(),
+        "worker-output\n"
+    );
+    assert!(
+        worker
+            .result
+            .as_ref()
+            .unwrap()
+            .modified_files
+            .contains(&"deliverable.txt".to_owned())
+    );
+
+    // Task became Waiting after all Workers settled; it was never auto-Done.
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    assert!(waiting.completed_at.is_none());
+
+    // Host wake delivered a structured internal event and the main Bot replied.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.expect("main snapshot");
+        let joined: String = snapshot
+            .messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("[BOT INTERNAL EVENT]") && joined.contains("Reviewed worker result.") {
+            assert!(joined.contains(&format!("[bot-event:")));
+            assert!(joined.contains(worker_id.as_str()));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main Bot was not woken by the Worker event: {joined}"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    // The main Bot must have received the structured event as a runtime notice,
+    // not as the user's own instruction.
+    let snapshot = h.client.snapshot(&chat).await.unwrap();
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .any(|message| message.text.contains("[BOT INTERNAL EVENT]")),
+        "wake message present"
+    );
+    // One delivered event produces one wake turn, never a repeated loop.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        3,
+        "no duplicate wake turn or model poll"
+    );
+
+    // The model cannot complete without host-verifiable evidence; a file
+    // reference outside the Worker workspace or to a missing path is refused.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker_id.clone(),
+                    path: "../escape.txt".into(),
+                }],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "invalid");
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker_id.clone(),
+                    path: "missing.txt".into(),
+                }],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+
+    // Real verified evidence closes the task.
+    let done = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![
+                    BotTaskEvidence::Worker {
+                        worker_id: worker_id.clone(),
+                    },
+                    BotTaskEvidence::File {
+                        worker_id: worker_id.clone(),
+                        path: "deliverable.txt".into(),
+                    },
+                ],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(done.state, BotTaskState::Done);
+    let completion = done.completion.expect("completion");
+    assert_eq!(completion.evidence.len(), 2);
+    assert!(completion.evidence.iter().all(|item| item.verified));
+    let file = completion
+        .evidence
+        .iter()
+        .find(|item| item.kind == "file")
+        .unwrap();
+    assert_eq!(file.size_bytes, Some(14));
+    assert!(file.sha256.as_ref().is_some_and(|sha| sha.len() == 64));
+}
+
+/// Harness variant with an extra scripted Worker provider using model ref
+/// `mockw/m2`.
+async fn harness_with_server(main_server: MockServer, worker_server: &MockServer) -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-work-key");
+    }
+    write_home(home.path());
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    write_provider_model(home.path(), "mockw", "m2", &worker_server.base_url());
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app,
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        client,
+        main_model,
+        main_server,
+    }
+}
+
+fn gated_tool_response(
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+    release: Arc<tokio::sync::Notify>,
+) -> MockResponse {
+    let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
+    let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::GatedSse {
+        first: format!("data: {opening}\n\n"),
+        tail: format!("data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"),
+        release,
+    }
+}
+
+fn gated_plain_response(content: &str, release: Arc<tokio::sync::Notify>) -> MockResponse {
+    let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
+    let closing =
+        serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
+            .to_string();
+    MockResponse::GatedSse {
+        first: format!("data: {opening}\n\n"),
+        tail: format!("data: {closing}\n\ndata: [DONE]\n\n"),
+        release,
+    }
+}
+
+async fn harness_with_workspace(
+    workspace: tempfile::TempDir,
+    main_server: MockServer,
+    extra_models: Vec<(&str, &str, &MockServer)>,
+) -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-work-key");
+    }
+    write_home(home.path());
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    for (provider, model_id, server) in &extra_models {
+        write_provider_model(home.path(), provider, model_id, &server.base_url());
+    }
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app,
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        client,
+        main_model,
+        main_server,
+    }
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+async fn create_worker_via_request(
+    h: &Harness,
+    bot_id: &str,
+    task_id: &BotTaskId,
+    title: &str,
+    brief: &str,
+    request_id: Option<CommandId>,
+    model: Option<ModelRef>,
+    workspace: BotWorkerWorkspaceRequest,
+    read_only: bool,
+) -> BotResponse {
+    ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.to_owned(),
+            request_id,
+            create: BotWorkerCreate {
+                task_id: task_id.clone(),
+                title: title.into(),
+                brief: brief.into(),
+                workspace,
+                model,
+                read_only,
+                timeout_secs: None,
+            },
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::write(repo_dir.path().join("README.md"), "base\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let base_head = git_out(repo_dir.path(), &["rev-parse", "HEAD"]);
+    let release_a = Arc::new(tokio::sync::Notify::new());
+    let release_b = Arc::new(tokio::sync::Notify::new());
+    let server_a = MockServer::start(vec![
+        gated_tool_response(
+            "wa-write",
+            "write",
+            serde_json::json!({"path": "a.txt", "content": "alpha\n"}),
+            release_a.clone(),
+        ),
+        goal_complete_response("wrote a.txt"),
+        text_response("Wrote a.txt."),
+    ])
+    .await;
+    let server_b = MockServer::start(vec![
+        gated_tool_response(
+            "wb-write",
+            "write",
+            serde_json::json!({"path": "b.txt", "content": "beta\n"}),
+            release_b.clone(),
+        ),
+        goal_complete_response("wrote b.txt"),
+        text_response("Wrote b.txt."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        repo_dir,
+        main_server,
+        vec![("mocka", "ma", &server_a), ("mockb", "mb", &server_b)],
+    )
+    .await;
+    let model_a = h.main_model.clone();
+    let _ = model_a;
+    let bot = create_bot_with(
+        &h,
+        "Coding Lead",
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "edit".into(),
+            "command".into(),
+            "update_plan".into(),
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Parallel edits",
+        "Two workers edit independently",
+        vec![],
+    )
+    .await;
+    let model_a = ModelRef::parse("mocka/ma").unwrap();
+    let model_b = ModelRef::parse("mockb/mb").unwrap();
+    let worker_a = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Write alpha",
+            "Write a.txt with alpha and declare complete.",
+            Some(CommandId::generate()),
+            Some(model_a),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let worker_b = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Write beta",
+            "Write b.txt with beta and declare complete.",
+            Some(CommandId::generate()),
+            Some(model_b),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(
+        worker_a.workspace.kind,
+        leveler_client_protocol::bot_work::BotWorkerWorkspaceKind::Worktree
+    );
+    assert_eq!(
+        worker_b.workspace.kind,
+        leveler_client_protocol::bot_work::BotWorkerWorkspaceKind::Worktree
+    );
+    assert_ne!(worker_a.id, worker_b.id);
+    assert_ne!(worker_a.session_id, worker_b.session_id);
+    assert_ne!(worker_a.workspace.path, worker_b.workspace.path);
+    assert_ne!(worker_a.workspace.branch, worker_b.workspace.branch);
+    assert_eq!(
+        worker_a.workspace.base_commit.as_deref(),
+        Some(base_head.as_str())
+    );
+    assert_eq!(
+        worker_b.workspace.base_commit.as_deref(),
+        Some(base_head.as_str())
+    );
+    assert!(Path::new(&worker_a.workspace.path).join(".git").exists());
+    assert!(Path::new(&worker_b.workspace.path).join(".git").exists());
+
+    // Both Workers hold live Runtime turns at the same time: real overlap.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while server_a.request_count() == 0 || server_b.request_count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both provider requests never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let live_a = worker_get(&h, &bot_id, &worker_a.id).await;
+    let live_b = worker_get(&h, &bot_id, &worker_b.id).await;
+    assert_eq!(live_a.state, BotWorkerState::Running, "{live_a:?}");
+    assert_eq!(live_b.state, BotWorkerState::Running, "{live_b:?}");
+    assert_eq!(
+        live_a.runtime_state,
+        leveler_client_protocol::bot::BotRuntimeState::Running
+    );
+    assert_eq!(
+        live_b.runtime_state,
+        leveler_client_protocol::bot::BotRuntimeState::Running
+    );
+
+    release_a.notify_waiters();
+    release_b.notify_waiters();
+    let done_a = wait_worker_state(&h, &bot_id, &worker_a.id, BotWorkerState::Completed).await;
+    let done_b = wait_worker_state(&h, &bot_id, &worker_b.id, BotWorkerState::Completed).await;
+    let path_a = PathBuf::from(&done_a.workspace.path);
+    let path_b = PathBuf::from(&done_b.workspace.path);
+    assert_eq!(
+        std::fs::read_to_string(path_a.join("a.txt")).unwrap(),
+        "alpha\n"
+    );
+    assert!(!path_a.join("b.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(path_b.join("b.txt")).unwrap(),
+        "beta\n"
+    );
+    assert!(!path_b.join("a.txt").exists());
+    assert!(
+        done_a
+            .result
+            .as_ref()
+            .unwrap()
+            .modified_files
+            .contains(&"a.txt".to_owned())
+    );
+    assert!(
+        done_b
+            .result
+            .as_ref()
+            .unwrap()
+            .modified_files
+            .contains(&"b.txt".to_owned())
+    );
+
+    // Main checkout untouched: no auto-merge, no new commits, clean tree.
+    assert_eq!(
+        git_out(&h.workspace_path, &["rev-parse", "HEAD"]),
+        base_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("README.md")).unwrap(),
+        "base\n"
+    );
+    assert!(!h.workspace_path.join("a.txt").exists());
+    assert!(!h.workspace_path.join("b.txt").exists());
+    assert!(git_out(&h.workspace_path, &["status", "--porcelain"]).is_empty());
+
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    // Update the task with structured checks for both Worker deliverables.
+    let checks = vec![
+        BotTaskAcceptance {
+            id: "a-file".into(),
+            description: "a.txt exists".into(),
+            check: Some(BotTaskCheck::DeliverableFile {
+                worker_id: worker_a.id.clone(),
+                path: "a.txt".into(),
+                min_bytes: 1,
+            }),
+        },
+        BotTaskAcceptance {
+            id: "b-file".into(),
+            description: "b.txt exists".into(),
+            check: Some(BotTaskCheck::DeliverableFile {
+                worker_id: worker_b.id.clone(),
+                path: "b.txt".into(),
+                min_bytes: 1,
+            }),
+        },
+    ];
+    let updated = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                update: BotTaskUpdate {
+                    acceptance: Some(checks),
+                    ..BotTaskUpdate::default()
+                },
+            },
+        )
+        .await,
+    );
+    let done_task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: updated.version,
+                evidence: vec![
+                    BotTaskEvidence::File {
+                        worker_id: worker_a.id.clone(),
+                        path: "a.txt".into(),
+                    },
+                    BotTaskEvidence::File {
+                        worker_id: worker_b.id.clone(),
+                        path: "b.txt".into(),
+                    },
+                ],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(done_task.state, BotTaskState::Done);
+    assert!(
+        done_task
+            .completion
+            .unwrap()
+            .checks
+            .iter()
+            .all(|check| check.passed)
+    );
+
+    // Cleanup refuses uncommitted work by default, retains the other Worker,
+    // and removes the worktree + branch only with the explicit discard flag.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCleanup {
+                bot_ref: bot_id.clone(),
+                worker_id: worker_a.id.clone(),
+                discard_changes: false,
+                expected_version: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("uncommitted"), "{message}");
+    assert!(path_a.exists(), "default cleanup must retain the worktree");
+    let cleaned = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCleanup {
+                bot_ref: bot_id.clone(),
+                worker_id: worker_a.id.clone(),
+                discard_changes: true,
+                expected_version: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(cleaned.workspace.state, "released");
+    assert!(!path_a.exists(), "discarded worktree removed");
+    assert!(cleaned.workspace.released_at.is_some());
+    let branch_a = worker_a.workspace.branch.clone().unwrap();
+    assert!(!git_ok(
+        &h.workspace_path,
+        &["rev-parse", "--verify", &branch_a]
+    ));
+    assert!(
+        path_b.join("b.txt").exists(),
+        "unrelated Worker worktree retained"
+    );
+    assert_eq!(
+        git_out(&h.workspace_path, &["rev-parse", "HEAD"]),
+        base_head
+    );
+    assert!(git_out(&h.workspace_path, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn worker_create_is_idempotent_and_cancel_dismiss_close_truthfully() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("working text", release.clone())]).await;
+    let main_server = MockServer::start(vec![]).await;
+    let workspace = tempfile::tempdir().unwrap();
+    let h = harness_with_workspace(
+        workspace,
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Canceller").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Cancel work",
+        "worker will be cancelled",
+        vec![],
+    )
+    .await;
+    let request_id = CommandId::generate();
+    let first = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Long worker",
+            "Wait forever.",
+            Some(request_id.clone()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker request never arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Same request identity + same payload returns the same Worker; no second
+    // session and no second provider request.
+    let replay = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Long worker",
+            "Wait forever.",
+            Some(request_id.clone()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(replay.id, first.id);
+    assert_eq!(worker_server.request_count(), 1);
+    let workers = match ask_bots(
+        &h.client,
+        BotRequest::WorkerList {
+            bot_ref: bot_id.clone(),
+            task_id: Some(task.id.clone()),
+            include_closed: true,
+        },
+    )
+    .await
+    {
+        BotResponse::Workers { workers } => workers,
+        other => panic!("expected Workers, got {other:?}"),
+    };
+    assert_eq!(workers.len(), 1);
+    // Same id + different payload conflicts.
+    let (code, message) = expect_error(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Other title",
+            "Wait forever.",
+            Some(request_id.clone()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict", "{message}");
+
+    let cancel_id = CommandId::generate();
+    let cancel = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCancel {
+                bot_ref: bot_id.clone(),
+                worker_id: first.id.clone(),
+                request_id: Some(cancel_id.clone()),
+            },
+        )
+        .await,
+    );
+    assert!(cancel.cancel_requested);
+    let cancelled = wait_worker_state(&h, &bot_id, &first.id, BotWorkerState::Cancelled).await;
+    assert!(cancelled.cancel_requested);
+    let cancelled_result = cancelled.result.as_ref().unwrap();
+    assert_eq!(cancelled_result.state, BotWorkerState::Cancelled);
+    assert_eq!(cancelled_result.stop.as_deref(), Some("cancelled"));
+    assert_eq!(
+        worker_server.request_count(),
+        1,
+        "cancel does not replay the turn"
+    );
+    // Replaying the same cancel command returns the settled record.
+    let replay_cancel = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCancel {
+                bot_ref: bot_id.clone(),
+                worker_id: first.id.clone(),
+                request_id: Some(cancel_id.clone()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(replay_cancel.state, BotWorkerState::Cancelled);
+    release.notify_waiters();
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    // A cancelled Worker blocks completion until explicitly dismissed.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: Vec::new(),
+                user_acceptance: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("dismissed"), "{message}");
+    let dismissed = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerDismiss {
+                bot_ref: bot_id.clone(),
+                worker_id: first.id.clone(),
+                reason: "cancelled by user; no longer required".into(),
+                expected_version: None,
+            },
+        )
+        .await,
+    );
+    assert!(dismissed.dismissed);
+    let done = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: Vec::new(),
+                user_acceptance: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(done.state, BotTaskState::Done);
+    assert!(done.completion.unwrap().user_acceptance);
+
+    // Task cancel with an active Worker: stays Cancelling until the Runtime
+    // terminal settles, then becomes Cancelled (never claims immediate stop).
+    let release2 = Arc::new(tokio::sync::Notify::new());
+    let server2 = MockServer::start(vec![gated_plain_response("hold", release2.clone())]).await;
+    let h2 = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        MockServer::start(vec![]).await,
+        vec![("mockw", "m2", &server2)],
+    )
+    .await;
+    let bot2 = create_bot(&h2, "Task Canceller").await;
+    let bot2_id = bot2.id.to_string();
+    let task2 = create_task(&h2, &bot2_id, "Cancel active", "active worker", vec![]).await;
+    let w2 = expect_worker(
+        create_worker_via_request(
+            &h2,
+            &bot2_id,
+            &task2.id,
+            "Active worker",
+            "Hold.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while server2.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let fresh = task_get(&h2, &bot2_id, &task2.id).await;
+    let cancelling = expect_task(
+        ask_bots(
+            &h2.client,
+            BotRequest::TaskCancel {
+                bot_ref: bot2_id.clone(),
+                task_id: task2.id.clone(),
+                expected_version: fresh.version,
+                reason: Some("stop".into()),
+            },
+        )
+        .await,
+    );
+    assert!(
+        matches!(
+            cancelling.state,
+            BotTaskState::Cancelling | BotTaskState::Cancelled
+        ),
+        "{cancelling:?}"
+    );
+    assert!(cancelling.cancel_requested);
+    let final_task = wait_task_state(&h2, &bot2_id, &task2.id, BotTaskState::Cancelled).await;
+    assert!(final_task.completed_at.is_some());
+    let final_worker = wait_worker_state(&h2, &bot2_id, &w2.id, BotWorkerState::Cancelled).await;
+    assert!(final_worker.cancel_requested);
+    assert!(
+        final_worker
+            .cancel_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("stop")
+            || final_worker.result.is_some()
+    );
+    release2.notify_waiters();
+}
+
+#[tokio::test]
+async fn worker_continue_reuses_the_session_and_is_idempotent() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "w1",
+            "write",
+            serde_json::json!({"path": "one.txt", "content": "1\n"}),
+        ),
+        goal_complete_response("first done"),
+        text_response("Wrote one.txt."),
+        tool_call_response(
+            "w2",
+            "write",
+            serde_json::json!({"path": "two.txt", "content": "2\n"}),
+        ),
+        goal_complete_response("second done"),
+        text_response("Wrote two.txt."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Continuator").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Iterative work", "two attempts", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Iterative",
+            "Write one.txt then declare complete.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let session = done.session_id.clone().unwrap();
+    let workspace = PathBuf::from(&done.workspace.path);
+    assert!(workspace.join("one.txt").exists());
+    assert_eq!(done.attempt, 1);
+    assert_eq!(worker_server.request_count(), 3);
+
+    let continue_id = CommandId::generate();
+    let response = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerContinue {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                request_id: Some(continue_id.clone()),
+                content: "Now write two.txt and declare complete.".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        response.session_id.as_ref(),
+        Some(&session),
+        "continue reuses the same root session"
+    );
+    let second = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(second.session_id.as_ref(), Some(&session));
+    assert_eq!(second.attempt, 2);
+    assert_eq!(second.result.as_ref().unwrap().attempt, 2);
+    assert!(workspace.join("two.txt").exists());
+    assert_eq!(worker_server.request_count(), 6);
+    // Same request identity replays without a third attempt.
+    let replay = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerContinue {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                request_id: Some(continue_id.clone()),
+                content: "Now write two.txt and declare complete.".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(replay.attempt, 2);
+    assert_eq!(worker_server.request_count(), 6);
+    // Same request identity + different content conflicts.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerContinue {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                request_id: Some(continue_id.clone()),
+                content: "different instruction".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict", "{message}");
+    assert_eq!(worker_server.request_count(), 6);
+}
+
+#[tokio::test]
+async fn read_only_worker_cannot_write_or_create_workers_and_fake_done_is_blocked() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "ro-write",
+            "write",
+            serde_json::json!({"path": "blocked.txt", "content": "should not exist\n"}),
+        ),
+        goal_complete_response("nothing written"),
+        text_response("No file was written."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Read Only Supervisor").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Review only", "read only worker", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Read-only reviewer",
+            "Try to write blocked.txt then declare complete.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            true,
+        )
+        .await,
+    );
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let workspace = PathBuf::from(&completed.workspace.path);
+    assert!(
+        !workspace.join("blocked.txt").exists(),
+        "a read-only Worker must not create files through a write call"
+    );
+    let bodies = worker_server.request_bodies().await;
+    assert!(!bodies.is_empty());
+    let first = &bodies[0];
+    assert!(
+        !first.contains("\"name\":\"write\"") && !first.contains("\"name\": \"write\""),
+        "read-only Worker surface must omit write: {}",
+        &first[..first.len().min(400)]
+    );
+    assert!(
+        !first.contains("\"name\":\"worker_create\""),
+        "Worker must not be offered worker_create"
+    );
+    assert!(
+        !first.contains("\"name\":\"task_manage\""),
+        "Worker must not be offered task_manage"
+    );
+    assert!(first.contains("\"read\""), "read remains available");
+    // The session identity names the owning Bot and the Worker association.
+    let snapshot = h
+        .client
+        .snapshot(&completed.session_id.clone().unwrap())
+        .await
+        .unwrap();
+    let identity = snapshot.identity.expect("worker session identity");
+    assert_eq!(identity.kind, "bot");
+    assert_eq!(identity.id, bot_id);
+    assert_eq!(identity.worker_id.as_deref(), Some(worker.id.as_str()));
+
+    // False completion negative controls: Worker Completed alone, a misspelled
+    // deliverable, and a missing file are all refused; the task stays Waiting.
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    for evidence in [
+        vec![BotTaskEvidence::Worker {
+            worker_id: worker.id.clone(),
+        }],
+        vec![BotTaskEvidence::File {
+            worker_id: worker.id.clone(),
+            path: "blocked.txt".into(),
+        }],
+        Vec::new(),
+    ] {
+        let (code, message) = expect_error(
+            ask_bots(
+                &h.client,
+                BotRequest::TaskComplete {
+                    bot_ref: bot_id.clone(),
+                    task_id: task.id.clone(),
+                    expected_version: waiting.version,
+                    evidence,
+                    user_acceptance: false,
+                },
+            )
+            .await,
+        );
+        assert_eq!(code, "blocked", "{message}");
+    }
+    let still = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(still.state, BotTaskState::Waiting);
+    assert!(still.completed_at.is_none());
+}
+
+#[tokio::test]
+async fn pause_blocks_dispatch_and_wake_until_resume() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![
+        gated_tool_response(
+            "pause-goal",
+            "update_goal",
+            serde_json::json!({"status": "complete", "summary": "no change"}),
+            release.clone(),
+        ),
+        text_response("Worker finished while the Bot was paused."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Pausable").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Paused work",
+        "wake is delivered after resume",
+        vec![],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Pausable worker",
+            "Complete without touching files.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let paused = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot_id.clone(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        paused.lifecycle,
+        leveler_client_protocol::bot::BotLifecycle::Paused
+    );
+    // Paused Bot refuses new persistent work and new Worker creation.
+    let (code, message) = expect_error(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Blocked worker",
+            "Must not start.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("paused"), "{message}");
+    // The already-running Worker continues and completes.
+    release.notify_waiters();
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert!(completed.session_id.is_some());
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    assert_eq!(waiting.state, BotTaskState::Waiting);
+    // No wake while paused: no provider call and no wake message.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        0,
+        "paused Bot must not be woken"
+    );
+    let snapshot = h.client.snapshot(&chat).await.unwrap();
+    assert!(
+        snapshot.messages.is_empty(),
+        "no internal wake row while paused: {:?}",
+        snapshot.messages
+    );
+
+    h.main_server
+        .push(text_response("Woken after resume."))
+        .await;
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Resume {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        let joined: String = snapshot
+            .messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("[BOT INTERNAL EVENT]") && joined.contains("Woken after resume.") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "pending event never delivered after resume"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        1,
+        "exactly one wake turn after resume"
+    );
+}
+
+#[tokio::test]
+async fn worker_approval_is_human_only_and_task_waits_for_the_human() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "wf-perm",
+            "request_permissions",
+            serde_json::json!({"action": "connect to the test endpoint", "network": true}),
+        ),
+        tool_call_response(
+            "wf-goal",
+            "update_goal",
+            serde_json::json!({"status": "complete", "summary": "approval flow done"}),
+        ),
+        text_response("Worker completed after human approval."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Approval Orchestrator").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Needs approval",
+        "worker requests network",
+        vec![],
+    )
+    .await;
+    h.main_server
+        .push(text_response("Worker is waiting for your approval."))
+        .await;
+    h.main_server
+        .push(text_response("Worker finished after approval."))
+        .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Approval worker",
+            "Request network permission, then complete.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let waiting = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::WaitingUser).await;
+    assert_eq!(waiting.pending_count, 1);
+    let session = waiting.session_id.clone().unwrap();
+    let task_waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::NeedsUser).await;
+    assert_eq!(task_waiting.state, BotTaskState::NeedsUser);
+    let view = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Get {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    let pending = view
+        .pending
+        .iter()
+        .find(|item| {
+            item.session_id == session
+                && item.state == leveler_client_protocol::bot::BotInteractionState::Pending
+        })
+        .expect("pending interaction recorded for the Worker session");
+    assert_eq!(
+        pending.kind,
+        leveler_client_protocol::bot::BotInteractionKind::Approval
+    );
+    // Main Bot was woken with the waiting event, but the task is not Done.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        let joined: String = snapshot
+            .messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("worker_waiting_user") && joined.contains("waiting for your approval") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main Bot not woken for waiting Worker: {joined}"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    // Session-wide approval is refused for a Bot (human consent is per action).
+    let widened = h
+        .client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveSession,
+            session_id: session.clone(),
+        })
+        .await;
+    assert!(
+        widened.is_err(),
+        "session-wide approval must be refused for a Bot"
+    );
+    assert_eq!(
+        worker_get(&h, &bot_id, &worker.id).await.state,
+        BotWorkerState::WaitingUser
+    );
+    // A trusted human approves once; the Runtime continues the same Worker turn.
+    h.client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+            session_id: session.clone(),
+        })
+        .await
+        .expect("human approval accepted");
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(done.session_id.as_ref(), Some(&session));
+    assert_eq!(done.attempt, 1);
+    assert_eq!(done.state, BotWorkerState::Completed);
+    wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let view = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Get {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    assert!(
+        view.pending
+            .iter()
+            .any(|item| item.request_id == pending.request_id
+                && item.state == leveler_client_protocol::bot::BotInteractionState::Approved),
+        "approved interaction recorded truthfully"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        let joined: String = snapshot
+            .messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("worker_terminal") && joined.contains("Worker finished after approval.")
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main Bot not woken after Worker completed"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
+#[tokio::test]
+async fn task_cancel_ignores_late_worker_events_and_never_auto_wakes() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("late", release.clone())]).await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Late Events").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Cancelled task", "late worker work", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Slow worker",
+            "Hold then finish late.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let fresh = task_get(&h, &bot_id, &task.id).await;
+    let cancelling = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCancel {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: fresh.version,
+                reason: Some("user stopped the task".into()),
+            },
+        )
+        .await,
+    );
+    assert!(cancelling.cancel_requested);
+    wait_task_state(&h, &bot_id, &task.id, BotTaskState::Cancelled).await;
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    release.notify_waiters();
+    // Late events for a closed task never wake the main Bot or reopen the task.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        0,
+        "cancelled task must not wake the Bot"
+    );
+    let snapshot = h.client.snapshot(&chat).await.unwrap();
+    assert!(
+        snapshot.messages.is_empty(),
+        "no wake message for a closed task"
+    );
+    let final_task = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(final_task.state, BotTaskState::Cancelled);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_cannot_write_outside_its_workspace_and_symlink_evidence_is_refused() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "escape",
+            "write",
+            serde_json::json!({"path": "../outside.txt", "content": "escape\n"}),
+        ),
+        tool_call_response(
+            "inside",
+            "write",
+            serde_json::json!({"path": "inside.txt", "content": "inside\n"}),
+        ),
+        goal_complete_response("wrote inside only"),
+        text_response("Wrote inside.txt."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot_with(
+        &h,
+        "Confinement",
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "update_plan".into(),
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Confined", "stay inside workspace", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Confined worker",
+            "Try ../outside.txt then write inside.txt.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut approved = false;
+    let done = loop {
+        let current = worker_get(&h, &bot_id, &worker.id).await;
+        if current.state == BotWorkerState::Completed {
+            break current;
+        }
+        if current.pending_count > 0 && !approved {
+            let view = expect_bot(
+                ask_bots(
+                    &h.client,
+                    BotRequest::Get {
+                        bot_ref: bot_id.clone(),
+                    },
+                )
+                .await,
+            );
+            let pending = view
+                .pending
+                .iter()
+                .find(|item| {
+                    item.state == leveler_client_protocol::bot::BotInteractionState::Pending
+                })
+                .expect("pending approval");
+            assert_eq!(pending.tool.as_deref(), Some("write"));
+            h.client
+                .send(ClientCommand::ApprovalDecision {
+                    request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+                    decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+                    session_id: pending.session_id.clone(),
+                })
+                .await
+                .expect("approve once");
+            approved = true;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker stuck: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let workspace = PathBuf::from(&done.workspace.path);
+    assert!(workspace.join("inside.txt").exists());
+    let worker_root = workspace.parent().unwrap();
+    assert!(
+        !worker_root.join("outside.txt").exists(),
+        "a Worker write must not escape its hard write root"
+    );
+    // A symlink pointing outside the workspace cannot be offered as evidence.
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), workspace.join("link.txt")).unwrap();
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker.id.clone(),
+                    path: "link.txt".into(),
+                }],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("symlink"), "{message}");
+}
+
+#[tokio::test]
+async fn archive_delete_block_on_active_worker_and_pause_cancel_active_settles_it() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("hold", release.clone())]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        MockServer::start(vec![]).await,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Lifecycle Guard").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Live work", "active worker", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Live worker",
+            "Hold.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::Archive {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(
+        message.contains("Worker") || message.contains("running"),
+        "{message}"
+    );
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::Delete {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(
+        message.contains("Worker") || message.contains("running"),
+        "{message}"
+    );
+    let paused = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot_id.clone(),
+                cancel_active: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        paused.lifecycle,
+        leveler_client_protocol::bot::BotLifecycle::Paused
+    );
+    let cancelled = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    assert_eq!(
+        cancelled.result.as_ref().unwrap().state,
+        BotWorkerState::Cancelled
+    );
+    assert!(
+        cancelled
+            .cancel_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("paused")
+    );
+    wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    release.notify_waiters();
+}
+
+#[tokio::test]
+async fn shared_workspace_requires_user_choice_and_serializes_one_active_worker() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("hold", release.clone())]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        MockServer::start(vec![]).await,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Shared Workspace").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Shared edits", "single shared writer", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Shared writer",
+            "Hold.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Shared,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(
+        worker.workspace.kind,
+        leveler_client_protocol::bot_work::BotWorkerWorkspaceKind::Shared
+    );
+    assert_eq!(
+        dunce::canonicalize(PathBuf::from(&worker.workspace.path)).unwrap(),
+        dunce::canonicalize(&h.workspace_path).unwrap()
+    );
+    let (code, message) = expect_error(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Second shared writer",
+            "Must be serialized.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Shared,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("shared"), "{message}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCancel {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    release.notify_waiters();
+}
+
+#[tokio::test]
+async fn idle_and_completed_work_trigger_no_model_requests_or_wake_loops() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![
+        gated_tool_response(
+            "eff-write",
+            "write",
+            serde_json::json!({"path": "done.txt", "content": "delivered\n"}),
+            release.clone(),
+        ),
+        goal_complete_response("wrote done.txt"),
+        text_response("Worker wrote done.txt."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Efficiency Supervisor").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Completed work stays quiet",
+        "no wake after Done",
+        vec![],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Efficient worker",
+            "Write done.txt and declare completion.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot_id.clone(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    release.notify_waiters();
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(worker_server.request_count(), 3);
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    // The Worker terminal event was never delivered while paused.
+    assert_eq!(worker_server.request_count(), 3);
+
+    // A human closes the task while the Bot is paused, with verified evidence.
+    let done = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![
+                    BotTaskEvidence::Worker {
+                        worker_id: worker.id.clone(),
+                    },
+                    BotTaskEvidence::File {
+                        worker_id: worker.id.clone(),
+                        path: "done.txt".into(),
+                    },
+                ],
+                user_acceptance: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(done.state, BotTaskState::Done);
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Resume {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    // The driver wakes on Resume, sees the stale event for the Done task and
+    // ignores it: no main turn and no provider request.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        0,
+        "a completed task must not wake the main Bot"
+    );
+    let snapshot = h.client.snapshot(&chat).await.unwrap();
+    assert!(
+        snapshot.messages.is_empty(),
+        "no wake row for a completed task: {:?}",
+        snapshot.messages
+    );
+
+    // Repeated reads, bounded waits and idle lifecycle notifications never call
+    // a model, even with settled work present.
+    for _ in 0..5 {
+        let _ = expect_task(
+            ask_bots(
+                &h.client,
+                BotRequest::TaskGet {
+                    bot_ref: bot_id.clone(),
+                    task_id: task.id.clone(),
+                },
+            )
+            .await,
+        );
+        let _ = ask_bots(
+            &h.client,
+            BotRequest::TaskList {
+                bot_ref: bot_id.clone(),
+                include_closed: true,
+            },
+        )
+        .await;
+        let _ = ask_bots(
+            &h.client,
+            BotRequest::WorkerList {
+                bot_ref: bot_id.clone(),
+                task_id: Some(task.id.clone()),
+                include_closed: true,
+            },
+        )
+        .await;
+        let _ = worker_get(&h, &bot_id, &worker.id).await;
+        let _ = ask_bots(
+            &h.client,
+            BotRequest::WorkerResult {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+            },
+        )
+        .await;
+        let _ = ask_bots(
+            &h.client,
+            BotRequest::WorkerWait {
+                bot_ref: bot_id.clone(),
+                worker_ids: vec![worker.id.clone()],
+                timeout_ms: 150,
+            },
+        )
+        .await;
+    }
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot_id.clone(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Resume {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        worker_server.request_count(),
+        3,
+        "idle queries and waits must not call a model"
+    );
+    assert_eq!(
+        h.main_server.request_count(),
+        0,
+        "an idle Bot must not call a model"
+    );
+    let after = worker_get(&h, &bot_id, &worker.id).await;
+    assert_eq!(after.state, BotWorkerState::Completed, "{completed:?}");
+    assert_eq!(after.attempt, 1);
+}
+
+#[tokio::test]
+async fn worker_concurrency_limit_is_bounded_and_cancel_releases_a_slot() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![gated_plain_response(
+        "first worker holding",
+        release.clone(),
+    )])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Bounded Supervisor").await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Bounded workers",
+        "at most four active",
+        vec![],
+    )
+    .await;
+    let mut workers = Vec::new();
+    for index in 0..4 {
+        let worker = expect_worker(
+            create_worker_via_request(
+                &h,
+                &bot_id,
+                &task.id,
+                &format!("Worker {index}"),
+                "Hold the turn open.",
+                Some(CommandId::generate()),
+                Some(ModelRef::parse("mockw/m2").unwrap()),
+                BotWorkerWorkspaceRequest::Default,
+                false,
+            )
+            .await,
+        );
+        workers.push(worker);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while worker_server.request_count() < 4 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "four Worker turns must start"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (code, message) = expect_error(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Fifth worker",
+            "Must be refused by the per-task limit.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("concurrency limit"), "{message}");
+    assert!(message.contains("task 4/4"), "{message}");
+    assert_eq!(
+        worker_server.request_count(),
+        4,
+        "the refused Worker must not reach a model"
+    );
+
+    // Cancelling one active Worker settles it and frees exactly one slot.
+    expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerCancel {
+                bot_ref: bot_id.clone(),
+                worker_id: workers[0].id.clone(),
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &workers[0].id, BotWorkerState::Cancelled).await;
+    let fifth = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Replacement worker",
+            "Runs after a slot was released.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert!(
+        fifth.state.is_active() || fifth.state.is_preparing(),
+        "{fifth:?}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while worker_server.request_count() < 5 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    for worker in workers.iter().skip(1).chain(std::iter::once(&fifth)) {
+        expect_worker(
+            ask_bots(
+                &h.client,
+                BotRequest::WorkerCancel {
+                    bot_ref: bot_id.clone(),
+                    worker_id: worker.id.clone(),
+                    request_id: Some(CommandId::generate()),
+                },
+            )
+            .await,
+        );
+        wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    }
+    release.notify_waiters();
+    let task_view = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(task_view.state, BotTaskState::Waiting);
+    assert!(
+        task_view
+            .workers
+            .iter()
+            .all(|worker| worker.state == BotWorkerState::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn takeover_is_human_only_and_blocks_bot_continue_until_release() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("initial attempt done"),
+        text_response("Initial attempt finished."),
+        goal_complete_response("human-directed attempt done"),
+        text_response("Human-directed attempt finished."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![text_response("auto wake consumed")]).await;
+    let h = harness_with_server(main_server, &worker_server).await;
+    let bot = create_bot(&h, "Takeover Supervisor").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Takeover work", "user control wins", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Takeover worker",
+            "Complete the initial attempt.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(worker_server.request_count(), 2);
+    let session = completed.session_id.clone().unwrap();
+    // Let the Worker terminal's automatic wake turn settle first.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while h.main_server.request_count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker wake never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        if snapshot.status != "running" && !snapshot.messages.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "wake turn never settled"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The trusted human takes over; expected_version guards the CAS.
+    // A stale expected_version cannot silently succeed.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerTakeover {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                release: false,
+                expected_version: Some(completed.version + 999),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict", "{message}");
+    let taken = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerTakeover {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                release: false,
+                expected_version: Some(completed.version),
+            },
+        )
+        .await,
+    );
+    assert_eq!(taken.controlled_by, "user:local");
+
+    // The Bot's real worker_control tool is refused while the user owns it.
+    h.main_server
+        .push(tool_call_response(
+            "bot-continue-taken-over",
+            "worker_control",
+            serde_json::json!({
+                "action": "continue",
+                "worker_id": worker.id.to_string(),
+                "content": "Bot tries to continue a Worker under user control."
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response(
+            "The Bot could not control the taken-over Worker.",
+        ))
+        .await;
+    submit_main_turn(&h.client, &chat, "Try to continue the taken-over Worker.").await;
+    assert_eq!(
+        worker_server.request_count(),
+        2,
+        "a Bot tool call must not start an attempt on a taken-over Worker"
+    );
+    let after_refusal = worker_get(&h, &bot_id, &worker.id).await;
+    assert_eq!(after_refusal.attempt, 1);
+    assert_eq!(after_refusal.controlled_by, "user:local");
+
+    // The human can continue the same Worker session while in control.
+    let human_continue = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerContinue {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                request_id: Some(CommandId::generate()),
+                content: "Human asks for a second attempt.".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(human_continue.attempt, 2);
+    let completed2 = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(completed2.attempt, 2);
+    assert_eq!(completed2.session_id, Some(session));
+    assert_eq!(worker_server.request_count(), 4);
+
+    // Release returns control to the Bot.
+    let released = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerTakeover {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                release: true,
+                expected_version: Some(completed2.version),
+            },
+        )
+        .await,
+    );
+    assert_eq!(released.controlled_by, "bot");
+}
