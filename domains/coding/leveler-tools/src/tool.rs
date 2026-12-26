@@ -122,6 +122,12 @@ pub struct ExecutionResources {
     /// model round of one turn sends the same bytes and the provider's prefix
     /// cache stays valid across rounds.
     pub memory_index: Option<Arc<str>>,
+    /// Query-dependent knowledge recall for this turn (for example MindSpace
+    /// hits chosen from the newest user message). Unlike the stable memory
+    /// index it changes when the user's query changes, so it is carried after
+    /// the transcript as request-ephemeral context instead of changing the
+    /// cached system prefix between turns.
+    pub recall_brief: Option<Arc<str>>,
     /// Host custody of credentials the user captured in this runtime. `None`
     /// when no runtime owns a vault (eval, standalone tool tests), in which
     /// case the broker tools refuse rather than inventing a store.
@@ -669,6 +675,7 @@ impl ToolContext {
                 output_lease: None,
                 memory: None,
                 memory_index: None,
+                recall_brief: None,
                 secret_vault: None,
                 media_store: None,
             },
@@ -1157,6 +1164,17 @@ impl ToolContext {
     /// The memory index this turn was composed with, if memory is exposed.
     pub fn memory_index(&self) -> Option<&Arc<str>> {
         self.execution.memory_index.as_ref()
+    }
+
+    /// Attach the query-dependent knowledge recall brief for this turn.
+    pub fn with_recall_brief(mut self, brief: Arc<str>) -> Self {
+        self.execution.recall_brief = Some(brief);
+        self
+    }
+
+    /// The query-dependent recall brief this turn was composed with.
+    pub fn recall_brief(&self) -> Option<&Arc<str>> {
+        self.execution.recall_brief.as_ref()
     }
 
     /// Attach this call's attention signal. The host stamps this from the

@@ -481,6 +481,24 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         bot_b_body.contains(marker),
         "authorized Bot reads the shared note"
     );
+    {
+        let parsed: serde_json::Value = serde_json::from_str(bot_b_body).unwrap();
+        let messages = parsed["messages"].as_array().expect("messages array");
+        let leading_system = messages[0]["content"].as_str().unwrap_or("");
+        assert!(
+            !leading_system.contains(marker),
+            "query-specific MindSpace recall must not sit in the cached system prefix: {leading_system}"
+        );
+        let trailing_recall = messages.iter().skip(1).any(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains(marker))
+        });
+        assert!(
+            trailing_recall,
+            "the recall brief must travel after the transcript as request-ephemeral context: {bot_b_body}"
+        );
+    }
     assert!(
         bot_b_body.contains("lower authority than the Runtime contract"),
         "SOUL priority is stated in the request"

@@ -3284,6 +3284,21 @@ impl Executor {
                 format!("\n\n{index}"),
             ));
         }
+        // Query-dependent recall (MindSpace hits chosen from the newest user
+        // message) changes between turns when the topic changes. Placing it
+        // ahead of the transcript would invalidate the provider prefix cache
+        // for the whole conversation; attach it per request after the
+        // transcript instead, like the identity reminder.
+        if let Some(brief) = self.tool_context.recall_brief() {
+            segments.push(PromptSegment::control(
+                "knowledge_recall",
+                PromptSource::MemoryIndex,
+                PromptAuthority::AdvisoryContext,
+                SegmentLifecycle::RequestEphemeral,
+                false,
+                format!("\n\n{brief}"),
+            ));
+        }
         segments
     }
 
@@ -5859,6 +5874,37 @@ mod authority_classification {
                 .trailing_text()
                 .contains("CURRENT IDENTITY REMINDER"),
             "the current reminder must follow the transcript on the control channel"
+        );
+    }
+
+    #[test]
+    fn knowledge_recall_brief_is_ephemeral_trailing_context_not_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = parent(dir.path());
+        executor.tool_context = executor
+            .tool_context
+            .clone()
+            .with_recall_brief(Arc::from("MindSpace knowledge recall (test)"));
+        let context = executor.turn_control_context("inspect", "inspect", false);
+        let recall = context
+            .blocks
+            .iter()
+            .find(|segment| segment.name == "knowledge_recall")
+            .expect("recall block");
+        assert_eq!(recall.lifecycle, SegmentLifecycle::RequestEphemeral);
+        assert_eq!(recall.authority, PromptAuthority::AdvisoryContext);
+        assert_eq!(recall.source, PromptSource::MemoryIndex);
+        assert!(
+            !context
+                .prefix_text()
+                .contains("MindSpace knowledge recall (test)"),
+            "query-specific recall must not change the cached prefix between turns"
+        );
+        assert!(
+            context
+                .trailing_text()
+                .contains("MindSpace knowledge recall (test)"),
+            "recall brief must follow the transcript on the control channel"
         );
     }
 

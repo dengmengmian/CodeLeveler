@@ -2876,7 +2876,7 @@ impl Application {
                     )
                     .await
                 {
-                    Some(brief) => tool_context.with_memory_index(brief),
+                    Some(brief) => tool_context.with_recall_brief(brief),
                     None => tool_context,
                 }
             } else {
@@ -2894,7 +2894,7 @@ impl Application {
                     .prompt_brief(session_scope, recall_query)
                     .await
                 {
-                    Some(brief) => tool_context.with_memory_index(brief),
+                    Some(brief) => tool_context.with_recall_brief(brief),
                     None => tool_context,
                 }
             } else {
