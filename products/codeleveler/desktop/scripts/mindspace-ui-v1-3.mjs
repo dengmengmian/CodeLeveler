@@ -158,6 +158,9 @@ const crlfFirst = '---\r\nmkp_version: 1\r\nmkp_space: ' + spaceId + '\r\nmkp_no
 await writeFile(path.join(vault, nCrlf.path), crlfFirst);
 const crlfInfo = parseFrontmatter(crlfFirst);
 const nInvalid = cliNote('无效YAML笔记', '03-Knowledge', '# 无效YAML笔记\n\n占位。\n');
+// Keep more than one revision so the unsynchronized-file restore guard is exercised.
+await writeFile(path.join(vault, nInvalid.path), fmBlock(nInvalid.node_id, '无效YAML笔记') + '# 无效YAML笔记\n\n修改后的占位内容。\n');
+runCli(['mindspace', 'reconcile', '--vault', vault, '--state', state, '--json']);
 const invalidBytes = `---\nmkp_version: 1\nmkp_space: ${spaceId}\nmkp_node: ${nInvalid.node_id}\nmkp_title: "未闭合\nmkp_status: active\n---\n# 无效YAML笔记\n\n格式非法时必须保留完整源码。\n`;
 await writeFile(path.join(vault, nInvalid.path), invalidBytes);
 const nPermission = cliNote('权限笔记', '03-Knowledge', '# 权限笔记\n\n初始权限内容。\n');
@@ -754,7 +757,7 @@ try {
     return {
       mode: article?.dataset.mode,
       text: article?.innerText ?? '',
-      warning: article?.querySelector('.ms-banner-warning')?.innerText ?? '',
+      warning: [...article.querySelectorAll('.ms-banner-warning')].map(el => el.innerText).join('\n'),
       invalidSource: Boolean(article?.querySelector('.ms-invalid-source')),
       properties: Boolean(article?.querySelector('.ms-properties')),
     };
@@ -768,7 +771,13 @@ try {
       && !invalidRead.text.includes('mkp_title:')
       && invalidDisk === invalidBytes,
     invalidRead);
-  await clickMode('编辑');
+  const outOfSync = await page.locator('.ms-mode-btn[data-note-mode="edit"]').isDisabled();
+  assert.ok(outOfSync && invalidRead.warning.includes('同步'));
+  await clickMode('源码');
+  await page.waitForFunction(() => document.querySelectorAll('.cm-line.cm-src-hidden-managed').length >= 3);
+  await page.locator('.ms-note-view .cm-content').click();
+  await page.keyboard.insertText('DO_NOT_WRITE_UNSYNCED');
+  await page.keyboard.press('Meta+s');
   const invalidEdit = await page.evaluate(() => ({
     mode: document.querySelector('.ms-note-view')?.dataset.mode,
     hidden: [...document.querySelectorAll('.ms-note-view .cm-line.cm-src-hidden-managed')].map(line => ({ text: line.textContent.trim(), display: getComputedStyle(line).display })),
@@ -777,13 +786,24 @@ try {
   }));
   record('a_invalid_yaml_source_hides_managed_lines_and_keeps_raw_bytes',
     invalidEdit.mode === 'source'
+      && await page.locator('.ms-note-view .cm-content[aria-readonly=true]').count() === 1
+      && !await page.locator('.ms-toolbar .ms-save-saved').count()
+      && !await page.locator('.ms-note-view [contenteditable=true]').count()
       && invalidEdit.hidden.length >= 3
       && invalidEdit.hidden.every(line => line.display === 'none')
       && invalidEdit.hidden.some(line => line.text.startsWith('mkp_title:'))
+      && !invalidEdit.visibleText.includes('DO_NOT_WRITE_UNSYNCED')
       && !invalidEdit.visibleText.includes('mkp_version:')
       && !invalidEdit.visibleText.includes('mkp_title:')
       && (await readFileText(nInvalid.path)) === invalidBytes,
     invalidEdit);
+  await page.getByRole('tab', { name: '历史', exact: true }).click();
+  await page.locator('.ms-revision-row').nth(1).click();
+  const restore = page.getByRole('button', { name: '恢复此版本', exact: true });
+  await restore.waitFor();
+  record('a_unsynced_version_cannot_be_restored_over_an_external_edit',
+    await restore.isDisabled() && (await readFileText(nInvalid.path)) === invalidBytes);
+  await page.getByRole('tab', { name: '关联', exact: true }).click();
 
   // ============================================== Scenario B: CAS conflict
   mark('scenario-b-conflict');

@@ -875,7 +875,7 @@ export function createMindspaceWorkspace(ctx) {
     note.error = null;
     const key = tabKeyFor('note', nodeId);
     if (!hasPendingDraft(note)) updateTabTitle(key, node.node.title || node.node.path || '笔记');
-    if (statusBrowsing() || node.content_truncated || (node.content_out_of_sync && !hasPendingDraft(note))) note.mode = 'read';
+    if (statusBrowsing() || node.content_truncated || (node.content_out_of_sync && note.mode !== 'source')) note.mode = 'read';
     const changed = !previous
       || previous.content_out_of_sync !== node.content_out_of_sync
       || previous.content !== node.content
@@ -989,7 +989,7 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (next !== 'read') {
       if (!note.detail) return;
-      if (note.detail.content_out_of_sync) {
+      if (next === 'edit' && note.detail.content_out_of_sync) {
         toast('文件在别处有改动，请先重新读取并确认同步状态。', { tone: 'warning' });
         return;
       }
@@ -1350,7 +1350,7 @@ export function createMindspaceWorkspace(ctx) {
   function adoptConflictBase(nodeId) {
     const note = ensureNoteState(nodeId);
     const conflict = note.conflict;
-    if (!statusActive() || !conflict?.actualHash || !conflict.actualRevisionId || conflict.serverContent == null) return;
+    if (!statusActive() || note.detail?.content_out_of_sync || !conflict?.actualHash || !conflict.actualRevisionId || conflict.serverContent == null) return;
     cancelNoteRead(note);
     clearNoteSaveTimer(note);
     note.baseHash = conflict.actualHash;
@@ -1441,8 +1441,7 @@ export function createMindspaceWorkspace(ctx) {
   function restoreRevision(nodeId, revisionId) {
     const note = ensureNoteState(nodeId);
     const node = note.detail?.node;
-    if (!node) return;
-    if (!statusActive()) return;
+    if (!node || !statusActive() || note.detail.content_out_of_sync) return;
     if (hasPendingDraft(note)) {
       toast('当前有未保存草稿；请先保存或放弃草稿，再恢复历史版本。', { tone: 'warning', holdMs: 3200 });
       return;
@@ -1453,6 +1452,12 @@ export function createMindspaceWorkspace(ctx) {
       confirm: '恢复', cancel: '取消',
     }).then(ok => {
       if (!ok) return;
+      if (state.notes[nodeId] !== note || !statusActive() || note.detail?.content_out_of_sync
+        || hasPendingDraft(note) || note.detail?.node?.content_hash !== node.content_hash
+        || note.detail.node.current_revision_id !== node.current_revision_id) {
+        toast('笔记已发生变化，未恢复历史版本。请重新核对。', { tone: 'warning' });
+        return;
+      }
       sendAction(withSpace({
         type: 'restore_mind_space_revision',
         node_id: node.node_id, revision_id: revisionId,
@@ -4795,7 +4800,8 @@ export function createMindspaceWorkspace(ctx) {
           const button = el('button', `ms-mode-btn${currentMode === mode ? ' active' : ''}`, label);
           button.type = 'button';
           button.dataset.noteMode = mode;
-          button.disabled = mode !== 'read' && (statusBrowsing() || Boolean(note.detail?.content_truncated || note.detail?.content_out_of_sync));
+          button.disabled = (mode !== 'read' && (statusBrowsing() || Boolean(note.detail?.content_truncated)))
+            || (mode === 'edit' && Boolean(note.detail?.content_out_of_sync));
           button.setAttribute('aria-pressed', String(currentMode === mode));
           button.title = title;
           button.addEventListener('click', () => setNoteMode(active.id, mode));
@@ -4803,7 +4809,7 @@ export function createMindspaceWorkspace(ctx) {
         }
         right.append(modeSwitch);
         const saveStatus = noteSaveStatus(note);
-        if (currentMode !== 'read' || saveStatus.state !== 'saved') {
+        if ((currentMode !== 'read' && !note.detail?.content_out_of_sync) || saveStatus.state !== 'saved') {
           const pill = el('span', `ms-save-label ms-pill ms-pill-${saveStatus.tone} ms-save-${saveStatus.key}`, `● ${saveStatus.label}`);
           pill.dataset.saveStatus = saveStatus.key;
           pill.setAttribute('role', 'status');
@@ -5257,7 +5263,7 @@ export function createMindspaceWorkspace(ctx) {
         el('span', 'ms-revision-reason', reasonText),
         el('span', 'ms-muted ms-small', `${actorText} · ${formatTime(revision.created_at)}`),
       );
-      if (current) row.append(badge('当前', 'ok'));
+      if (current) row.append(detail.content_out_of_sync ? badge('上次同步') : badge('当前', 'ok'));
       row.addEventListener('click', () => selectRevision(nodeId, revision.revision_id));
       scroll.append(row);
     }
@@ -5274,8 +5280,9 @@ export function createMindspaceWorkspace(ctx) {
       if (rev.revision.revision_id !== summary.current_revision_id) {
         const restore = el('button', 'button secondary small', '恢复此版本');
         restore.type = 'button';
-        restore.disabled = !statusActive() || Boolean(state.action) || hasPendingDraft(note);
-        restore.title = note.dirty ? '请先保存或放弃当前草稿，再恢复历史版本' : '以当前哈希与修订为基线，把此版本恢复为新的恢复修订';
+        restore.disabled = !statusActive() || Boolean(state.action) || hasPendingDraft(note) || Boolean(detail.content_out_of_sync);
+        restore.title = detail.content_out_of_sync ? '请先同步文件，再恢复历史版本'
+          : hasPendingDraft(note) ? '请先处理当前草稿，再恢复历史版本' : '将此版本恢复为新的修订';
         restore.addEventListener('click', () => restoreRevision(nodeId, rev.revision.revision_id));
         box.append(restore);
       }

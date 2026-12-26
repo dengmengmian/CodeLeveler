@@ -319,9 +319,10 @@ export function renderNoteView(ws, host, nodeId) {
       warning.setAttribute('role', 'alert');
       warning.append(
         iconNode('alert', { size: 14 }),
-        el('span', undefined, `文档 Frontmatter 无法解析：${fm.errorMessage || '格式无效'}。原始内容已保留，没有被当作正文覆盖。`),
+        el('span', undefined, `文档 Frontmatter 无法解析：${(fm.errorMessage || '格式无效').replace(/。$/, '')}。原始内容已保留，没有被当作正文覆盖。`),
       );
-      const source = el('button', 'button secondary small', '查看可修复区域');
+      const source = el('button', 'button secondary small', note.detail?.content_out_of_sync ? '查看只读源码' : '查看可修复区域');
+      source.disabled = ws.statusBrowsing() || Boolean(note.detail?.content_truncated);
       source.type = 'button';
       source.addEventListener('click', () => ws.setNoteMode(nodeId, 'source'));
       warning.append(source);
@@ -719,7 +720,7 @@ export function renderNoteView(ws, host, nodeId) {
     if (ws.statusActive() && conflict.actualHash && conflict.actualRevisionId && conflict.serverContent != null) {
       const adopt = el('button', 'button primary small', '以服务器版本为基线保存草稿');
       adopt.type = 'button';
-      adopt.disabled = busy;
+      adopt.disabled = busy || Boolean(state.detail?.content_out_of_sync);
       adopt.addEventListener('click', () => ws.adoptConflictBase(nodeId));
       actions.append(adopt);
     }
@@ -775,8 +776,9 @@ export function renderNoteView(ws, host, nodeId) {
 
     const content = documentFor(note);
     const fm = parseFrontmatter(content);
-    const readOnly = ws.statusBrowsing() || detail.content_truncated;
-    const mode = readOnly || note.mode === 'read' ? 'read'
+    const preview = ws.statusBrowsing() || detail.content_truncated;
+    const readOnly = preview || Boolean(detail.content_out_of_sync);
+    const mode = preview || note.mode === 'read' || (readOnly && note.mode !== 'source') ? 'read'
       : fm.hasFrontmatter && !fm.valid ? 'source' : note.mode;
     const title = getTitle(content, summary.title || summary.path || '未命名笔记');
     currentTitle = title;
@@ -821,7 +823,9 @@ export function renderNoteView(ws, host, nodeId) {
       reload.addEventListener('click', () => ws.reloadNote(nodeId));
       warning.append(el('span', 'ms-banner-text', note.dirty
         ? '文件已在别处修改。草稿已保留，请在同步后核对差异。'
-        : '文件已在别处修改，正在等待版本同步。当前仅供预览。'), reload);
+        : fm.hasFrontmatter && !fm.valid
+          ? '文件属性有误，无法同步。请在原文件中修复格式后重新读取。'
+          : '文件已在别处修改，正在等待版本同步。当前仅供预览。'), reload);
       article.append(warning);
     }
     if (note.conflict) article.append(renderConflict(note));
@@ -840,7 +844,10 @@ export function renderNoteView(ws, host, nodeId) {
     }
 
     const editingSource = mode === 'source';
-    const titleInput = el('h1', 'ms-doc-title ms-inline-title');
+    if (readOnly) {
+      article.append(el('h1', 'ms-doc-title', title));
+    } else {
+      const titleInput = el('h1', 'ms-doc-title ms-inline-title');
       titleInput.contentEditable = 'true';
       titleInput.spellcheck = false;
       titleInput.setAttribute('role', 'textbox');
@@ -890,6 +897,7 @@ export function renderNoteView(ws, host, nodeId) {
       });
       titleInput.addEventListener('blur', commitTitle);
       article.append(titleInput);
+    }
     if (!editingSource) {
       buildProperties(article, content);
     }

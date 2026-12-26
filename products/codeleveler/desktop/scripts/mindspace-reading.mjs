@@ -14,7 +14,6 @@ const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ms-reading-'))
 const out = process.env.LEVELER_READING_OUTPUT;
 const size = process.env.LEVELER_READING_SIZE || 'mixed';
 assert.ok(['mixed', '10000'].includes(size));
-const title = '发音练习手记';
 const errors = [];
 let app;
 let page;
@@ -28,8 +27,14 @@ async function shot(name) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
-try {
-  const fx = await ensureFixture({ binary, rootDir: temp, size });
+async function prepareReading(fx) {
+  // The large fixture is already at the vault scan limit. Measure a real
+  // existing note instead of silently adding three unindexed files.
+  if (size === '10000') {
+    const first = fx.nodes[0];
+    return { title: first.title, file: path.join(fx.vault, first.path), count: fx.nodes.length };
+  }
+  const title = '发音练习手记';
   const folder = path.join(fx.vault, '01-Projects', '语言练习');
   await mkdir(folder, { recursive: true });
   const file = path.join(folder, title + '.md');
@@ -47,6 +52,12 @@ try {
   ];
   for (const [name, body] of notes) await writeFile(path.join(folder, name + '.md'), '# ' + name + '\n\n' + body + '\n');
   fixtureCli(binary, fx, ['mindspace', 'reconcile', '--vault', fx.vault, '--state', fx.state, '--json']);
+  return { title, file, count: fx.nodes.length + notes.length };
+}
+
+try {
+  const fx = await ensureFixture({ binary, rootDir: temp, size });
+  const { title, file, count } = await prepareReading(fx);
   const env = {
     PATH: process.env.PATH, HOME: temp, USERPROFILE: temp, TMPDIR: temp, XDG_CACHE_HOME: path.join(temp, 'cache'),
     LEVELER_HOME: fx.home, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '6',
@@ -67,13 +78,14 @@ try {
   const homeMs = Date.now() - started;
   const project = page.locator('.ms-dir-row[title*="01-Projects"]').first();
   const label = await project.getAttribute('title');
-  if (size === 'mixed') assert.match(label, /3/);
+  if (size === 'mixed') assert.match(label, /3 篇笔记/);
+  else assert.match(label, /2,?000 篇笔记/);
   await project.click();
   assert.equal(await project.getAttribute('title'), label);
   const openStart = Date.now();
   await entry.click();
   await page.locator('.ms-note-view[data-mode=read] .ms-doc-body').waitFor();
-  console.log({ notes: fx.nodes.length + 3, homeMs, openMs: Date.now() - openStart, label });
+  console.log({ notes: count, homeMs, openMs: Date.now() - openStart, label });
   await shot('reading');
   const focus = page.locator('.ms-focus-mode');
   await focus.click();
