@@ -5,7 +5,7 @@
 //! recovery fact. This module wires the two: it creates Workers as independent
 //! root sessions through the ordinary session-creation path, drives their work
 //! through the ordinary submission path, observes their durable terminals, and
-//! delivers structured internal events back to the Bot's main conversation.
+//! delivers structured internal events back to the owning Bot conversation.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -16,7 +16,9 @@ use std::time::Duration;
 use leveler_client_protocol::InteractiveRuntimeClient;
 use leveler_client_protocol::UiTaskStatus;
 use leveler_client_protocol::bot::{BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState};
-use leveler_client_protocol::bot_automation::{BotAutomationRunId, BotAutomationUsage};
+use leveler_client_protocol::bot_automation::{
+    BotAutomationRunId, BotAutomationSource, BotAutomationUsage,
+};
 use leveler_client_protocol::bot_work::{
     BOT_TASK_ACCEPTANCE_DESCRIPTION_MAX_CHARS, BOT_TASK_ACCEPTANCE_MAX_ITEMS,
     BOT_TASK_DESCRIPTION_MAX_CHARS, BOT_TASK_EVIDENCE_MAX_ITEMS, BOT_TASK_TITLE_MAX_CHARS,
@@ -31,7 +33,7 @@ use leveler_client_protocol::{ClientError, CommandId, RuntimeEvent, SessionId};
 use leveler_local_transport::{
     CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
 };
-use leveler_model::{Message, Role};
+use leveler_model::{Message, Role, TranscriptOrigin};
 use leveler_storage::{EventRepository, MessageRepository, ModelRequestRepository};
 use leveler_vcs::GitWorkflow;
 use sha2::{Digest, Sha256};
@@ -42,10 +44,14 @@ use super::InProcessRuntimeClient;
 use crate::bot::BotError;
 use crate::bot::store::BotRecord;
 use crate::bot::work_store::{
-    BotTaskRecord, BotWorkerAttemptRecord, BotWorkerRecord, NewBotWorker, WorkerPatch,
+    BotEventRecord, BotTaskRecord, BotWorkerAttemptRecord, BotWorkerRecord, NewBotWorker,
+    WorkerPatch,
 };
 
 const USER_ACTOR: &str = "user:local";
+
+#[cfg(test)]
+mod workspace_tests;
 
 fn is_human(actor: &str) -> bool {
     actor == USER_ACTOR
@@ -399,41 +405,24 @@ impl InProcessRuntimeClient {
         session: Option<&SessionId>,
         request: BotRequest,
     ) -> Result<BotResponse, BotError> {
-        if !matches!(
-            &request,
-            BotRequest::TaskCreate { .. }
-                | BotRequest::TaskList { .. }
-                | BotRequest::TaskGet { .. }
-                | BotRequest::TaskUpdate { .. }
-                | BotRequest::TaskStart { .. }
-                | BotRequest::TaskSetState { .. }
-                | BotRequest::TaskComplete { .. }
-                | BotRequest::TaskCancel { .. }
-                | BotRequest::TaskReopen { .. }
-                | BotRequest::WorkerCreate { .. }
-                | BotRequest::WorkerList { .. }
-                | BotRequest::WorkerGet { .. }
-                | BotRequest::WorkerResult { .. }
-                | BotRequest::WorkerContinue { .. }
-                | BotRequest::WorkerCancel { .. }
-                | BotRequest::WorkerWait { .. }
-                | BotRequest::WorkerTakeover { .. }
-                | BotRequest::WorkerDismiss { .. }
-                | BotRequest::WorkerCleanup { .. }
-        ) {
-            return Err(BotError::invalid(
-                "this request is not part of the Bot work tool surface",
-            ));
+        let session = session.ok_or_else(|| BotError::blocked("missing Bot execution session"))?;
+        let store = self.bot_store()?;
+        let bot = actor
+            .strip_prefix("bot:")
+            .map(BotId::new)
+            .ok_or_else(|| BotError::blocked("missing Bot identity"))?;
+        if let Some(id) = store.group_for_session(session)?
+            && self.app.local_group(&id)?.sessions.get(&bot) != Some(session)
+        {
+            return Err(BotError::blocked("group membership has changed"));
         }
+        let visible = store.visible_work(&bot, session, &request)?;
         if matches!(
             request,
             BotRequest::WorkerCreate { .. }
                 | BotRequest::WorkerContinue { .. }
                 | BotRequest::TaskStart { .. }
         ) {
-            let session =
-                session.ok_or_else(|| BotError::blocked("missing Bot execution session"))?;
-            let store = self.bot_store()?;
             let task_id = match &request {
                 BotRequest::WorkerCreate { create, .. } => create.task_id.clone(),
                 BotRequest::WorkerContinue { worker_id, .. } => {
@@ -461,10 +450,17 @@ impl InProcessRuntimeClient {
                     .await
                     .map_err(|e| BotError::internal(e.to_string()))?;
                 self.enforce_run_budget(&store, &db, session, &run).await?;
-                Self::require_dispatchable_run(&store, run.id.as_str())?;
+                self.require_dispatchable_run(&store, run.id.as_str())
+                    .await?;
             }
         }
-        self.handle_bot_work_request(actor, request).await
+        let mut result = self.handle_bot_work_request(actor, request).await?;
+        match &mut result {
+            BotResponse::Tasks { tasks } => tasks.retain(|t| visible.contains(&t.id)),
+            BotResponse::Workers { workers } => workers.retain(|w| visible.contains(&w.task_id)),
+            _ => {}
+        }
+        Ok(result)
     }
 
     pub(super) async fn handle_bot_work_request(
@@ -581,7 +577,7 @@ impl InProcessRuntimeClient {
                 request_id,
                 create,
             } => {
-                self.work_worker_create(actor, &bot_ref, request_id, create)
+                self.work_worker_create(actor, &bot_ref, request_id, create, None)
                     .await
             }
             BotRequest::WorkerList {
@@ -1419,7 +1415,11 @@ impl InProcessRuntimeClient {
 
     // ── Worker handlers ─────────────────────────────────────────────────────
 
-    fn require_dispatchable_run(store: &crate::bot::BotStore, run: &str) -> Result<(), BotError> {
+    async fn require_dispatchable_run(
+        &self,
+        store: &crate::bot::BotStore,
+        run: &str,
+    ) -> Result<(), BotError> {
         let current = store
             .automation_run(&BotAutomationRunId::new(run.to_owned()))?
             .ok_or_else(|| BotError::blocked("automation run no longer exists"))?;
@@ -1428,7 +1428,74 @@ impl InProcessRuntimeClient {
                 "automation run is stopping or already terminal",
             ));
         }
+        // A scheduled turn's original admission is not authority to start
+        // another Worker after revocation or a change of execution scope.
+        if matches!(current.source, BotAutomationSource::Schedule { .. }) {
+            let owner = store
+                .get(&current.bot_id)?
+                .ok_or_else(|| BotError::blocked("owning Bot is unavailable"))?;
+            let rule = store
+                .automation(&current.automation_id)?
+                .filter(|rule| rule.bot_id == owner.id && rule.enabled)
+                .ok_or_else(|| BotError::blocked("scheduled automation is disabled or missing"))?;
+            self.verify_schedule_link(&owner, &rule, Some(&current.source))
+                .await?;
+        }
         Ok(())
+    }
+
+    pub(crate) async fn delegate_worker(
+        &self,
+        route: &crate::bot::groups::GroupRoute,
+        session: &SessionId,
+        target: &BotId,
+        actor: &str,
+        request_id: CommandId,
+        create: BotWorkerCreate,
+    ) -> Result<BotResponse, BotError> {
+        let store = self.bot_store()?;
+        let record = self
+            .app
+            .session_bot_record(session)
+            .await
+            .map_err(|e| BotError::blocked(e.to_string()))?
+            .ok_or_else(|| BotError::blocked("missing group session owner"))?;
+        self.validate_direct_task_session(&store, &record, session)
+            .await?;
+        let task = require_task(&store, &record.id, &create.task_id)?;
+        if task.execution_session_id.as_ref() != Some(session)
+            || task.origin_run_id.is_some()
+            || store.automation_for_session(session)?.is_some()
+            || is_human(actor)
+            || !route.targets.contains(target)
+            || !crate::bot::policy::tool_in_scope("worker_create", &record.config)
+        {
+            return Err(BotError::blocked(
+                "handoffs require a task owned by the current group session",
+            ));
+        }
+        let (delegation, _) =
+            self.app
+                .resolve_delegation(&route.group_id, session, &record.id, target)?;
+        if delegation.version != route.version {
+            return Err(BotError::conflict(
+                "group changed before delegation",
+                Some(delegation.version),
+            ));
+        }
+        if create.model.is_some() {
+            return Err(BotError::invalid(
+                "omit model for a group handoff; the member profile supplies it",
+            ));
+        }
+        self.work_worker_create(
+            actor,
+            record.id.as_str(),
+            Some(request_id),
+            create,
+            Some(delegation),
+        )
+        .await
     }
 
     async fn work_worker_create(
@@ -1437,6 +1504,7 @@ impl InProcessRuntimeClient {
         bot_ref: &str,
         request_id: Option<CommandId>,
         create: BotWorkerCreate,
+        delegation: Option<crate::bot::groups::Delegation>,
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self.work_deps(bot_ref, actor, "create a Worker").await?;
         let title = validate_title(&create.title, "worker title")?;
@@ -1470,7 +1538,7 @@ impl InProcessRuntimeClient {
             _ => {}
         }
         let fingerprint = if request_id.is_some() {
-            Some(super::bot_host::command_fingerprint(&serde_json::json!({
+            let mut payload = serde_json::json!({
                 "action": "worker_create",
                 "bot_id": record.id,
                 "task_id": create.task_id,
@@ -1480,7 +1548,11 @@ impl InProcessRuntimeClient {
                 "model": create.model,
                 "read_only": create.read_only,
                 "timeout_secs": create.timeout_secs,
-            }))?)
+            });
+            if let Some(d) = &delegation {
+                payload["handoff"] = serde_json::json!([d.group_id, d.source, d.recipient.id]);
+            }
+            Some(super::bot_host::command_fingerprint(&payload)?)
         } else {
             None
         };
@@ -1539,6 +1611,9 @@ impl InProcessRuntimeClient {
                 worker: Box::new(self.build_worker_view(&store, &worker).await?),
             });
         }
+        if let Some(run) = task.origin_run_id.as_deref() {
+            self.require_dispatchable_run(&store, run).await?;
+        }
         // Concurrency bounds apply only to a genuinely new Worker.
         let (bot_active, task_active, global_active) =
             store.active_worker_counts(&record.id, &create.task_id)?;
@@ -1562,8 +1637,16 @@ impl InProcessRuntimeClient {
         let plan = self
             .resolve_worker_workspace(&record, &bot_workspace, &create, actor, &worker_id)
             .await?;
-        let mode = record.config.permission_mode;
-        let model = create.model.clone().or_else(|| record.config.model.clone());
+        let snapshot = match &delegation {
+            Some(d) => crate::bot::policy::effective_worker_config(
+                &record.config,
+                &d.recipient.config,
+                create.read_only,
+            ),
+            None => record.config.clone(),
+        };
+        let mode = snapshot.permission_mode;
+        let model = create.model.clone().or_else(|| snapshot.model.clone());
         let new = NewBotWorker {
             id: worker_id.clone(),
             bot_id: record.id.clone(),
@@ -1580,14 +1663,15 @@ impl InProcessRuntimeClient {
             workspace_repo: plan.repo.clone(),
             model,
             permission_mode: mode,
-            config_snapshot: record.config.clone(),
+            config_snapshot: snapshot,
             read_only: create.read_only,
             timeout_secs: create.timeout_secs,
             created_by: actor.to_owned(),
             create_request_id: request_id.as_ref().map(ToString::to_string),
             create_fingerprint: fingerprint.clone(),
         };
-        let (worker, created) = store.insert_worker_with_receipt(&new, receipt)?;
+        let (worker, created) =
+            store.insert_worker_with_receipt(&new, delegation.as_ref(), receipt)?;
         let worker = if created {
             self.reconcile_task_from_workers(&store, &record.id, &create.task_id)
                 .await?;
@@ -1706,7 +1790,7 @@ impl InProcessRuntimeClient {
                     "this Worker has completed its automation handoff; take control to continue independently or dispatch a new Worker",
                 ));
             }
-            Self::require_dispatchable_run(&store, run)?;
+            self.require_dispatchable_run(&store, run).await?;
         }
         if !is_human(actor) && worker.takeover_by.is_some() {
             return Err(BotError::conflict(
@@ -2679,10 +2763,11 @@ impl InProcessRuntimeClient {
         record: &BotRecord,
         task: &BotTaskRecord,
     ) -> Result<PathBuf, BotError> {
-        let bot_workspace = self.worker_bot_workspace(record)?;
+        // Both paths were canonicalized at admission. Re-resolving both
+        // before comparing them would let one redirected root match itself.
+        let bot_workspace = PathBuf::from(&record.config.workspace);
         if let Some(task_workspace) = &task.workspace {
-            let task_workspace =
-                canonical_existing_dir(Path::new(task_workspace), "task workspace")?;
+            let task_workspace = Path::new(task_workspace);
             if task_workspace != bot_workspace {
                 return Err(BotError::blocked(format!(
                     "task workspace {} differs from Bot workspace {}; direct workspace evidence is unavailable (use Worker evidence)",
@@ -3597,6 +3682,44 @@ impl InProcessRuntimeClient {
             "LEVELER_TEST_BEFORE_WORKER_SUBMIT_BARRIER",
             b"before_worker_submit\n",
         );
+        // The driver recovers prepared Workers before reconciling parent
+        // runs. A crash after persisting the parent stop may have left the
+        // Worker itself untouched. Check only after observing any prior
+        // admission, and serialize a new submission with that stop intent.
+        let parent = store
+            .task(&worker.task_id)?
+            .and_then(|task| task.origin_run_id);
+        let admission = if let Some(run) = parent {
+            let guard = self.bot_automation_lock.lock().await;
+            let current = require_worker(store, &worker.bot_id, &worker.id)?;
+            if current.takeover_by.is_none()
+                && let Err(error) = self.require_dispatchable_run(store, &run).await
+            {
+                drop(guard);
+                let BotError::Blocked(reason) = error else {
+                    return Err(error);
+                };
+                self.settle_worker_outcome(
+                    store,
+                    &current,
+                    Some(&attempt),
+                    BotWorkerState::Cancelled,
+                    "cancelled".into(),
+                    None,
+                    Some(reason),
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(AttemptDeliveryOutcome::Settled);
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let content = self.worker_attempt_content(
             worker,
             &attempt.attempt_id,
@@ -3615,6 +3738,7 @@ impl InProcessRuntimeClient {
                 false,
             )
             .await;
+        drop(admission);
         let latest = {
             let facts = db
                 .session_facts_for(&session)
@@ -4700,6 +4824,9 @@ impl InProcessRuntimeClient {
     }
 
     async fn drive_bot_work(self: &Arc<Self>) {
+        let Some(workspace) = self.app.bot_workspace_key() else {
+            return;
+        };
         let store = match self.bot_store() {
             Ok(store) => store,
             Err(error) => {
@@ -4707,7 +4834,7 @@ impl InProcessRuntimeClient {
                 return;
             }
         };
-        match store.active_workers() {
+        match store.active_workers(&workspace) {
             Ok(active) => {
                 for worker in active {
                     match self.reconcile_worker(&store, &worker.id).await {
@@ -4735,7 +4862,7 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list active Workers"),
         }
-        match store.pending_event_bots() {
+        match store.pending_event_bots(&workspace) {
             Ok(bots) => {
                 for bot_id in bots {
                     if let Err(error) = self.deliver_pending_events_for_bot(&store, &bot_id).await {
@@ -4749,7 +4876,7 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list pending events"),
         }
-        if let Err(error) = self.drive_bot_automations(&store).await {
+        if let Err(error) = self.drive_bot_automations(&store, &workspace).await {
             tracing::warn!(%error, "Bot work driver: automation pass failed");
         }
     }
@@ -4853,9 +4980,41 @@ impl InProcessRuntimeClient {
         if events.is_empty() {
             return Ok(());
         }
-        let Some(main_session) = self.default_bot_session(bot_id).await? else {
-            return Ok(());
-        };
+        // A group session remains identifiable after a member is removed
+        // or the group dissolves. Never fall back to Home for such a task.
+        let home = self.default_bot_session(bot_id).await?;
+        let mut batches: HashMap<SessionId, Vec<BotEventRecord>> = HashMap::new();
+        for event in events {
+            let Some(task) = store.task(&event.task_id)? else {
+                store.ignore_events_for_task(&event.task_id)?;
+                continue;
+            };
+            let session = match task.execution_session_id {
+                Some(session) if store.group_for_session(&session)?.is_some() => session,
+                _ => {
+                    let Some(session) = home.clone() else {
+                        continue;
+                    };
+                    session
+                }
+            };
+            batches.entry(session).or_default().push(event);
+        }
+        for (session, batch) in batches {
+            self.deliver_event_batch(store, &bot, session, batch)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn deliver_event_batch(
+        self: &Arc<Self>,
+        store: &crate::bot::BotStore,
+        bot: &BotRecord,
+        main_session: SessionId,
+        events: Vec<BotEventRecord>,
+    ) -> Result<(), BotError> {
+        let bot_id = &bot.id;
         // Resolve events left delivering by a crash or failed process: only a
         // durable transcript marker proves delivery; otherwise they are safe to
         // retry because the wake turn was never admitted/recorded.
@@ -4870,6 +5029,7 @@ impl InProcessRuntimeClient {
                 }
             }
         }
+        let mut retry = HashSet::new();
         for (request_id, ids) in delivering {
             let marker = ids
                 .first()
@@ -4880,15 +5040,38 @@ impl InProcessRuntimeClient {
                 store.mark_events_delivered(&request_id)?;
             } else {
                 store.reset_events_pending(&ids, &request_id)?;
+                retry.extend(ids);
             }
         }
-        let events = store.pending_events_for_bot(bot_id)?;
+        let origin = if let Some(group) = store.group_for_session(&main_session)? {
+            if self.app.bot_workspace_key().as_deref() != Some(bot.config.workspace.as_str()) {
+                return Ok(());
+            }
+            let active = store
+                .groups(&bot.config.workspace, Some(&group))?
+                .iter()
+                .any(|g| g.sessions.get(bot_id) == Some(&main_session));
+            if !active {
+                for event in events {
+                    store.ignore_events_for_task(&event.task_id)?;
+                }
+                return Ok(());
+            }
+            TranscriptOrigin::DomainNotice {
+                tag: "codeleveler.bot_worker_event"
+                    .to_string()
+                    .try_into()
+                    .expect("qualified Bot worker event tag"),
+            }
+        } else {
+            TranscriptOrigin::UserInput
+        };
         let mut deliverable = Vec::new();
         let mut stale_tasks: HashSet<BotTaskId> = HashSet::new();
         for event in events {
             match store.task(&event.task_id)? {
                 Some(task) if !task.state.is_terminal() && !task.cancel_requested => {
-                    if event.state == "pending" {
+                    if event.state == "pending" || retry.contains(&event.id) {
                         deliverable.push(event);
                     }
                 }
@@ -4956,14 +5139,13 @@ impl InProcessRuntimeClient {
              done: verify deliverables and acceptance requirements before task_manage complete, \
              and do not repeat work whose current Worker state already records it.",
         );
-        let command_id = CommandId::new(request_id.clone());
         hit_worker_crash_barrier("LEVELER_TEST_BEFORE_BOT_WAKE_BARRIER", b"before_bot_wake\n");
         let result = self
-            .handle_submit_message(
+            .submit_content_with_origin(
                 main_session.clone(),
                 lines,
                 Vec::new(),
-                Some(&command_id),
+                origin,
                 None,
                 Vec::new(),
                 false,
@@ -5100,6 +5282,11 @@ fn verify_file_in_workspace(
     validate_relative_path(relative)?;
     let canonical_workspace = dunce::canonicalize(workspace)
         .map_err(|error| format!("{label} {} is unavailable: {error}", workspace.display()))?;
+    if canonical_workspace != workspace {
+        return Err(format!(
+            "{label} was redirected; file evidence is unavailable"
+        ));
+    }
     if !canonical_workspace.is_dir() {
         return Err(format!(
             "{label} {} is not a directory",

@@ -9,8 +9,8 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 
 use crate::cli::{
-    BotAutomationCommand, BotCommand, BotSoulCommand, BotTaskCommand, BotTaskStateArg,
-    BotWorkerCommand, BotWorkerWorkspaceArg, RunMode,
+    BotAutomationCommand, BotCommand, BotGroupCommand, BotGroupModeArg, BotSoulCommand,
+    BotTaskCommand, BotTaskStateArg, BotWorkerCommand, BotWorkerWorkspaceArg, RunMode,
 };
 use crate::common::{map_mode, wire_mode};
 use crate::output::Line;
@@ -34,6 +34,16 @@ pub async fn cmd_bot(
         | BotCommand::Pending { json, .. }
         | BotCommand::Remember { json, .. } => *json,
         BotCommand::Chat { .. } | BotCommand::Open { .. } => false,
+        BotCommand::Group { command } => match command {
+            BotGroupCommand::List { json }
+            | BotGroupCommand::Create { json, .. }
+            | BotGroupCommand::Show { json, .. }
+            | BotGroupCommand::Members { json, .. }
+            | BotGroupCommand::History { json, .. }
+            | BotGroupCommand::Chat { json, .. }
+            | BotGroupCommand::Update { json, .. }
+            | BotGroupCommand::Dissolve { json, .. } => *json,
+        },
         BotCommand::Worker { command } => match command {
             BotWorkerCommand::List { json, .. }
             | BotWorkerCommand::Create { json, .. }
@@ -113,7 +123,8 @@ mod imp {
     use std::time::Duration;
 
     use leveler_client_protocol::bot::{
-        BotInteractionState, BotRequest, BotResponse, BotRuntimeState, BotView, WORKSPACE_CHANNEL,
+        BotGroup, BotGroupMode, BotId, BotInteractionState, BotRequest, BotResponse,
+        BotRuntimeState, BotView, WORKSPACE_CHANNEL,
     };
     use leveler_client_protocol::bot_automation::{
         BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
@@ -238,7 +249,9 @@ mod imp {
             BotResponse::Memory { result, .. } => {
                 anyhow::bail!("unexpected memory response: {}", result.message)
             }
-            BotResponse::Task { .. }
+            BotResponse::Group { .. }
+            | BotResponse::Groups { .. }
+            | BotResponse::Task { .. }
             | BotResponse::Tasks { .. }
             | BotResponse::Worker { .. }
             | BotResponse::Workers { .. }
@@ -637,6 +650,242 @@ mod imp {
     fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(value)?);
         Ok(())
+    }
+
+    async fn group_request(
+        client: &LocalSocketRuntimeClient,
+        request: BotRequest,
+    ) -> anyhow::Result<BotGroup> {
+        match send_bot(client, request).await? {
+            BotResponse::Group { group } => Ok(group),
+            _ => anyhow::bail!("expected a group response"),
+        }
+    }
+
+    async fn run_group(
+        layout: &Layout,
+        command: BotGroupCommand,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        use BotGroupCommand::*;
+        let client = connect(layout).await?;
+        let success = std::process::ExitCode::SUCCESS;
+        let (request, json) = match command {
+            List { json } => {
+                let BotResponse::Groups { groups } =
+                    send_bot(&client, BotRequest::GroupList).await?
+                else {
+                    anyhow::bail!("expected a group list")
+                };
+                if json {
+                    print_json(&groups)?
+                } else {
+                    for group in groups {
+                        println!(
+                            "{}  {}  v{}  {} members",
+                            group.id,
+                            group.name,
+                            group.version,
+                            group.members.len()
+                        );
+                    }
+                }
+                return Ok(success);
+            }
+            Create {
+                name,
+                members,
+                request_id,
+                json,
+            } => (
+                BotRequest::GroupCreate {
+                    request_id: request_id
+                        .map(CommandId::new)
+                        .unwrap_or_else(CommandId::generate),
+                    name,
+                    members: members.into_iter().map(BotId::new).collect(),
+                },
+                json,
+            ),
+            Show { group, json } => (BotRequest::GroupGet { group_id: group }, json),
+            Members { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.members)?
+                } else {
+                    for id in group.members {
+                        println!("{id}");
+                    }
+                }
+                return Ok(success);
+            }
+            History { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.messages)?
+                } else {
+                    for message in group.messages {
+                        let who = if message.from_user { "you → " } else { "" };
+                        let text = message.text.replace(char::is_control, " ");
+                        println!("{}  {who}{}  {text}", message.created_at, message.member);
+                    }
+                }
+                return Ok(success);
+            }
+            Chat {
+                group,
+                member,
+                json,
+            } => {
+                let member = BotId::new(member);
+                let resolved = group_request(
+                    &client,
+                    BotRequest::GroupOpen {
+                        group_id: group.clone(),
+                        member: member.clone(),
+                    },
+                )
+                .await?;
+                anyhow::ensure!(
+                    resolved.id == group
+                        && !resolved.dissolved
+                        && resolved.members.contains(&member),
+                    "group member unavailable"
+                );
+                let Some(session_id) = resolved.sessions.get(&member).cloned() else {
+                    anyhow::bail!("no group session for this member")
+                };
+                if json {
+                    print_json(
+                        &serde_json::json!({"group_id":group,"member":member,"session_id":session_id}),
+                    )?;
+                    return Ok(success);
+                }
+                return crate::run_cmds::launch_tui_session(
+                    layout,
+                    Arc::new(client),
+                    session_id,
+                    None,
+                )
+                .await;
+            }
+            Update {
+                group,
+                expected_version,
+                name,
+                members,
+                roles,
+                mode,
+                leader,
+                json,
+            } => {
+                anyhow::ensure!(
+                    name.is_some()
+                        || !members.is_empty()
+                        || !roles.is_empty()
+                        || mode.is_some()
+                        || leader.is_some(),
+                    "provide a group setting to change"
+                );
+                let current = group_request(
+                    &client,
+                    BotRequest::GroupGet {
+                        group_id: group.clone(),
+                    },
+                )
+                .await?;
+                let members = if members.is_empty() {
+                    current.members
+                } else {
+                    members.into_iter().map(BotId::new).collect()
+                };
+                let mut assignments = current.roles;
+                assignments.retain(|id, _| members.contains(id));
+                let mut changed = std::collections::HashSet::new();
+                for spec in roles {
+                    let Some((id, text)) = spec.split_once('=') else {
+                        anyhow::bail!("use --role BOT_ID=TEXT")
+                    };
+                    let id = BotId::new(id);
+                    anyhow::ensure!(
+                        members.contains(&id) && changed.insert(id.clone()),
+                        "specify each group member role at most once"
+                    );
+                    if text.is_empty() {
+                        assignments.remove(&id);
+                    } else {
+                        assignments.insert(id, text.to_owned());
+                    }
+                }
+                let mode = match mode {
+                    None => current.mode,
+                    Some(BotGroupModeArg::Manual) => BotGroupMode::Manual,
+                    Some(BotGroupModeArg::Collaborative) => BotGroupMode::Collaborative,
+                    Some(BotGroupModeArg::Leader) => BotGroupMode::Leader,
+                };
+                anyhow::ensure!(
+                    leader.is_none() || mode == BotGroupMode::Leader,
+                    "--leader requires leader mode"
+                );
+                let leader = if mode == BotGroupMode::Leader {
+                    leader.map(BotId::new).or(current.leader)
+                } else {
+                    None
+                };
+                (
+                    BotRequest::GroupUpdate {
+                        group_id: group,
+                        expected_version,
+                        name: name.unwrap_or(current.name),
+                        members,
+                        roles: assignments,
+                        mode,
+                        leader,
+                    },
+                    json,
+                )
+            }
+            Dissolve {
+                group,
+                expected_version,
+                json,
+            } => (
+                BotRequest::GroupDissolve {
+                    group_id: group,
+                    expected_version,
+                },
+                json,
+            ),
+        };
+        let group = group_request(&client, request).await?;
+        if json {
+            print_json(&group)?
+        } else {
+            println!(
+                "{}  {}  v{}  {:?}  dissolved={}",
+                group.id, group.name, group.version, group.mode, group.dissolved
+            );
+            for member in group.members {
+                let leader = if group.leader.as_ref() == Some(&member) {
+                    " [leader]"
+                } else {
+                    ""
+                };
+                let role = group
+                    .roles
+                    .get(&member)
+                    .map(|s| s.replace(char::is_control, " "))
+                    .unwrap_or_default();
+                let session = group
+                    .sessions
+                    .get(&member)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                println!("  {member}{leader}  {role}  {session}");
+            }
+        }
+        Ok(success)
     }
 
     fn runtime_state_label(state: BotRuntimeState) -> &'static str {
@@ -2493,6 +2742,7 @@ mod imp {
         command: BotCommand,
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
+            BotCommand::Group { command } => run_group(&layout, command).await,
             BotCommand::Task { command } => run_task(&layout, config_dir, command).await,
             BotCommand::Worker { command } => run_worker(&layout, config_dir, command).await,
             BotCommand::Automation { command } => {

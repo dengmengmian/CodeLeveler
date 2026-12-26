@@ -15,6 +15,7 @@ use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SearchOptions, SpaceK
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
+use serde_json::json;
 
 fn text_response(content: &str) -> MockResponse {
     let frame = serde_json::json!({
@@ -178,6 +179,16 @@ async fn wait_turn_end(events: &mut tokio::sync::broadcast::Receiver<RuntimeEven
     }
 }
 
+async fn wait_for_request(server: &MockServer, count: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while server.request_count() < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {count} requests, got {}", server.request_count()));
+}
+
 #[tokio::test]
 async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_write_the_vault() {
     let root = tempfile::tempdir().unwrap();
@@ -190,6 +201,14 @@ async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_writ
     let vault = home.join("mindspace/vault");
     let allowed_target = vault.join("00-Inbox/direct-attempt.md");
     let blocked_target = vault.join("03-Knowledge/other/direct-attempt.md");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let MockResponse::Sse { body } = tool_call_response(
+        "scope_revoked",
+        "read",
+        serde_json::json!({"path": vault.join("selected/revoked.md")}),
+    ) else {
+        unreachable!()
+    };
     let server = MockServer::start(vec![
         tool_call_response(
             "call_direct_write_blocked",
@@ -208,6 +227,28 @@ async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_writ
             }),
         ),
         text_response("write-boundary-done"),
+        tool_call_response(
+            "scope_positive",
+            "read",
+            serde_json::json!({"path": vault.join("selected/ok.md")}),
+        ),
+        tool_call_response(
+            "scope_regular_file",
+            "read",
+            serde_json::json!({"path": vault.join("unrelated.md")}),
+        ),
+        #[cfg(unix)]
+        tool_call_response(
+            "scope_redirected_directory",
+            "read",
+            serde_json::json!({"path": vault.join("private/other.md")}),
+        ),
+        MockResponse::GatedSse {
+            first: ": waiting for revocation\n\n".into(),
+            tail: body,
+            release: release.clone(),
+        },
+        text_response("read-boundary-done"),
     ])
     .await;
     std::fs::write(
@@ -232,27 +273,33 @@ recall_max_bytes = 4096
     .unwrap();
     std::fs::create_dir_all(home.join("configs/providers")).unwrap();
     std::fs::create_dir_all(home.join("configs/models")).unwrap();
-    std::fs::write(
-        home.join("configs/providers/mock.yaml"),
-        format!(
-            "id: mock\nprotocol: openai_chat\nbase_url: {}\n",
-            server.base_url()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("configs/models/m.yaml"),
-        r#"
-id: m
-provider: mock
-model_id: mock-model
+    let specialist = MockServer::start(Vec::new()).await;
+    for (provider, model, api) in [("mock", "m", &server), ("mockw", "m2", &specialist)] {
+        std::fs::write(
+            home.join(format!("configs/providers/{provider}.yaml")),
+            format!(
+                "id: {provider}\nprotocol: openai_chat\nbase_url: {}\n",
+                api.base_url()
+            ),
+        )
+        .unwrap();
+        let model_config = r#"
+id: MODEL
+provider: PROVIDER
+model_id: MODEL
 protocol: openai_chat
 capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }
 limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 4096, max_tool_schema_bytes: 65536, max_parallel_tool_calls: 1 }
 compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
-"#,
-    )
-    .unwrap();
+"#
+        .replace("PROVIDER", provider)
+        .replace("MODEL", model);
+        std::fs::write(
+            home.join(format!("configs/models/{model}.yaml")),
+            model_config,
+        )
+        .unwrap();
+    }
     let ms_config =
         MindSpaceConfig::for_paths(home.join("mindspace/vault"), home.join("mindspace/state"));
     let space = init_space(&ms_config, "Bot session remember", SpaceKind::Personal).unwrap();
@@ -407,4 +454,253 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         workspace.path().join("bot-workspace-write.txt").exists(),
         "the same tool can still write inside the Bot workspace"
     );
+
+    // A configured directory can be replaced after the Bot is created.
+    let reader = create_bot(
+        &client,
+        "Scoped Reader",
+        vec!["read"],
+        vec!["selected/", "replaced/", "alias/"],
+        vec![],
+        Some(PermissionProfile::FullAccess),
+    )
+    .await;
+    std::fs::create_dir(vault.join("selected")).unwrap();
+    std::fs::write(vault.join("selected/ok.md"), "VISIBLE_NOTE_428").unwrap();
+    std::fs::write(vault.join("selected/revoked.md"), "REVOKED_NOTE_822").unwrap();
+    std::fs::write(vault.join("replaced"), "ordinary file").unwrap();
+    std::fs::write(vault.join("unrelated.md"), "PRIVATE_SIBLING_533").unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(vault.join("private")).unwrap();
+        std::fs::write(vault.join("private/other.md"), "PRIVATE_ALIAS_841").unwrap();
+        std::os::unix::fs::symlink("private", vault.join("alias")).unwrap();
+    }
+    let session = open_chat(&client, reader.id.as_str()).await;
+    let mut events = client.subscribe_session(&session);
+    client
+        .issue(
+            session.clone(),
+            ClientCommand::SubmitMessage {
+                session_id: session,
+                content: "Read the authorized notes.".into(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let gated_request = if cfg!(unix) { 7 } else { 6 };
+    wait_for_request(&server, gated_request).await;
+    let mut config = reader.config;
+    config.knowledge_read.clear();
+    let updated = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Update {
+                bot_ref: reader.id.to_string(),
+                expected_version: reader.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: reader.name,
+                    description: reader.description,
+                    config,
+                },
+            },
+        )
+        .await,
+    );
+    assert!(updated.config.knowledge_read.is_empty());
+    release.notify_one();
+    wait_turn_end(&mut events).await;
+    let history = server.request_bodies().await;
+    assert_eq!(history.len(), gated_request + 1);
+    let reads = history[3..].join(" ");
+    assert!(reads.contains("VISIBLE_NOTE_428"));
+    let leaked = [
+        "PRIVATE_SIBLING_533",
+        "PRIVATE_ALIAS_841",
+        "REVOKED_NOTE_822",
+    ]
+    .into_iter()
+    .filter(|marker| reads.contains(marker))
+    .collect::<Vec<_>>();
+    assert!(
+        leaked.is_empty(),
+        "unauthorized notes reached the next request: {leaked:?}"
+    );
+    delegated_read_rechecks_recipient(&client, &server, &specialist, &vault).await;
+}
+
+async fn delegated_read_rechecks_recipient(
+    client: &Arc<InProcessRuntimeClient>,
+    server: &MockServer,
+    worker: &MockServer,
+    vault: &Path,
+) {
+    use leveler_client_protocol::bot::{BotGroupMode, BotUpdate};
+    use leveler_client_protocol::bot_work::BotTaskCreate;
+
+    client.install_bot_orchestration();
+    let sender = create_bot(
+        client,
+        "Sender",
+        vec!["worker_create", "read"],
+        vec!["selected/"],
+        vec![],
+        None,
+    )
+    .await;
+    let member = create_bot(
+        client,
+        "Member",
+        vec!["read"],
+        vec!["selected/"],
+        vec![],
+        None,
+    )
+    .await;
+    let mut update = BotUpdate {
+        name: member.name,
+        description: member.description,
+        config: member.config,
+    };
+    update.config.model = Some(ModelRef::parse("mockw/m2").unwrap());
+    let set = |expected_version, update| BotRequest::Update {
+        bot_ref: member.id.to_string(),
+        expected_version,
+        update,
+    };
+    let assigned = expect_bot(ask_bots(client, set(member.config_version, update.clone())).await);
+    let BotResponse::Group { group } = ask_bots(
+        client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Private team".into(),
+            members: vec![sender.id.clone(), member.id.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create group")
+    };
+    let changed = ask_bots(
+        client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name,
+            members: group.members,
+            roles: Default::default(),
+            mode: BotGroupMode::Collaborative,
+            leader: None,
+        },
+    )
+    .await;
+    assert!(matches!(changed, BotResponse::Group { .. }), "{changed:?}");
+    let BotResponse::Group { group } = ask_bots(
+        client,
+        BotRequest::GroupOpen {
+            group_id: group.id,
+            member: sender.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group")
+    };
+    let session = group.sessions[&sender.id].clone();
+    let BotResponse::Task { task } = ask_bots(
+        client,
+        BotRequest::TaskCreate {
+            bot_ref: sender.id.to_string(),
+            request_id: None,
+            create: BotTaskCreate {
+                title: "Check".into(),
+                description: "Read shared notes.".into(),
+                session_id: Some(session.clone()),
+                acceptance: vec![],
+                workspace: None,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("create group task")
+    };
+    // The main fixture holds its last response for retries until cleared.
+    server.clear().await;
+    server
+        .push(tool_call_response(
+            "delegate",
+            "worker_create",
+            json!({
+                "task_id": task.id,
+                "group_member_id": member.id,
+                "title": "Review",
+                "brief": "Read the notes.",
+                "read_only": true
+            }),
+        ))
+        .await;
+    server.push(text_response("Delegated.")).await;
+    server.push(text_response("Received.")).await;
+    worker
+        .push(tool_call_response(
+            "allowed",
+            "read",
+            json!({"path":vault.join("selected/ok.md")}),
+        ))
+        .await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let MockResponse::Sse { body } = tool_call_response(
+        "revoked",
+        "read",
+        json!({"path":vault.join("selected/revoked.md")}),
+    ) else {
+        unreachable!()
+    };
+    worker
+        .push(MockResponse::GatedSse {
+            first: ": revoke recipient\n\n".into(),
+            tail: body,
+            release: gate.clone(),
+        })
+        .await;
+    worker
+        .push(tool_call_response(
+            "done",
+            "update_goal",
+            json!({
+                "status": "complete",
+                "summary": "Finished.",
+                "verification": {"status": "not_applicable", "detail": "Inspection only."}
+            }),
+        ))
+        .await;
+    worker.push(text_response("Checked.")).await;
+    let mut events = client.subscribe_session(&session);
+    client
+        .issue(
+            session.clone(),
+            ClientCommand::SubmitMessage {
+                session_id: session,
+                content: "Ask the team member to review.".into(),
+                attachments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    wait_turn_end(&mut events).await;
+    wait_for_request(worker, 2).await;
+    update.config.knowledge_read.clear();
+    expect_bot(ask_bots(client, set(assigned.config_version, update)).await);
+    gate.notify_one();
+    wait_for_request(worker, 4).await;
+    let bodies = worker.request_bodies().await;
+    client.send(ClientCommand::Quit).await.unwrap();
+    assert!(bodies[1].contains("VISIBLE_NOTE_428"));
+    assert!(
+        !bodies[2].contains("REVOKED_NOTE_822"),
+        "specialist received new knowledge after its own grant was revoked"
+    );
+    assert!(bodies[2].contains("authorized MindSpace scope"));
 }

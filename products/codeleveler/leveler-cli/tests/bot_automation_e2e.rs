@@ -114,17 +114,21 @@ fn wait_ready(ready: &Path, child: &mut ManagedChild, timeout: Duration) -> serd
     }
 }
 
-fn run_cli(env: &Env, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_leveler"))
+fn cli_command(env: &Env, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_leveler"));
+    command
         .arg("--repo")
         .arg(&env.repo)
         .args(args)
         .env("LEVELER_HOME", &env.home)
         .env("HOME", &env.home)
         .env("LEVELER_CONFIG_DIR", &env.config_dir)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run leveler CLI")
+        .stdin(Stdio::null());
+    command
+}
+
+fn run_cli(env: &Env, args: &[&str]) -> std::process::Output {
+    cli_command(env, args).output().expect("run leveler CLI")
 }
 
 fn cli_json(env: &Env, args: &[&str]) -> serde_json::Value {
@@ -532,6 +536,314 @@ mod crash {
             ],
         );
         automation["id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_between_schedule_claim_and_handoff_never_redelivers() {
+        for (boundary, enqueued) in [
+            ("LEVELER_TEST_BEFORE_AUTOMATION_ENQUEUE_BARRIER", false),
+            ("LEVELER_TEST_AFTER_AUTOMATION_ENQUEUE_BARRIER", true),
+        ] {
+            let server = MockServer::start(vec![text_response("Run complete.")]).await;
+            let env = test_env(&server.base_url());
+            let barrier = env.home.join(crash_marker());
+            let ready = env.home.join("before.json");
+            let mut daemon = spawn_daemon(&env, &ready, Some((boundary, &barrier)));
+            wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+            let bot = create_bot(&env, "Schedule recovery");
+            let past = (chrono::Utc::now() - chrono::Duration::seconds(5))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let rule = cli_json(
+                &env,
+                &[
+                    "bot",
+                    "automation",
+                    "create",
+                    &bot,
+                    "--name",
+                    "Due",
+                    "--prompt",
+                    "Report readiness.",
+                    "--once",
+                    &past,
+                    "--grant-unattended",
+                    "--allow-external-side-effects",
+                    "--json",
+                ],
+            );
+            let schedule = rule["schedule_id"].as_str().unwrap();
+            let dispatch = ["schedule", "dispatch", "--max", "1", "--json"];
+            let mut dispatcher = ManagedChild::spawn(
+                cli_command(&env, &dispatch)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            )
+            .unwrap();
+            wait_barrier(&barrier, &mut daemon, Duration::from_secs(30));
+            kill_daemon(&mut dispatcher);
+            kill_daemon(&mut daemon);
+            // Move the recovery clock past the lease. The dispatcher did
+            // not observe a receipt, so only Unknown is a safe conclusion.
+            let store = leveler_schedule::ScheduleStore::open(&env.home.join("state/schedules.db"))
+                .await
+                .unwrap();
+            let expired = store
+                .recover_expired(chrono::Utc::now() + chrono::Duration::minutes(5))
+                .await
+                .unwrap();
+            assert_eq!(expired.len(), 1, "{boundary}");
+            let ready = env.home.join("after.json");
+            let mut restarted = spawn_daemon(&env, &ready, None);
+            wait_ready(&ready, &mut restarted, Duration::from_secs(30));
+            for _ in 0..2 {
+                assert_eq!(cli_json(&env, &dispatch)["claimed"], 0);
+            }
+            let history = cli_json(
+                &env,
+                &["schedule", "runs", "--definition", schedule, "--json"],
+            );
+            assert_eq!(history.as_array().unwrap().len(), 1);
+            assert_eq!(history[0]["state"], "unknown");
+            let runs = cli_json(&env, &["bot", "automation", "runs", &bot, "--json"]);
+            assert_eq!(runs.as_array().unwrap().len(), usize::from(enqueued));
+            if enqueued {
+                assert_eq!(
+                    runs[0]["source"]["occurrence_id"],
+                    expired[0].occurrence_id.as_str()
+                );
+                assert_eq!(runs[0]["source"]["schedule_run_id"], history[0]["id"]);
+                let settled = wait_run_terminal(
+                    &env,
+                    &bot,
+                    runs[0]["id"].as_str().unwrap(),
+                    Duration::from_secs(30),
+                );
+                assert_eq!(settled["state"], "failed");
+                assert_eq!(settled["outcome"], "rejected");
+            }
+            assert_eq!(server.request_count(), 0);
+            kill_daemon(&mut restarted);
+        }
+    }
+
+    fn read_tool_frame() -> String {
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0, "id":"read-file", "type":"function",
+            "function":{"name":"read", "arguments":r#"{"path":"missing.txt"}"#}
+        }]},"finish_reason":"tool_calls"}]})
+        .to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_while_stopping_workers_preserves_the_aggregate_budget() {
+        for boundary in [
+            "LEVELER_TEST_AFTER_AUTOMATION_BUDGET_INTENT_BARRIER",
+            "LEVELER_TEST_AFTER_AUTOMATION_WORKERS_STOP_BARRIER",
+        ] {
+            let main = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let server = MockServer::start(vec![
+                gated_plain_response("Main report.", main.clone()),
+                MockResponse::GatedSse {
+                    first: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n".into(),
+                    tail: format!("data: {}\n\ndata: [DONE]\n\n", read_tool_frame()),
+                    release: release.clone(),
+                },
+                MockResponse::NeverResponds,
+            ])
+            .await;
+            let env = test_env(&server.base_url());
+            let barrier = env.home.join(crash_marker());
+            let ready = env.home.join("before.json");
+            let mut daemon = spawn_daemon(&env, &ready, Some((boundary, &barrier)));
+            wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+            let bot = create_bot(&env, "Worker recovery");
+            let rule = cli_json(
+                &env,
+                &[
+                    "bot",
+                    "automation",
+                    "create",
+                    &bot,
+                    "--name",
+                    "Budget",
+                    "--prompt",
+                    "Report readiness.",
+                    "--max-model-requests",
+                    "2",
+                    "--on",
+                    "task_state_changed",
+                    "--task-state",
+                    "blocked",
+                    "--json",
+                ],
+            );
+            let trigger = [
+                "bot",
+                "automation",
+                "trigger",
+                &bot,
+                rule["id"].as_str().unwrap(),
+                "--request-id",
+                "stable-run",
+                "--json",
+            ];
+            let run = cli_json(&env, &trigger);
+            let id = run["id"].as_str().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while server.request_count() < 1 {
+                assert!(Instant::now() < deadline, "parent never started");
+                tokio::task::yield_now().await;
+            }
+            let worker = cli_json(
+                &env,
+                &[
+                    "bot",
+                    "worker",
+                    "create",
+                    &bot,
+                    "--task",
+                    run["task_id"].as_str().unwrap(),
+                    "--title",
+                    "Review",
+                    "--brief",
+                    "Report readiness.",
+                    "--read-only",
+                    "--request-id",
+                    "stable-worker",
+                    "--json",
+                ],
+            );
+            while server.request_count() < 2 {
+                assert!(Instant::now() < deadline, "Worker never started");
+                tokio::task::yield_now().await;
+            }
+            main.notify_one();
+            while automation_run(&env, &bot, id).is_none_or(|v| v["state"] != "waiting_workers") {
+                assert!(Instant::now() < deadline, "run never waited for its Worker");
+            }
+            release.notify_one();
+            wait_barrier(&barrier, &mut daemon, Duration::from_secs(30));
+            kill_daemon(&mut daemon);
+            let requests = server.request_count();
+            let ready = env.home.join("after.json");
+            let mut restarted = spawn_daemon(&env, &ready, None);
+            wait_ready(&ready, &mut restarted, Duration::from_secs(30));
+            let settled = wait_run_terminal(&env, &bot, id, Duration::from_secs(30));
+            assert_eq!(settled["state"], "failed", "{boundary}: {settled}");
+            assert_eq!(settled["outcome"], "budget_exhausted");
+            let workers = cli_json(&env, &["bot", "worker", "list", &bot, "--all", "--json"]);
+            assert_eq!(workers.as_array().unwrap().len(), 1);
+            for key in ["id", "session_id", "attempt"] {
+                assert_eq!(workers[0][key], worker[key], "{boundary}: {workers}");
+            }
+            let charged = workers[0]["usage"]["requests"].as_u64().unwrap();
+            assert!(charged > 0);
+            assert_eq!(settled["usage"]["requests"], 1 + charged);
+            assert_eq!(cli_json(&env, &trigger)["id"], id);
+            assert_eq!(server.request_count(), requests);
+            kill_daemon(&mut restarted);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_during_automation_cancel_replays_one_request_and_retains_usage() {
+        const BEFORE_INTENT: &str = "LEVELER_TEST_BEFORE_AUTOMATION_CANCEL_INTENT_BARRIER";
+        for boundary in [
+            BEFORE_INTENT,
+            "LEVELER_TEST_AFTER_AUTOMATION_CANCEL_INTENT_BARRIER",
+            "LEVELER_TEST_AFTER_AUTOMATION_RUNTIME_CANCEL_BARRIER",
+            "LEVELER_TEST_AFTER_AUTOMATION_SETTLED_BARRIER",
+        ] {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let server = MockServer::start(vec![
+                MockResponse::sse(&[&read_tool_frame()]),
+                gated_plain_response("Never finish.", release.clone()),
+            ])
+            .await;
+            let env = test_env(&server.base_url());
+            let barrier = env.home.join(crash_marker());
+            let ready = env.home.join("before.json");
+            let mut daemon = spawn_daemon(&env, &ready, Some((boundary, &barrier)));
+            wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+            let bot = create_bot(&env, "Cancel recovery");
+            let rule = create_event_automation(&env, &bot, "Cancel");
+            let trigger = [
+                "bot",
+                "automation",
+                "trigger",
+                &bot,
+                &rule,
+                "--request-id",
+                "one-trigger",
+                "--json",
+            ];
+            let run = cli_json(&env, &trigger);
+            let id = run["id"].as_str().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(25);
+            let before = loop {
+                if server.request_count() == 2
+                    && let Some(status) = automation_run(&env, &bot, id)
+                    && status["usage"]["requests"].as_u64().is_some_and(|n| n > 0)
+                {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "second request never arrived: {boundary}"
+                );
+                tokio::task::yield_now().await;
+            };
+            let cancel = [
+                "bot",
+                "automation",
+                "cancel",
+                &bot,
+                id,
+                "--request-id",
+                "one-cancel",
+                "--json",
+            ];
+            let mut client = ManagedChild::spawn(
+                cli_command(&env, &cancel)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            )
+            .unwrap();
+            wait_barrier(&barrier, &mut daemon, Duration::from_secs(30));
+            let _ = client.kill();
+            let _ = client.wait();
+            kill_daemon(&mut daemon);
+            release.notify_waiters();
+            let ready = env.home.join("after.json");
+            let mut restarted = spawn_daemon(&env, &ready, None);
+            wait_ready(&ready, &mut restarted, Duration::from_secs(30));
+            let after = wait_run_terminal(&env, &bot, id, Duration::from_secs(30));
+            // The request receipt alone does not prove that cancellation
+            // took effect. Before the stop was recorded, only the process
+            // interruption is observable.
+            let expected = if boundary == BEFORE_INTENT {
+                "interrupted"
+            } else {
+                "cancelled"
+            };
+            assert_eq!(after["state"], expected, "{boundary}: {after}");
+            assert_eq!(after["session_id"], before["session_id"]);
+            assert_eq!(after["attempt"], before["attempt"]);
+            let observed = before["usage"]["requests"].as_u64().unwrap();
+            let recovered = after["usage"]["requests"]
+                .as_u64()
+                .expect("recovered usage");
+            assert!((observed..=2).contains(&recovered), "{boundary}: {after}");
+            for request in [&trigger[..], &cancel[..]] {
+                let replay = cli_json(&env, request);
+                assert_eq!(replay["id"], after["id"]);
+                assert_eq!(replay["state"], after["state"]);
+                assert_eq!(replay["usage"], after["usage"]);
+            }
+            assert_eq!(server.request_count(), 2);
+            kill_daemon(&mut restarted);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

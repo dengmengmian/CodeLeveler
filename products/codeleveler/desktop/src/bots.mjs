@@ -357,7 +357,7 @@ function tasksHtml(bot) {
   const tasks = state.tasks.filter(t => (!state.filter || t.state === state.filter)
     && (!query || [t.title, t.description, ...(t.workers || []).map(w => w.title)].join(' ').toLowerCase().includes(query)));
   const selected = tasks.find(t => t.id === state.taskId) || tasks[0] || null;
-  return `<div class="bot-pane"><div class="bot-pane-head"><div><h3>${esc(ui('任务', 'Tasks'))}</h3><p>${esc(ui('任务完成由可信证据决定，不由是否创建过 Worker 决定。', 'Completion is decided by trusted evidence, not by whether a Worker was created.'))}</p></div><button class="button primary" data-bot-act="new-task" data-id="${esc(bot.id)}">+ ${esc(ui('新建任务', 'New task'))}</button></div>
+  return `<div class="bot-pane"><div class="bot-pane-head"><div><h3>${esc(ui('任务', 'Tasks'))}</h3><p>${esc(ui('任务完成由可信证据决定，不由是否创建过 Worker 决定。', 'Review progress, deliverables and acceptance results.'))}</p></div><button class="button primary" data-bot-act="new-task" data-id="${esc(bot.id)}">+ ${esc(ui('新建任务', 'New task'))}</button></div>
     <div class="bot-field-row">${field('search', ui('搜索任务或 Worker', 'Search tasks or Workers'), state.search, 'search')}
     ${select('filter', ui('任务状态', 'Task status'), [['', ui('全部', 'All')], ...Object.entries(TASK_STATE).map(([k, v]) => [k, ui(...v)])], state.filter)}</div>
     <div class="bot-task-grid"><div class="bot-task-list">${tasks.length ? tasks.map(t => `<button class="bot-task-row ${selected?.id === t.id ? 'active' : ''}" data-bot-act="open-task" data-id="${esc(t.id)}"><div><strong>${esc(t.title)}</strong>${taskBadge(t.state)}</div><p>${esc(t.description || '')}</p><small>${esc(fmtTime(t.updated_at))}${(t.workers || []).length ? ` · ${t.workers.length} ${ui('个 Worker', 'Workers')}` : ''}</small></button>`).join('') : `<div class="bot-empty"><strong>${esc(query || state.filter ? ui('没有符合条件的任务', 'No matching tasks') : ui('还没有任务', 'No tasks yet'))}</strong><p>${esc(ui('创建一个带验收条件的任务。', 'Create a task with acceptance criteria.'))}</p></div>`}</div>
@@ -417,7 +417,7 @@ function automationsHtml(bot) {
   if (!state.rules) return `<div class="bot-pane"><div class="bot-muted">${esc(ui('正在读取自动化…', 'Loading automations…'))}</div></div>`;
   const rules = state.rules; const runs = state.runs || [];
   const selected = state.ruleId ? rules.find(r => r.id === state.ruleId) : rules[0];
-  return `<div class="bot-pane"><div class="bot-pane-head"><div><h3>${esc(ui('自动化', 'Automations'))}</h3><p>${esc(ui('规则、授权与运行账本由 Bot 领域管理；Scheduler 提供计划触发。', 'Rules, grants and runs live in the Bot domain; Scheduler provides time triggers.'))}</p></div><button class="button primary" data-bot-act="new-rule" data-id="${esc(bot.id)}">+ ${esc(ui('新建自动化', 'New automation'))}</button></div>
+  return `<div class="bot-pane"><div class="bot-pane-head"><div><h3>${esc(ui('自动化', 'Automations'))}</h3><p>${esc(ui('管理触发条件、授权和运行记录。', 'Manage triggers, grants and run history.'))}</p></div><button class="button primary" data-bot-act="new-rule" data-id="${esc(bot.id)}">+ ${esc(ui('新建自动化', 'New automation'))}</button></div>
     <div class="bot-task-grid"><div class="bot-task-list">${rules.length ? rules.map(r => { const st = ruleState(r); return `<div class="bot-rule-row ${selected?.id === r.id ? 'active' : ''}"><button class="bot-toggle ${r.enabled ? 'on' : ''}" data-bot-act="rule-toggle" data-id="${esc(r.id)}" aria-label="${esc(ui('启停规则', 'Toggle rule'))}"></button><button class="bot-rule-main" data-bot-act="open-rule" data-id="${esc(r.id)}"><strong>${esc(r.name)} ${badge(st)}</strong><small>${esc(triggerLabel(r.trigger))}${r.next_run_at ? ` · ${esc(ui('下一次', 'Next'))} ${esc(fmtTime(r.next_run_at))}` : ''}</small></button></div>`; }).join('') : `<div class="bot-empty"><strong>${esc(ui('还没有自动化', 'No automations yet'))}</strong><p>${esc(ui('例如：每天 9 点检查未完成工作并整理简报。', 'Example: every day at 9:00 review unfinished work.'))}</p></div>`}</div>
     <div class="bot-detail">${selected ? ruleDetailHtml(bot, selected, runs.filter(r => r.automation_id === selected.id)) : ''}</div></div></div>`;
 }
@@ -613,7 +613,7 @@ function modalHtml() {
     <p class="bot-muted">${esc(selectedBot().config.workspace)} · ${esc(permLabel(selectedBot().config.permission_mode))}</p>
     <p class="bot-muted">${esc(ui('工具', 'Tools'))} · ${esc([...(selectedBot().config.allowed_tools || []), ...(selectedBot().config.allowed_skills || []), ...(selectedBot().config.allowed_mcp || [])].join(', ') || ui('无', 'None'))}</p>
     <div class="bot-field"><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleTask" ${m.createTask ? 'checked' : ''}> ${esc(ui('每次运行创建一个任务', 'Create a task for each run'))}</label></div>
-    ${m.kind !== 'event' ? `<div class="bot-grant"><strong>${esc(ui('无人值守授权（必须显式勾选）', 'Unattended authorization (explicit)'))}</strong><p class="bot-muted">${esc(ui('定时任务要求同时授权外部副作用。授权绑定当前规则和 Bot 范围，修改后需重新确认。', 'Schedules require both grants. Authorization is bound to this rule and Bot scope.'))}</p><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleGrant" ${m.grant ? 'checked' : ''}> ${esc(ui('允许无人在场时按计划运行', 'Allow scheduled runs without anyone present'))}</label><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleExternal" ${m.external ? 'checked' : ''}> ${esc(ui('允许执行有外部副作用的操作', 'Allow actions with external side effects'))}</label></div>` : `<p class="bot-muted">${esc(ui('事件触发不需要计划授权；仍受权限、并发与预算约束。', 'Event triggers need no schedule grant; permissions, concurrency and budget still apply.'))}</p>`}
+    ${m.kind !== 'event' ? `<div class="bot-grant"><strong>${esc(ui('无人值守授权（必须显式勾选）', 'Unattended authorization (explicit)'))}</strong><p class="bot-muted">${esc(ui('定时任务不保证只读。须同时允许无人值守和外部操作，可能修改文件或调用外部服务。修改规则或 Bot 范围后需重新授权。', 'Schedules are not read-only. Both grants are required and can allow file changes or calls to external services. Changes to the rule or Bot scope require a new grant.'))}</p><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleGrant" ${m.grant ? 'checked' : ''}> ${esc(ui('允许无人在场时按计划运行', 'Allow scheduled runs without anyone present'))}</label><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleExternal" ${m.external ? 'checked' : ''}> ${esc(ui('允许执行有外部副作用的操作', 'Allow actions with external side effects'))}</label></div>` : `<p class="bot-muted">${esc(ui('事件触发不需要计划授权；仍受权限、并发与预算约束。', 'Event triggers need no schedule grant; permissions, concurrency and budget still apply.'))}</p>`}
     <div class="bot-actions"><button class="button primary" data-bot-act="create-rule" data-id="${esc(m.botId)}">${esc(m.rule ? ui('保存修改', 'Save changes') : ui('创建自动化', 'Create automation'))}</button></div></div></div>`;
   if (m.type === 'run') { const run = m.run; if (!run) return ''; return `<div class="bot-modal-backdrop"><div class="bot-modal"><div class="bot-modal-head"><h3>${esc(ui('运行详情', 'Run details'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('关闭', 'Close'))}</button></div>
     <div class="bot-inline">${runBadge(run)}<span>${esc(sourceLabel(run.source?.kind))}</span><span>${esc(fmtTime(run.created_at))}</span></div>
@@ -684,7 +684,7 @@ async function openSession(bot, sessionId, options = {}) {
 async function act(name, data) {
   try {
     const bot = selectedBot();
-    if (name === 'language') { language = ui('en', 'zh'); paint(); return; }
+    if (name === 'language') { language = ui('en', 'zh'); ctx.onLanguage?.(language); paint(); return; }
     if (name === 'refresh') { await subscribe(); await load(); return; }
     if (name === 'close-bots') { ctx.close(); return; }
     if (name === 'view' || name === 'view-needs') {
@@ -923,7 +923,7 @@ function subscribe() {
   subscription = subscription.then(async () => {
     if (generation !== page || !host) return;
     try {
-      await ctx.api.botsSubscribe();
+      if (!ctx.sharedSubscription) await ctx.api.botsSubscribe();
       if (generation === page) state.disconnected = false;
     } catch (error) {
       if (generation === page) {
@@ -971,12 +971,16 @@ function click(event) {
   if (!target || !host?.contains(target) || target.disabled) return;
   event.preventDefault();
   event.stopPropagation();
-  if (state.busy) return;
+  // Navigation uses load's snapshot guard. A newer selection can supersede
+  // an older read, while a mutation must remain exclusive until it settles.
+  const navigation = ['view', 'view-needs', 'select-bot', 'select-bot-task', 'select-bot-rule', 'open-task', 'open-rule'].includes(target.dataset.botAct);
+  if (state.busy && !(navigation && state.busy.navigation)) return;
   const page = generation;
-  state.busy = true;
+  const pending = { navigation };
+  state.busy = pending;
   target.disabled = true;
   void act(target.dataset.botAct, target.dataset).finally(() => {
-    if (page === generation) state.busy = false;
+    if (page === generation && state.busy === pending) state.busy = null;
     target.disabled = false;
   });
 }
@@ -1011,7 +1015,7 @@ export function createBotsPage(context) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
       unsubscribe?.();
-      subscription = subscription.then(() => ctx.api.botsUnsubscribe()).catch(modalError);
+      if (!ctx.sharedSubscription) subscription = subscription.then(() => ctx.api.botsUnsubscribe()).catch(modalError);
       host?.removeEventListener('click', click);
       host?.removeEventListener('keydown', keyboard);
       host?.removeEventListener('input', readDraft);

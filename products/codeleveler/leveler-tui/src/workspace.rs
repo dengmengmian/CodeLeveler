@@ -509,7 +509,7 @@ fn page_status(state: &AppState) -> Option<String> {
             (count > 0).then(|| count_items(w, count))
         }
         Screen::Bots => {
-            let count = state.bots.list.len();
+            let count = state.bots.len();
             (count > 0).then(|| count_items(w, count))
         }
         Screen::BotTasks => {
@@ -686,7 +686,11 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Tasks => !state.tasks.detail_open,
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
-        Screen::Bots => state.bots.form.is_none() && state.bots.confirm_delete.is_none(),
+        Screen::Bots => {
+            !state.bots.group_dialog()
+                && state.bots.form.is_none()
+                && state.bots.confirm_delete.is_none()
+        }
         Screen::BotTasks => !state.bot_tasks.confirm_cancel && state.bot_tasks.form.is_none(),
         Screen::BotAutomations => {
             state.bot_automations.form.is_none()
@@ -815,7 +819,7 @@ fn ensure(state: &mut AppState, screen: Screen) -> Vec<Effect> {
         Screen::Bots => {
             if state.bots.last_refresh.is_none() && state.bots.list_query.is_none() {
                 state.bots.last_refresh = Some(std::time::Instant::now());
-                vec![crate::bots::list_effect_public(state)]
+                crate::bots::list_effects(state)
             } else {
                 Vec::new()
             }
@@ -1169,6 +1173,11 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                     "Tab/↑↓ move · type to edit · Ctrl+U clear field · Enter save · Esc cancel"
                         .to_owned()
                 }
+            } else if let Some(hint) = state
+                .bots
+                .group_hint(state.locale == crate::i18n::Locale::Zh)
+            {
+                hint.to_owned()
             } else if state.bots.confirm_delete.is_some() {
                 if state.locale == crate::i18n::Locale::Zh {
                     "y 确认删除 · n/Esc 取消".to_owned()
@@ -1176,9 +1185,9 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                     "y confirm delete · n/Esc cancel".to_owned()
                 }
             } else if state.locale == crate::i18n::Locale::Zh {
-                "Enter 对话 · ! 待处理 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · t 任务 · w Worker · A 自动化 · r 刷新 · Esc 返回".to_owned()
+                "Enter 对话 · ! 待处理 · n 新会话 · o 会话 · c 新建 Bot · g 建群 · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · t 任务 · w Worker · A 自动化 · r 刷新 · Esc 返回".to_owned()
             } else {
-                "Enter chat · ! Needs You · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · t tasks · w Workers · A automations · r refresh · Esc back".to_owned()
+                "Enter chat · ! Needs You · n new · o session · c new Bot · g group · e edit · s SOUL · p pause/resume · a archive · d delete · t tasks · w Workers · A automations · r refresh · Esc back".to_owned()
             }
         }
         Screen::BotTasks => crate::bot_work::page_hint(state, true).to_owned(),

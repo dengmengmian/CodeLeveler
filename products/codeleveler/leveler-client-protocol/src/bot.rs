@@ -370,10 +370,91 @@ pub struct BotMemoryResult {
     pub revision_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotGroupMode {
+    #[default]
+    Manual,
+    Collaborative,
+    Leader,
+}
+
+/// Workspace-local membership. Each recipient has a dedicated ordinary Bot
+/// session. Only the Runtime transcript owns user messages and replies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotGroup {
+    pub version: u64,
+    pub mode: BotGroupMode,
+    pub leader: Option<BotId>,
+    pub roles: std::collections::BTreeMap<BotId, String>,
+    pub dissolved: bool,
+    pub id: String,
+    pub name: String,
+    pub members: Vec<BotId>,
+    pub sessions: std::collections::BTreeMap<BotId, SessionId>,
+    pub created_at: String,
+    /// Recent visible text only. Omitted on list projections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<BotGroupMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<BotGroupHandoff>,
+}
+
+/// A projection of a group-scoped Worker. Worker state remains authoritative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotGroupHandoff {
+    pub sender: BotId,
+    pub recipient: BotId,
+    pub task_id: BotTaskId,
+    pub worker_id: BotWorkerId,
+    pub state: crate::bot_work::BotWorkerState,
+    pub base_commit: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotGroupMessage {
+    pub member: BotId,
+    pub ordinal: u64,
+    pub created_at: String,
+    pub from_user: bool,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BotRequest {
+    GroupList,
+    GroupCreate {
+        request_id: CommandId,
+        name: String,
+        members: Vec<BotId>,
+    },
+    GroupUpdate {
+        group_id: String,
+        expected_version: u64,
+        name: String,
+        members: Vec<BotId>,
+        roles: std::collections::BTreeMap<BotId, String>,
+        mode: BotGroupMode,
+        leader: Option<BotId>,
+    },
+    GroupDissolve {
+        group_id: String,
+        expected_version: u64,
+    },
+    GroupGet {
+        group_id: String,
+    },
+    /// Resolve one explicit mention. Opening never submits a turn.
+    GroupOpen {
+        group_id: String,
+        member: BotId,
+    },
     List,
     Get {
         bot_ref: String,
@@ -666,6 +747,12 @@ pub enum BotRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BotResponse {
+    Groups {
+        groups: Vec<BotGroup>,
+    },
+    Group {
+        group: BotGroup,
+    },
     List {
         bots: Vec<BotView>,
     },

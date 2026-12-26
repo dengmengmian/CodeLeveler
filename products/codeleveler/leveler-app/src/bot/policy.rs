@@ -78,6 +78,8 @@ pub(crate) struct WorkerRuntimeContext {
 pub(crate) struct BotRuntimeContext {
     pub(crate) record: BotRecord,
     pub(crate) soul: String,
+    pub(crate) group_context: Option<String>,
+    pub(crate) group_route: Option<super::groups::GroupRoute>,
     /// The directory file/command tools actually execute in. Equal to
     /// `workspace` for an ordinary Bot chat; a Worker's isolated workspace for
     /// a Worker session.

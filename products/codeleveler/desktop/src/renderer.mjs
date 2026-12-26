@@ -6,6 +6,7 @@ import {
 import { DesktopTerminals } from './terminal.mjs';
 import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
+import { botSidebar } from './bot-sidebar.mjs';
 import { botMessageText, botSessionTitle, createBotsPage } from './bots.mjs';
 
 let startupRecovery = null;
@@ -210,7 +211,28 @@ let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
 let botReturn = null;
+let botLanguage;
+const botNav = botSidebar({
+  api, locale: () => botLanguage || browserSettingsState?.data?.language || 'zh',
+  session: () => current?.session.id, openSession: openBotSession,
+  busy: () => !!openingTask || composerSubmitting || uploadPending(),
+  manage(route) {
+    if (route.modal) route.modal.workspace = sessionFileRoot() || selection?.path || '';
+    if (entryPage === 'bots') closePage();
+    openPage('bots', route);
+  },
+  directoryChanged: renderSidebar,
+  consumeMention() {
+    if ($('message').value === '@') {
+      $('message').value = '';
+      syncComposerDraft();
+    }
+  },
+  repaint() { renderHeader(); renderConversation(); },
+});
 const botsPage = createBotsPage({
+  sharedSubscription: true,
+  onLanguage(value) { botLanguage = value; botNav.draw(); },
   api, locale: () => browserSettingsState?.data?.language || 'zh',
   workspace: () => sessionFileRoot() || selection?.path,
   models: () => providerState.data?.models,
@@ -570,7 +592,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 /* --------------------------------------------------------------- app state */
 
 function isHome() {
-  return !current || (!current.messages.length && !current.tools.length
+  return !current || (!botNav.active() && !current.messages.length && !current.tools.length
     && !current.approvals.length && !current.clarifications.length && !current.plan?.steps.length);
 }
 function hasWorkspace() {
@@ -948,6 +970,7 @@ function sortedTasks() {
 function visibleTasks() {
   const archived = settings.archivedFilter ?? 'default';
   return sortedTasks().filter(task => {
+    if (botNav.isGroupSession(task.id)) return false;
     const isArchived = task.archived === true || !!task.archived_at;
     if (archived === 'default' && isArchived) return false;
     if (archived === 'only' && !isArchived) return false;
@@ -2209,7 +2232,14 @@ function renderHeaderCrumbs(text) {
   for (const node of [...nav.querySelectorAll('.header-crumb:not(#conversation-title)')]) node.remove();
   const title = $('conversation-title');
   title.textContent = text;
-  if (botReturn && current?.session.id === botReturn.sessionId) {
+  const binding = botNav.active();
+  if (binding) {
+    const back = el('button', 'header-crumb bot-return', binding.group.name);
+    back.type = 'button';
+    back.addEventListener('click', () => botNav.edit(binding.group));
+    nav.insertBefore(back, title);
+    title.textContent = binding.group.members.length + ' Bots';
+  } else if (botReturn && current?.session.id === botReturn.sessionId) {
     const route = botReturn;
     const back = el('button', 'header-crumb bot-return', '‹ ' + route.label);
     back.type = 'button';
@@ -2831,6 +2861,7 @@ function renderStartupRecovery() {
 }
 
 function render() {
+  botNav.syncSession();
   renderSidebar();
   renderProviderSetup();
   renderHeader();
@@ -4275,6 +4306,19 @@ function renderConversation() {
   // The renderer paints the presentation projection; it does not decide what
   // a message is, where a group begins, or whether a turn answered.
   const items = conversationItems({ ...current, approvals: current.approvals ?? [] });
+  const binding = botNav.active();
+  const peers = binding ? botNav.messages().filter(m => m.member !== binding.member) : [];
+  let peer = 0;
+  function appendPeers(until) {
+    while (peer < peers.length && Date.parse(peers[peer].created_at) <= until) {
+      const m = peers[peer++];
+      const node = el('article', m.from_user ? 'message user flow-turn' : 'message assistant final flow-response');
+      const label = botNav.memberName(m.member);
+      if (!m.from_user) nodes.push(el('div', 'group-speaker', label));
+      node.append(el('div', m.from_user ? 'bubble group-text' : 'group-text', (m.from_user ? '@' + label + '  ' : '') + m.text));
+      nodes.push(node);
+    }
+  }
   const trailing = [];
   while (items.at(-1)?.kind === 'live_thought') trailing.unshift(items.pop());
   const approvalIds = new Set((current.approvals ?? []).map(item => String(item.call_id ?? '')));
@@ -4284,11 +4328,16 @@ function renderConversation() {
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item.kind === 'thought') continue;
+    if (binding && item.message) appendPeers(Date.parse(messageTime(item.message)) || Infinity);
     if (item.kind === 'user') {
       const node = userMessageNode(existing, item.message);
+      const bubble = node.querySelector('.bubble');
+      if (binding) bubble.dataset.recipient = '@' + botNav.memberName(binding.member);
+      else delete bubble.dataset.recipient;
       node.classList.add('flow-turn');
       nodes.push(node);
     } else if (item.kind === 'narration' || item.kind === 'final') {
+      if (binding) nodes.push(el('div', 'group-speaker', botNav.memberName(binding.member)));
       const node = assistantTextNode(existing, item);
       node.classList.add('flow-response');
       nodes.push(node);
@@ -4322,6 +4371,8 @@ function renderConversation() {
       nodes.push(turnErrorNode(existing, item.error));
     }
   }
+  appendPeers(Infinity);
+  if (binding) nodes.push(...botNav.handoffs());
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
   const goal = currentGoalStatus();
   const active = current.status === 'running' && !stateSyncing;
@@ -15056,7 +15107,7 @@ async function openBotSession(sessionId, workspace, route) {
       if (source) task = { id: sessionId, title: route.label, source_id: source, primary_workspace: workspace };
     }
     if (!task) { toast('无法定位 Bot 会话的来源工作区', { tone: 'error', holdMs: 4000 }); return; }
-    if (entryPage !== 'bots') return;
+    if (route.shortcut ? !route.valid() : entryPage !== 'bots') return;
     botReturn = { sessionId, label: route.label, view: route.view };
     await openTask(task);
     if (current?.session.id !== sessionId) return;
@@ -15064,6 +15115,7 @@ async function openBotSession(sessionId, workspace, route) {
     if (route.diff) openRightbarTab('changes', {
       source: 'confirmed', workerSessionId: sessionId, workerFile: route.workerFile, title: 'Worker 历史变更',
     });
+    return true;
   } catch (error) {
     toast(`无法打开 Bot 会话：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 });
   }
@@ -17245,6 +17297,7 @@ function openMcpEditor(server) {
 /* ------------------------------------------------------------ event stream */
 
 api.onEvent(frame => {
+  if (frame.event === 'bots_changed' || frame.event === 'connection') botNav.invalidate(frame);
   if (frame.event === 'bots_changed') return;
   if (knowledge.consumeEvent(frame)) return;
   if (frame.event === 'runtime' && frame.session_id === current?.session?.id
@@ -17923,7 +17976,7 @@ function boot() {
   $('leading-new').append(iconNode('compose', { size: 16 }));
   $('new-session').querySelector('.new-session-content').append(iconNode('compose', { size: 16 }), el('span', undefined, '新会话'));
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
-  $('nav-bots').append(iconNode('bot', { size: 16 }), el('span', undefined, 'Bots'));
+  botNav.init();
   const knowledgeCount = el('span', 'panel-count');
   knowledgeCount.id = 'nav-knowledge-count';
   knowledgeCount.hidden = true;
@@ -18069,6 +18122,11 @@ function boot() {
   });
   $('message').addEventListener('input', event => {
     if (composingCommand || event.isComposing) return;
+    if (botNav.active() && $('message').value === '@') {
+      syncComposerDraft();
+      botNav.pickRecipient(true);
+      return;
+    }
     syncComposerDraft();
     openSlashMenu();
   });

@@ -61,6 +61,17 @@ Try asking “Find the test entry points for this project and run the smallest r
 
 Open Bots on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
 
+On Desktop, use **+** under Bots to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
+
+Groups start in manual mode. Open group settings to assign responsibilities or use Bot descriptions. Collaborative mode lets members delegate tasks. Leader mode limits delegation to one chosen member. Routing uses persistent member IDs and stays in the group. The originating task owns the isolated Worker, which uses the selected member’s role and model and the intersection of both Bots’ permissions. Supply a committed revision for code review. Local edits do not automatically reach the Worker. Verify task evidence after the Worker finishes.
+
+Set `DEV` and `QA` to two IDs from `leveler bot list --json` in the project. After creating the group, set `GROUP` to the returned group ID to open a member session.
+
+```sh
+leveler bot group create Release --member "$DEV" --member "$QA" --json
+leveler bot group chat "$GROUP" --member "$QA"
+```
+
 Workers can only access knowledge allowed by both their original grants and the Bot's current grants. Expanding a Bot's knowledge access does not expand existing Workers' access. Read-only Workers cannot write to the knowledge base.
 
 Run `leveler bot list --json` in the project and set `BOT` to the desired ID. Set `TASK` to the task ID returned by the first command. The second command binds the task to the Bot’s home session. Submit evidence after that session produces the file.

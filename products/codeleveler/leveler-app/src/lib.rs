@@ -2855,6 +2855,9 @@ impl Application {
                     .as_ref()
                     .map(|(_, roots, _)| roots.clone())
                     .unwrap_or_default(),
+                self.bot_store().map_err(|e| AppError::Bot(e.to_string()))?,
+                bot.record.id.clone(),
+                bot.worker.as_ref().map(|worker| worker.worker_id.clone()),
             ));
             tool_context = tool_context.with_tool_allowlists(
                 crate::bot::policy::effective_allowed_tools(&bot.effective_config),
@@ -2979,7 +2982,12 @@ impl Application {
             && bot.worker.is_none()
             && let Some(host) = self.bot_work_host_client()
         {
-            crate::bot::tools::register_bot_work_tools(&mut registry, host, &bot.record.id);
+            crate::bot::tools::register_bot_work_tools(
+                &mut registry,
+                host,
+                &bot.record.id,
+                bot.group_route.clone(),
+            );
         }
         let registry = if let Some(bot) = &bot_context {
             registry.filtered_subset(|name| {
@@ -3541,7 +3549,10 @@ impl Application {
                             "{identity}\n\n{}",
                             crate::bot::policy::worker_assignment_reminder(worker)
                         ),
-                        None => identity,
+                        None => match &bot.group_context {
+                            Some(group) => format!("{identity}\n\n{group}"),
+                            None => identity,
+                        },
                     }
                 }),
             },

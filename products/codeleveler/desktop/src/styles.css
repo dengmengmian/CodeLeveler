@@ -6586,3 +6586,43 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
   .bot-modal-backdrop { padding: 12px; }
   .bot-task-row, .bot-detail { padding: 9px; }
 }
+
+/* Bot navigation shares the existing sidebar and conversation surfaces. */
+.bot-nav, .bot-quick-row, .bot-quick { display: flex; align-items: center; min-width: 0; }
+.bot-nav { gap: 4px; }
+.bot-nav .icon-button { width: 24px; height: 24px; }
+#bot-fold, .bot-quick, .bot-quick-name { flex: 1; min-width: 0; }
+#bot-shortcuts { max-height: min(26vh, 245px); overflow-y: auto; overscroll-behavior: contain; }
+#bot-shortcuts:empty { display: none; }
+.bot-quick-row { border-radius: 8px; padding: 0 5px 0 19px; gap: 4px; }
+.bot-quick-row:hover { background: var(--hover); }
+.bot-quick-row[aria-current] { background: var(--sidebar-nav-active); font-weight: 550; }
+.bot-quick-row .icon-button { opacity: 0; width: 22px; height: 22px; }
+.bot-quick-row:is(:hover,:focus-within) .icon-button { opacity: 1; }
+.bot-quick { gap: 9px; height: 34px; text-align: left; color: var(--text-primary); font-size: 13px; }
+.bot-quick-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.bot-initial { --tone: var(--accent-text); display: grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; font-size: 11px; color: color-mix(in srgb, var(--tone) 52%, var(--text-primary)); background: color-mix(in srgb, var(--tone) 13%, var(--bg-base)); flex: none; font-weight: 600; }
+.bot-initial[data-hue="1"] { --tone: var(--success); }
+.bot-initial[data-hue="2"] { --tone: var(--warning); }
+.bot-initial[data-hue="3"] { --tone: var(--text-secondary); }
+.bot-pair { width: 21px; height: 22px; position: relative; flex: none; }
+.bot-pair .bot-initial { position: absolute; height: 15px; width: 15px; border-radius: 5px; font-size: 10px; }
+.bot-pair .bot-initial:last-child { right: 0; bottom: 0; box-shadow: 0 0 0 1px var(--sidebar-fill); }
+.bot-show-all { padding: 6px 12px 6px 20px; color: var(--text-secondary); font-size: 12px; }
+.bot-sheet { margin: auto; width: min(440px, 92vw); max-height: 86vh; padding: 20px; border: 1px solid var(--border-l2); border-radius: 16px; color: var(--text-primary); background: var(--bg-base); box-shadow: var(--panel-shadow); }
+.bot-sheet::backdrop { background: rgba(0,0,0,.24); }
+.bot-sheet h3 { margin: 0; font-size: 16px; }
+.bot-sheet form { display: grid; gap: 10px; }
+.bot-sheet-list { max-height: 44vh; overflow: auto; }
+.bot-sheet-list .bot-nav { gap: 12px; padding: 4px 0; }
+.bot-sheet input:not([type=checkbox]), .bot-sheet select { padding: 8px; border: 1px solid var(--border-l2); border-radius: 8px; color: var(--text-primary); background: var(--input-bg); min-width: 0; font: inherit; }
+.bot-sheet input[type=search] { flex: 1; }
+.bot-sheet-list input:not([type=checkbox]) { width: 46%; }
+.bot-sheet .button { justify-self: end; }
+#group-recipient { align-self: flex-start; width: fit-content; margin: 0 0 6px; max-width: calc(100% - 28px); color: var(--accent-text); display: flex; gap: 4px; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.group-speaker { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin: 12px 0 5px; }
+.group-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.group-handoff { display: flex; gap: 6px; align-items: center; max-width: 100%; width: fit-content; text-align: left; padding: 5px 9px; border-radius: 8px; font-size: 12px; color: var(--text-secondary); background: var(--hover); }
+.group-handoff:hover { color: var(--accent-text); }
+.message.user .bubble[data-recipient]::before { content: attr(data-recipient); display: block; color: var(--text-secondary); font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
+.bot-sheet-list:has(input) { padding: 2px 4px; }

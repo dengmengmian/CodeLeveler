@@ -21,6 +21,9 @@ use crate::action::Effect;
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
+mod group;
+use group::{GroupState, Row};
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -155,6 +158,7 @@ fn field(key: &'static str, label: &'static str, value: &str) -> FormField {
 #[derive(Debug, Default)]
 pub struct BotsState {
     pub list: Vec<BotView>,
+    groups: GroupState,
     pub selected: usize,
     pub session_selected: usize,
     pub form: Option<BotForm>,
@@ -175,7 +179,10 @@ impl BotsState {
     }
 
     fn selected_bot(&self) -> Option<&BotView> {
-        self.list.get(self.selected)
+        match self.row(self.selected) {
+            Row::Bot(index) => self.list.get(index),
+            Row::Group(_) => None,
+        }
     }
 }
 
@@ -224,13 +231,14 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     }
     state.bots.form = None;
+    state.bots.groups.dialog = None;
     state.bots.confirm_delete = None;
     state.bots.error = None;
     state.bots.notice = None;
     state.active_screen = Screen::Bots;
     state.screen_scroll = 0;
     state.bots.last_refresh = Some(Instant::now());
-    vec![list_effect(state)]
+    list_effects(state)
 }
 
 /// `/bot <name-or-id>`: enter the Bot's Home conversation. Duplicate names
@@ -285,24 +293,19 @@ fn upsert_bot(state: &mut AppState, bot: BotView) {
 }
 
 fn select_by_id(state: &mut AppState, id: &str) {
-    if let Some(index) = state.bots.list.iter().position(|bot| bot.id.as_str() == id) {
+    if let Some(index) = (0..state.bots.len()).find(|&i| state.bots.row_id(i) == Some(id)) {
         state.bots.selected = index;
     }
 }
 
 fn clamp_selection(state: &mut AppState) {
-    if state.bots.list.is_empty() {
+    if state.bots.len() == 0 {
         state.bots.selected = 0;
         state.bots.session_selected = 0;
         return;
     }
-    state.bots.selected = state.bots.selected.min(state.bots.list.len() - 1);
-    let sessions = state
-        .bots
-        .list
-        .get(state.bots.selected)
-        .map(|bot| bot.sessions.len())
-        .unwrap_or(0);
+    state.bots.selected = state.bots.selected.min(state.bots.len() - 1);
+    let sessions = state.bots.session_count();
     state.bots.session_selected = state.bots.session_selected.min(sessions.saturating_sub(1));
 }
 
@@ -313,13 +316,16 @@ pub fn apply_response(
     response: BotResponse,
 ) {
     let ours = state.bots.list_query.as_ref() == Some(query_id)
+        || state.bots.groups.query.as_ref() == Some(query_id)
         || state.bots.chat_query.as_ref() == Some(query_id)
         || state.bots.action_query.as_ref() == Some(query_id);
     if !ours {
         return;
     }
-    if requester_session_id != &state.session_id && state.bots.chat_query.as_ref() != Some(query_id)
+    if requester_session_id != &state.session_id
+        && (state.bots.chat_query.as_ref() != Some(query_id) || state.bots.groups.opening.is_some())
     {
+        state.bots.clear_group_request(query_id);
         // The requester session switched while a page query was in flight.
         if state.bots.list_query.as_ref() == Some(query_id) {
             state.bots.list_query = None;
@@ -330,11 +336,18 @@ pub fn apply_response(
         return;
     }
     match response {
+        BotResponse::Groups { groups } if state.bots.groups.query.as_ref() == Some(query_id) => {
+            group::apply_list(state, groups);
+        }
+        BotResponse::Group { group } => {
+            group::apply(state, query_id, group);
+        }
         BotResponse::List { bots } => {
-            let selected_id = state.bots.selected_bot().map(|bot| bot.id.clone());
+            let selected_id = state.bots.row_id(state.bots.selected).map(str::to_owned);
             state.bots.list = bots;
+            state.bots.reorder();
             if let Some(id) = selected_id {
-                select_by_id(state, id.as_str());
+                select_by_id(state, &id);
             }
             clamp_selection(state);
             state.bots.list_query = None;
@@ -350,6 +363,7 @@ pub fn apply_response(
             let id = bot.id.to_string();
             let name = bot.name.clone();
             upsert_bot(state, *bot);
+            state.bots.reorder();
             select_by_id(state, &id);
             clamp_selection(state);
             state.bots.action_query = None;
@@ -370,6 +384,7 @@ pub fn apply_response(
         } => {
             let name = bot.name.clone();
             upsert_bot(state, *bot);
+            state.bots.reorder();
             select_by_id(state, bot_id.as_str());
             clamp_selection(state);
             state.bots.chat_query = None;
@@ -391,6 +406,7 @@ pub fn apply_response(
                 .bots
                 .list
                 .retain(|bot| bot.id.as_str() != bot_id.as_str());
+            state.bots.reorder();
             clamp_selection(state);
             state.bots.action_query = None;
             state.bots.confirm_delete = None;
@@ -419,6 +435,7 @@ pub fn apply_response(
             // (which already names candidate ids for ambiguity). The full
             // candidate table stays on the page and for CLI/JSON callers.
             let notice = message.clone();
+            state.bots.clear_group_request(query_id);
             let mut text = message;
             for candidate in candidates {
                 text.push_str(&format!(
@@ -447,7 +464,8 @@ pub fn apply_response(
                 message: notice,
             });
         }
-        BotResponse::Task { .. }
+        BotResponse::Groups { .. }
+        | BotResponse::Task { .. }
         | BotResponse::Tasks { .. }
         | BotResponse::Worker { .. }
         | BotResponse::Workers { .. }
@@ -470,6 +488,8 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         }));
     }
     if state.active_screen == Screen::Bots
+        && state.bots.groups.dialog.is_none()
+        && state.bots.groups.query.is_none()
         && state.bots.list_query.is_none()
         && state.bots.action_query.is_none()
         && state.bots.chat_query.is_none()
@@ -478,7 +498,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
             .last_refresh
             .is_none_or(|last| now.duration_since(last) >= REFRESH_INTERVAL)
     {
-        effects.push(list_effect(state));
+        effects.extend(list_effects(state));
     }
     effects
 }
@@ -490,6 +510,8 @@ pub fn observe_command_failure(state: &mut AppState, message: Option<&str>) {
         tr(state, "Bot request outcome is unknown", "Bot 请求结果未知").to_owned()
     });
     state.bots.list_query = None;
+    state.bots.groups.query = None;
+    state.bots.groups.opening = None;
     state.bots.chat_query = None;
     state.bots.action_query = None;
     if let Some(form) = state.bots.form.as_mut() {
@@ -659,13 +681,13 @@ pub fn finish_soul_edit(state: &mut AppState, result: Result<String, String>) ->
 }
 
 pub fn wheel(state: &mut AppState, notches: isize) {
-    if state.bots.form.is_some() || state.bots.list.is_empty() {
+    if state.bots.form.is_some() || state.bots.groups.dialog.is_some() || state.bots.len() == 0 {
         return;
     }
     if notches < 0 {
         state.bots.selected = state.bots.selected.saturating_sub(notches.unsigned_abs());
-    } else if state.bots.selected + notches as usize >= state.bots.list.len() {
-        state.bots.selected = state.bots.list.len() - 1;
+    } else if state.bots.selected + notches as usize >= state.bots.len() {
+        state.bots.selected = state.bots.len() - 1;
     } else {
         state.bots.selected += notches as usize;
     }
@@ -673,18 +695,14 @@ pub fn wheel(state: &mut AppState, notches: isize) {
 }
 
 pub fn select_row(state: &mut AppState, key: &str) {
-    if let Some(index) = state
-        .bots
-        .list
-        .iter()
-        .position(|bot| bot.id.as_str() == key)
-    {
-        state.bots.selected = index;
-        state.bots.session_selected = 0;
-    }
+    select_by_id(state, key);
+    state.bots.session_selected = 0;
 }
 
 pub fn back(state: &mut AppState) {
+    if state.bots.groups.dialog.take().is_some() {
+        return;
+    }
     if state.bots.confirm_delete.take().is_some() {
         return;
     }
@@ -697,6 +715,9 @@ pub fn back(state: &mut AppState) {
 }
 
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bots.groups.dialog.is_some() {
+        return group::handle_dialog(state, key);
+    }
     if state.bots.form.is_some() {
         return handle_form_key(state, key);
     }
@@ -716,6 +737,9 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             _ => return Vec::new(),
         }
     }
+    if let Some(effects) = group::handle_key(state, key) {
+        return effects;
+    }
     match key.code {
         KeyCode::Esc => {
             back(state);
@@ -727,7 +751,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             Vec::new()
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if state.bots.selected + 1 < state.bots.list.len() {
+            if state.bots.selected + 1 < state.bots.len() {
                 state.bots.selected += 1;
                 state.bots.session_selected = 0;
             }
@@ -738,11 +762,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             Vec::new()
         }
         KeyCode::Right => {
-            let sessions = state
-                .bots
-                .selected_bot()
-                .map(|bot| bot.sessions.len())
-                .unwrap_or(0);
+            let sessions = state.bots.session_count();
             if state.bots.session_selected + 1 < sessions {
                 state.bots.session_selected += 1;
             }
@@ -751,7 +771,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('r') => {
             state.bots.error = None;
             if state.bots.list_query.is_none() {
-                vec![list_effect(state)]
+                list_effects(state)
             } else {
                 Vec::new()
             }
@@ -1015,6 +1035,10 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if body.width == 0 || body.height == 0 {
         return;
     }
+    if state.bots.group_dialog() {
+        group::render_dialog(frame, body, state);
+        return;
+    }
     if state.bots.confirm_delete.is_some() {
         let target = state
             .bots
@@ -1070,21 +1094,21 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits = Vec::new();
     let mut focus = 0;
-    if state.bots.list.is_empty() {
+    if state.bots.len() == 0 {
         lines.push(Line::from(Span::styled(
             if state.bots.list_query.is_some() {
                 tr(state, "Loading Bots…", "正在读取 Bot…")
             } else {
                 tr(
                     state,
-                    "No persistent Bots yet. Press n to create one.",
-                    "暂无持久 Bot，按 n 新建。",
+                    "No persistent Bots yet. Press c to create one.",
+                    "暂无持久 Bot，按 c 新建。",
                 )
             },
             Style::default().fg(theme.text.muted),
         )));
     }
-    for (index, bot) in state.bots.list.iter().enumerate() {
+    for index in 0..state.bots.len() {
         let selected = index == state.bots.selected;
         if selected {
             focus = lines.len();
@@ -1095,6 +1119,31 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                 .add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
             Style::default().fg(theme.text.secondary)
+        };
+        let bot = match state.bots.row(index) {
+            Row::Bot(i) => &state.bots.list[i],
+            Row::Group(i) => {
+                let group = &state.bots.groups.list[i];
+                hits.push(crate::render::RowHitSpec {
+                    line: lines.len(),
+                    height: 2,
+                    key: group.id.clone(),
+                });
+                lines.push(Line::styled(
+                    format!(
+                        " {}  [{} · {}]",
+                        group.name,
+                        tr(state, "Group", "群组"),
+                        group.members.len()
+                    ),
+                    style,
+                ));
+                lines.push(Line::styled(
+                    format!("    {}", group.id),
+                    Style::default().fg(theme.text.muted),
+                ));
+                continue;
+            }
         };
         let pending = bot
             .pending
@@ -1158,6 +1207,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate::theme::Theme) {
+    if let Some(group) = state.bots.selected_group() {
+        group::render_detail(frame, area, state, group);
+        return;
+    }
     let Some(bot) = state.bots.selected_bot() else {
         frame.render_widget(Paragraph::new(""), area);
         return;
@@ -1443,6 +1496,15 @@ pub(crate) fn runtime_state_label(state: &AppState, runtime: BotRuntimeState) ->
     }
 }
 
-pub(crate) fn list_effect_public(state: &mut AppState) -> Effect {
-    list_effect(state)
+pub(crate) fn list_effects(state: &mut AppState) -> Vec<Effect> {
+    let query_id = CommandId::generate();
+    state.bots.groups.query = Some(query_id.clone());
+    vec![
+        list_effect(state),
+        Effect::Send(ClientCommand::ManageBots {
+            requester_session_id: state.session_id.clone(),
+            query_id,
+            request: Box::new(BotRequest::GroupList),
+        }),
+    ]
 }

@@ -57,6 +57,13 @@ try {
   const view = name => page.locator(`[data-bot-act="view"][data-view="${name}"]`).click();
   const request = type => page.evaluate(type => window.sent.filter(r => r.type === type).at(-1), type);
   const runTitle = await page.locator('.bot-card [data-bot-act="open-session"] strong').textContent();
+  // Opening a tab while the selected Bot is still loading must win over that older snapshot.
+  await page.evaluate(() => { window.defer = true; });
+  await action('select-bot').click();
+  await view('tasks');
+  await page.locator('.bot-task-row').filter({ hasText: 'Check report' }).waitFor();
+  await page.evaluate(() => window.release());
+  assert.equal(await page.locator('.bot-tab.active').getAttribute('data-view'), 'tasks');
   await view('automations');
   assert.match(await page.locator('.bot-detail').innerText(), /08:30/);
   await action('rule-grant').click();

@@ -825,18 +825,18 @@ impl BotStore {
     /// clears the failure streak; `Failure` increments it and records the
     /// error for backoff; `Neutral` (cancelled/interrupted) only updates the
     /// last-run timestamp.
-    pub fn record_automation_result(
-        &self,
-        automation_id: &BotAutomationId,
-        outcome: Option<bool>,
-        error: Option<&str>,
-        now: &str,
+    fn record_automation_result(
+        conn: &Connection,
+        run: &BotAutomationRunRecord,
     ) -> Result<(), BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let automation_id = &run.automation_id;
+        let now = &run.updated_at;
+        let outcome = match run.state {
+            BotAutomationRunState::Completed => Some(true),
+            BotAutomationRunState::Failed | BotAutomationRunState::Unknown => Some(false),
+            _ => None,
+        };
+        let error = run.error.as_deref().or(run.reason.as_deref());
         match outcome {
             Some(true) => {
                 conn.execute(
@@ -1146,7 +1146,10 @@ impl BotStore {
 
     /// Runs whose Runtime session may still own work: queued/paused rows not
     /// yet delivered plus every active row. Used by the driver and recovery.
-    pub fn pending_automation_runs(&self) -> Result<Vec<BotAutomationRunRecord>, BotError> {
+    pub fn pending_automation_runs(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<BotAutomationRunRecord>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1155,10 +1158,12 @@ impl BotStore {
         let sql = format!(
             "SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE state IN \
              ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers') \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_automation_runs.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?1) \
              ORDER BY created_at ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], Self::run_from_row)?;
+        let rows = stmt.query_map([workspace], Self::run_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
@@ -1203,16 +1208,18 @@ impl BotStore {
     }
 
     /// Bots that currently hold at least one paused event.
-    pub fn held_event_bots(&self) -> Result<Vec<BotId>, BotError> {
+    pub fn held_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT bot_id FROM bot_event_log WHERE state = 'held' ORDER BY bot_id",
+            "SELECT DISTINCT bot_id FROM bot_event_log WHERE state = 'held' \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_event_log.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?1) ORDER BY bot_id",
         )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map([workspace], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(BotId::new(row?));
@@ -1507,6 +1514,37 @@ impl BotStore {
         let select = format!("SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE id = ?1");
         let settled = tx.query_row(&select, params![id.as_str()], Self::run_from_row)?;
         append_run_terminal_event(&tx, &settled, &now)?;
+        // A terminal run drops out of the recovery queue. Its backoff and
+        // task projections must be durable before that can happen.
+        Self::record_automation_result(&tx, &settled)?;
+        if let Some(task_id) = &settled.task_id {
+            Self::project_task_in_transaction(&tx, task_id, |state| {
+                use BotAutomationRunState as Run;
+                use BotTaskState as Task;
+                match (settled.state, state) {
+                    (Run::Completed, Task::Working) => Some((
+                        Task::Waiting,
+                        Some("automation run completed; review results"),
+                    )),
+                    (Run::Failed, Task::Planned | Task::Working | Task::Waiting) => {
+                        Some((Task::Failed, Some("automation run failed")))
+                    }
+                    (
+                        Run::Cancelled,
+                        Task::Planned | Task::Working | Task::Waiting | Task::NeedsUser,
+                    ) => Some((Task::Cancelled, Some("automation run cancelled"))),
+                    (
+                        Run::Interrupted | Run::Unknown,
+                        Task::Planned | Task::Working | Task::Waiting,
+                    ) => Some((
+                        Task::NeedsUser,
+                        Some("automation run outcome unknown; review and retry or cancel"),
+                    )),
+                    _ => None,
+                }
+            })?;
+        }
+
         tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
              VALUES (?1, 'host', 'automation_run_settled', ?2, ?3)",
@@ -1655,7 +1693,11 @@ impl BotStore {
 
     /// Pending inbox rows that are due for evaluation. A row in retry
     /// backoff is skipped until its `next_attempt_at`.
-    pub fn pending_event_log(&self, limit: usize) -> Result<Vec<BotEventLogRecord>, BotError> {
+    pub fn pending_event_log(
+        &self,
+        workspace: &str,
+        limit: usize,
+    ) -> Result<Vec<BotEventLogRecord>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1665,10 +1707,15 @@ impl BotStore {
         let sql = format!(
             "SELECT {EVENT_COLUMNS} FROM bot_event_log WHERE state = 'pending' \
              AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_event_log.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?3) \
              ORDER BY created_at ASC, id ASC LIMIT ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![now, limit as i64], Self::event_log_from_row)?;
+        let rows = stmt.query_map(
+            params![now, limit as i64, workspace],
+            Self::event_log_from_row,
+        )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
@@ -2206,6 +2253,50 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].state, "pending");
         assert_eq!(events[0].matched_runs, 0);
+    }
+
+    #[test]
+    fn cancelled_run_commits_task_projection_before_host_acknowledgement() {
+        let (_tmp, store) = new_store();
+        let task = NewRunTask {
+            workspace: "/fixture".into(),
+            id: BotTaskId::new("btask_cancel"),
+            title: "Task".into(),
+            description: "work".into(),
+        };
+        let queued = run(
+            "brun_cancel",
+            "manual:cancel",
+            BotAutomationRunState::Queued,
+        );
+        store
+            .enqueue_automation_run(&queued, Some(&task), 2)
+            .unwrap();
+        store
+            .request_run_cancel(&queued.id, "stop", "user")
+            .unwrap();
+        let settle = || {
+            store
+                .settle_automation_run(
+                    &queued.id,
+                    &[BotAutomationRunState::Queued],
+                    BotAutomationRunState::Cancelled,
+                    Some("cancelled"),
+                    Some("cancelled"),
+                    Some("stop"),
+                    None,
+                    None,
+                )
+                .unwrap()
+        };
+        assert!(settle().is_some());
+        let projected = store.task(&task.id).unwrap().unwrap();
+        assert_eq!(projected.state, BotTaskState::Cancelled);
+        assert!(settle().is_none());
+        assert_eq!(
+            store.task(&task.id).unwrap().unwrap().version,
+            projected.version
+        );
     }
 
     #[test]

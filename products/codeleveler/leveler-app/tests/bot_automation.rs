@@ -914,6 +914,47 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     ));
     assert!(view.grant.granted && !view.grant.requires_regrant);
     assert!(view.grant.external_side_effects);
+    // A valid grant is not an occurrence claim. An unrecognised delivery
+    // must not create a BotTask or reserve a run in the source-key ledger.
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Schedule {
+                    schedule_id: schedule_id.clone(),
+                    occurrence_id: "missing-occurrence".into(),
+                    schedule_run_id: "missing-run".into(),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    let store = manager.store();
+    let definition = store
+        .definition(&leveler_schedule::ScheduleId::from(schedule_id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let slot = store.create_run_now(&definition).await.unwrap();
+    let claim = store
+        .claim_run_now(&slot.id, leveler_core::now(), Duration::from_secs(120))
+        .await
+        .unwrap()
+        .unwrap();
+    let delayed_trigger = BotRequest::AutomationTrigger {
+        bot_ref: bot_id.clone(),
+        automation_id: automation.id.clone(),
+        request_id: CommandId::generate(),
+        origin: BotAutomationTriggerInput::Schedule {
+            schedule_id: schedule_id.clone(),
+            occurrence_id: claim.occurrence.id.to_string(),
+            schedule_run_id: claim.run_id.to_string(),
+        },
+    };
     // Editing the rule changes the definition revision, so the old grant no
     // longer covers it: enabling the edited rule requires a fresh grant.
     let edited = ask_bots(
@@ -953,6 +994,10 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     assert_eq!(regranted.grant_valid, Some(true));
     assert_eq!(regranted.state, "active");
     assert_ne!(regranted.revision, automation.revision);
+    // The new grant is not retroactive to a claim from the old revision.
+    let (code, _) = expect_error(ask_bots(&h.client, delayed_trigger).await);
+    assert_eq!(code, "blocked");
+    assert_eq!(h.main_server.request_count(), 0);
     let mut config = bot.config.clone();
     config.knowledge_read = vec!["00-Inbox/".into()];
     expect_bot(

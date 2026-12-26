@@ -714,6 +714,39 @@ impl BotStore {
                 updated_at TEXT NOT NULL,
                 archived_at TEXT
              );
+             CREATE TABLE IF NOT EXISTS bot_groups (
+                id TEXT PRIMARY KEY NOT NULL,
+                workspace TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                request_id TEXT UNIQUE NOT NULL,
+                fingerprint TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS bot_group_settings (
+                group_id TEXT PRIMARY KEY REFERENCES bot_groups(id),
+                version INTEGER NOT NULL,
+                dissolved INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                leader TEXT,
+                roles TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS bot_group_members (
+                group_id TEXT NOT NULL REFERENCES bot_groups(id),
+                bot_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                creation_id TEXT UNIQUE NOT NULL,
+                session_id TEXT UNIQUE,
+                PRIMARY KEY(group_id,bot_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_bot ON bot_group_members(bot_id);
+             CREATE TABLE IF NOT EXISTS bot_group_delegations (
+                worker_id TEXT PRIMARY KEY REFERENCES bot_workers(id),
+                group_id TEXT NOT NULL REFERENCES bot_groups(id),
+                source_session TEXT NOT NULL REFERENCES bot_group_members(session_id),
+                recipient TEXT NOT NULL,
+                FOREIGN KEY(group_id, recipient) REFERENCES bot_group_members(group_id, bot_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_delegations ON bot_group_delegations(group_id);
              CREATE TABLE IF NOT EXISTS bot_interactions (
                 interaction_id TEXT PRIMARY KEY NOT NULL,
                 bot_id TEXT NOT NULL,

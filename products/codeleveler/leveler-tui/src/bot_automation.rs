@@ -36,7 +36,7 @@ pub struct AutomationFormField {
 
 #[derive(Debug, Clone)]
 pub struct AutomationForm {
-    editing: Option<(BotAutomationId, u64)>,
+    editing: Option<Box<BotAutomationView>>,
     request_id: CommandId,
     pub fields: Vec<AutomationFormField>,
     pub focus: usize,
@@ -60,19 +60,26 @@ impl AutomationForm {
                 rule.as_ref().map(|r| r.prompt.clone()).unwrap_or_default(),
             ),
         ];
-        // Editing a prompt or budget must preserve event filters, time zones and grants.
-        if rule.is_none() {
-            fields.push(field("trigger",tr(state,"Trigger (event:<kind,...> | every:<secs> | daily:HH:MM | weekly:<days>@HH:MM | cron:<expr> | once:<RFC3339>)","触发器（event:事件 | every:秒数 | daily:时:分 | weekly:星期@时:分 | cron:表达式 | once:RFC3339）"),"event:task_state_changed".into()));
-            fields.push(field(
-                "grant",
-                tr(
-                    state,
-                    "Allow unattended schedules and external effects (yes/no)",
-                    "授权无人值守执行定时任务及外部操作（yes/no）",
-                ),
-                "no".into(),
-            ));
-        }
+        fields.push(field(
+            "trigger",
+            tr(
+                state,
+                "Trigger ← → presets · once:RFC3339 · cron:5 fields",
+                "触发器 ← → 切换预设 · once:RFC3339 · 高级 cron:五段表达式",
+            ),
+            rule.as_ref()
+                .map(|r| trigger_input(&r.trigger))
+                .unwrap_or_else(|| "event:task_state_changed".into()),
+        ));
+        fields.push(field(
+            "grant",
+            tr(
+                state,
+                "Authorize unattended schedules and external effects ← → yes/no (not read-only)",
+                "授权定时任务无人值守及外部操作 ← → yes/no（无只读保证）",
+            ),
+            "no".into(),
+        ));
         fields.extend([
             field(
                 "requests",
@@ -96,7 +103,7 @@ impl AutomationForm {
         ]);
         Self {
             fields,
-            editing: rule.map(|r| (r.id, r.version)),
+            editing: rule.map(Box::new),
             request_id: CommandId::generate(),
             focus: 0,
             submitting: false,
@@ -240,8 +247,39 @@ fn open_runs(state: &mut AppState, automation: &BotAutomationView) -> Vec<Effect
     runs_effect(state).into_iter().collect()
 }
 
-fn parse_trigger(text: &str) -> Result<BotAutomationTrigger, String> {
+fn trigger_input(trigger: &BotAutomationTrigger) -> String {
+    match trigger {
+        BotAutomationTrigger::Event { rule } => format!(
+            "event:{}",
+            rule.kinds
+                .iter()
+                .map(|k| k.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        BotAutomationTrigger::Schedule { trigger } => match trigger {
+            ScheduleTriggerWire::Daily { time, .. } => format!("daily:{time}"),
+            ScheduleTriggerWire::Weekly { weekdays, time, .. } => {
+                format!("weekly:{weekdays}@{time}")
+            }
+            ScheduleTriggerWire::Once { at } => format!("once:{at}"),
+            ScheduleTriggerWire::Every { every_secs, .. } => format!("every:{every_secs}"),
+            ScheduleTriggerWire::Cron { expression, .. } => format!("cron:{expression}"),
+        },
+    }
+}
+
+fn parse_trigger(
+    text: &str,
+    original: Option<&BotAutomationTrigger>,
+) -> Result<BotAutomationTrigger, String> {
     let text = text.trim();
+    // Retain non-editable filters, anchors and zones; the host validates the merged trigger.
+    if let Some(old) = original
+        && trigger_input(old) == text
+    {
+        return Ok(old.clone());
+    }
     if let Some(rest) = text.strip_prefix("event:") {
         let mut kinds = Vec::new();
         for raw in rest.split(',') {
@@ -258,26 +296,33 @@ fn parse_trigger(text: &str) -> Result<BotAutomationTrigger, String> {
         if kinds.is_empty() {
             return Err("event trigger needs at least one event kind".into());
         }
-        return Ok(BotAutomationTrigger::Event {
-            rule: BotEventRule {
-                kinds,
-                ..BotEventRule::default()
-            },
-        });
+        let mut rule = match original {
+            Some(BotAutomationTrigger::Event { rule }) => rule.clone(),
+            _ => BotEventRule::default(),
+        };
+        rule.kinds = kinds;
+        return Ok(BotAutomationTrigger::Event { rule });
     }
+    let (timezone, anchor) = match original {
+        Some(BotAutomationTrigger::Schedule { trigger }) => match trigger {
+            ScheduleTriggerWire::Daily { timezone, .. }
+            | ScheduleTriggerWire::Weekly { timezone, .. }
+            | ScheduleTriggerWire::Cron { timezone, .. } => (timezone.clone(), None),
+            ScheduleTriggerWire::Every { anchor, .. } => (None, anchor.clone()),
+            ScheduleTriggerWire::Once { .. } => (None, None),
+        },
+        _ => (None, None),
+    };
     let trigger = if let Some(rest) = text.strip_prefix("every:") {
         let every_secs: u64 = rest
             .trim()
             .parse()
             .map_err(|_| "every: needs a whole number of seconds".to_string())?;
-        ScheduleTriggerWire::Every {
-            every_secs,
-            anchor: None,
-        }
+        ScheduleTriggerWire::Every { every_secs, anchor }
     } else if let Some(rest) = text.strip_prefix("daily:") {
         ScheduleTriggerWire::Daily {
             time: rest.trim().to_owned(),
-            timezone: None,
+            timezone,
         }
     } else if let Some(rest) = text.strip_prefix("weekly:") {
         let (weekdays, time) = rest.split_once('@').ok_or_else(|| {
@@ -286,12 +331,12 @@ fn parse_trigger(text: &str) -> Result<BotAutomationTrigger, String> {
         ScheduleTriggerWire::Weekly {
             weekdays: weekdays.trim().to_owned(),
             time: time.trim().to_owned(),
-            timezone: None,
+            timezone,
         }
     } else if let Some(rest) = text.strip_prefix("cron:") {
         ScheduleTriggerWire::Cron {
             expression: rest.trim().to_owned(),
-            timezone: None,
+            timezone,
         }
     } else if let Some(rest) = text.strip_prefix("once:") {
         ScheduleTriggerWire::Once {
@@ -366,29 +411,33 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
         max_model_tokens,
         max_duration_secs,
     };
-    if let Some((automation_id, expected_version)) = editing {
-        let form = state.bot_automations.form.as_mut()?;
-        form.submitting = true;
-        form.error = None;
-        return Some(action_effect(
-            state,
-            BotRequest::AutomationUpdate {
-                bot_ref: state.bot_automations.bot_ref.clone(),
-                automation_id,
-                expected_version,
-                update: BotAutomationUpdate {
-                    name: Some(name),
-                    prompt: Some(prompt),
-                    budget: Some(budget),
-                    ..Default::default()
-                },
-            },
-        ));
-    }
-    let trigger = match parse_trigger(&trigger_text) {
+    let trigger = match parse_trigger(&trigger_text, editing.as_ref().map(|r| &r.trigger)) {
         Ok(trigger) => trigger,
         Err(message) => return form_error(state, message),
     };
+    if let BotAutomationTrigger::Schedule { trigger } = &trigger {
+        let invalid = match trigger {
+            ScheduleTriggerWire::Daily { time, .. } | ScheduleTriggerWire::Weekly { time, .. } => {
+                time.len() != 5 || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err()
+            }
+            ScheduleTriggerWire::Once { at } => chrono::DateTime::parse_from_rfc3339(at).is_err(),
+            ScheduleTriggerWire::Every { every_secs, .. } => *every_secs == 0,
+            ScheduleTriggerWire::Cron { expression, .. } => {
+                expression.split_whitespace().count() != 5
+            }
+        };
+        if invalid {
+            return form_error(
+                state,
+                tr(
+                    state,
+                    "Check time (HH:MM), instant (RFC3339), interval or cron expression",
+                    "请检查时间（HH:MM）、单次执行时间（RFC3339）、间隔或 Cron 表达式",
+                )
+                .into(),
+            );
+        }
+    }
     let grant = match grant_text.as_str() {
         "" | "no" | "false" | "0" => false,
         "yes" | "true" | "1" => true,
@@ -411,7 +460,10 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
             .to_owned(),
         );
     }
-    if is_schedule && !grant {
+    let was_schedule = editing
+        .as_ref()
+        .is_some_and(|r| matches!(r.trigger, BotAutomationTrigger::Schedule { .. }));
+    if is_schedule && !grant && !was_schedule {
         return form_error(
             state,
             tr(
@@ -425,6 +477,30 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
     if let Some(form) = state.bot_automations.form.as_mut() {
         form.submitting = true;
         form.error = None;
+    }
+    if let Some(rule) = editing {
+        let changed = rule.trigger != trigger
+            || rule.name != name
+            || rule.prompt != prompt
+            || rule.budget != budget;
+        return Some(action_effect(
+            state,
+            BotRequest::AutomationUpdate {
+                bot_ref: rule.bot_id.to_string(),
+                automation_id: rule.id,
+                expected_version: rule.version,
+                update: BotAutomationUpdate {
+                    name: Some(name),
+                    prompt: Some(prompt),
+                    budget: Some(budget),
+                    trigger: (trigger != rule.trigger).then_some(trigger),
+                    enabled: (is_schedule && changed && !grant).then_some(false),
+                    grant_unattended: grant.then_some(true),
+                    allow_external_side_effects: grant.then_some(true),
+                    ..Default::default()
+                },
+            },
+        ));
     }
     Some(action_effect(
         state,
@@ -455,6 +531,33 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         return Vec::new();
     }
     match key.code {
+        KeyCode::Left | KeyCode::Right => {
+            let field = &mut form.fields[form.focus];
+            if field.key == "trigger" {
+                let presets = [
+                    "event:task_state_changed",
+                    "every:3600",
+                    "daily:09:00",
+                    "weekly:mon-fri@09:00",
+                    "once:",
+                    "cron:0 9 * * 1-5",
+                ];
+                let kind = field.value.split(':').next();
+                let index = presets
+                    .iter()
+                    .position(|v| v.split(':').next() == kind)
+                    .unwrap_or(0);
+                let step = if key.code == KeyCode::Right {
+                    1
+                } else {
+                    presets.len() - 1
+                };
+                field.value = presets[(index + step) % presets.len()].to_owned();
+            } else if field.key == "grant" {
+                field.value = if field.value == "yes" { "no" } else { "yes" }.into();
+            }
+            vec![]
+        }
         KeyCode::Esc => {
             state.bot_automations.form = None;
             Vec::new()
@@ -950,8 +1053,11 @@ pub fn observe_failure(state: &mut AppState, message: Option<&str>) {
 }
 
 fn trigger_label(state: &AppState, automation: &BotAutomationView) -> String {
-    let BotAutomationTrigger::Event { rule } = &automation.trigger else {
-        return automation.trigger_text.clone();
+    let rule = match &automation.trigger {
+        BotAutomationTrigger::Event { rule } => rule,
+        BotAutomationTrigger::Schedule { trigger } => {
+            return crate::schedules::trigger_label(trigger, &state.t().schedules);
+        }
     };
     let kinds = rule
         .kinds
@@ -1299,8 +1405,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
             if form.editing.is_some() {
                 tr(
                     state,
-                    "Edit rule · Trigger unchanged · Schedule may need a new grant",
-                    "编辑规则 · 保留触发器 · 修改后定时任务可能需要重新授权",
+                    "Edit rule · Changed schedules pause unless explicitly reauthorized",
+                    "编辑规则 · 定时规则修改后将暂停，除非明确重新授权",
                 )
             } else {
                 tr(state, "New automation rule", "新建自动化规则")
@@ -1309,7 +1415,13 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 .fg(theme.accent.primary)
                 .add_modifier(Modifier::BOLD),
         )));
-        lines.push(Line::from(""));
+        if let Some(rule) = form.editing.as_ref() {
+            lines.push(Line::from(format!(
+                "{} · {}",
+                tr(state, "Original", "原触发器"),
+                trigger_label(state, rule)
+            )));
+        }
         for (index, field) in form.fields.iter().enumerate() {
             let focused = index == form.focus;
             let style = if focused {
@@ -1320,7 +1432,11 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 Style::default().fg(theme.text.secondary)
             };
             lines.push(Line::from(Span::styled(field.label.to_owned(), style)));
-            lines.push(Line::from(format!("  {}▌", field.value)));
+            lines.push(Line::from(format!(
+                "  {}{}",
+                field.value,
+                if focused { "▌" } else { "" }
+            )));
         }
         if let Some(error) = &form.error {
             lines.push(Line::from(""));

@@ -8,6 +8,7 @@
 
 pub(crate) mod access;
 pub(crate) mod automation_store;
+pub(crate) mod groups;
 pub(crate) mod policy;
 pub mod read;
 pub(crate) mod service;

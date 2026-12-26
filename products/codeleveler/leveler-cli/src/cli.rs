@@ -3334,6 +3334,11 @@ mod browser_profile_command_tests {
 
 #[derive(Debug, Subcommand)]
 pub enum BotCommand {
+    /// Manage groups in the current workspace. Members are persistent Bot IDs.
+    Group {
+        #[command(subcommand)]
+        command: BotGroupCommand,
+    },
     /// List persistent Bots and their current Runtime state.
     List {
         #[arg(long)]
@@ -3766,6 +3771,87 @@ pub enum BotAutomationCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum BotGroupCommand {
+    /// List local groups and versions.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a group with 2–12 distinct active Bots. Repeat --member.
+    Create {
+        name: String,
+        #[arg(long = "member", required = true, value_name = "BOT_ID")]
+        members: Vec<String>,
+        /// Reuse the same ID to retry the exact same creation.
+        #[arg(long,value_parser=clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a group, including mode, roles and member session IDs.
+    Show {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the member IDs.
+    Members {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Display recent visible group messages.
+    History {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open one member's group conversation. --json resolves the session without starting the TUI.
+    Chat {
+        group: String,
+        #[arg(long, value_name = "BOT_ID")]
+        member: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change group settings. Omitted fields are preserved.
+    Update {
+        group: String,
+        #[arg(long)]
+        expected_version: u64,
+        #[arg(long)]
+        name: Option<String>,
+        /// Replace membership. Repeat for every desired member.
+        #[arg(long = "member", value_name = "BOT_ID")]
+        members: Vec<String>,
+        /// Set a role, or use BOT_ID= to clear it.
+        #[arg(long = "role", value_name = "BOT_ID=TEXT")]
+        roles: Vec<String>,
+        #[arg(long, value_enum)]
+        mode: Option<BotGroupModeArg>,
+        #[arg(long, value_name = "BOT_ID")]
+        leader: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dissolve the specified version of a group. Does not delete its Bots.
+    Dissolve {
+        group: String,
+        #[arg(long)]
+        expected_version: u64,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BotGroupModeArg {
+    Manual,
+    Collaborative,
+    Leader,
+}
+
 /// Workspace selection for `leveler bot worker create`.
 #[derive(Debug, Clone, Copy, ValueEnum, Default)]
 pub enum BotWorkerWorkspaceArg {
@@ -4070,4 +4156,61 @@ pub enum BotSoulCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod bot_group_command_tests {
+    use clap::Parser;
+    #[test]
+    fn bot_group_commands_require_target_and_version() {
+        for args in [
+            vec![
+                "create",
+                "Review",
+                "--member",
+                "alpha",
+                "--member",
+                "beta",
+                "--request-id",
+                "abc",
+            ],
+            vec!["chat", "g", "--member", "alpha"],
+            vec![
+                "update",
+                "g",
+                "--expected-version",
+                "1",
+                "--mode",
+                "leader",
+                "--leader",
+                "alpha",
+                "--role",
+                "beta=QA",
+            ],
+            vec!["dissolve", "g", "--expected-version", "4"],
+            vec!["list"],
+            vec!["members", "g"],
+            vec!["history", "g"],
+            vec!["show", "g"],
+        ] {
+            let parsed = super::Cli::try_parse_from(
+                ["leveler", "bot", "group"]
+                    .into_iter()
+                    .chain(args)
+                    .chain(["--json"]),
+            );
+            assert!(parsed.is_ok(), "{parsed:?}");
+        }
+        for args in [
+            vec!["chat", "g"],
+            vec!["update", "g", "--name", "new"],
+            vec!["dissolve", "g"],
+            vec!["create", "Review"],
+        ] {
+            assert!(
+                super::Cli::try_parse_from(["leveler", "bot", "group"].into_iter().chain(args))
+                    .is_err()
+            );
+        }
+    }
 }

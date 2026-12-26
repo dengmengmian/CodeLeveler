@@ -30,6 +30,7 @@ pub(crate) fn register_bot_work_tools(
     registry: &mut leveler_tools::ToolRegistry,
     host: Arc<InProcessRuntimeClient>,
     bot_id: &BotId,
+    group_route: Option<super::groups::GroupRoute>,
 ) {
     let actor = format!("bot:{}", bot_id.as_str());
     registry.register(Arc::new(TaskInspectTool {
@@ -43,6 +44,7 @@ pub(crate) fn register_bot_work_tools(
         actor: actor.clone(),
     }));
     registry.register(Arc::new(WorkerCreateTool {
+        group_route,
         host: host.clone(),
         bot_ref: bot_id.as_str().to_owned(),
         actor: actor.clone(),
@@ -688,6 +690,10 @@ enum WorkspaceKindInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WorkerCreateInput {
+    /// Delegate to this eligible member ID using the group's role and the
+    /// intersection of both Bots' permissions. Omit for an ordinary Worker.
+    #[serde(default)]
+    group_member_id: Option<String>,
     task_id: String,
     title: String,
     /// Self-contained instructions and scope for this Worker.
@@ -711,6 +717,7 @@ struct WorkerCreateInput {
 }
 
 struct WorkerCreateTool {
+    group_route: Option<super::groups::GroupRoute>,
     host: Arc<InProcessRuntimeClient>,
     bot_ref: String,
     actor: String,
@@ -733,7 +740,18 @@ impl WorkTool for WorkerCreateTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        leveler_tools::tools::closed_schema_of::<WorkerCreateInput>()
+        let mut schema = leveler_tools::tools::closed_schema_of::<WorkerCreateInput>();
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            if let Some(route) = &self.group_route {
+                properties.insert("group_member_id".into(), serde_json::json!({
+                    "type":"string", "enum":route.targets,
+                    "description":"Eligible group member ID for a specialist Worker. Uses the member model, group role and intersected permissions. Omit for an ordinary Worker."
+                }));
+            } else {
+                properties.remove("group_member_id");
+            }
+        }
+        schema
     }
 
     fn risk(&self) -> RiskLevel {
@@ -794,6 +812,31 @@ impl WorkTool for WorkerCreateTool {
             read_only: input.read_only,
             timeout_secs: input.timeout_secs,
         };
+        if let Some(member) = input.group_member_id {
+            let session =
+                context_session(context).ok_or_else(|| invalid(tool, "missing group session"))?;
+            let target = BotId::new(member);
+            let route = self
+                .group_route
+                .as_ref()
+                .filter(|r| r.targets.contains(&target))
+                .ok_or_else(|| invalid(tool, "ineligible group member ID"))?;
+            let result = self
+                .host
+                .delegate_worker(
+                    route,
+                    &session,
+                    &target,
+                    &self.actor,
+                    request_id(context, "worker_create"),
+                    create,
+                )
+                .await;
+            return match result {
+                Ok(response) => render(tool, &response),
+                Err(error) => Ok(ToolOutput::error(format!("{}: {error}", error.code()))),
+            };
+        }
         send(
             &self.host,
             &self.actor,

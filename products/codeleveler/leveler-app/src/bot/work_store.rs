@@ -652,13 +652,25 @@ impl BotStore {
         to: BotTaskState,
         reason: Option<&str>,
     ) -> Result<Option<BotTaskRecord>, BotError> {
-        let now = now_rfc3339();
         let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let available = Self::project_task_in_transaction(&tx, id, |_| Some((to, reason)))?;
+        tx.commit()?;
+        drop(conn);
+        if available { self.task(id) } else { Ok(None) }
+    }
+
+    /// Select the target under the same write lock as its triggering event.
+    pub(super) fn project_task_in_transaction<'a>(
+        tx: &rusqlite::Transaction<'_>,
+        id: &BotTaskId,
+        target: impl FnOnce(BotTaskState) -> Option<(BotTaskState, Option<&'a str>)>,
+    ) -> Result<bool, BotError> {
+        let now = now_rfc3339();
         let current: Option<(i64, String, Option<String>)> = tx
             .query_row(
                 "SELECT version, state, started_at FROM bot_tasks WHERE id = ?1",
@@ -667,14 +679,16 @@ impl BotStore {
             )
             .optional()?;
         let Some((version, state, started_at)) = current else {
-            return Ok(None);
+            return Ok(false);
         };
         let old_state = BotTaskState::parse(&state)
             .ok_or_else(|| BotError::internal(format!("task {id} has invalid state `{state}`")))?;
+        let Some((to, reason)) = target(old_state) else {
+            return Ok(false);
+        };
         if old_state != to {
             if old_state.is_terminal() && to != BotTaskState::Done {
-                tx.commit()?;
-                return Ok(None);
+                return Ok(false);
             }
             let started =
                 started_at.or_else(|| matches!(to, BotTaskState::Working).then(|| now.clone()));
@@ -714,7 +728,7 @@ impl BotStore {
                 |row| row.get(0),
             )?;
             super::automation_store::append_task_state_event(
-                &tx,
+                tx,
                 id,
                 &BotId::new(bot_id),
                 old_state,
@@ -724,10 +738,9 @@ impl BotStore {
                 &now,
             )?;
         }
-        tx.commit()?;
-        drop(conn);
-        self.task(id)
+        Ok(true)
     }
+
     // ---- Workers ----
 
     const WORKER_COLUMNS: &'static str = "id, bot_id, task_id, title, brief, session_id, \
@@ -1150,9 +1163,10 @@ impl BotStore {
     /// Insert a Worker intent and bind `request_id` to its id in the same
     /// transaction. On replay, validate the binding and return the recorded
     /// Worker (its durable state tells the caller which recovery step runs).
-    pub fn insert_worker_with_receipt(
+    pub(crate) fn insert_worker_with_receipt(
         &self,
         new: &NewBotWorker,
+        delegation: Option<&super::groups::Delegation>,
         receipt: Option<(&str, &str)>,
     ) -> Result<(BotWorkerRecord, bool), BotError> {
         let now = now_rfc3339();
@@ -1249,6 +1263,9 @@ impl BotStore {
                 new.create_fingerprint
             ],
         )?;
+        if let Some(delegation) = delegation {
+            delegation.record(&tx, new)?;
+        }
         tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
              VALUES (?1, ?2, 'worker_created', ?3, ?4)",
@@ -1860,7 +1877,7 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    pub fn pending_event_bots(&self) -> Result<Vec<BotId>, BotError> {
+    pub fn pending_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1869,9 +1886,11 @@ impl BotStore {
         let now = now_rfc3339();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering') \
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)",
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_events.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?2)",
         )?;
-        let rows = stmt.query_map(params![now], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![now, workspace], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(BotId::new(row?));
@@ -1978,8 +1997,8 @@ impl BotStore {
         )?;
         Ok(changed)
     }
-    /// Every Worker whose state is still active, for startup reconciliation.
-    pub fn active_workers(&self) -> Result<Vec<BotWorkerRecord>, BotError> {
+    /// Use the owning Bot workspace, never the Worker's private execution directory.
+    pub fn active_workers(&self, workspace: &str) -> Result<Vec<BotWorkerRecord>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1987,11 +2006,15 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sql = format!(
             "SELECT {} FROM bot_workers WHERE state IN \
-             ('created', 'preparing', 'running', 'waiting_user') ORDER BY created_at ASC, id",
+             ('created', 'preparing', 'running', 'waiting_user') \
+             AND json_extract(config_snapshot_json, '$.workspace') = ?1 \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_workers.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?1) \
+             ORDER BY created_at ASC, id",
             Self::WORKER_COLUMNS
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], Self::worker_from_row)?;
+        let rows = stmt.query_map([workspace], Self::worker_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 }

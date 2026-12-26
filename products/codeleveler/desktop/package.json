@@ -14,6 +14,7 @@
     "test": "node --test test/*.test.mjs",
     "test:bots": "node scripts/bots.mjs",
     "test:bots:desktop": "node scripts/bots-desktop.mjs",
+    "test:bots:groups": "node scripts/bots-desktop.mjs --groups",
     "test:bots:work": "node scripts/bots-desktop.mjs --work",
     "test:bots:git": "node scripts/bots-desktop.mjs --git",
     "test:bots:reconnect": "node scripts/bots-desktop.mjs --reconnect",

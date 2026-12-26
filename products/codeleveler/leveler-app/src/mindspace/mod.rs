@@ -2317,8 +2317,7 @@ impl MindSpaceRuntime {
         read_prefixes: &[String],
     ) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
         let binding = self.resolve_binding().ok().flatten()?;
-        let vault = dunce::canonicalize(&binding.config.vault_path)
-            .unwrap_or_else(|_| binding.config.vault_path.clone());
+        let vault = dunce::canonicalize(&binding.config.vault_path).ok()?;
         if read_prefixes.iter().any(|prefix| prefix == "*") {
             return Some((vault.clone(), vec![vault], true));
         }
@@ -2326,17 +2325,16 @@ impl MindSpaceRuntime {
         for prefix in read_prefixes {
             let relative = prefix.trim_end_matches('/');
             let candidate = vault.join(relative);
-            let resolved = dunce::canonicalize(&candidate).unwrap_or(candidate);
-            if !resolved.starts_with(&vault) {
+            // A grant names a directory, never the parent of a file or
+            // the target of a redirect into another Vault subtree.
+            if !candidate.starts_with(&vault)
+                || !candidate.is_dir()
+                || !dunce::canonicalize(&candidate).is_ok_and(|path| path == candidate)
+            {
                 continue;
             }
-            let root = if resolved.is_file() {
-                resolved.parent().map(Path::to_path_buf).unwrap_or(resolved)
-            } else {
-                resolved
-            };
-            if !roots.iter().any(|existing| existing == &root) {
-                roots.push(root);
+            if !roots.contains(&candidate) {
+                roots.push(candidate);
             }
         }
         Some((vault, roots, false))

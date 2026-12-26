@@ -581,3 +581,94 @@ fn edit_automation_retains_trigger_and_authority_uses_cas_and_updates_total_budg
     assert_eq!(update.allow_external_side_effects, None);
     assert_eq!(update.budget.unwrap().max_model_requests, 9);
 }
+
+#[test]
+fn edit_schedule_uses_presets_validates_time_preserves_zone_and_pauses_without_regrant() {
+    let mut state = fresh_state();
+    let q = open_page(&mut state);
+    let schedule = rule(
+        "a",
+        "Daily report",
+        BotAutomationTrigger::Schedule {
+            trigger: ScheduleTriggerWire::Daily {
+                time: "07:00".into(),
+                timezone: Some("Asia/Shanghai".into()),
+            },
+        },
+        "active",
+    );
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Automations {
+            automations: vec![schedule],
+        },
+    );
+    press(&mut state, KeyCode::Char('m'));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    assert!(render_text(&mut state, 115, 24).contains("daily:07:00"));
+    for _ in 0..5 {
+        press(&mut state, KeyCode::Backspace);
+    }
+    type_text(&mut state, "25:00");
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+    press(&mut state, KeyCode::Right);
+    let (_, req) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    let BotRequest::AutomationUpdate {
+        expected_version,
+        update,
+        ..
+    } = req
+    else {
+        panic!()
+    };
+    assert_eq!(expected_version, 1);
+    assert_eq!(update.enabled, Some(false));
+    assert_eq!(update.grant_unattended, None);
+    assert_eq!(update.allow_external_side_effects, None);
+    assert!(
+        matches!(update.trigger,Some(BotAutomationTrigger::Schedule{trigger:ScheduleTriggerWire::Weekly{timezone:Some(tz),..}}) if tz=="Asia/Shanghai")
+    );
+}
+
+#[test]
+fn convert_event_to_schedule_requires_explicit_grant() {
+    let mut state = fresh_state();
+    let q = open_page(&mut state);
+    let event = rule(
+        "a",
+        "Review",
+        BotAutomationTrigger::Event {
+            rule: BotEventRule {
+                kinds: vec![BotEventKind::WorkerTerminal],
+                ..Default::default()
+            },
+        },
+        "active",
+    );
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Automations {
+            automations: vec![event],
+        },
+    );
+    press(&mut state, KeyCode::Char('m'));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    let (_, req) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    let BotRequest::AutomationUpdate { update, .. } = req else {
+        panic!()
+    };
+    assert_eq!(update.grant_unattended, Some(true));
+    assert_eq!(update.allow_external_side_effects, Some(true));
+    assert!(matches!(
+        update.trigger,
+        Some(BotAutomationTrigger::Schedule { .. })
+    ));
+}

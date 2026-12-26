@@ -1249,6 +1249,151 @@
         }
       }
     },
+    "BotGroup": {
+      "description": "Workspace-local membership. Each recipient has a dedicated ordinary Bot session. Only the Runtime transcript owns user messages and replies.",
+      "type": "object",
+      "required": [
+        "created_at",
+        "dissolved",
+        "id",
+        "members",
+        "mode",
+        "name",
+        "roles",
+        "sessions",
+        "version"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "dissolved": {
+          "type": "boolean"
+        },
+        "handoffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupHandoff"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "leader": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "messages": {
+          "description": "Recent visible text only. Omitted on list projections.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupMessage"
+          }
+        },
+        "mode": {
+          "$ref": "#/definitions/BotGroupMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "sessions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/SessionId"
+          }
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "BotGroupHandoff": {
+      "description": "A projection of a group-scoped Worker. Worker state remains authoritative.",
+      "type": "object",
+      "required": [
+        "recipient",
+        "sender",
+        "state",
+        "task_id",
+        "worker_id"
+      ],
+      "properties": {
+        "base_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/BotWorkerState"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "worker_id": {
+          "type": "string"
+        }
+      }
+    },
+    "BotGroupMessage": {
+      "type": "object",
+      "required": [
+        "created_at",
+        "from_user",
+        "member",
+        "ordinal",
+        "text"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "from_user": {
+          "type": "boolean"
+        },
+        "member": {
+          "type": "string"
+        },
+        "ordinal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "BotGroupMode": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "collaborative",
+        "leader"
+      ]
+    },
     "BotInteractionKind": {
       "type": "string",
       "enum": [
@@ -1401,6 +1546,45 @@
     },
     "BotResponse": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "groups",
+            "type"
+          ],
+          "properties": {
+            "groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotGroup"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "groups"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "group",
+            "type"
+          ],
+          "properties": {
+            "group": {
+              "$ref": "#/definitions/BotGroup"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group"
+              ]
+            }
+          }
+        },
         {
           "type": "object",
           "required": [

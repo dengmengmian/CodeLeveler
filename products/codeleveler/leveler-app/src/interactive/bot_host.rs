@@ -90,6 +90,8 @@ impl InProcessRuntimeClient {
         let read = matches!(
             &request,
             BotRequest::List
+                | BotRequest::GroupList
+                | BotRequest::GroupGet { .. }
                 | BotRequest::Get { .. }
                 | BotRequest::TaskList { .. }
                 | BotRequest::TaskGet { .. }
@@ -169,6 +171,104 @@ impl InProcessRuntimeClient {
             return self.handle_bot_work_request(actor, request).await;
         }
         match request {
+            BotRequest::GroupList => {
+                let groups = match self.app.bot_workspace_key() {
+                    Some(workspace) => self.bot_store()?.groups(&workspace, None)?,
+                    None => Vec::new(),
+                };
+                Ok(BotResponse::Groups { groups })
+            }
+            BotRequest::GroupCreate {
+                request_id,
+                name,
+                members,
+            } => {
+                let workspace = self
+                    .app
+                    .bot_workspace_key()
+                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
+                let id =
+                    self.bot_store()?
+                        .create_group(&workspace, &request_id, &name, &members)?;
+                Ok(BotResponse::Group {
+                    group: self.app.local_group(&id)?,
+                })
+            }
+            BotRequest::GroupUpdate {
+                group_id,
+                expected_version,
+                name,
+                members,
+                roles,
+                mode,
+                leader,
+            } => {
+                let mut group = self.app.local_group(&group_id)?;
+                group.version = expected_version;
+                group.name = name;
+                group.members = members;
+                group.roles = roles;
+                group.mode = mode;
+                group.leader = leader;
+                let workspace = self
+                    .app
+                    .bot_workspace_key()
+                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
+                self.bot_store()?.update_group(&mut group, &workspace)?;
+                Ok(BotResponse::Group {
+                    group: self.app.local_group(&group_id)?,
+                })
+            }
+            BotRequest::GroupDissolve {
+                group_id,
+                expected_version,
+            } => {
+                let mut group = self.app.local_group(&group_id)?;
+                group.version = expected_version;
+                group.dissolved = true;
+                let workspace = self
+                    .app
+                    .bot_workspace_key()
+                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
+                self.bot_store()?.update_group(&mut group, &workspace)?;
+                Ok(BotResponse::Group { group })
+            }
+            BotRequest::GroupGet { group_id } => {
+                let mut group = self.app.local_group(&group_id)?;
+                group.messages = self.app.group_messages(&group).await?;
+                group.handoffs = self.bot_store()?.handoffs(&group.id)?;
+                Ok(BotResponse::Group { group })
+            }
+            BotRequest::GroupOpen { group_id, member } => {
+                let mut group = self.app.local_group(&group_id)?;
+                let store = self.bot_store()?;
+                if !group.members.contains(&member) {
+                    return Err(BotError::not_found("not a group member"));
+                }
+                let creation = store.member_creation(&group.id, &member)?;
+                let record = store
+                    .get(&member)?
+                    .ok_or_else(|| BotError::not_found("member unavailable"))?;
+                self.require_accessible(&record, "open group")?;
+                if record.lifecycle != BotLifecycle::Active {
+                    return Err(BotError::blocked(
+                        "resume this Bot before opening a group conversation",
+                    ));
+                }
+                store.read_soul(&record)?;
+                let ready = match group.sessions.get(&member) {
+                    Some(sid) => self.session_belongs_to_bot(sid, &member, &store).await?,
+                    None => false,
+                };
+                if !ready {
+                    self.create_bound_bot_session(&record, Some(&creation), Some(&group_id))
+                        .await?;
+                    group = self.app.local_group(&group_id)?;
+                }
+                group.messages = self.app.group_messages(&group).await?;
+                group.handoffs = self.bot_store()?.handoffs(&group.id)?;
+                Ok(BotResponse::Group { group })
+            }
             BotRequest::List => {
                 let store = self.bot_store()?;
                 let records = store.list()?;
@@ -617,19 +717,32 @@ impl InProcessRuntimeClient {
                 .run_sessions_for_bot(bot_id)
                 .map_err(|error| BotError::internal(error.to_string()))?,
         );
-        Ok(sessions
-            .into_iter()
-            .find(|linked| {
-                !linked.archived
-                    && !background_sessions.contains(&SessionId::new(linked.session.id.clone()))
-            })
-            .map(|linked| SessionId::new(linked.session.id)))
+        for linked in sessions {
+            let sid = SessionId::new(linked.session.id);
+            if !linked.archived
+                && !background_sessions.contains(&sid)
+                && store.group_for_session(&sid)?.is_none()
+            {
+                return Ok(Some(sid));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) async fn create_bot_session(
         &self,
         record: &BotRecord,
         request_id: Option<&CommandId>,
+    ) -> Result<(SessionId, bool), BotError> {
+        self.create_bound_bot_session(record, request_id, None)
+            .await
+    }
+
+    async fn create_bound_bot_session(
+        &self,
+        record: &BotRecord,
+        request_id: Option<&CommandId>,
+        group: Option<&str>,
     ) -> Result<(SessionId, bool), BotError> {
         if record.lifecycle != BotLifecycle::Active {
             return Err(BotError::blocked(format!(
@@ -682,9 +795,13 @@ impl InProcessRuntimeClient {
             BotError::internal(format!("could not create Bot session: {error}"))
         })?;
         let session_id = bootstrap.session.id;
+        if let Some(group) = group {
+            self.bot_store()?
+                .bind_group_session(group, &record.id, &session_id)?;
+        }
         let attached = self.attach_bot_identity(&session_id, &record.id).await;
         if let Err(error) = attached {
-            if !matches!(error, BotError::Blocked(_)) {
+            if group.is_none() && !matches!(error, BotError::Blocked(_)) {
                 self.discard_session(&session_id).await;
             }
             return Err(error);

@@ -25,7 +25,53 @@ for (const folder of [home, workspace, out]) await mkdir(folder, { recursive: tr
 const evidence = { binary, workspace, modelRequests: 0, checks: [], pageErrors: [] };
 const scripted = process.argv.includes('--git') ? 'git' : process.argv.includes('--work') ? 'work' : process.argv.includes('--runs') ? 'runs' : null;
 const probe = scripted ? createWorkProbe(evidence, scripted) : null;
-const guard = createServer((req, res) => {
+const groupTest = process.argv.includes('--groups');
+const groupCalls = [];
+let delegation;
+const groupStreams = [];
+
+const guard = createServer(async (req, res) => {
+  if (groupTest) {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const request = JSON.parse(body);
+    if (!request.stream) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '{"candidates":[]}' }, finish_reason: 'stop' }] }));
+    }
+    groupCalls.push(request);
+    let tool;
+    if (delegation) {
+      const parent = request.tools?.some(t => t.function.name === 'worker_create');
+      groupStreams.push({ parent, result: request.messages.filter(m => m.role === 'tool').at(-1)?.content?.slice(0, 130) });
+      if (!parent && !delegation.reviewed) {
+        delegation.reviewed = true;
+        tool = { index: 0, id: 'review-group', type: 'function', function: {
+          name: 'update_goal', arguments: JSON.stringify({ status: 'complete', summary: 'Reviewed the assignment.',
+            verification: { status: 'not_applicable', detail: 'Read-only review of a group assignment.' } }),
+        } };
+      } else if (parent && !delegation.checked) {
+        delegation.checked = true;
+        tool = { index: 0, id: 'inspect-group', type: 'function', function: {
+          name: 'task_inspect', arguments: JSON.stringify({ action: 'list' }),
+        } };
+      } else if (parent && !delegation.direct) {
+        delegation.direct = true;
+        tool = { index: 0, id: 'inspect-foreign', type: 'function', function: {
+          name: 'task_inspect', arguments: JSON.stringify({ action: 'get', task_id: delegation.privateId }),
+        } };
+      } else if (parent && delegation.queue.length) {
+        const member = delegation.queue.shift();
+        tool = { index: 0, id: 'group-' + groupCalls.length, type: 'function', function: {
+          name: 'worker_create', arguments: JSON.stringify({ task_id: delegation.task_id, title: 'Acceptance', brief: 'Check the assignment.', group_member_id: member }),
+        } };
+      }
+    }
+    const delta = tool ? { tool_calls: [tool] } : { content: 'Group response ' + groupCalls.length };
+    const frame = { choices: [{ index: 0, delta, finish_reason: tool ? 'tool_calls' : 'stop' }] };
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    return res.end('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n');
+  }
   if (probe) return probe.respond(req, res);
   evidence.modelRequests++;
   res.writeHead(403).end();
@@ -35,7 +81,7 @@ let app;
 let page;
 let fixtureServer;
 const reconnect = process.argv.includes('--reconnect');
-const screenshot = name => page.screenshot({ path: path.join(out, (scripted ? scripted + '-' : '') + name + '.png') });
+const screenshot = name => page.screenshot({ scale: 'css', path: path.join(out, (scripted ? scripted + '-' : '') + name + '.png') });
 const record = name => { evidence.checks.push(name); console.log(name); };
 async function exercise() {
   await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"
@@ -102,7 +148,7 @@ context_window=131072
   await field('newWorkspace').fill(workspace);
   await field('model').fill('fixture/m');
   if (!await field('newSoul').isVisible()) await page.locator('.bot-modal summary').click();
-  if (probe) await field('newPermission').selectOption('assisted');
+  if (probe || groupTest) await field('newPermission').selectOption('assisted');
   await field('newSoul').fill('Review requests only.');
   await action('create-bot').click();
   await page.locator('.bot-header-title').waitFor();
@@ -111,6 +157,144 @@ context_window=131072
   assert.equal(bot.soul.trim(), 'Review requests only.');
   assert.equal(bot.config.model.provider, 'fixture');
   assert.deepEqual(bot.config.knowledge_read, []);
+  if (groupTest) {
+    const groups = await query({ type: "group_list" });
+    assert.deepEqual(groups.groups, []);
+    const quick = page.locator('#bot-shortcuts');
+    await quick.getByText(bot.name).waitFor();
+    await action('close-bots').click();
+    await quick.getByText(bot.name).click();
+    await page.locator('.bot-return').waitFor();
+    const second = (await query({ type: 'create', request_id: randomUUID(), create: { name: '测试助手', workspace } })).bot;
+    await quick.getByText(second.name).waitFor();
+    await page.locator('#bot-add').click();
+    await page.getByRole('menuitem', { name: '创建群组' }).click();
+    const dialog = page.locator('#bot-group-create');
+    await dialog.locator('input[type=text]').fill('研发组');
+    await dialog.getByText(bot.name).click();
+    await dialog.getByText(second.name).click();
+    await dialog.getByRole('button', { name: '创建', exact: true }).click();
+    await quick.getByText('研发组').waitFor();
+    await page.locator('#group-recipient').click();
+    await page.getByRole('menuitem', { name: second.name }).click();
+    await page.locator('#group-recipient').filter({ hasText: second.name }).waitFor();
+    assert.equal(groupCalls.length, 0);
+    const send = async (text, n) => {
+      await page.locator('#message').fill(text);
+      await page.locator('#send').click();
+      await page.locator('.message.assistant').filter({ hasText: 'Group response ' + n }).first().waitFor();
+      assert.equal(groupCalls.length, n);
+    };
+    await send('Review GROUP_DELIVERY.', 1);
+    await screenshot('group-chat');
+    const group = (await query({ type: 'group_list' })).groups[0];
+    assert.ok(group.sessions[second.id]);
+    await quick.getByText(second.name).click();
+    await page.locator('#group-recipient').waitFor({ state: 'hidden' });
+    const personal = (await query({ type: 'open_chat', bot_ref: second.id })).session_id;
+    assert.notEqual(personal, group.sessions[second.id]);
+    await send('Review PRIVATE_INPUT.', 2);
+    assert.ok(!JSON.stringify(groupCalls[1].messages).includes('GROUP_DELIVERY'));
+    await quick.getByText('研发组').click();
+    await page.locator('#group-recipient').waitFor();
+    await page.locator('#message').fill('@');
+    await page.getByRole('menuitem', { name: bot.name }).click();
+    await page.locator('#group-recipient').filter({ hasText: bot.name }).waitFor();
+    await page.locator('.group-text').filter({ hasText: 'GROUP_DELIVERY' }).first().waitFor();
+    await send('Review context.', 3);
+    const messages = JSON.stringify(groupCalls[2].messages);
+    assert.ok(messages.includes('GROUP_DELIVERY'));
+    assert.ok(!messages.includes('PRIVATE_INPUT'));
+    record('Recipient sessions share recent text. Private Home is isolated. Exactly one stream per explicit send.');
+    await screenshot('mixed');
+    assert.ok(messages.includes(second.id), 'member directory missing');
+    const schema = groupCalls[2].tools.find(t => t.function.name === 'worker_create')?.function.parameters;
+    assert.ok(!schema?.properties?.group_member_id, 'manual mode cannot delegate');
+    await page.locator('#message').fill('Unsent draft');
+    await page.locator('#group-recipient').click();
+    await page.getByRole('menuitem', { name: second.name }).click();
+    await page.locator('#group-recipient').filter({ hasText: second.name }).waitFor();
+    assert.equal(await page.locator('#message').inputValue(), '');
+    await page.locator('#group-recipient').click();
+    await page.getByRole('menuitem', { name: bot.name }).click();
+    await page.locator('#group-recipient').filter({ hasText: bot.name }).waitFor();
+    assert.equal(await page.locator('#message').inputValue(), 'Unsent draft');
+    assert.equal(groupCalls.length, 3);
+    record('Draft survives recipient switching and remains bound to its original session.');
+    const other = (await query({ type: 'create', create: { name: 'Elsewhere', workspace } })).bot;
+    await query({ type: 'group_create', request_id: randomUUID(), name: 'Elsewhere group', members: [bot.id, other.id] });
+    const renamed = await query({ type: 'update', bot_ref: second.id, expected_version: second.config_version,
+      update: { name: 'Sky', description: second.description, config: { ...second.config, allowed_tools: ['read'] } } });
+    assert.equal(renamed.type, 'bot');
+    await quick.getByText('Sky', { exact: true }).waitFor();
+    await page.locator('.bot-return').click();
+    await dialog.getByRole('textbox', { name: /Sky/ }).fill('CHECK_RELEASE');
+    await dialog.getByRole('combobox', { name: '协作模式' }).selectOption('leader');
+    await dialog.getByRole('combobox', { name: '负责人' }).selectOption(bot.id);
+    await screenshot('settings');
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const update = await query({ type: 'group_get', group_id: group.id });
+    assert.equal(update.group.leader, bot.id);
+    assert.equal(update.group.roles[second.id], 'CHECK_RELEASE');
+    assert.equal(update.type, 'group');
+    const task = await query({ type: 'task_create', bot_ref: bot.id, request_id: randomUUID(),
+      create: { title: 'Delegate QA in this group', session_id: update.group.sessions[bot.id] } });
+    assert.ok(update.group.sessions[bot.id]);
+    assert.equal(task.task?.execution_session_id, update.group.sessions[bot.id]);
+    assert.equal(task.type, 'task', JSON.stringify(task));
+    const privateTask = await query({ type: 'task_create', bot_ref: bot.id, request_id: randomUUID(), create: { title: 'PRIVATE_TASK' } });
+    assert.equal(privateTask.type, 'task');
+    delegation = { privateId: privateTask.task.id, queue: [other.id, second.id], task_id: task.task.id };
+    await page.locator('#message').fill('Assign a QA check to the group specialist.');
+    await page.locator('#send').click();
+    await page.locator('.message.assistant').filter({ hasText: /Group response ([4-9]|[1-9][0-9]+)/ }).first().waitFor();
+    assert.ok(JSON.stringify(groupCalls[4].messages).includes(task.task.id));
+    assert.ok(!JSON.stringify(groupCalls[4].messages).includes('PRIVATE_TASK'), 'another session leaked into task_inspect');
+    assert.ok(!JSON.stringify(groupCalls[5].messages).includes('PRIVATE_TASK'), 'foreign task ID granted access');
+    assert.ok(JSON.stringify(groupCalls[3].messages).includes('Sky'));
+    assert.ok(JSON.stringify(groupCalls[3].messages).includes('CHECK_RELEASE'), 'group responsibility missing');
+    assert.ok(groupCalls[3].tools.find(t => t.function.name === 'worker_create')?.function.parameters.properties.group_member_id);
+    const until = Date.now() + 12000;
+    let current;
+    do {
+      current = (await query({ type: 'group_get', group_id: group.id })).group;
+      if (current?.handoffs?.[0]?.state === 'completed') break;
+      await delay(100);
+    } while (Date.now() < until);
+    assert.equal(current.handoffs?.length, 1, JSON.stringify(groupStreams));
+    assert.equal(current.handoffs[0].state, 'completed', JSON.stringify(groupStreams));
+    assert.equal(current.handoffs[0].recipient, second.id);
+    assert.equal(current.handoffs[0].sender, bot.id);
+    assert.equal(current.handoffs[0].task_id, task.task.id);
+    assert.ok(groupStreams.some(s => !s.parent), 'specialist did not run');
+    const worker = groupCalls.slice(3).find(c => !c.tools.some(t => t.function.name === 'worker_create'));
+    assert.ok(JSON.stringify(worker.messages).includes('CHECK_RELEASE'));
+    assert.ok(!JSON.stringify(worker.messages).includes('PRIVATE_INPUT'));
+    assert.ok(!worker.tools.some(t => ['write', 'command', 'worker_create'].includes(t.function.name)));
+    await page.locator('.group-handoff').filter({ hasText: '已执行' }).waitFor();
+    record('Leader scoped dispatch denied another group and executed one specialist via the Worker runtime.');
+    await screenshot('delegation');
+    await quick.getByText('研发组', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '置顶', exact: true }).click();
+    for (const name of ['Docs', 'Infra', 'Research']) {
+      assert.equal((await query({ type: 'create', create: { name, workspace } })).type, 'bot');
+    }
+    await quick.locator('.bot-show-all').filter({ hasText: '8' }).click();
+    const directory = page.locator('#bot-directory');
+    await directory.locator('input').fill('CHECK_RELEASE');
+    assert.deepEqual(await directory.locator('.bot-quick-name').allTextContents(), ['研发组']);
+    await page.keyboard.press('Escape');
+    await directory.waitFor({ state: 'hidden' });
+    assert.equal(await quick.locator('.bot-quick-row').count(), 6);
+    assert.equal(await quick.locator('.bot-quick-name').first().innerText(), '研发组');
+    await page.locator('#bot-fold').click();
+    await quick.waitFor({ state: 'hidden' });
+    await page.locator('#bot-fold').click();
+    await quick.waitFor();
+    record('Mixed shortcuts fold, pin and search eight real entries by role.');
+    return;
+  }
   if (probe) return probe.exercise({
     page, action, field, view, query, bot, screenshot, record, workspace,
     async finishInBackground(runId, respond) {
@@ -160,6 +344,16 @@ context_window=131072
     assert.equal(await page.locator('.bot-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   }
   await resize(1440, 900);
+  if (!reconnect) {
+    const before = Date.now();
+    for (let i = 0; i < 6; i++) {
+      await action('close-bots').click();
+      await page.locator('#nav-bots').click();
+      await page.locator('.bot-header-title').waitFor();
+    }
+    evidence.reopenMs = Date.now() - before;
+    record('D08 reopened Bot management six times within one Desktop session');
+  }
   record('D01 created in the isolated workspace with explicit SOUL and model');
   await page.locator('.toast').waitFor({ state: 'hidden' });
   if (!reconnect) await screenshot('overview');
@@ -335,6 +529,7 @@ try {
   }
   throw error;
 } finally {
+  if (groupTest) evidence.scriptedGroup = { requests: groupCalls.length, groupStreams };
   await closeFixture();
   if (fixtureServer && !fixtureServer.killed && fixtureServer.exitCode == null) fixtureServer.kill();
   guard.closeAllConnections();

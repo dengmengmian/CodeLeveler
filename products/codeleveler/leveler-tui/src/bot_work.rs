@@ -15,7 +15,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 use leveler_client_protocol::bot::{BotInteractionKind, BotRequest, BotResponse};
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
-    BotTaskUpdate, BotTaskView, BotWorkerId, BotWorkerResultView, BotWorkerState, BotWorkerView,
+    BotTaskUpdate, BotTaskView, BotWorkerCreate, BotWorkerId, BotWorkerResultView, BotWorkerState,
+    BotWorkerView, BotWorkerWorkspaceRequest,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, SessionId};
 
@@ -210,9 +211,17 @@ fn selected_worker(state: &AppState) -> Option<BotWorkerView> {
 
 #[derive(Debug)]
 enum TaskDialog {
-    Create { request_id: CommandId },
+    Create {
+        request_id: CommandId,
+    },
+    Dispatch {
+        request_id: CommandId,
+        confirming: bool,
+    },
     Edit,
-    Verify { manual: bool },
+    Verify {
+        manual: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -226,6 +235,9 @@ pub(crate) struct TaskForm {
 impl TaskForm {
     fn new(mode: TaskDialog, task: Option<BotTaskView>) -> Self {
         let fields = match (&mode, task.as_ref()) {
+            (TaskDialog::Dispatch { .. }, _) => {
+                vec![String::new(), String::new(), "default".into(), "yes".into()]
+            }
             (TaskDialog::Edit, Some(task)) => vec![task.title.clone(), task.description.clone()],
             (TaskDialog::Verify { .. }, Some(task)) => vec![
                 task.acceptance
@@ -254,6 +266,59 @@ impl TaskForm {
             return Err(tr(state, "Title required", "请填写任务标题"));
         }
         match (&self.mode, self.task.as_ref()) {
+            (TaskDialog::Dispatch { request_id, .. }, Some(task)) => {
+                if value(1).is_empty() {
+                    return Err(tr(
+                        state,
+                        "Worker instructions required",
+                        "请填写 Worker 工作说明",
+                    ));
+                }
+                let workspace = match value(2).as_str() {
+                    "default" => BotWorkerWorkspaceRequest::Default,
+                    "worktree" => BotWorkerWorkspaceRequest::Worktree { base_ref: None },
+                    "shared" => BotWorkerWorkspaceRequest::Shared,
+                    raw => {
+                        let path = raw
+                            .strip_prefix("dir:")
+                            .filter(|p| std::path::Path::new(p).is_absolute())
+                            .ok_or_else(|| {
+                                tr(
+                                    state,
+                                    "Choose a workspace or enter dir: followed by an absolute path",
+                                    "请选择工作区，或在 dir: 后填写绝对路径",
+                                )
+                            })?;
+                        BotWorkerWorkspaceRequest::Directory {
+                            path: path.to_owned(),
+                        }
+                    }
+                };
+                let read_only = match value(3).as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => {
+                        return Err(tr(
+                            state,
+                            "Read-only must be yes or no",
+                            "只读选项请填写 yes 或 no",
+                        ));
+                    }
+                };
+                Ok(BotRequest::WorkerCreate {
+                    bot_ref: task.bot_id.to_string(),
+                    request_id: Some(request_id.clone()),
+                    create: BotWorkerCreate {
+                        task_id: task.id.clone(),
+                        title: value(0),
+                        brief: value(1),
+                        workspace,
+                        model: None,
+                        read_only,
+                        timeout_secs: None,
+                    },
+                })
+            }
             (TaskDialog::Create { request_id }, _) => {
                 let mut acceptance = Vec::new();
                 let path = value(2);
@@ -338,7 +403,47 @@ fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     let Some(form) = state.bot_tasks.form.as_mut() else {
         return vec![];
     };
-    match key.code {
+    if let TaskDialog::Dispatch { confirming, .. } = &mut form.mode {
+        if *confirming {
+            match key.code {
+                KeyCode::Char('y' | 'Y') => {}
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                    *confirming = false;
+                    state.bot_tasks.error = None;
+                    return vec![];
+                }
+                _ => return vec![],
+            }
+        } else if form.focus >= 2 && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            let options: &[&str] = if form.focus == 2 {
+                &["default", "worktree", "dir:", "shared"]
+            } else {
+                &["yes", "no"]
+            };
+            let value = &mut form.fields[form.focus];
+            let index = options
+                .iter()
+                .position(|entry| {
+                    *entry == value || (*entry == "dir:" && value.starts_with("dir:"))
+                })
+                .unwrap_or(0);
+            let step = if key.code == KeyCode::Right {
+                1
+            } else {
+                options.len() - 1
+            };
+            *value = options[(index + step) % options.len()].to_owned();
+            return vec![];
+        }
+    }
+    let confirming = matches!(
+        form.mode,
+        TaskDialog::Dispatch {
+            confirming: true,
+            ..
+        }
+    );
+    match if confirming { KeyCode::Enter } else { key.code } {
         KeyCode::Esc => {
             state.bot_tasks.form = None;
             state.bot_tasks.error = None;
@@ -360,6 +465,15 @@ fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Enter => match state.bot_tasks.form.as_ref().unwrap().submit(state) {
             Ok(request) => {
                 state.bot_tasks.error = None;
+                if let Some(TaskForm {
+                    mode: TaskDialog::Dispatch { confirming, .. },
+                    ..
+                }) = &mut state.bot_tasks.form
+                    && !*confirming
+                {
+                    *confirming = true;
+                    return vec![];
+                }
                 return vec![tasks_action_effect(state, request)];
             }
             Err(message) => state.bot_tasks.error = Some(message.to_owned()),
@@ -373,6 +487,16 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
     let verify = matches!(form.mode, TaskDialog::Verify { .. });
     let title = match form.mode {
         TaskDialog::Create { .. } => tr(state, "New task", "新建任务"),
+        TaskDialog::Dispatch {
+            confirming: false, ..
+        } => tr(state, "New Worker", "新建 Worker"),
+        TaskDialog::Dispatch {
+            confirming: true, ..
+        } => tr(
+            state,
+            "Confirm dispatch · y dispatch, Esc edit",
+            "确认派发 · y 派发，Esc 返回编辑",
+        ),
         TaskDialog::Edit => tr(state, "Edit task", "编辑任务"),
         TaskDialog::Verify { manual: false } => {
             tr(state, "Verify evidence & complete", "核验证据并完成任务")
@@ -397,16 +521,33 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
             }
         }
     }
-    let labels = [
-        tr(state, "Title", "任务标题"),
-        tr(state, "Description", "任务说明"),
-        tr(
-            state,
-            "Required file (optional relative path)",
-            "必需文件（可选，相对路径）",
-        ),
-        tr(state, "Minimum bytes", "最少字节数"),
-    ];
+    let labels = if matches!(form.mode, TaskDialog::Dispatch { .. }) {
+        [
+            tr(state, "Worker title", "Worker 标题"),
+            tr(state, "Instructions", "工作说明"),
+            tr(
+                state,
+                "Workspace ← → (default, worktree, dir:/path, shared)",
+                "工作区 ← →（default 隔离、worktree、dir:绝对路径、shared 共享）",
+            ),
+            tr(
+                state,
+                "Read-only ← → (no inherits Bot permissions)",
+                "只读 ← →（no 继承 Bot 权限）",
+            ),
+        ]
+    } else {
+        [
+            tr(state, "Title", "任务标题"),
+            tr(state, "Description", "任务说明"),
+            tr(
+                state,
+                "Required file (optional relative path)",
+                "必需文件（可选，相对路径）",
+            ),
+            tr(state, "Minimum bytes", "最少字节数"),
+        ]
+    };
     for (idx, field) in form.fields.iter().enumerate() {
         let label = if verify {
             tr(
@@ -519,7 +660,9 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             );
             vec![]
         }
-        KeyCode::Char(op @ ('n' | 'e' | 'v' | 'a')) if state.bot_tasks.action_query.is_none() => {
+        KeyCode::Char(op @ ('n' | 'e' | 'v' | 'a' | 'W'))
+            if state.bot_tasks.action_query.is_none() =>
+        {
             let (mode, task) = if op == 'n' {
                 (
                     TaskDialog::Create {
@@ -531,7 +674,12 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 let Some(task) = selected_task(state) else {
                     return vec![];
                 };
-                let mode = if op == 'e' {
+                let mode = if op == 'W' {
+                    TaskDialog::Dispatch {
+                        request_id: CommandId::generate(),
+                        confirming: false,
+                    }
+                } else if op == 'e' {
                     TaskDialog::Edit
                 } else {
                     TaskDialog::Verify { manual: op == 'a' }
@@ -986,6 +1134,19 @@ pub fn apply_response(
                     state.bot_tasks.last_refresh = Some(Instant::now());
                     state.bot_tasks.error = None;
                 }
+            }
+            BotResponse::Worker { worker }
+                if state.bot_tasks.action_query.as_ref() == Some(query_id) =>
+            {
+                state.bot_tasks.action_query = None;
+                state.bot_tasks.form = None;
+                state.bot_tasks.error = None;
+                state.bot_tasks.notice = Some(format!(
+                    "{} {}",
+                    worker.id,
+                    worker_label(state, worker.state)
+                ));
+                state.bot_tasks.last_refresh = None;
             }
             BotResponse::Task { task } => {
                 if state.bot_tasks.action_query.as_ref() == Some(query_id) {
@@ -1512,7 +1673,17 @@ pub fn render_workers_screen(frame: &mut Frame, area: Rect, state: &mut AppState
 }
 
 pub(crate) fn page_hint(state: &AppState, tasks: bool) -> &'static str {
-    if tasks && state.bot_tasks.form.is_some() {
+    if tasks
+        && matches!(
+            state.bot_tasks.form.as_ref().map(|form| &form.mode),
+            Some(TaskDialog::Dispatch {
+                confirming: true,
+                ..
+            })
+        )
+    {
+        tr(state, "y dispatch · Esc edit", "y 确认派发 · Esc 返回编辑")
+    } else if tasks && state.bot_tasks.form.is_some() {
         tr(
             state,
             "Tab next · Enter submit · Esc cancel",
@@ -1521,8 +1692,8 @@ pub(crate) fn page_hint(state: &AppState, tasks: bool) -> &'static str {
     } else if tasks {
         tr(
             state,
-            "n new · e edit · s start · v verify · a accept · c cancel · u reopen · w Workers · Enter session · Esc back",
-            "n 新建 · e 编辑 · s 开始 · v 核验 · a 人工验收 · c 取消 · u 重开 · w Workers · Enter 会话 · Esc 返回",
+            "n new · W dispatch · w Workers · e edit · s start · v verify · a accept · c cancel · u reopen · Enter session · Esc back",
+            "n 新建 · W 派发 · w Workers · e 编辑 · s 开始 · v 核验 · a 人工验收 · c 取消 · u 重开 · Enter 会话 · Esc 返回",
         )
     } else {
         tr(

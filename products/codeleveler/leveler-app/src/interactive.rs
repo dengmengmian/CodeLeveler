@@ -2281,6 +2281,17 @@ impl InProcessRuntimeClient {
         if cancel_owned_work {
             self.active.cancel_all();
         }
+        // A released admission is not a join. Give blocking turn drivers a
+        // bounded chance to finish their database work while Tokio is live.
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.active.drain_drivers(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("turn drivers did not finish cleanup before shutdown");
+        }
         // Only reconcile this boot. Other owners may still use the repository.
         let reap = self
             .reap_running_turns(None, leveler_engine::ReapScope::OwnBoot)
@@ -5484,7 +5495,7 @@ impl InProcessRuntimeClient {
         text: &str,
         retitle: bool,
         image_refs: Vec<leveler_model::StoredImageRef>,
-        message_id: Option<MessageId>,
+        origin: &TranscriptOrigin,
         seed_input_id: Option<String>,
     ) -> Result<crate::active_turns::TurnLease, ClientError> {
         // Admission and durable clarification settlement are one ordered
@@ -5521,7 +5532,7 @@ impl InProcessRuntimeClient {
             .plaintext_disclosures()
             .clear_turn_slots(session_id.as_str());
         self.auxiliary_assists.cancel(session_id);
-        if retitle {
+        if retitle && *origin == TranscriptOrigin::UserInput {
             self.retitle_placeholder_session(session_id, text).await;
         }
         self.checkpoint_before_turn(session_id, text).await;
@@ -5530,12 +5541,17 @@ impl InProcessRuntimeClient {
         // "already promoted" from "still waiting as a steer".
         self.active
             .set_seed_input(session_id, seed_input_id.clone());
-        let kind = seed_input_id.as_ref().map(|_| UiMessageKind::PendingInput);
+        let kind = if matches!(origin, TranscriptOrigin::DomainNotice { .. }) {
+            Some(UiMessageKind::RuntimeNotice)
+        } else {
+            seed_input_id.as_ref().map(|_| UiMessageKind::PendingInput)
+        };
         let _ = self
             .events_for(session_id)
             .send(RuntimeEvent::UserMessageAdded {
                 message: UiMessage {
-                    id: message_id
+                    id: seed_input_id
+                        .map(MessageId::new)
                         .unwrap_or_else(|| MessageId::new(leveler_core::new_uuid_string())),
                     role: UiRole::User,
                     text: text.to_string(),
@@ -6856,6 +6872,7 @@ impl InProcessRuntimeClient {
         session_id: SessionId,
         content: String,
         attachments: Vec<AttachmentRef>,
+        origin: TranscriptOrigin,
         admission: crate::active_turns::TurnLease,
         config: SessionRuntimeConfig,
         model: ModelRef,
@@ -6871,14 +6888,7 @@ impl InProcessRuntimeClient {
                 return rx;
             }
         };
-        self.spawn_content_turn(
-            session_id,
-            parts,
-            TranscriptOrigin::UserInput,
-            admission,
-            config,
-            model,
-        )
+        self.spawn_content_turn(session_id, parts, origin, admission, config, model)
     }
 
     fn spawn_goal_turn(
@@ -7371,7 +7381,7 @@ impl InProcessRuntimeClient {
                 &content,
                 true,
                 attachment_image_refs(&attachments),
-                None,
+                &TranscriptOrigin::UserInput,
                 None,
             )
             .await
@@ -7386,7 +7396,15 @@ impl InProcessRuntimeClient {
         let accepted = if attachments.is_empty() {
             self.spawn_goal_turn(session_id, content, cancel, config, model)
         } else {
-            self.spawn_turn(session_id, content, attachments, cancel, config, model)
+            self.spawn_turn(
+                session_id,
+                content,
+                attachments,
+                TranscriptOrigin::UserInput,
+                cancel,
+                config,
+                model,
+            )
         };
         let outcome = await_turn_acceptance(accepted).await;
         if outcome.is_err() {
@@ -7717,6 +7735,30 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
+        self.submit_content_with_origin(
+            session_id,
+            content,
+            attachments,
+            TranscriptOrigin::UserInput,
+            seed_input_id,
+            secret_captures,
+            plaintext_secret_ack,
+        )
+        .await
+    }
+
+    // Provenance is supplied by the Host. A command id or message body
+    // cannot present a Worker report as human input, or vice versa.
+    async fn submit_content_with_origin(
+        &self,
+        session_id: SessionId,
+        content: String,
+        attachments: Vec<AttachmentRef>,
+        origin: TranscriptOrigin,
+        seed_input_id: Option<String>,
+        secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
+        plaintext_secret_ack: bool,
+    ) -> Result<(), ClientError> {
         if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
             return Err(ClientError::Runtime(reason));
         }
@@ -7728,7 +7770,10 @@ impl InProcessRuntimeClient {
         // does not parse slash commands (Desktop, an older build, a steering
         // message) still reaches the same durable axis and the same executor
         // profile through this one parse.
-        if !promoted && let Some(command) = leveler_client_protocol::parse_goal_command(&content) {
+        if origin == TranscriptOrigin::UserInput
+            && !promoted
+            && let Some(command) = leveler_client_protocol::parse_goal_command(&content)
+        {
             use leveler_client_protocol::GoalCommand;
             if !attachments.is_empty() && !matches!(&command, GoalCommand::Run(_)) {
                 return Err(ClientError::Runtime(
@@ -7825,14 +7870,13 @@ impl InProcessRuntimeClient {
             .await
             .map_err(ClientError::Runtime)
             .map_err(refused)?;
-        let seed_message_id = seed_input_id.as_deref().map(MessageId::new);
         let cancel = self
             .stage_turn(
                 &session_id,
                 &content,
                 true,
                 attachment_image_refs(&attachments),
-                seed_message_id,
+                &origin,
                 seed_input_id,
             )
             .await
@@ -7844,16 +7888,23 @@ impl InProcessRuntimeClient {
         // goal → goal_mode / update_goal path; chat|plan → content turn.
         // Plan read_only is applied inside engine from session.collaboration.
         let session_for_revoke = session_id.clone();
-        let accepted = if collaboration_routes_submit_to_goal(&config.collaboration) {
-            if !attachments.is_empty() {
-                // The content entry resolves the same session-owned Goal
-                // profile while preserving every attachment.
-                self.spawn_turn(session_id, content, attachments, cancel, config, model)
-            } else {
-                self.spawn_goal_turn(session_id, content, cancel, config, model)
-            }
+        let accepted = if collaboration_routes_submit_to_goal(&config.collaboration)
+            && attachments.is_empty()
+            && origin == TranscriptOrigin::UserInput
+        {
+            self.spawn_goal_turn(session_id, content, cancel, config, model)
         } else {
-            self.spawn_turn(session_id, content, attachments, cancel, config, model)
+            // The content entry preserves both provenance and attachments
+            // while resolving the same session-owned Goal profile.
+            self.spawn_turn(
+                session_id,
+                content,
+                attachments,
+                origin,
+                cancel,
+                config,
+                model,
+            )
         };
         let outcome = await_turn_acceptance(accepted).await;
         if outcome.is_err() {
@@ -7943,7 +7994,14 @@ impl InProcessRuntimeClient {
             .as_str()
             .to_string();
         let cancel = self
-            .stage_turn(&session_id, &content, false, Vec::new(), None, None)
+            .stage_turn(
+                &session_id,
+                &content,
+                false,
+                Vec::new(),
+                &TranscriptOrigin::UserInput,
+                None,
+            )
             .await?;
         // A resume continues the execution whose model is on the session row,
         // not the current default: a configuration reload must not silently
@@ -17292,13 +17350,14 @@ fn ui_message_at(payload: &str, ordinal: Option<u64>, input_id: Option<&str>) ->
     // with a notice origin; the header list still covers legacy rows written
     // before origins were recorded.
     let kind = (role == UiRole::User
-        && (message
-            .origin
-            .as_ref()
-            .is_some_and(|origin| matches!(origin, TranscriptOrigin::RuntimeNotice { .. }))
-            || text.lines().next().is_some_and(|first| {
-                leveler_agent::RUNTIME_NOTICE_HEADERS.contains(&first.trim_end())
-            })))
+        && (message.origin.as_ref().is_some_and(|origin| {
+            matches!(
+                origin,
+                TranscriptOrigin::RuntimeNotice { .. } | TranscriptOrigin::DomainNotice { .. }
+            )
+        }) || text.lines().next().is_some_and(|first| {
+            leveler_agent::RUNTIME_NOTICE_HEADERS.contains(&first.trim_end())
+        })))
     .then_some(leveler_client_protocol::UiMessageKind::RuntimeNotice);
     // A row written from the accepted-input journal keeps the identity the
     // client saw at admission. That is what makes a Resumed row the same row,

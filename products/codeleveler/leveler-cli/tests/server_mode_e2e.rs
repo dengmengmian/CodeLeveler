@@ -1312,9 +1312,25 @@ async fn bot_read_service_cannot_answer_worker_human_consent_with_forged_source(
     }
     assert_eq!(provider.request_count(), 1);
     signal(child.pid(), "TERM");
+    let status = wait_exit(&mut child, Duration::from_secs(10))
+        .await
+        .expect("waiting worker must not block shutdown after grace expiry");
+    let logs = read_stderr(&env);
+    assert_eq!(status.code(), Some(1), "{logs}");
     assert!(
-        wait_exit(&mut child, Duration::from_secs(10))
-            .await
-            .is_some()
+        !logs.contains("panicked at") && !logs.contains("it is being shutdown"),
+        "worker cancellation panicked during shutdown: {logs}"
     );
+    let mut restarted = spawn_server(&env, &addr, 5, &[]);
+    wait_ready(&client, &base, Duration::from_secs(10)).await;
+    let snap = snapshot(&client, &base, session).await;
+    assert_eq!(snap["pending_interactions"], json!([]));
+    assert_ne!(snap["task_status"], "running");
+    assert_ne!(snap["task_status"], "waiting_user");
+    signal(restarted.pid(), "TERM");
+    let status = wait_exit(&mut restarted, Duration::from_secs(10))
+        .await
+        .expect("restarted server exits");
+    assert_eq!(status.code(), Some(0), "{}", read_stderr(&env));
+    assert_eq!(provider.request_count(), 1);
 }
