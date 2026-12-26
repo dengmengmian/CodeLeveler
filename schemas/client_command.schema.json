@@ -5723,6 +5723,17 @@
               "format": "uint64",
               "minimum": 0.0
             },
+            "session_id": {
+              "description": "Trusted execution-session stamp for direct execution binding.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "task_id": {
               "type": "string"
             },
@@ -5754,6 +5765,17 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
+            },
+            "session_id": {
+              "description": "Trusted execution-session stamp for direct execution binding.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "task_id": {
               "type": "string"
@@ -5789,6 +5811,17 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "session_id": {
+              "description": "Trusted execution-session stamp for direct execution binding.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SessionId"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "state": {

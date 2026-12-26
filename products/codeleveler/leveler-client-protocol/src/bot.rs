@@ -450,12 +450,18 @@ pub enum BotRequest {
         task_id: BotTaskId,
         expected_version: u64,
         update: BotTaskUpdate,
+        /// Trusted execution-session stamp for direct execution binding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
     },
     /// Start a Planned task.
     TaskStart {
         bot_ref: String,
         task_id: BotTaskId,
         expected_version: u64,
+        /// Trusted execution-session stamp for direct execution binding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
     },
     /// Apply a typed non-terminal business state transition.
     TaskSetState {
@@ -465,6 +471,9 @@ pub enum BotRequest {
         state: BotTaskState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Trusted execution-session stamp for direct execution binding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
     },
     /// Verify structured evidence and close the task as Done.
     TaskComplete {

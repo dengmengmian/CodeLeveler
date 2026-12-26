@@ -458,17 +458,32 @@ impl InProcessRuntimeClient {
                 task_id,
                 expected_version,
                 update,
+                session_id,
             } => {
-                self.work_task_update(actor, &bot_ref, &task_id, expected_version, update)
-                    .await
+                self.work_task_update(
+                    actor,
+                    &bot_ref,
+                    &task_id,
+                    expected_version,
+                    update,
+                    session_id.as_ref(),
+                )
+                .await
             }
             BotRequest::TaskStart {
                 bot_ref,
                 task_id,
                 expected_version,
+                session_id,
             } => {
-                self.work_task_start(actor, &bot_ref, &task_id, expected_version)
-                    .await
+                self.work_task_start(
+                    actor,
+                    &bot_ref,
+                    &task_id,
+                    expected_version,
+                    session_id.as_ref(),
+                )
+                .await
             }
             BotRequest::TaskSetState {
                 bot_ref,
@@ -476,9 +491,18 @@ impl InProcessRuntimeClient {
                 expected_version,
                 state,
                 reason,
+                session_id,
             } => {
-                self.work_task_set_state(actor, &bot_ref, &task_id, expected_version, state, reason)
-                    .await
+                self.work_task_set_state(
+                    actor,
+                    &bot_ref,
+                    &task_id,
+                    expected_version,
+                    state,
+                    reason,
+                    session_id.as_ref(),
+                )
+                .await
             }
             BotRequest::TaskComplete {
                 bot_ref,
@@ -732,9 +756,13 @@ impl InProcessRuntimeClient {
         task_id: &BotTaskId,
         expected_version: u64,
         update: BotTaskUpdate,
+        session_id: Option<&SessionId>,
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self.work_deps(bot_ref, actor, "update a task").await?;
-        let _task = require_task(&store, &record.id, task_id)?;
+        let task = require_task(&store, &record.id, task_id)?;
+        let _task = self
+            .maybe_bind_task_session(&store, &record, &task, session_id, actor)
+            .await?;
         if update.title.is_none() && update.description.is_none() && update.acceptance.is_none() {
             return Err(BotError::invalid(
                 "task update needs at least one of title, description or acceptance",
@@ -768,6 +796,7 @@ impl InProcessRuntimeClient {
         bot_ref: &str,
         task_id: &BotTaskId,
         expected_version: u64,
+        session_id: Option<&SessionId>,
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self.work_deps(bot_ref, actor, "start a task").await?;
         let task = require_task(&store, &record.id, task_id)?;
@@ -780,6 +809,9 @@ impl InProcessRuntimeClient {
                 Some(task.version),
             ));
         }
+        let task = self
+            .maybe_bind_task_session(&store, &record, &task, session_id, actor)
+            .await?;
         let updated = match task.state {
             BotTaskState::Planned => store.transition_task(
                 task_id,
@@ -813,6 +845,7 @@ impl InProcessRuntimeClient {
         expected_version: u64,
         state: BotTaskState,
         reason: Option<String>,
+        session_id: Option<&SessionId>,
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self
             .work_deps(bot_ref, actor, "change a task state")
@@ -845,6 +878,9 @@ impl InProcessRuntimeClient {
                 task.state.as_str()
             )));
         }
+        let task = self
+            .maybe_bind_task_session(&store, &record, &task, session_id, actor)
+            .await?;
         if state == task.state {
             return Ok(BotResponse::Task {
                 task: Box::new(self.build_task_view(&store, &record, &task).await?),
@@ -954,6 +990,46 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
+    /// Bind the executing Bot session when task work starts (start, update or
+    /// state change). A Bot cannot bind a different session after another
+    /// session already owns the task; trusted humans may pre-bind one Bot
+    /// session for a UI-created task.
+    async fn maybe_bind_task_session(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+        session_id: Option<&SessionId>,
+        actor: &str,
+    ) -> Result<BotTaskRecord, BotError> {
+        let Some(session_id) = session_id else {
+            return Ok(task.clone());
+        };
+        if let Some(existing) = &task.execution_session_id {
+            if is_human(actor) && existing != session_id {
+                return Err(BotError::conflict(
+                    format!(
+                        "task {} execution is already bound to a Bot session",
+                        task.id
+                    ),
+                    None,
+                ));
+            }
+            if !is_human(actor) && existing != session_id {
+                return Err(BotError::blocked(format!(
+                    "task {} is bound to another Bot session; this session cannot execute or complete it",
+                    task.id
+                )));
+            }
+            self.validate_direct_task_session(store, record, existing)
+                .await?;
+            return Ok(task.clone());
+        }
+        self.validate_direct_task_session(store, record, session_id)
+            .await?;
+        store.bind_task_execution_session(&task.id, session_id, actor)
+    }
+
     /// Establish (or verify) the task's trusted direct-execution session.
     async fn ensure_task_direct_session(
         &self,
@@ -978,12 +1054,10 @@ impl InProcessRuntimeClient {
                 "task has no bound execution session; use explicit user acceptance or Worker evidence",
             ));
         }
-        let session = session_id.ok_or_else(|| {
-            BotError::blocked("direct workspace evidence requires the task's bound Bot session")
-        })?;
-        self.validate_direct_task_session(store, record, session)
-            .await?;
-        store.bind_task_execution_session(&task.id, session, actor)
+        let _ = session_id;
+        Err(BotError::blocked(
+            "task has no bound execution session; start or update the task from the executing Bot session before submitting direct workspace evidence",
+        ))
     }
 
     async fn work_task_complete(

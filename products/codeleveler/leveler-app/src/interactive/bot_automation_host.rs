@@ -2429,6 +2429,11 @@ impl InProcessRuntimeClient {
             let current = store
                 .automation_run(&run.id)?
                 .unwrap_or_else(|| run.clone());
+            if let Some(task_id) = current.task_id.as_ref()
+                && let Some(session) = current.session_id.as_ref()
+            {
+                let _ = store.bind_task_execution_session(task_id, session, "host");
+            }
             if let Some(session) = current.session_id.clone() {
                 self.ensure_automation_watcher(&session);
                 // A deadline notify lets the driver enforce the duration

@@ -553,6 +553,7 @@ impl WorkTool for TaskManageTool {
                     task_id,
                     expected_version,
                     update,
+                    session_id: context_session(context),
                 }
             }
             TaskManageAction::Start => {
@@ -573,6 +574,7 @@ impl WorkTool for TaskManageTool {
                     expected_version: input
                         .expected_version
                         .ok_or_else(|| invalid(tool, "`start` requires `expected_version`"))?,
+                    session_id: context_session(context),
                 }
             }
             TaskManageAction::SetState => {
@@ -601,6 +603,7 @@ impl WorkTool for TaskManageTool {
                         .ok_or_else(|| invalid(tool, "`set_state` requires `expected_version`"))?,
                     state,
                     reason: input.reason,
+                    session_id: context_session(context),
                 }
             }
             TaskManageAction::Complete => {

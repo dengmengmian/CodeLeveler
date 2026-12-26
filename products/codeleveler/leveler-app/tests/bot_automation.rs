@@ -662,6 +662,7 @@ async fn event_trigger_matches_state_and_duplicate_delivery_stays_idempotent() {
                 bot_ref: bot_id.clone(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: None,
             },
         )
         .await,
@@ -675,6 +676,7 @@ async fn event_trigger_matches_state_and_duplicate_delivery_stays_idempotent() {
                 expected_version: started.version,
                 state: BotTaskState::Waiting,
                 reason: Some("waiting for review".into()),
+                session_id: None,
             },
         )
         .await,
@@ -1579,6 +1581,7 @@ async fn pause_holds_events_and_queued_runs_while_active_run_finishes_and_resume
                 bot_ref: bot_id.clone(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: None,
             },
         )
         .await,
@@ -1592,6 +1595,7 @@ async fn pause_holds_events_and_queued_runs_while_active_run_finishes_and_resume
                 expected_version: started.version,
                 state: BotTaskState::Waiting,
                 reason: None,
+                session_id: None,
             },
         )
         .await,
@@ -1827,6 +1831,7 @@ async fn create_task_waiting(h: &Harness, bot_id: &str, title: &str) -> BotTaskI
                 bot_ref: bot_id.to_owned(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: None,
             },
         )
         .await,
@@ -1840,6 +1845,7 @@ async fn create_task_waiting(h: &Harness, bot_id: &str, title: &str) -> BotTaskI
                 expected_version: started.version,
                 state: BotTaskState::Waiting,
                 reason: None,
+                session_id: None,
             },
         )
         .await,

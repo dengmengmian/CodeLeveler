@@ -275,6 +275,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 bot_ref: state.bot_tasks.bot_ref.clone(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: None,
             };
             vec![tasks_action_effect(state, request)]
         }

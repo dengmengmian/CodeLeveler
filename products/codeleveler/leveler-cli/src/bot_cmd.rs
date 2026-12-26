@@ -1709,6 +1709,7 @@ mod imp {
                                 description,
                                 acceptance,
                             },
+                            session_id: None,
                         },
                     )
                     .await?,
@@ -1739,6 +1740,7 @@ mod imp {
                             bot_ref,
                             task_id: BotTaskId::new(task.trim()),
                             expected_version: version,
+                            session_id: None,
                         },
                     )
                     .await?,
@@ -1780,6 +1782,7 @@ mod imp {
                             expected_version: version,
                             state,
                             reason,
+                            session_id: None,
                         },
                     )
                     .await?,

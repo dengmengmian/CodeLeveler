@@ -476,6 +476,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                     description: Some("Write and verify the final report".into()),
                     ..BotTaskUpdate::default()
                 },
+                session_id: None,
             },
         )
         .await,
@@ -493,6 +494,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                     title: Some("stale writer".into()),
                     ..BotTaskUpdate::default()
                 },
+                session_id: None,
             },
         )
         .await,
@@ -509,6 +511,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 expected_version: 2,
                 state: BotTaskState::Working,
                 reason: None,
+                session_id: None,
             },
         )
         .await,
@@ -523,6 +526,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 expected_version: 2,
                 state: BotTaskState::Done,
                 reason: None,
+                session_id: None,
             },
         )
         .await,
@@ -551,6 +555,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 bot_ref: bot_id.clone(),
                 task_id: first.id.clone(),
                 expected_version: 2,
+                session_id: None,
             },
         )
         .await,
@@ -1257,6 +1262,7 @@ async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
                     acceptance: Some(checks),
                     ..BotTaskUpdate::default()
                 },
+                session_id: None,
             },
         )
         .await,
@@ -3025,6 +3031,7 @@ async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
                 bot_ref: bot_id.clone(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: Some(chat.clone()),
             },
         )
         .await,
@@ -3145,6 +3152,7 @@ async fn direct_workspace_evidence_refuses_a_symlink_and_does_not_complete() {
                 bot_ref: bot_id.clone(),
                 task_id: task.id.clone(),
                 expected_version: task.version,
+                session_id: Some(chat.clone()),
             },
         )
         .await,
