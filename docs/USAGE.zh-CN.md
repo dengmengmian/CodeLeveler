@@ -242,13 +242,13 @@ leveler browser profiles enable-legacy --project <project-key> --browser chrome 
 
 ```toml
 [web.search]
-provider = "deepseek" # 或 tavily
+provider = "deepseek" # 或 tavily、keenable
 api_key_env = "LEVELER_SEARCH_API_KEY"
 max_results = 5
 timeout_ms = 15000
 ```
 
-可以在启动 CodeLeveler 前设置对应环境变量，也可以在本机 `~/.leveler/config.toml` 的 `[web.search]` 中写入 `api_key = "your-search-key"`。非空的 `api_key` 优先。如果省略 `api_key` 或只填空白，CodeLeveler 会读取 `api_key_env` 指定的变量。省略 `api_key_env` 时，DeepSeek 默认使用 `DEEPSEEK_API_KEY`，Tavily 默认使用 `LEVELER_SEARCH_API_KEY`。`[web.search]` 独立于对话供应商启用搜索。
+可以在启动 CodeLeveler 前设置对应环境变量，也可以在本机 `~/.leveler/config.toml` 的 `[web.search]` 中写入 `api_key = "your-search-key"`。非空的 `api_key` 优先。如果省略 `api_key` 或只填空白，CodeLeveler 会读取 `api_key_env` 指定的变量。省略 `api_key_env` 时，DeepSeek 默认使用 `DEEPSEEK_API_KEY`，Tavily 默认使用 `LEVELER_SEARCH_API_KEY`，Keenable 默认使用 `KEENABLE_API_KEY`。`[web.search]` 独立于对话供应商启用搜索。
 
 `leveler config show` 显示解析后的供应商、API 基础地址和凭据状态，Key 的值会隐藏。`leveler doctor` 提供 `config: web search` 检查项。在受限命令中，两者都会标明看到的是沙箱内的配置。界面链接使用系统默认浏览器。
 

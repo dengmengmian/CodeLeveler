@@ -237,13 +237,13 @@ Web search is configured separately from the conversation model. Add this to `~/
 
 ```toml
 [web.search]
-provider = "deepseek" # or tavily
+provider = "deepseek" # or tavily or keenable
 api_key_env = "LEVELER_SEARCH_API_KEY"
 max_results = 5
 timeout_ms = 15000
 ```
 
-Set the named environment variable before starting CodeLeveler, or put `api_key = "your-search-key"` in `[web.search]` in your local `~/.leveler/config.toml`. A non-blank `api_key` takes precedence over the environment variable. If the key is omitted or blank, CodeLeveler uses `api_key_env` or the provider's default variable (`DEEPSEEK_API_KEY` for DeepSeek, `LEVELER_SEARCH_API_KEY` for Tavily). The `[web.search]` table enables search independently of the conversation provider.
+Set the named environment variable before starting CodeLeveler, or put `api_key = "your-search-key"` in `[web.search]` in your local `~/.leveler/config.toml`. A non-blank `api_key` takes precedence over the environment variable. If the key is omitted or blank, CodeLeveler uses `api_key_env` or the provider's default variable (`DEEPSEEK_API_KEY` for DeepSeek, `LEVELER_SEARCH_API_KEY` for Tavily, `KEENABLE_API_KEY` for Keenable). The `[web.search]` table enables search independently of the conversation provider.
 
 `leveler config show` reports the resolved provider, base URL, and credential status with the key value hidden. `leveler doctor` reports a `config: web search` finding. Inside a confined command, both identify the sandbox home as separate from the host runtime configuration. UI links use your system browser.
 
