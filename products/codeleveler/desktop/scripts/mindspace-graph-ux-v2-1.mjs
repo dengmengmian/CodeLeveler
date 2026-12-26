@@ -142,7 +142,7 @@ async function measure(page) {
       const box = group.getBoundingClientRect();
       const shape = group.querySelector('.ms-gnode-shape');
       return {
-        id: group.dataset.nodeId, aria: group.getAttribute('aria-label') ?? '', stub: group.classList.contains('ms-gnode-stub'),
+        color: getComputedStyle(shape).fill, id: group.dataset.nodeId, aria: group.getAttribute('aria-label') ?? '', stub: group.classList.contains('ms-gnode-stub'),
         selected: group.classList.contains('selected'), hovered: group.classList.contains('ms-hovered'),
         dim: group.classList.contains('ms-dim'), neighbor: group.classList.contains('ms-neighbor'), match: group.classList.contains('ms-match'),
         x: box.x + box.width / 2, y: box.y + box.height / 2, r: Number(shape?.getAttribute('r') ?? 0),
@@ -158,6 +158,8 @@ async function measure(page) {
       statsTitle: document.querySelector('.ms-graph-stats')?.title ?? '',
       dataset: { ...(rootEl?.dataset ?? {}) },
       nodes, labels, labelCount: labels.length,
+      sections: [...document.querySelectorAll('.ms-graph-settings > .ms-graph-settings-section:not([open]) > summary')].filter(n => n.getBoundingClientRect().height).map(n => n.textContent),
+      activeColors: [...document.querySelectorAll('.ms-gedge.active')].map(n => getComputedStyle(n).stroke),
       realNodeCount: nodes.filter(n => !n.stub).length, stubCount: nodes.filter(n => n.stub).length,
       edgeCount: document.querySelectorAll('.ms-gedge').length,
       camera: document.querySelector('.ms-graph-camera')?.getAttribute('transform') || '',
@@ -201,9 +203,11 @@ async function runPrimary20() {
       && base.dataset.renderedNodes === '20' && base.dataset.renderedEdges === '46'
       && base.dataset.sampled === 'false' && base.stats.includes('显示 20 / 20 个节点') && !base.stats.includes('已索引'),
     { dataset: base.dataset, stats: base.stats, counts: { real: base.realNodeCount, stubs: base.stubCount, edges: base.edgeCount } });
-  record('graph20_default_labels_visible_without_overlap',
-    base.labelCount > 0 && overlaps(base.labels) === 0 && Number(base.dataset.visibleLabels) === base.labelCount,
-    { labels: base.labelCount, overlaps: overlaps(base.labels) });
+  record('graph20_quiet_overview_and_collapsed_controls',
+    base.labelCount === 0 && base.dataset.visibleLabels === '0'
+      && base.nodes.every(n => n.stub || n.color === 'rgb(92, 92, 92)')
+      && base.sections.join('/') === '筛选/颜色组/外观/力度',
+    { labels: base.labelCount, overlaps: overlaps(base.labels), sections: base.sections, colors: [...new Set(base.nodes.map(n => n.color))] });
   record('graph20_layout_not_piled_and_radii_bounded',
     spreadW > 180 && spreadH > 140 && Math.max(...radii) <= 9 && Math.min(...radii) >= 2,
     { spreadW: Math.round(spreadW), spreadH: Math.round(spreadH), min: Math.min(...radii), max: Math.max(...radii) });
@@ -212,30 +216,88 @@ async function runPrimary20() {
     base.diagnosticsText.slice(0, 200));
   await shot(page, 'graph-20-overview-light');
 
+  const cancelled = await page.evaluate(() => {
+    const n = document.querySelector('.ms-gnode:not(.ms-gnode-stub)');
+    const before = n.getAttribute('transform');
+    const send = (type, x) => n.dispatchEvent(new window.PointerEvent(type, { bubbles: true, pointerId: 501, clientX: x, clientY: 160, button: 0 }));
+    send('pointerdown', 150);
+    send('pointermove', 180);
+    const moved = n.getAttribute('transform') !== before;
+    send('pointercancel', 180);
+    send('pointerdown', 150);
+    send('pointercancel', 150);
+    return moved && n.isConnected && n.getAttribute('transform') === before && !document.querySelector('.ms-graph-stage.ms-dragging');
+  });
+  record('graph20_cancel_restores_geometry_and_does_not_open', cancelled && await page.locator('.ms-graph-view').isVisible());
+
   // Hover focus.
   await page.locator('.ms-gnode[aria-label^="CodeLeveler 运行时架构"]').first().hover();
   await page.waitForFunction(() => Boolean(document.querySelector('.ms-gnode.ms-hovered')), null, { timeout: 10000 });
   const hover = await measure(page);
   record('graph20_hover_focus_and_labels',
-    hover.tooltipVisible && hover.tooltipText.includes('CodeLeveler')
+    !hover.tooltipVisible && hover.labels[0]?.text.includes('CodeLeveler')
+      && hover.nodes.filter(n => n.color === 'rgb(139, 108, 239)').length === 1
+      && hover.nodes.every(n => !n.neighbor || n.stub || (n.color === 'rgb(92, 92, 92)' && n.opacity === 1))
+      && hover.activeColors.length > 0 && hover.activeColors.every(c => c === 'rgb(139, 108, 239)')
       && hover.nodes.some(n => n.hovered) && hover.nodes.some(n => n.neighbor)
       && hover.nodes.some(n => n.dim && n.opacity < 0.5)
-      && hover.labelCount >= 2 && overlaps(hover.labels) === 0,
+      && hover.labelCount === 1 && overlaps(hover.labels) === 0,
     { tooltip: hover.tooltipText, hovered: hover.nodes.filter(n => n.hovered).length, neighbors: hover.nodes.filter(n => n.neighbor).length, labels: hover.labelCount, overlaps: overlaps(hover.labels) });
   await shot(page, 'graph-20-hover-light');
   await page.mouse.move(10, 10); await sleep(160);
   const cleared = await measure(page);
-  record('graph20_hover_clear_restores_overview_labels', cleared.labelCount > 0 && !cleared.tooltipVisible, { labels: cleared.labelCount });
+  record('graph20_hover_clear_restores_overview_labels', cleared.labelCount === 0 && !cleared.tooltipVisible, { labels: cleared.labelCount });
 
   // Selection keyboard and edge card.
   await page.locator('.ms-gnode').first().focus();
   await page.keyboard.press('Space');
   await page.waitForFunction(() => Boolean(document.querySelector('.ms-gnode.selected')), null, { timeout: 10000 });
   const selected = await measure(page);
-  record('graph20_selected_node_inspector_and_label',
-    selected.nodes.some(n => n.selected) && selected.labelCount >= 1 && overlaps(selected.labels) === 0
+  record('graph20_selected_node_and_label',
+    selected.nodes.some(n => n.selected && n.color === 'rgb(139, 108, 239)') && selected.labelCount === 1
+      && selected.nodes.every(n => n.selected || n.neighbor || (n.dim && n.opacity < 0.25))
+      && selected.activeColors.length > 0 && selected.activeColors.every(c => c === 'rgb(139, 108, 239)') && overlaps(selected.labels) === 0
       && (await page.locator('.ms-inspector').innerText()).includes('选中节点'),
     { labels: selected.labelCount, overlaps: overlaps(selected.labels) });
+  await shot(page, 'graph-20-selected-light');
+  const toggle = page.getByRole('button', { name: '切换关联上下文面板' });
+  const inspector = page.locator('.ms-inspector');
+  await toggle.click();
+  await inspector.waitFor({ state: 'visible' });
+  record('graph20_selected_node_inspector_is_visible', (await inspector.innerText()).includes('选中节点'));
+  await toggle.click();
+  await inspector.waitFor({ state: 'hidden' });
+  await waitSettled(page);
+  // Pick a real MKP segment that is underneath a parallel Wikilink hit strip.
+  const pair = await page.evaluate(() => {
+    for (const line of document.querySelectorAll('.ms-gedge[data-edge-id^="rel:"]')) {
+      const len = line.getTotalLength();
+      if (!len) continue;
+      const m = line.getScreenCTM();
+      for (const ratio of [0.5, 0.35, 0.65]) {
+        const point = line.getPointAtLength(len * ratio).matrixTransform(m);
+        const top = document.elementFromPoint(point.x, point.y);
+        if (top?.matches('.ms-gedge-hit[data-edge-id^="wl:"]')) {
+          const x = Math.round(point.x);
+          const y = Math.round(point.y);
+          const local = new window.DOMPoint(x, y).matrixTransform(m.inverse());
+          if (line.isPointInStroke(local)) return { x, y, id: line.dataset.edgeId };
+        }
+      }
+    }
+    return null;
+  });
+  if (pair) await page.mouse.click(pair.x, pair.y);
+  const activeId = await page.locator('.ms-gedge.selected').first().getAttribute('data-edge-id', { timeout: 2000 }).catch(() => null);
+  record('graph20_parallel_edge_clicked_by_distance', Boolean(pair) && activeId === pair.id, { pair, activeId });
+  const next = page.getByRole('button', { name: '查看同一对节点的下一条关系' });
+  const types = [];
+  for (let i = 0; i < 4 && await next.isVisible(); i += 1) {
+    types.push(await page.locator('.ms-edge-card-badge').innerText());
+    await next.click();
+  }
+  record('graph20_parallel_provenance_accessible', types.some(t => t.includes('Wikilink')) && types.some(t => t.includes('MKP')), { types });
+  await page.keyboard.press('Escape');
   const edgePoint = await page.evaluate(() => {
     const toPoint = (el, fraction) => {
       const len = el.getTotalLength();
@@ -357,7 +419,7 @@ async function runPrimary20() {
   await catSelect.selectOption('all');
   await waitSettled(page);
 
-  await page.locator('.ms-graph-settings-section summary').filter({ hasText: '颜色分组' }).click();
+  await page.locator('.ms-graph-settings-section summary').filter({ hasText: '颜色组' }).click();
   await page.locator('.ms-graph-add-group').click();
   const groupRow = page.locator('.ms-graph-group-row').last();
   await groupRow.locator('select.ms-select-xs').selectOption('title');
@@ -401,7 +463,7 @@ async function runPrimary20() {
   await nodeSizeInput.evaluate(node => { node.value = '1'; node.dispatchEvent(new Event('input', { bubbles: true })); });
   await arrowToggle.uncheck();
 
-  await page.locator('.ms-graph-settings-section summary').filter({ hasText: '布局与力学' }).click();
+  await page.locator('.ms-graph-settings-section summary').filter({ hasText: '力度' }).click();
   const repelInput = page.locator('.ms-graph-settings .ms-graph-range input[aria-label="斥力"]');
   await repelInput.evaluate(node => { node.value = '820'; node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true })); });
   await sleep(450);
@@ -420,7 +482,7 @@ async function runPrimary20() {
     { runner: relaid.dataset.layoutRunner, layoutMsBefore: beforeRelayoutMs, layoutMsAfter: relaid.dataset.layoutMs });
 
   // Remount preferences + deterministic positions.
-  const transformsBefore = base.nodes.map(n => n.transform).sort().join('|');
+  const positions = graph => JSON.stringify(graph.nodes.map(n => [n.id, n.transform]));
   await labelSelect.selectOption('hover');
   await page.locator('.ms-tab .ms-tab-name').filter({ hasText: /^知识首页$/ }).first().click();
   await sleep(160);
@@ -433,7 +495,7 @@ async function runPrimary20() {
   const remounted = await measure(page);
   record('graph20_preferences_and_positions_stable_across_remount',
     remounted.dataset.labels === 'hover' && remounted.dataset.layoutRunner === 'cache'
-      && remounted.nodes.length === base.nodes.length,
+      && positions(remounted) === positions(relaid),
     { labels: remounted.dataset.labels, runner: remounted.dataset.layoutRunner });
   await page.locator('.ms-graph-settings-trigger').click();
   await page.waitForSelector('.ms-graph-settings:not([hidden])');
@@ -441,9 +503,11 @@ async function runPrimary20() {
   await waitSettled(page);
   const restored = await measure(page);
   record('graph20_reset_defaults_restores_clean_overview',
-    restored.dataset.labels === 'auto' && restored.labelCount > 0 && restored.dataset.arrows === 'false' && restored.edgeCount === 46,
+    restored.dataset.labels === 'auto' && restored.labelCount === 0 && restored.dataset.arrows === 'false' && restored.edgeCount === 46,
     { labels: restored.dataset.labels, labelCount: restored.labelCount, edges: restored.edgeCount, stats: restored.stats });
   await shot(page, 'graph-20-overview-restored-light');
+
+  record('graph20_interactions_do_not_mutate_vault', await hashVault(fx.vault) === vaultBefore);
 
   // Empty state via filters then reset. Clear any pending selection first.
   const blankStage = restored.stage;
@@ -517,18 +581,49 @@ async function runScaled(size, expectations = {}) {
     { dataset: { total: info.dataset.totalIndexed, returned: info.dataset.returnedNodes, rendered: info.realNodeCount, edges: info.edgeCount, sampled: info.dataset.sampled, components: info.dataset.totalComponents, strategy: info.dataset.layoutStrategy }, stats: info.stats, expected: expectations });
   record(`graph_${size}_default_labels_and_worker_layout`,
     info.dataset.layoutRunner === 'worker' && info.dataset.settled === 'true'
-      && info.labelCount > 0 && overlaps(info.labels) === 0
+      && info.labelCount === 0 && info.nodes.every(n => n.stub || n.color === 'rgb(92, 92, 92)')
       && Number.isFinite(Number(info.dataset.layoutMs)) && pop >= 0,
     { runner: info.dataset.layoutRunner, layoutMs: info.dataset.layoutMs, communities: pop, components: info.dataset.layoutComponents, labels: info.labelCount, overlaps: overlaps(info.labels), resultWindow: open.openMs });
   evidence.metrics[`${size}_open_ms`] = open.openMs;
   evidence.metrics[`${size}_layout_ms`] = Number(info.dataset.layoutMs);
   evidence.metrics[`${size}_counts`] = { total: info.dataset.totalIndexed, returned: info.dataset.returnedNodes, rendered: info.realNodeCount, edges: info.edgeCount, sampled: info.dataset.sampled };
   await shot(page, `graph-${size}-overview-light`);
+  const point = await page.evaluate(() => {
+    const nodes = [...document.querySelectorAll('.ms-gnode:not(.ms-gnode-stub)')];
+    nodes.sort((a, b) => b.querySelector('.ms-gnode-shape').r.baseVal.value - a.querySelector('.ms-gnode-shape').r.baseVal.value);
+    for (const n of nodes) {
+      const r = n.querySelector('.ms-gnode-shape').getBoundingClientRect();
+      const x = Math.round(r.x + r.width / 2);
+      const y = Math.round(r.y + r.height / 2);
+      if (document.elementFromPoint(x, y)?.closest('.ms-gnode') === n) return { x, y, id: n.dataset.nodeId };
+    }
+    throw Error('No clickable node');
+  });
+  await page.mouse.move(point.x, point.y);
+  await page.waitForFunction(id => document.querySelector('.ms-gnode.ms-hovered')?.dataset.nodeId === id, point.id);
+  const focus = await measure(page);
+  record(`graph_${size}_focus_is_local_and_stable`,
+    focus.labelCount === 1 && focus.nodes.every((n, i) => n.transform === info.nodes[i].transform)
+      && focus.nodes.some(n => n.hovered && n.color === 'rgb(139, 108, 239)')
+      && focus.activeColors.length > 0 && focus.activeColors.every(c => c === 'rgb(139, 108, 239)'),
+    { id: point.id, labels: focus.labelCount, activeEdges: focus.activeColors.length });
+  await shot(page, `graph-${size}-focus-light`);
+  await page.mouse.move(10, 10);
   if (expectations.hiddenSearch) {
     const visibleAria = await page.locator('.ms-gnode').evaluateAll(list => list.map(n => n.getAttribute('aria-label') ?? ''));
     const hidden = fx.nodes.filter(n => !visibleAria.some(aria => aria.startsWith(`${n.title}（`)));
     const target = hidden[hidden.length - 1];
     const input = page.locator('input[aria-label="搜索图谱节点"]');
+    await input.fill('Knowledge');
+    const caption = page.locator('.ms-graph-search-caption');
+    await caption.waitFor();
+    const captionText = await caption.innerText();
+    const rows = await page.locator('.ms-graph-search-row').count();
+    record('graph_search_page_shows_limit_and_all_returned_rows', rows === 30 && captionText.includes('前 30 条'), { rows, captionText });
+    await input.fill('节点');
+    await page.mouse.click(340, 280);
+    await sleep(500);
+    record('graph_dismissed_search_stays_closed', !await page.locator('.ms-graph-search-results').isVisible());
     const started = Date.now();
     await input.fill(target.title);
     await page.waitForFunction(title => [...document.querySelectorAll('.ms-graph-search-row')].some(row => (row.textContent ?? '').includes(title)), target.title, { timeout: 15000 });
@@ -562,6 +657,8 @@ async function runScaled(size, expectations = {}) {
     record('graph_real_diagnostics_reports_components_and_full_strategy',
       diag.includes('full') && diag.includes('7 / 7') && diag.includes('社区'),
       diag.slice(0, 220));
+    await page.locator('.ms-graph-diagnostic-details summary').click();
+    await page.locator('.ms-graph-diagnostics').scrollIntoViewIfNeeded();
     await shot(page, 'graph-real-diagnostics');
     await page.keyboard.press('Escape');
   }

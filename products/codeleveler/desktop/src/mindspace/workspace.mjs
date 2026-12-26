@@ -2261,7 +2261,7 @@ export function createMindspaceWorkspace(ctx) {
       sendQuery(withSpace({
         type: 'search_mind_space', query: text, limit: Math.max(1, Math.min(100, Number(limit) || 30)), offset: 0,
       }), data => {
-        resolve({ items: data.page?.items ?? [], error: data.error || (!data.page ? '搜索不可用' : null) });
+        resolve({ items: data.page?.items ?? [], truncated: Boolean(data.page?.truncated), error: data.error || (!data.page ? '搜索不可用' : null) });
       }, error => {
         resolve({ items: [], error: error || '搜索失败（结果未知）' });
       });
@@ -2831,10 +2831,17 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function inspectorVisible() {
+    // A graph starts with the canvas available. Keep its panel independent of the editor.
+    if (activeTab()?.type === 'graph') return Boolean(state.graph.inspectorOpen);
     return state.inspectorOpen && hasInspectorContext() && (innerWidth > 1100 || state.narrowInspectorShown);
   }
 
   function toggleInspector() {
+    if (activeTab()?.type === 'graph') {
+      state.graph.inspectorOpen = !state.graph.inspectorOpen;
+      paintAll();
+      return;
+    }
     if (innerWidth <= 1100) {
       if (state.narrowInspectorShown) state.narrowInspectorShown = false;
       else { state.narrowInspectorShown = true; state.inspectorOpen = true; }

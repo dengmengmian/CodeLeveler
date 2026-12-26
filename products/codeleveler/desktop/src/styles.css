@@ -6022,7 +6022,7 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-gnode.ms-colored .ms-gnode-shape { fill: var(--folder-color, #6b8afd); fill-opacity: .88; }
 .ms-gnode:hover .ms-gnode-shape, .ms-gnode.ms-hovered .ms-gnode-shape { fill-opacity: 1; stroke: var(--accent); stroke-width: 2; }
 .ms-gnode.selected .ms-gnode-shape { fill-opacity: 1; stroke: var(--accent); stroke-width: 2.2; }
-.ms-gnode.ms-dim .ms-gnode-shape { fill-opacity: .16 !important; }
+
 .ms-gnode-name { font-size: 11px; font-weight: 500; opacity: var(--ms-label-opacity, 1); transition: opacity .15s, fill .15s; }
 .ms-graph-view[data-labels="auto"] .ms-gnode-name { opacity: var(--ms-label-opacity, 1); }
 .ms-graph-view[data-labels="auto"] .ms-gnode.ms-hovered .ms-gnode-name,
@@ -6032,8 +6032,6 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-graph-view[data-labels="auto"] .ms-gnode.ms-dim .ms-gnode-name { opacity: .08 !important; }
 .ms-graph-settings-summary { cursor: pointer; font-size: 11px; font-weight: 650; color: var(--text-secondary); list-style: none; display: flex; align-items: center; justify-content: space-between; padding: 2px 0; user-select: none; }
 .ms-graph-settings-summary::-webkit-details-marker { display: none; }
-.ms-graph-settings-summary::after { content: '▾'; font-size: 10px; color: var(--text-tertiary); }
-.ms-graph-settings-section:not([open]) .ms-graph-settings-summary::after { content: '▸'; }
 .ms-graph-force-actions { display: flex; gap: 6px; margin-top: 6px; }
 .ms-graph-refresh-btn { flex: none; }
 
@@ -6113,7 +6111,7 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-graph-stage .ms-gnode:hover .ms-gnode-shape,
 .ms-graph-stage .ms-gnode.ms-hovered .ms-gnode-shape { stroke: var(--bg-base); stroke-width: 1.8; fill-opacity: 1; }
 .ms-graph-stage .ms-gnode.selected .ms-gnode-shape { stroke: var(--accent); stroke-width: 2; fill-opacity: 1; }
-.ms-graph-stage .ms-gnode.ms-dim .ms-gnode-shape { fill-opacity: .85 !important; }
+
 .ms-glabel {
   fill: var(--text-primary);
   font-family: var(--font-text);
@@ -6176,82 +6174,69 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 /* --------------------------------------------------------------------------
    MindSpace Graph UX V2 · Obsidian-style force graph (final overrides)
    -------------------------------------------------------------------------- */
-.ms-graph-view { background: var(--bg-base); }
+.ms-graph-view {
+  --graph-node: #5c5c5c;
+  --graph-accent: #8b6cef;
+  --graph-panel: #f6f6f6;
+  background: var(--bg-base);
+}
+:root[data-theme="dark"] .ms-graph-view {
+  --graph-node: #bcbcbc;
+  --graph-accent: #ad94ff;
+  --graph-panel: #282828;
+}
 .ms-graph-view .ms-graph-stage {
-  background-image: none;
-  background-color: var(--bg-base);
+  background: var(--bg-base);
   cursor: grab;
 }
 .ms-graph-view .ms-graph-stage.ms-dragging { cursor: grabbing; }
 .ms-graph-view .ms-graph-svg { cursor: inherit; }
-.ms-graph-view .ms-gedge,
-.ms-graph-view .ms-gedge-wikilink,
-.ms-graph-view .ms-gedge-semantic,
-.ms-graph-view .ms-gedge-source {
-  stroke: var(--text-tertiary);
+.ms-graph-view .ms-gedge {
+  stroke: var(--graph-node);
   stroke-dasharray: none;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
   fill: none;
   cursor: pointer;
-  transition: stroke-opacity .12s var(--ease), stroke .12s var(--ease);
+  transition: none;
 }
-.ms-graph-view .ms-gedge-relation { stroke: var(--text-secondary); }
 .ms-graph-view .ms-gedge.active,
-.ms-graph-view .ms-gedge.selected { stroke: var(--accent); }
+.ms-graph-view .ms-gedge.selected { stroke: var(--graph-accent); }
 .ms-graph-view .ms-gedge.ms-dim { opacity: 1 !important; }
-.ms-graph-view .ms-gedge.ms-gedge-match { stroke: var(--text-secondary); }
-.ms-graph-view[data-arrows="false"] .ms-gedge:not(.active):not(.selected):not(.ms-gedge-match) { marker-end: none; }
-
-.ms-graph-view .ms-gnode { cursor: pointer; outline: none !important; }
+.ms-graph-view .ms-gnode { cursor: pointer; outline: none; }
 .ms-graph-view .ms-gnode-hit { fill: transparent; stroke: none; pointer-events: all; }
-.ms-graph-view .ms-gnode-shape {
-  fill: #7d8796;
-  fill-opacity: .9;
-  stroke: var(--bg-base);
-  stroke-width: 1.25;
-  transition: fill-opacity .12s var(--ease), stroke .12s var(--ease);
-}
-.ms-graph-view .ms-gnode.ms-colored .ms-gnode-shape { fill: var(--folder-color, #7d8796); fill-opacity: .92; }
-.ms-graph-view .ms-gnode-source .ms-gnode-shape,
-.ms-graph-view .ms-gnode-stub .ms-gnode-shape {
-  fill: var(--bg-base);
+.ms-graph-view .ms-graph-stage .ms-gnode .ms-gnode-shape {
+  fill: var(--folder-color, var(--graph-node));
   fill-opacity: 1;
-  stroke: var(--text-tertiary);
-  stroke-width: 1.35;
-  stroke-dasharray: 2 2;
+  stroke: none;
+  transition: none;
 }
-.ms-graph-view .ms-gnode-halo {
+.ms-graph-view .ms-graph-stage .ms-gnode-stub .ms-gnode-shape { fill-opacity: .26; }
+.ms-graph-view .ms-graph-stage .ms-gnode:is(.ms-hovered, .selected, .ms-match:not(.ms-dim)) .ms-gnode-shape {
+  fill: var(--graph-accent);
+  fill-opacity: 1;
+}
+.ms-graph-view .ms-gnode .ms-gnode-halo {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--graph-accent);
   stroke-opacity: 0;
-  stroke-width: 1.6;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
   pointer-events: none;
-  transition: stroke-opacity .12s var(--ease);
 }
-.ms-graph-view .ms-gnode.ms-hovered .ms-gnode-halo,
-.ms-graph-view .ms-gnode.selected .ms-gnode-halo { stroke-opacity: .85; }
-.ms-graph-view .ms-gnode.ms-focus .ms-gnode-halo { stroke-opacity: .55; }
-.ms-graph-view .ms-gnode.ms-hovered .ms-gnode-shape { stroke: var(--bg-base); stroke-width: 1.8; fill-opacity: 1; }
-.ms-graph-view .ms-gnode.selected .ms-gnode-shape { stroke: var(--accent); stroke-width: 2.2; fill-opacity: 1; }
-.ms-graph-view .ms-gnode.ms-match .ms-gnode-shape { stroke: var(--accent); stroke-width: 1.8; }
-.ms-graph-view .ms-gnode:focus-visible .ms-gnode-halo { stroke-opacity: .85; stroke: var(--accent); stroke-width: 1.6; }
-.ms-graph-view .ms-gnode.ms-dim { opacity: .16; }
-
+.ms-graph-view .ms-gnode:focus-visible .ms-gnode-halo { stroke-opacity: .75; }
 .ms-graph-view .ms-glabel {
   fill: var(--text-primary);
   font-family: var(--font-text);
   font-size: 11px;
-  font-weight: 500;
-  letter-spacing: .01em;
+  font-weight: 400;
   pointer-events: none;
   paint-order: stroke;
   stroke: var(--bg-base);
-  stroke-width: 3px;
   stroke-linejoin: round;
   user-select: none;
 }
-.ms-graph-view .ms-glabel.ms-glabel-emphasis { font-size: 12px; font-weight: 650; }
+.ms-graph-view .ms-glabel.ms-glabel-emphasis { font-weight: 400; }
 
 .ms-graph-view .ms-graph-stage .ms-sphere-body,
 .ms-graph-view .ms-graph-stage .ms-sphere-rim,
@@ -6285,8 +6270,54 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
   color: var(--text-tertiary); font-size: 10px; white-space: nowrap;
 }
 .ms-graph-search-badge.is-hidden { color: var(--accent); border-color: var(--accent); }
-.ms-graph-view .ms-graph-settings { width: 276px; max-height: calc(100% - 24px); overflow: auto; }
-.ms-graph-view .ms-graph-settings-section { gap: 6px; }
+.ms-graph-view .ms-graph-settings {
+  width: min(240px, calc(100% - 24px));
+  padding: 0;
+  border-radius: 8px;
+  background: var(--graph-panel);
+  box-shadow: 0 12px 28px #00000010, 0 2px 4px #00000008;
+}
+.ms-graph-view .ms-graph-settings-head {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  gap: 2px;
+  margin: 0;
+}
+.ms-graph-view .ms-graph-settings-section {
+  padding: 0 12px;
+  gap: 0;
+}
+.ms-graph-view .ms-graph-settings-section:first-of-type { border-top: 0; }
+.ms-graph-view .ms-graph-settings-section[open] { gap: 6px; padding-bottom: 12px; }
+.ms-graph-view .ms-graph-settings-summary {
+  height: 39px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  justify-content: flex-start;
+  gap: 10px;
+}
+.ms-graph-view .ms-graph-settings-section:first-of-type > summary { margin-right: 52px; }
+.ms-graph-view .ms-graph-settings-summary::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid color-mix(in srgb, var(--text-primary) 32%, transparent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.ms-graph-view details[open] > .ms-graph-settings-summary::before { transform: rotate(45deg); }
+.ms-graph-view .ms-graph-settings:not(:has(.ms-graph-settings-section[open])) :is(.ms-graph-settings-actions, .ms-graph-diagnostic-details) { display: none; }
+.ms-graph-view .ms-graph-settings:has(.ms-graph-settings-section[open]) { width: min(286px, calc(100% - 24px)); }
+.ms-graph-view .ms-graph-settings-actions { padding: 8px; }
+.ms-graph-view .ms-graph-diagnostic-details { padding: 0 12px 8px; }
+.ms-graph-view .ms-graph-toolbar { padding: 6px 14px; border: 0; gap: 6px; }
+.ms-graph-view .ms-graph-search { background: transparent; border-color: transparent; }
+.ms-graph-view .ms-graph-search:is(:hover, :focus-within) { border-color: var(--border-l3); }
+.ms-graph-view .ms-graph-footer { border: 0; }
+.ms-graph-view .ms-graph-footer .ms-graph-stats { flex: 1; min-width: 0; color: var(--text-tertiary); }
+.ms-graph-view .ms-graph-zoom { border: 0; }
 .ms-graph-view .ms-graph-edge-card { max-width: min(420px, calc(100% - 28px)); }
 .ms-graph-view .ms-gedge-hit {
   stroke: transparent;
@@ -6307,6 +6338,7 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-graph-view .ms-glabel { transition: opacity .12s var(--ease); }
 .ms-graph-view .ms-graph-stats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ms-graph-view .ms-graph-pan { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; overflow: hidden; }
+.ms-graph-view .ms-graph-pan[hidden] { display: none; }
 .ms-graph-view .ms-graph-pan .ms-graph-svg { width: 100%; height: 100%; display: block; }
 .ms-graph-view .ms-graph-stage.ms-dragging .ms-gnode,
 .ms-graph-view .ms-graph-stage.ms-dragging .ms-gedge { pointer-events: none !important; }

@@ -13,7 +13,7 @@ const NOW = '2026-12-25T12:00:00Z';
 const RELATION_CYCLE = ['supports', 'depends_on', 'related_to', 'contradicts', 'supersedes', 'derived_from', 'belongs_to', 'applies_to'];
 const FOLDERS = ['00-Inbox', '01-Projects', '02-Areas', '03-Knowledge', '04-Resources'];
 
-export const BENCH_SIZES = ['20', '20-dense', '200', '300', '1000', '10000', 'hub-heavy', 'sparse', 'multi-cluster', 'real'];
+export const BENCH_SIZES = ['20', '20-dense', '200', '300', '1000', '10000', 'hub-heavy', 'sparse', 'multi-cluster', 'mixed', 'real'];
 
 function base32(value) {
   let n = Number(value);
@@ -187,6 +187,31 @@ function buildChainClusters(nextId, total, { clusterSize, isolates, prepare = nu
 function clustersBig(total) { return total >= 1000; }
 
 function buildLarge(nextId, sizeKey, total) {
+  if (sizeKey === 'mixed') {
+    // Unequal stars, shared leaves, loose pairs and isolated notes. No layout hints.
+    const nodes = Array.from({ length: 280 }, (_, i) => ({
+      id: nextId('nd'), title: i === 0 ? '音标学习' : `学习笔记 ${i}`,
+      path: `03-Knowledge/practice-${i}.md`, relations: [], links: [], body: '',
+    }));
+    const link = (from, to) => nodes[from].links.push(nodes[to].title);
+    let start = 0;
+    const centers = [];
+    for (const leaves of [49, 21, 17, 14, 12, 10, 10, 9, 7, 6, 6, 5]) {
+      centers.push(start);
+      for (let i = 1; i <= leaves; i += 1) {
+        link(start + i, start);
+        if (i > 2 && i % 3 === 0) link(start + i, start + 1);
+        if (i > 2 && leaves < 20 && i % 2 === 0) link(start + i, start + 2);
+      }
+      start += leaves + 1;
+    }
+    for (const [a, b] of [[0, 1], [1, 2], [1, 3], [3, 4], [4, 5], [6, 7], [9, 8]]) {
+      link(centers[a], centers[b]);
+      link(centers[b] + 1, centers[a] + 1);
+    }
+    for (let i = 0; i < 12; i += 1) link(start + i * 2, start + i * 2 + 1);
+    return { nodes };
+  }
   if (sizeKey === 'sparse') {
     // 10 small 5-node chains among 950 isolated notes.
     const nodes = [];

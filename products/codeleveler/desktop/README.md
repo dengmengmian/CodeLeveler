@@ -48,7 +48,21 @@ npm start
 
 MindSpace 窗口使用独立最小权限 preload，只通过主进程共享的 Runtime Bridge 与既有类型化协议访问知识权威，不直接读取 SQLite 或写入 Vault。窗口布局、编辑草稿与所选标签分别保存在本地 UI 状态，知识、Revision、CAS、审批和提交仍由 Runtime 负责。工作区包含图标栏、文件树与 Space、多标签编辑/阅读区、右侧关联面板、全局/局部图谱、AI 审核，以及设置与维护次级入口（Token 与成本、备份与切换、健康与设置）。
 
+知识图谱默认收起筛选、颜色组、外观与力度设置。悬停节点可查看标题和直接关系，按住 Alt 或 Option 悬停可读详情。放大可查看更多标题。单击打开笔记，右键菜单可查看局部关系。全局视图最多返回 2,000 个节点和 6,000 条边。抽样时，未显示的路径仍可能存在，可搜索全部笔记后进入局部图谱。搜索最多列出前 30 条命中。布局和配色只影响显示。
+
 Markdown 编辑器由 `src/mindspace/editor-adapter.mjs` 封装本地打包的 CodeMirror 6；PDF 由本地 `pdfjs-dist` 渲染，图片/DOCX/TXT/OCR 与来源跳转均使用真实资料。第三方依赖版本、许可证与体积审计记录见 `THIRD_PARTY_NOTICES.md`，`vendor/codemirror6` 构建脚本为 `scripts/build-vendor.mjs`（`npm ci` 后运行 `node scripts/build-vendor.mjs` 可重建）。
+
+## 图谱性能复验
+
+在仓库根目录执行 `cargo build --locked -p leveler-cli --bin leveler` 后，进入桌面端目录。下面的命令需要已安装的桌面端依赖和 SQLite CLI。只使用专用临时目录。基准会初始化测试笔记并重建临时 Electron 配置，首次生成一万条数据需要数分钟。
+
+```sh
+export LEVELER_BENCH_FIXTURES="$(mktemp -d)"
+LEVELER_BENCH_SIZES=1000,10000 node scripts/mindspace-graph-ux-v2-1-bench.mjs
+LEVELER_LIFECYCLE_OUT="$LEVELER_BENCH_FIXTURES/lifecycle.json" node scripts/mindspace-graph-lifecycle.mjs
+```
+
+资源回收验证会在副本上对两种规模各开关图谱标签 40 次，并分别打开和关闭 3 次知识空间窗口。运行前确保没有进程正在写入这些测试夹具。
 
 ## MindSpace 验证
 

@@ -845,18 +845,14 @@ pub(crate) fn search_nodes(
 
 const GRAPH_WIKILINK_READ_LIMIT: usize = 1_000_000;
 
-struct GraphEdgeCandidate {
+// Borrow the source until sampling finishes. Dense graphs should not clone
+// all relation ids, provenance and endpoint strings just to discard them.
+struct GraphEdgeCandidate<'a> {
     from_idx: usize,
     to_idx: Option<usize>,
-    relation_idx: Option<usize>,
-    edge_id: String,
-    kind: &'static str,
-    from_node_id: String,
-    to_node_id: String,
-    relation_type: Option<String>,
-    status: Option<String>,
-    dangling: bool,
-    sources: Vec<String>,
+    from_node_id: &'a str,
+    to_node_id: &'a str,
+    relation: Option<&'a Relation>,
 }
 
 fn graph_components(adjacency: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
@@ -897,8 +893,8 @@ fn best_degree_member(members: &[usize], degree: &[u32]) -> usize {
 }
 
 /// Select a bounded representative node set. Small budgets keep the historical
-/// degree-ordered slice; larger budgets guarantee one node per connected
-/// component (all isolates when they fit), then seed deterministic strata
+/// degree-ordered slice. When components outnumber half the available slots,
+/// favor real endpoint pairs over disconnected representatives. Seed strata
 /// across the remaining graph and expand each seed with a bounded BFS so
 /// local structure survives instead of an arbitrary high-degree slice.
 fn graph_select_nodes(
@@ -913,7 +909,7 @@ fn graph_select_nodes(
         selected.fill(true);
         return selected;
     }
-    if max_nodes < 8 || max_nodes < components.len().saturating_mul(2) {
+    if max_nodes < 8 {
         let mut order: Vec<usize> = (0..total).collect();
         order.sort_by(|&left, &right| {
             degree[right]
@@ -927,30 +923,40 @@ fn graph_select_nodes(
     }
 
     let mut selected_count = 0usize;
-    // 1. Component coverage: keep at least one real node per connected component.
-    if components.len() <= max_nodes {
+    // 1. Seed each component when at least half the slots remain for expansion.
+    if components.len() <= max_nodes / 2 {
         for members in components {
-            let best = best_degree_member(members, degree);
-            if !selected[best] {
-                selected[best] = true;
-                selected_count += 1;
-            }
+            selected[best_degree_member(members, degree)] = true;
+            selected_count += 1;
         }
     } else {
-        let mut order: Vec<usize> = (0..components.len()).collect();
-        order.sort_by(|&left, &right| {
-            components[right]
-                .len()
-                .cmp(&components[left].len())
-                .then_with(|| left.cmp(&right))
-        });
-        for component_id in order.into_iter().take(max_nodes) {
-            let members = &components[component_id];
+        // One vertex per component can erase all links. Cover isolates up
+        // to half the slots or their population share, whichever is higher.
+        // Keep room for a true pair and avoid stranding an odd endpoint.
+        let (isolates, mut connected): (Vec<_>, Vec<_>) =
+            components.iter().partition(|members| members.len() == 1);
+        let mut isolate_budget = if connected.is_empty() {
+            max_nodes
+        } else {
+            (isolates.len() * max_nodes)
+                .div_ceil(total)
+                .max(max_nodes / 2)
+                .min(isolates.len())
+                .min(max_nodes - 2)
+        };
+        if isolate_budget < isolates.len() && (max_nodes - isolate_budget) % 2 == 1 {
+            isolate_budget += 1;
+        }
+        for members in isolates.into_iter().take(isolate_budget) {
+            selected[members[0]] = true;
+            selected_count += 1;
+        }
+        connected.sort_by_key(|members| std::cmp::Reverse(members.len()));
+        for members in connected.into_iter().take((max_nodes - selected_count) / 2) {
             let best = best_degree_member(members, degree);
-            if !selected[best] {
-                selected[best] = true;
-                selected_count += 1;
-            }
+            selected[best] = true;
+            selected[best_degree_member(&adjacency[best], degree)] = true;
+            selected_count += 2;
         }
     }
     if selected_count >= max_nodes {
@@ -961,7 +967,11 @@ fn graph_select_nodes(
     // prefer the strongest hub inside each stratum.
     let remaining = max_nodes - selected_count;
     let target_seeds = (max_nodes / 16).clamp(1, remaining.min(128));
-    let candidates: Vec<usize> = (0..total).filter(|&index| !selected[index]).collect();
+    // The isolate allocation above is complete. Do not let path ordering
+    // consume hub expansion slots with additional isolates.
+    let candidates: Vec<usize> = (0..total)
+        .filter(|&index| !selected[index] && degree[index] > 0)
+        .collect();
     let strata = target_seeds.min(candidates.len());
     let mut seeds: Vec<usize> = Vec::new();
     for stratum in 0..strata {
@@ -1055,6 +1065,86 @@ fn graph_select_nodes(
     selected
 }
 
+/// Sample the induced graph before materializing the wire DTOs. A spanning
+/// forest preserves every bridge whenever the edge budget permits. Direction
+/// and provenance belong to the original records, not the undirected forest.
+fn graph_cap_edges(edges: &mut Vec<GraphEdgeCandidate<'_>>, node_count: usize, limit: usize) {
+    fn root(parent: &mut [usize], mut node: usize) -> usize {
+        while parent[node] != node {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        node
+    }
+
+    // Candidates are built in two stable runs: relations by id, then resolved
+    // links by ordered pair. Alternate successful joins to avoid id-prefix bias.
+    let split = edges.partition_point(|edge| edge.relation.is_some());
+    let mut runs = [0..split, split..edges.len()];
+    let mut parent: Vec<_> = (0..node_count).collect();
+    let mut size = vec![1usize; node_count];
+    let mut forest = Vec::new();
+    let mut extras = [Vec::new(), Vec::new()];
+    let mut source = 0;
+    while let Some(index) = runs[source].next().or_else(|| runs[1 - source].next()) {
+        let edge = &edges[index];
+        if let Some(target) = edge.to_idx {
+            let mut a = root(&mut parent, edge.from_idx);
+            let mut b = root(&mut parent, target);
+            if a != b {
+                if size[a] < size[b] {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                parent[b] = a;
+                size[a] += size[b];
+                forest.push(index);
+                source = 1 - source;
+                continue;
+            }
+        }
+        let bucket = &mut extras[usize::from(index >= split)];
+        if bucket.len() < limit {
+            bucket.push(index);
+        }
+    }
+
+    if forest.len() > limit {
+        // Spend one edge per represented component before a second edge
+        // anywhere. Preserve the stable source order within each round.
+        let mut next = vec![0usize; node_count];
+        let mut ranked = Vec::with_capacity(forest.len());
+        for index in forest {
+            let component = root(&mut parent, edges[index].from_idx);
+            ranked.push((next[component], std::cmp::Reverse(size[component]), index));
+            next[component] += 1;
+        }
+        ranked.sort_by_key(|&(round, size, _)| (round, size));
+        forest = ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, index)| index)
+            .collect();
+    } else {
+        let mut runs = extras.map(Vec::into_iter);
+        while forest.len() < limit {
+            let Some(index) = runs[source].next().or_else(|| runs[1 - source].next()) else {
+                break;
+            };
+            forest.push(index);
+            source = 1 - source;
+        }
+    }
+    let mut keep = vec![false; edges.len()];
+    for index in forest {
+        keep[index] = true;
+    }
+    let mut index = 0;
+    edges.retain(|_| {
+        index += 1;
+        keep[index - 1]
+    });
+}
+
 pub(crate) fn graph(
     service: &MindSpaceService,
     max_nodes: u16,
@@ -1097,9 +1187,9 @@ pub(crate) fn graph(
     let mut degree: Vec<u32> = vec![0; total_nodes];
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); total_nodes];
     let mut total_edges = 0u64;
-    let mut candidates: Vec<GraphEdgeCandidate> = Vec::new();
+    let mut candidates = Vec::with_capacity(relations.len() + wikilinks.len());
 
-    for (relation_idx, relation) in relations.iter().enumerate() {
+    for relation in &relations {
         if relation.status == leveler_mindspace::model::RelationStatus::Deleted
             || relation.from_node_id == relation.to_node_id
         {
@@ -1116,19 +1206,12 @@ pub(crate) fn graph(
             adjacency[from_idx].push(target_idx);
             adjacency[target_idx].push(from_idx);
         }
-        let dangling = to_idx.is_none();
         candidates.push(GraphEdgeCandidate {
             from_idx,
             to_idx,
-            relation_idx: Some(relation_idx),
-            kind: "relation",
-            edge_id: format!("rel:{}", relation.relation_id),
-            from_node_id: relation.from_node_id.clone(),
-            to_node_id: relation.to_node_id.clone(),
-            relation_type: Some(relation.relation_type.as_str().to_owned()),
-            status: Some(relation.status.as_str().to_owned()),
-            dangling,
-            sources: relation.sources.clone(),
+            from_node_id: &relation.from_node_id,
+            to_node_id: &relation.to_node_id,
+            relation: Some(relation),
         });
     }
     for (from, to) in &wikilinks {
@@ -1148,15 +1231,9 @@ pub(crate) fn graph(
         candidates.push(GraphEdgeCandidate {
             from_idx,
             to_idx: Some(to_idx),
-            relation_idx: None,
-            kind: "wikilink",
-            edge_id: format!("wl:{from}:{to}"),
-            from_node_id: from.clone(),
-            to_node_id: to.clone(),
-            relation_type: None,
-            status: None,
-            dangling: false,
-            sources: Vec::new(),
+            from_node_id: from,
+            to_node_id: to,
+            relation: None,
         });
     }
     for neighbors in adjacency.iter_mut() {
@@ -1167,13 +1244,16 @@ pub(crate) fn graph(
     let (_component_of, components) = graph_components(&adjacency);
     let total_components = components.len() as u32;
     let selected = graph_select_nodes(max_nodes, &degree, &adjacency, &components);
-    let selected_nodes: Vec<usize> = (0..total_nodes).filter(|&index| selected[index]).collect();
+    let mut selected_nodes: Vec<usize> =
+        (0..total_nodes).filter(|&index| selected[index]).collect();
     let returned_components = components
         .iter()
         .filter(|members| members.iter().any(|&member| selected[member]))
         .count() as u32;
 
-    let mut nodes: Vec<UiMindSpaceGraphNode> = selected_nodes
+    // Stable sort retains the existing path/id order for equal degrees.
+    selected_nodes.sort_by_key(|&index| std::cmp::Reverse(degree[index]));
+    let nodes: Vec<UiMindSpaceGraphNode> = selected_nodes
         .iter()
         .map(|&index| {
             let node = &all_nodes[index];
@@ -1189,52 +1269,34 @@ pub(crate) fn graph(
             }
         })
         .collect();
-    nodes.sort_by(|left, right| {
-        let left_index = index_of.get(left.node_id.as_str()).copied().unwrap_or(0);
-        let right_index = index_of.get(right.node_id.as_str()).copied().unwrap_or(0);
-        degree[right_index]
-            .cmp(&degree[left_index])
-            .then_with(|| left.path.cmp(&right.path))
-            .then_with(|| left.node_id.cmp(&right.node_id))
-    });
 
+    candidates.retain(|edge| {
+        selected[edge.from_idx] && edge.to_idx.is_none_or(|target| selected[target])
+    });
+    let truncated_edges = candidates.len() > max_edges;
+    if truncated_edges {
+        graph_cap_edges(&mut candidates, total_nodes, max_edges);
+    }
     let mut edges: Vec<UiMindSpaceGraphEdge> = candidates
         .into_iter()
-        .filter(|edge| {
-            if !selected[edge.from_idx] {
-                return false;
-            }
-            match edge.to_idx {
-                Some(target_idx) => selected[target_idx],
-                None => edge.dangling,
-            }
-        })
-        .map(|edge| match edge.relation_idx {
-            Some(relation_idx) => {
-                let relation = &relations[relation_idx];
-                UiMindSpaceGraphEdge {
-                    edge_id: edge.edge_id,
-                    kind: edge.kind.to_owned(),
-                    relation_id: Some(relation.relation_id.clone()),
-                    from_node_id: edge.from_node_id,
-                    to_node_id: edge.to_node_id,
-                    relation_type: edge.relation_type,
-                    status: edge.status,
-                    dangling: edge.dangling,
-                    sources: edge.sources,
-                }
-            }
-            None => UiMindSpaceGraphEdge {
-                edge_id: edge.edge_id,
-                kind: edge.kind.to_owned(),
-                relation_id: None,
-                from_node_id: edge.from_node_id,
-                to_node_id: edge.to_node_id,
-                relation_type: None,
-                status: None,
-                dangling: false,
-                sources: Vec::new(),
+        .map(|edge| UiMindSpaceGraphEdge {
+            edge_id: match edge.relation {
+                Some(relation) => format!("rel:{}", relation.relation_id),
+                None => format!("wl:{}:{}", edge.from_node_id, edge.to_node_id),
             },
+            kind: if edge.relation.is_some() {
+                "relation"
+            } else {
+                "wikilink"
+            }
+            .to_owned(),
+            relation_id: edge.relation.map(|r| r.relation_id.clone()),
+            from_node_id: edge.from_node_id.to_owned(),
+            to_node_id: edge.to_node_id.to_owned(),
+            relation_type: edge.relation.map(|r| r.relation_type.as_str().to_owned()),
+            status: edge.relation.map(|r| r.status.as_str().to_owned()),
+            dangling: edge.to_idx.is_none(),
+            sources: edge.relation.map(|r| r.sources.clone()).unwrap_or_default(),
         })
         .collect();
     edges.sort_by(|left, right| {
@@ -1242,10 +1304,6 @@ pub(crate) fn graph(
             .cmp(&right.edge_id)
             .then_with(|| left.kind.cmp(&right.kind))
     });
-    let truncated_edges = edges.len() > max_edges;
-    if truncated_edges {
-        edges.truncate(max_edges);
-    }
     let truncated_nodes = nodes.len() < total_nodes;
     let sampled = truncated_nodes || truncated_edges;
     let sampling_strategy = if !sampled {
@@ -2652,6 +2710,148 @@ mod graph_projection_tests {
             1
         );
     }
+
+    #[test]
+    fn graph_edge_budget_keeps_bridges_components_and_both_provenances() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config =
+            MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+        config.enabled = true;
+        let space = init_space(&config, "Graph Edges", SpaceKind::Personal).unwrap();
+        let knowledge = config.vault_path.join("03-Knowledge");
+        fs::create_dir_all(&knowledge).unwrap();
+        for (name, links) in [
+            ("Alpha", "[[Beta]]"),
+            ("Beta", "[[Gamma]]"),
+            ("Gamma", ""),
+            ("Delta", "[[Epsilon]]"),
+            ("Epsilon", ""),
+        ] {
+            fs::write(
+                knowledge.join(format!("{name}.md")),
+                note(&format!("# {name}\n\n{links}\n")),
+            )
+            .unwrap();
+        }
+        let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+        service.reconcile().unwrap();
+        let nodes = service.state().list_nodes(&space.space_id, false).unwrap();
+        let id = |title: &str| {
+            nodes
+                .iter()
+                .find(|node| node.title == title)
+                .unwrap()
+                .node_id
+                .as_str()
+        };
+        let path = knowledge.join("Alpha.md");
+        let original = fs::read_to_string(&path).unwrap();
+        let mut relations = String::from("mkp_relations:\n");
+        for (suffix, kind) in [
+            ('a', "supports"),
+            ('b', "depends_on"),
+            ('c', "related_to"),
+            ('d', "supports"),
+        ] {
+            relations.push_str(&format!("  - id: rel_0123456789abcdefghjkmnpqr{suffix}\n    type: {kind}\n    target: {}\n    status: active\n", id("Beta")));
+        }
+        fs::write(
+            path,
+            original.replacen("\n---\n", &format!("\n{relations}---\n"), 1),
+        )
+        .unwrap();
+        service.reconcile().unwrap();
+        let full = graph(&service, 100, 100).unwrap();
+        assert_eq!(full.edges.len(), 7);
+        let capped = graph(&service, 100, 3).unwrap();
+        assert_eq!(capped.sampling_strategy, "edge_capped");
+        assert_eq!(capped.total_edges, 7);
+        assert_eq!(capped.edges.len(), 3);
+        assert_eq!(capped.edges, graph(&service, 100, 3).unwrap().edges);
+        assert!(capped.edges.iter().all(|edge| full.edges.contains(edge)));
+        for (from, to) in [("Alpha", "Beta"), ("Beta", "Gamma"), ("Delta", "Epsilon")] {
+            assert!(
+                capped
+                    .edges
+                    .iter()
+                    .any(|edge| edge.from_node_id == id(from) && edge.to_node_id == id(to)),
+                "missing {from} -> {to}"
+            );
+        }
+        assert!(capped.edges.iter().any(|edge| edge.kind == "relation"));
+        let tight = graph(&service, 100, 2).unwrap();
+        assert_eq!(tight.edges.len(), 2);
+        assert!(
+            tight
+                .edges
+                .iter()
+                .any(|edge| edge.from_node_id == id("Delta"))
+        );
+        assert!(
+            tight
+                .edges
+                .iter()
+                .any(|edge| edge.from_node_id != id("Delta"))
+        );
+    }
+
+    #[test]
+    fn graph_sampling_pairs_endpoints_at_the_component_budget_boundary() {
+        for count in [7, 8, 9] {
+            let adjacency: Vec<_> = (0..2 * count).map(|node| vec![node ^ 1]).collect();
+            let (_, components) = super::graph_components(&adjacency);
+            let selected =
+                super::graph_select_nodes(8, &vec![1; 2 * count], &adjacency, &components);
+            assert_eq!(
+                selected
+                    .chunks_exact(2)
+                    .filter(|pair| pair[0] && pair[1])
+                    .count(),
+                4,
+                "{count} pairs"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_sampling_keeps_star_links_when_isolates_fill_the_overview() {
+        for isolates in [1999, 1998, 2000] {
+            let mut adjacency = vec![Vec::new(); 1001 + isolates];
+            for leaf in 1..=1000 {
+                adjacency[0].push(leaf);
+                adjacency[leaf].push(0);
+            }
+            let (_, components) = super::graph_components(&adjacency);
+            let degrees: Vec<u32> = adjacency.iter().map(|n| n.len() as u32).collect();
+            let selected = super::graph_select_nodes(2000, &degrees, &adjacency, &components);
+            assert_eq!(selected.iter().filter(|&&value| value).count(), 2000);
+            assert!(selected[0]);
+            assert!(
+                selected[1..=1000].iter().filter(|&&v| v).count() >= 600,
+                "{isolates} isolates left too few spokes"
+            );
+            assert!(
+                selected[1001..].iter().filter(|&&v| v).count() >= 1300,
+                "{isolates} isolates were under-represented"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_more_components_than_slots_retains_isolates_and_real_hub_edges() {
+        let mut adjacency = vec![Vec::new(); 20];
+        for leaf in 1..10 {
+            adjacency[0].push(leaf);
+            adjacency[leaf].push(0);
+        }
+        let (_, components) = super::graph_components(&adjacency);
+        let degrees: Vec<u32> = adjacency.iter().map(|n| n.len() as u32).collect();
+        let selected = super::graph_select_nodes(8, &degrees, &adjacency, &components);
+        assert_eq!(selected.iter().filter(|&&value| value).count(), 8);
+        assert!(selected[0] && selected[1..10].iter().any(|&value| value));
+        assert!(selected[10..].iter().any(|&value| value));
+    }
+
     #[test]
     fn graph_representative_sampling_keeps_components_hubs_and_valid_edges() {
         let dir = tempfile::tempdir().unwrap();
@@ -2713,6 +2913,17 @@ mod graph_projection_tests {
         assert_eq!(full.nodes.len(), 18);
         assert_eq!(full.total_components, 7);
         assert_eq!(full.returned_components, 7);
+
+        let tight = graph(&service, 8, 1000).unwrap();
+        assert_eq!(tight.nodes.len(), 8);
+        // With eight slots, both linked groups need four endpoints. The
+        // ninth slot allows the fifth isolate without losing either link.
+        assert_eq!(tight.returned_components, 6);
+        assert!(tight.nodes.iter().any(|node| node.title == "Hub"));
+        assert_eq!(tight.edges.len(), 2);
+        let paired = graph(&service, 9, 1000).unwrap();
+        assert_eq!(paired.returned_components, 7);
+        assert_eq!(paired.edges.len(), 2);
 
         let sampled = graph(&service, 14, 1000).unwrap();
         assert!(sampled.sampled);

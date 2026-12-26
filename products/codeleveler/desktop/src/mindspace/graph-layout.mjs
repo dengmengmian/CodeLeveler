@@ -17,7 +17,9 @@
 //      graph neighbours close together before the force pass.
 //   4. Communities are placed with weighted circle packing plus inter-community
 //      bridge springs, components are packed as bounding circles, and isolated
-//      nodes sit in an outer halo instead of being pulled into the centre.
+//      nodes fill free space with deterministic minimum-distance sampling.
+//   5. A short global force pass balances gravity and repulsion across all
+//      seeds. No component or community has a hard boundary in the final view.
 
 export function createLayoutInput(nodes, edges) {
   const ids = [];
@@ -150,60 +152,60 @@ function connectedComponents(count, adjacency) {
   return { componentOf, components };
 }
 
-function resolveCollisions(count, xs, ys, minDistance) {
-  let moved = 0;
-  const cell = Math.max(8, minDistance);
-  const grid = new Map();
-  for (let node = 0; node < count; node += 1) {
-    const key = `${Math.floor(xs[node] / cell)}:${Math.floor(ys[node] / cell)}`;
-    let bucket = grid.get(key);
-    if (!bucket) { bucket = []; grid.set(key, bucket); }
-    bucket.push(node);
-  }
-  for (const [key, bucket] of grid) {
-    const [gxText, gyText] = key.split(':');
-    const gx = Number(gxText);
-    const gy = Number(gyText);
-    const candidates = [bucket];
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
-        if (dx === 0 && dy === 0) continue;
-        const other = grid.get(`${gx + dx}:${gy + dy}`);
-        if (other) candidates.push(other);
-      }
-    }
-    for (const node of bucket) {
-      for (const list of candidates) {
-        for (const other of list) {
-          if (other <= node) continue;
-          let ox = xs[other] - xs[node];
-          let oy = ys[other] - ys[node];
-          let dist = Math.hypot(ox, oy);
-          if (dist >= minDistance) continue;
-          if (dist < 1e-4) {
-            const angle = ((node * 37 + other * 17) % 360) * (Math.PI / 180);
-            ox = Math.cos(angle);
-            oy = Math.sin(angle);
-            dist = 1;
-          }
-          const push = (minDistance - dist) * 0.5;
-          const ux = ox / dist;
-          const uy = oy / dist;
-          xs[node] -= ux * push;
-          ys[node] -= uy * push;
-          xs[other] += ux * push;
-          ys[other] += uy * push;
-          moved += 1;
+// Each inserted point belongs to a single bucket. All points within one
+// cell width are in the 3 x 3 neighborhood, even across negative coordinates.
+function spatialGrid(cell) {
+  const columns = new Map();
+  return {
+    add(x, y, value) {
+      const gx = Math.floor(x / cell);
+      const gy = Math.floor(y / cell);
+      let column = columns.get(gx);
+      if (!column) { column = new Map(); columns.set(gx, column); }
+      let bucket = column.get(gy);
+      if (!bucket) { bucket = []; column.set(gy, bucket); }
+      bucket.push(value);
+    },
+    visit(x, y, callback) {
+      const gx = Math.floor(x / cell);
+      const gy = Math.floor(y / cell);
+      for (let i = gx - 1; i <= gx + 1; i++) {
+        const column = columns.get(i);
+        if (!column) continue;
+        for (let j = gy - 1; j <= gy + 1; j++) {
+          const bucket = column.get(j);
+          if (bucket) for (const value of bucket) callback(value);
         }
       }
-    }
-  }
-  return moved;
+    },
+  };
 }
 
-function seedSerpentine(count, adjacency, spacing) {
-  const xs = new Float64Array(count);
-  const ys = new Float64Array(count);
+function resolveCollisions(count, xs, ys, minDistance) {
+  const grid = spatialGrid(minDistance);
+  for (let node = 0; node < count; node++) {
+    grid.visit(xs[node], ys[node], other => {
+      let dx = xs[other] - xs[node];
+      let dy = ys[other] - ys[node];
+      let dist = Math.hypot(dx, dy);
+      if (dist >= minDistance) return;
+      if (dist < 1e-4) {
+        const angle = ((node * 37 + other * 17) % 360) * (Math.PI / 180);
+        dx = Math.cos(angle);
+        dy = Math.sin(angle);
+        dist = 1;
+      }
+      const push = (minDistance - dist) * 0.5 / dist;
+      xs[node] -= dx * push;
+      ys[node] -= dy * push;
+      xs[other] += dx * push;
+      ys[other] += dy * push;
+    });
+    grid.add(xs[node], ys[node], node);
+  }
+}
+
+function traversalOrder(count, adjacency) {
   let root = 0;
   for (let node = 1; node < count; node += 1) {
     if (adjacency[node].length > adjacency[root].length || (adjacency[node].length === adjacency[root].length && node < root)) root = node;
@@ -222,6 +224,25 @@ function seedSerpentine(count, adjacency, spacing) {
     }
   }
   for (let node = 0; node < count; node += 1) if (!visited[node]) order.push(node);
+  return order;
+}
+
+function seedGroup(count, adjacency, spacing) {
+  const order = traversalOrder(count, adjacency);
+  const xs = new Float64Array(count);
+  const ys = new Float64Array(count);
+  // On a dominant hub, preserve the traversal order of real leaf chains
+  // around the hub. Cartesian rows would cause their spokes to cross.
+  const root = order[0];
+  if (adjacency[root].length >= Math.max(24, count / 2)) {
+    for (let i = 1; i < count; i++) {
+      const radius = Math.sqrt(count) * spacing * (0.5 + (i * 0.6180339887 % 1) * 0.5);
+      const angle = 2 * Math.PI * i / (count - 1);
+      xs[order[i]] = radius * Math.cos(angle);
+      ys[order[i]] = radius * Math.sin(angle);
+    }
+    return { xs, ys, hub: root };
+  }
   const width = Math.max(1, Math.ceil(Math.sqrt(count)));
   const rows = Math.ceil(count / width);
   for (let rank = 0; rank < order.length; rank += 1) {
@@ -235,17 +256,11 @@ function seedSerpentine(count, adjacency, spacing) {
   return { xs, ys };
 }
 
-function simulateGroup(members, edges, options, communities = null) {
+function simulateGroup(ids, members, edges, options, communities = null) {
   const count = members.length;
   const xs = new Float64Array(count);
   const ys = new Float64Array(count);
-  if (count === 1) {
-    return {
-      members, xs, ys,
-      bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 4, height: 4 },
-      metrics: { iterations: 0, edgeLengthMedian: 0, edgeLengthP95: 0 },
-    };
-  }
+  if (count === 1) return { members, xs, ys, metrics: { iterations: 0 } };
   const localIndex = new Map();
   for (let i = 0; i < count; i += 1) localIndex.set(members[i], i);
   let localCommunityOf = null;
@@ -271,9 +286,22 @@ function simulateGroup(members, edges, options, communities = null) {
     localAdj[b].push(a);
   }
   for (let i = 0; i < count; i += 1) localAdj[i].sort((a, b) => a - b);
-  const ideal = Math.max(40, Math.min(180, Number(options.linkDistance) || 105));
+  const ideal = Math.max(40, Math.min(220, Number(options.linkDistance) || 105));
   const seedSpacing = Math.max(14, Math.min(42, ideal * 0.24));
-  const seeded = seedSerpentine(count, localAdj, seedSpacing);
+  const seeded = seedGroup(count, localAdj, seedSpacing);
+  if (seeded.hub != null) {
+    // Prefer short links within real branches. Break the equal-spoke
+    // equilibrium with a bounded node-id-derived spring scale [0.25, 1.75).
+    for (const edge of localEdges) {
+      const [a, b] = edge;
+      if (a !== seeded.hub && b !== seeded.hub) edge.push(3);
+      else {
+        const other = a === seeded.hub ? b : a;
+        const hash = Math.imul(hashString(ids[members[other]], 149), 2654435761) >>> 0;
+        edge.push(0.25 + 1.5 * hash / 4294967296);
+      }
+    }
+  }
   xs.set(seeded.xs);
   ys.set(seeded.ys);
   const fx = new Float64Array(count);
@@ -286,7 +314,8 @@ function simulateGroup(members, edges, options, communities = null) {
   const centerStrength = Math.max(0, centerForce / 0.028);
   const charge = ideal * ideal * repScale;
   const theta2 = 0.9 * 0.9;
-  const iterations = Math.max(30, Math.round(options.iterations ?? Math.min(260, 60 + 26 * Math.log2(Math.max(2, count)))));
+  const budget = Number(options.iterations) || (60 + 26 * Math.log2(Math.max(2, count)));
+  const iterations = Math.max(30, Math.min(260, Math.round(budget)));
   const minDistance = Math.max(10, Math.min(20, ideal * 0.17));
   const temperature0 = ideal * 0.55;
   const out = { x: 0, y: 0 };
@@ -304,11 +333,11 @@ function simulateGroup(members, edges, options, communities = null) {
       fy[i] += out.y;
     }
     const attractK = linkScale / ideal;
-    for (const [a, b] of localEdges) {
+    for (const [a, b, scale = 1] of localEdges) {
       const dx = xs[b] - xs[a];
       const dy = ys[b] - ys[a];
       const dist = Math.hypot(dx, dy) || 1;
-      const force = dist * dist * attractK;
+      const force = dist * dist * attractK * scale;
       const ux = dx / dist;
       const uy = dy / dist;
       fx[a] += ux * force;
@@ -360,26 +389,18 @@ function simulateGroup(members, edges, options, communities = null) {
       ys[i] += dy * step;
       if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) { xs[i] = 0; ys[i] = 0; }
     }
-    if (iteration % 2 === 0 || iteration === iterations - 1) resolveCollisions(count, xs, ys, minDistance);
+    // Fast, hot iterations are provisional. Resolve contacts more frequently
+    // near convergence, when the displacement no longer exceeds clearance.
+    if (iteration % 12 === 0 || iteration >= iterations - 3) resolveCollisions(count, xs, ys, minDistance);
   }
   let cx = 0; let cy = 0;
   for (let i = 0; i < count; i += 1) { cx += xs[i]; cy += ys[i]; }
   cx /= count; cy /= count;
-  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
-  for (let i = 0; i < count; i += 1) {
-    xs[i] -= cx; ys[i] -= cy;
-    if (xs[i] < minX) minX = xs[i];
-    if (xs[i] > maxX) maxX = xs[i];
-    if (ys[i] < minY) minY = ys[i];
-    if (ys[i] > maxY) maxY = ys[i];
+  for (let i = 0; i < count; i++) {
+    xs[i] -= cx;
+    ys[i] -= cy;
   }
-  const edgeLengths = localEdges.map(([a, b]) => Math.hypot(xs[b] - xs[a], ys[b] - ys[a])).sort((a, b) => a - b);
-  const pick = p => edgeLengths.length ? edgeLengths[Math.min(edgeLengths.length - 1, Math.floor(p * (edgeLengths.length - 1)))] : 0;
-  return {
-    members, xs, ys,
-    bounds: { minX, maxX, minY, maxY, width: Math.max(4, maxX - minX), height: Math.max(4, maxY - minY) },
-    metrics: { iterations, edgeLengthMedian: pick(0.5), edgeLengthP95: pick(0.95) },
-  };
+  return { members, xs, ys, metrics: { iterations } };
 }
 
 // Deterministic multilevel Louvain modularity pass. Layout-only; no knowledge
@@ -488,60 +509,78 @@ function louvainCommunities(members, adjacency) {
   return [...groups.values()].sort((a, b) => b.length - a.length || Math.min(...a) - Math.min(...b));
 }
 
-function packCircles(items, gap) {
+// Insert larger disks first. A disk can only contact a previously inserted
+// one within that larger disk's diameter plus gap. Keep separate grids for
+// each power of two so one large component cannot crowd all small disks into
+// a single bucket.
+function separateDisks(sorted, gap) {
+  const grids = new Map();
+  let moved = false;
+  for (const item of sorted) {
+    const cell = 2 ** Math.ceil(Math.log2(2 * item.radius + gap));
+    if (!grids.has(cell)) grids.set(cell, spatialGrid(cell));
+    const separate = other => {
+      const dx = item.x - other.x;
+      const dy = item.y - other.y;
+      const dist = Math.hypot(dx, dy);
+      const sum = item.radius + other.radius;
+      if (dist >= sum + gap) return;
+      const push = (sum + gap - dist) * 1.01;
+      const ux = dist ? dx / dist : 1;
+      const uy = dist ? dy / dist : 0;
+      item.x += ux * push * other.radius / sum;
+      item.y += uy * push * other.radius / sum;
+      other.x -= ux * push * item.radius / sum;
+      other.y -= uy * push * item.radius / sum;
+      moved = true;
+    };
+    for (const grid of grids.values()) grid.visit(item.x, item.y, separate);
+    grids.get(cell).add(item.x, item.y, item);
+  }
+  return moved;
+}
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+function packCircles(items, gap, extraArea = 0, order = null) {
   const sorted = [...items].sort((a, b) => b.radius - a.radius || a.key.localeCompare(b.key));
-  if (!sorted.length) return sorted;
   if (sorted.length === 1) { sorted[0].x = 0; sorted[0].y = 0; return sorted; }
-  const maxRadius = Math.max(...sorted.map(item => item.radius));
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < sorted.length; i += 1) {
-    const radius = Math.max(maxRadius * 1.3, gap) * Math.sqrt(i + 0.5);
-    const angle = i * golden;
-    sorted[i].x = Math.cos(angle) * radius;
-    sorted[i].y = Math.sin(angle) * radius;
+  let area = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const item = order ? items[order[i]] : sorted[i];
+    const weight = (item.radius + gap / 2) ** 2 + extraArea / sorted.length;
+    const radius = Math.sqrt((area + weight * 0.5) * 1.2);
+    // Adjacent ranks in a bridge traversal sit next to one another on a
+    // continuous spiral. Disconnected components have no ordering constraint.
+    const angle = order ? Math.sqrt(4 * Math.PI * i) : i * GOLDEN_ANGLE;
+    item.x = Math.cos(angle) * radius;
+    item.y = Math.sin(angle) * radius;
+    area += weight;
   }
-  for (let pass = 0; pass < 90; pass += 1) {
-    let moved = false;
-    for (let i = 0; i < sorted.length; i += 1) {
-      for (let j = i + 1; j < sorted.length; j += 1) {
-        const a = sorted[i];
-        const b = sorted[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let dist = Math.hypot(dx, dy);
-        const minDist = a.radius + b.radius + gap;
-        if (dist >= minDist) continue;
-        if (dist < 1e-4) { dx = 1; dy = 0; dist = 1; }
-        const push = (minDist - dist) * 0.55;
-        const ux = dx / dist;
-        const uy = dy / dist;
-        const shareA = b.radius / (a.radius + b.radius);
-        const shareB = a.radius / (a.radius + b.radius);
-        a.x -= ux * push * shareA;
-        a.y -= uy * push * shareA;
-        b.x += ux * push * shareB;
-        b.y += uy * push * shareB;
-        moved = true;
-      }
-    }
-    if (!moved) break;
-  }
+  for (let pass = 0; pass < 90; pass++) if (!separateDisks(sorted, gap)) break;
   return sorted;
 }
 
 function placeCommunityCenters(items, interEdges, ideal, gap) {
-  const sorted = packCircles(items, gap);
-  if (sorted.length <= 1) return sorted;
+  const adjacency = items.map(() => []);
+  for (const [a, b] of interEdges) {
+    adjacency[a].push(b);
+    adjacency[b].push(a);
+  }
+  const sorted = packCircles(items, gap, 0, traversalOrder(items.length, adjacency));
+  if (sorted.length <= 1) return;
+  // Bridge endpoints refer to the original Louvain indices. Radius sorting
+  // is only for spatial indexing and must not change these associations.
   // Springs along inter-community edges (real bridges) pull neighbouring
   // communities toward each other while collision keeps their bounds apart.
   for (let iteration = 0; iteration < 70; iteration += 1) {
     const progress = iteration / 69;
     const step = 0.12 * (1 - progress * 0.7);
-    const moveX = new Float64Array(sorted.length);
-    const moveY = new Float64Array(sorted.length);
+    const moveX = new Float64Array(items.length);
+    const moveY = new Float64Array(items.length);
     for (const [a, b, count] of interEdges) {
-      const itemA = sorted[a];
-      const itemB = sorted[b];
+      const itemA = items[a];
+      const itemB = items[b];
       if (!itemA || !itemB) continue;
       const dx = itemB.x - itemA.x;
       const dy = itemB.y - itemA.y;
@@ -558,34 +597,14 @@ function placeCommunityCenters(items, interEdges, ideal, gap) {
       moveX[b] -= ux * pull * shareB;
       moveY[b] -= uy * pull * shareB;
     }
-    for (let i = 0; i < sorted.length; i += 1) {
+    for (let i = 0; i < items.length; i += 1) {
       // Weak gravity keeps the component compact without collapsing bridges.
-      moveX[i] -= sorted[i].x * 0.004;
-      moveY[i] -= sorted[i].y * 0.004;
-      sorted[i].x += moveX[i] * (0.6 + step);
-      sorted[i].y += moveY[i] * (0.6 + step);
+      moveX[i] -= items[i].x * 0.004;
+      moveY[i] -= items[i].y * 0.004;
+      items[i].x += moveX[i] * (0.6 + step);
+      items[i].y += moveY[i] * (0.6 + step);
     }
-    for (let pass = 0; pass < 2; pass += 1) {
-      for (let i = 0; i < sorted.length; i += 1) {
-        for (let j = i + 1; j < sorted.length; j += 1) {
-          const a = sorted[i];
-          const b = sorted[j];
-          let dx = b.x - a.x;
-          let dy = b.y - a.y;
-          let dist = Math.hypot(dx, dy);
-          const minDist = a.radius + b.radius + gap;
-          if (dist >= minDist) continue;
-          if (dist < 1e-4) { dx = 1; dy = 0; dist = 1; }
-          const push = (minDist - dist) * 0.55;
-          const ux = dx / dist;
-          const uy = dy / dist;
-          a.x -= ux * push * 0.5;
-          a.y -= uy * push * 0.5;
-          b.x += ux * push * 0.5;
-          b.y += uy * push * 0.5;
-        }
-      }
-    }
+    for (let pass = 0; pass < 2; pass++) if (!separateDisks(sorted, gap)) break;
   }
   let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
   for (const item of sorted) {
@@ -597,7 +616,128 @@ function placeCommunityCenters(items, interEdges, ideal, gap) {
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   for (const item of sorted) { item.x -= cx; item.y -= cy; }
-  return sorted;
+}
+
+// Sample an expanding disk by area. Jitter breaks the visible spiral, while
+// the exclusion grid prevents close pairs and leaves real connections clear.
+// One shared sequence advances across all isolates, never rescanning the disk.
+function placeIsolates(positions, ids, isolates, adjacency, spacing) {
+  const grid = spatialGrid(spacing * 1.5);
+  let coreRadius = 0;
+  for (let i = 0; i < ids.length; i++) {
+    if (!adjacency[i].length) continue;
+    const x = positions[2 * i];
+    const y = positions[2 * i + 1];
+    coreRadius = Math.max(coreRadius, Math.hypot(x, y));
+    grid.add(x, y, i);
+  }
+  const start = coreRadius * Math.max(0, 0.72 - isolates.length / ids.length);
+  let occupied = coreRadius;
+  const sorted = [...isolates].sort((a, b) => ids[a].localeCompare(ids[b]));
+  let sample = 0;
+  for (const node of sorted) {
+    let x;
+    let y;
+    let blocked;
+    do {
+      const angle = sample * GOLDEN_ANGLE;
+      const jitter = hashString(ids[node], sample);
+      const inner = start * (0.8 + (jitter & 255) / 640);
+      // Bound the search even for pathological distributions. A point past
+      // the previous outermost radius plus clearance never hits the grid.
+      const radius = sample < 32 * ids.length
+        ? Math.sqrt(inner * inner + (sample + 0.5) * spacing * spacing * 0.35)
+        : occupied + 3 * spacing;
+      sample++;
+      x = Math.cos(angle) * radius + spacing * ((jitter & 65535) / 65536 - 0.5) * 0.7;
+      y = Math.sin(angle) * radius + spacing * ((jitter >>> 16) / 65536 - 0.5) * 0.7;
+      blocked = false;
+      grid.visit(x, y, other => {
+        const clearance = adjacency[other].length ? 1.5 * spacing : spacing;
+        if (Math.hypot(positions[2 * other] - x, positions[2 * other + 1] - y) < clearance) blocked = true;
+      });
+    } while (blocked);
+    occupied = Math.max(occupied, Math.hypot(x, y));
+    positions[2 * node] = x;
+    positions[2 * node + 1] = y;
+    grid.add(x, y, node);
+  }
+}
+
+function groupRadius(result, ideal) {
+  let radius = ideal * 0.4;
+  for (let i = 0; i < result.members.length; i++) {
+    radius = Math.max(radius, Math.hypot(result.xs[i], result.ys[i]));
+  }
+  return radius;
+}
+
+// A shared repulsive field balances isotropic gravity across all components.
+// In two dimensions a uniform unit-density disk contributes pi*r radial
+// repulsion at radius r. Work in those units so the force scales with area,
+// without hard clipping or mapping any nodes onto a prescribed boundary.
+function relaxGraph(positions, adjacency, ideal) {
+  const count = adjacency.length;
+  if (count < 4) return 0;
+  const xs = new Float64Array(count);
+  const ys = new Float64Array(count);
+  const fx = new Float64Array(count);
+  const fy = new Float64Array(count);
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < count; i++) { cx += positions[2 * i]; cy += positions[2 * i + 1]; }
+  cx /= count;
+  cy /= count;
+  let moment = 0;
+  for (let i = 0; i < count; i++) {
+    xs[i] = positions[2 * i] - cx;
+    ys[i] = positions[2 * i + 1] - cy;
+    moment += xs[i] * xs[i] + ys[i] * ys[i];
+  }
+  const scale = Math.sqrt(Math.max(moment, 1) * 2 * Math.PI) / count;
+  for (let i = 0; i < count; i++) { xs[i] /= scale; ys[i] /= scale; }
+  const out = { x: 0, y: 0 };
+  const iterations = 12;
+  const rest = 0.8 + 0.2 * ideal / 105;
+  const springs = [];
+  for (let a = 0; a < count; a++) {
+    for (const b of adjacency[a]) {
+      if (a >= b) continue;
+      const degree = Math.max(adjacency[a].length, adjacency[b].length);
+      // Avoid summing hundreds of equal attractions onto a single hub.
+      springs.push([a, b, Math.min(0.24, 0.72 / degree)]);
+    }
+  }
+  for (let k = 0; k < iterations; k++) {
+    const tree = makeQuadtree(xs, ys, count);
+    for (let i = 0; i < count; i++) {
+      out.x = 0; out.y = 0;
+      accumulateRepulsion(tree, i, xs, ys, 1 / Math.PI, 0.64, out);
+      fx[i] = out.x - xs[i];
+      fy[i] = out.y - ys[i];
+    }
+    for (const [a, b, weight] of springs) {
+      const dx = xs[b] - xs[a];
+      const dy = ys[b] - ys[a];
+      const distance = Math.hypot(dx, dy) || 1;
+      const pull = Math.min(1.4, (distance - rest) * weight) / distance;
+      fx[a] += dx * pull;
+      fy[a] += dy * pull;
+      fx[b] -= dx * pull;
+      fy[b] -= dy * pull;
+    }
+    const step = 0.28 - k / iterations * 0.18;
+    for (let i = 0; i < count; i++) {
+      xs[i] += fx[i] * step;
+      ys[i] += fy[i] * step;
+    }
+    if (k % 4 === 0 || k >= iterations - 4) resolveCollisions(count, xs, ys, 0.72);
+  }
+  for (let i = 0; i < count; i++) {
+    positions[2 * i] = xs[i] * scale;
+    positions[2 * i + 1] = ys[i] * scale;
+  }
+  return iterations;
 }
 
 export function computeGraphLayout(input, options = {}) {
@@ -622,13 +762,10 @@ export function computeGraphLayout(input, options = {}) {
   for (let i = 0; i < count; i += 1) adjacency[i].sort((a, b) => a - b);
   const { componentOf, components } = connectedComponents(count, adjacency);
   const isolateNodes = [];
-  const connectedComponentsList = [];
   for (const members of components) {
     if (members.length === 1) isolateNodes.push(members[0]);
-    else connectedComponentsList.push(members);
   }
-  connectedComponentsList.sort((a, b) => b.length - a.length || a[0] - b[0]);
-  const ideal = Math.max(40, Math.min(180, Number(options.linkDistance) || 105));
+  const ideal = Math.max(40, Math.min(220, Number(options.linkDistance) || 105));
   const edgeGap = ideal * 0.42;
   const edgeMap = new Map();
   for (let componentId = 0; componentId < components.length; componentId += 1) edgeMap.set(componentId, []);
@@ -651,10 +788,10 @@ export function computeGraphLayout(input, options = {}) {
     communityCount += groups.length;
     for (const group of groups) communitySizes.push(group.length);
     if (groups.length <= 1) {
-      const result = simulateGroup(members, componentEdges, options, null);
+      const result = simulateGroup(ids, members, componentEdges, options);
       simulated.push({
         ...result,
-        radius: Math.max(ideal * 0.5, Math.hypot(result.bounds.width, result.bounds.height) / 2),
+        radius: groupRadius(result, ideal),
       });
       continue;
     }
@@ -675,14 +812,13 @@ export function computeGraphLayout(input, options = {}) {
         interMap.set(key, (interMap.get(key) ?? 0) + 1);
       }
     }
-    const groupIterations = Math.min(Number(options.iterations) || 200, Math.max(60, 70 + 24 * Math.log2(Math.max(2, members.length))));
     const groupResults = groups.map((group, index) => {
-      const result = simulateGroup(group, groupEdges[index], {
+      const result = simulateGroup(ids, group, groupEdges[index], {
         ...options,
-        iterations: groupIterations,
+        iterations: Math.min(Number(options.iterations) || 200, 80 + 10 * Math.log2(group.length)),
         communityGravity: options.communityGravity ?? 1.4,
       }, [group]);
-      return { ...result, radius: Math.max(ideal * 0.4, Math.hypot(result.bounds.width, result.bounds.height) / 2) };
+      return { ...result, radius: groupRadius(result, ideal) };
     });
     const items = groupResults.map((result, index) => ({
       key: String(index).padStart(4, '0'),
@@ -695,47 +831,64 @@ export function computeGraphLayout(input, options = {}) {
       const low = (key - high) / groups.length;
       interEdges.push([low, high, edgeCount]);
     }
-    const placed = placeCommunityCenters(items, interEdges, ideal, edgeGap);
-    const byKey = new Map(placed.map(item => [item.key, item]));
+    placeCommunityCenters(items, interEdges, ideal, edgeGap);
     const xsAll = new Float64Array(members.length);
     const ysAll = new Float64Array(members.length);
     const componentLocal = new Map();
     for (let i = 0; i < members.length; i += 1) componentLocal.set(members[i], i);
     for (const item of items) {
-      const center = byKey.get(item.key);
       const result = item.result;
+      // Rotate the group as a rigid body toward its actual bridge endpoints.
+      // Sum the dot/cross products to minimize total squared bridge distance
+      // to adjacent centers without changing any internal edge lengths.
+      let dot = 0;
+      let cross = 0;
+      for (let i = 0; i < result.members.length; i++) {
+        for (const other of adjacency[result.members[i]]) {
+          const target = items[groupOfNode.get(other)];
+          if (target === item) continue;
+          const dx = target.x - item.x;
+          const dy = target.y - item.y;
+          dot += result.xs[i] * dx + result.ys[i] * dy;
+          cross += result.xs[i] * dy - result.ys[i] * dx;
+        }
+      }
+      const angle = Math.atan2(cross, dot);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
       for (let i = 0; i < result.members.length; i += 1) {
         const localIndex = componentLocal.get(result.members[i]);
         if (localIndex == null) continue;
-        xsAll[localIndex] = result.xs[i] + center.x;
-        ysAll[localIndex] = result.ys[i] + center.y;
+        xsAll[localIndex] = result.xs[i] * cos - result.ys[i] * sin + item.x;
+        ysAll[localIndex] = result.xs[i] * sin + result.ys[i] * cos + item.y;
       }
     }
-    let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
-    for (let i = 0; i < members.length; i += 1) {
-      minX = Math.min(minX, xsAll[i]); maxX = Math.max(maxX, xsAll[i]);
-      minY = Math.min(minY, ysAll[i]); maxY = Math.max(maxY, ysAll[i]);
-    }
-    simulated.push({
+    const component = {
       members, xs: xsAll, ys: ysAll,
-      bounds: { minX, maxX, minY, maxY, width: Math.max(4, maxX - minX), height: Math.max(4, maxY - minY) },
-      metrics: { iterations: 0, edgeLengthMedian: 0, edgeLengthP95: 0 },
-      radius: Math.max(ideal * 0.5, Math.hypot(Math.max(4, maxX - minX), Math.max(4, maxY - minY)) / 2),
-    });
+      metrics: { iterations: Math.max(...groupResults.map(group => group.metrics.iterations)) },
+    };
+    simulated.push({ ...component, radius: groupRadius(component, ideal) });
   }
   const packItems = simulated.map((result, index) => ({
     key: String(index).padStart(5, '0') + ':' + ids[result.members[0]],
     radius: result.radius,
     result,
   }));
-  packCircles(packItems, Math.max(30, ideal * 0.42));
+  const linked = count - isolateNodes.length;
+  const coreArea = packItems.reduce((sum, item) => sum + item.radius ** 2, 0);
+  const spacing = Math.max(16, Math.min(ideal * 0.9, linked ? 1.6 * Math.sqrt(coreArea / linked) : ideal));
+  // Spread disconnected fragments through the available area on sparse maps.
+  packCircles(packItems, Math.max(30, edgeGap), Math.max(0, isolateNodes.length - linked) * spacing ** 2 * 0.18);
   let globalMinX = Infinity; let globalMaxX = -Infinity; let globalMinY = Infinity; let globalMaxY = -Infinity;
   for (const item of packItems) {
     const { result } = item;
+    const angle = packItems.length > 1 ? hashString(ids[result.members[0]], 67) * 2 * Math.PI / 4294967296 : 0;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
     for (let i = 0; i < result.members.length; i += 1) {
       const globalIndex = result.members[i];
-      positions[globalIndex * 2] = result.xs[i] + item.x;
-      positions[globalIndex * 2 + 1] = result.ys[i] + item.y;
+      positions[globalIndex * 2] = result.xs[i] * cos - result.ys[i] * sin + item.x;
+      positions[globalIndex * 2 + 1] = result.xs[i] * sin + result.ys[i] * cos + item.y;
     }
   }
   const updateBounds = () => {
@@ -750,24 +903,9 @@ export function computeGraphLayout(input, options = {}) {
     }
     if (!Number.isFinite(globalMinX)) { globalMinX = 0; globalMaxX = 0; globalMinY = 0; globalMaxY = 0; }
   };
+  if (isolateNodes.length) placeIsolates(positions, ids, isolateNodes, adjacency, spacing);
+  const globalIterations = relaxGraph(positions, adjacency, ideal);
   updateBounds();
-  if (isolateNodes.length) {
-    const baseRadius = Math.max(
-      Math.hypot(globalMaxX - globalMinX, globalMaxY - globalMinY) / 2,
-      ...packItems.map(item => Math.hypot(item.x, item.y) + item.radius),
-    );
-    const spacing = Math.max(34, Math.min(96, ideal * 0.34 + baseRadius * 0.012));
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    const sortedIsolates = [...isolateNodes].sort((a, b) => ids[a].localeCompare(ids[b]));
-    for (let i = 0; i < sortedIsolates.length; i += 1) {
-      const node = sortedIsolates[i];
-      const angle = i * golden + (hashString(ids[node], 17) / 4294967296 - 0.5) * 0.35;
-      const ring = baseRadius + spacing * (0.55 + Math.sqrt(i + 0.4));
-      positions[node * 2] = Math.cos(angle) * ring;
-      positions[node * 2 + 1] = Math.sin(angle) * ring;
-    }
-    updateBounds();
-  }
   const cx = (globalMinX + globalMaxX) / 2;
   const cy = (globalMinY + globalMaxY) / 2;
   for (let i = 0; i < count; i += 1) {
@@ -783,10 +921,14 @@ export function computeGraphLayout(input, options = {}) {
   edgeLengths.sort((a, b) => a - b);
   const pick = p => edgeLengths.length ? edgeLengths[Math.min(edgeLengths.length - 1, Math.floor(p * (edgeLengths.length - 1)))] : 0;
   let overlaps = 0;
-  for (let i = 0; i < count; i += 1) {
-    for (let j = i + 1; j < count; j += 1) {
-      if (Math.hypot(positions[j * 2] - positions[i * 2], positions[j * 2 + 1] - positions[i * 2 + 1]) < 12) overlaps += 1;
-    }
+  const grid = spatialGrid(12);
+  for (let i = 0; i < count; i++) {
+    const x = positions[2 * i];
+    const y = positions[2 * i + 1];
+    grid.visit(x, y, other => {
+      if (Math.hypot(positions[2 * other] - x, positions[2 * other + 1] - y) < 12) overlaps++;
+    });
+    grid.add(x, y, i);
   }
   const endedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   return {
@@ -801,7 +943,8 @@ export function computeGraphLayout(input, options = {}) {
       width: globalMaxX - globalMinX, height: globalMaxY - globalMinY,
     },
     metrics: {
-      iterations: 0,
+      // Maximum force rounds applied to one node, not the sum over groups.
+      iterations: globalIterations + Math.max(0, ...simulated.map(group => group.metrics.iterations)),
       edgeLengthMedian: pick(0.5),
       edgeLengthP95: pick(0.95),
       overlaps,

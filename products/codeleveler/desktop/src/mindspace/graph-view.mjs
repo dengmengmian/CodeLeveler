@@ -58,7 +58,9 @@ function hash01(text) {
 
 function truncate(text, max = 18) {
   const value = String(text ?? '');
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+  if (value.length <= max) return value;
+  const chars = Array.from(value);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : value;
 }
 
 function estimateLabelWidth(text, fontSize = 11) {
@@ -105,7 +107,7 @@ function defaultGraphSettings() {
     hiddenNodeTypes: [],
     showOrphans: true,
     showDangling: true,
-    colorByFolder: true,
+    colorByFolder: false,
     colorGroups: [],
     showLabels: 'auto', // 'auto' | 'hover' | 'always' | 'none'
     showArrows: false,
@@ -232,7 +234,7 @@ export function renderGraphView(ws, host) {
   let searchInput = null;
   let searchResults = null;
   let observer = null;
-  let raf = 0;
+  let stageEvents;
   let toastTimer = 0;
   let searchDebounce = 0;
   let globalSearchDebounce = 0;
@@ -242,6 +244,7 @@ export function renderGraphView(ws, host) {
   let edgeElements = new Map();
   let graphNodes = new Map();
   let visibleEdges = [];
+  const adjacency = new Map();
   let currentFull = { nodes: [], edges: [] };
   let currentView = { nodes: [], edges: [], dedupedCount: 0 };
 
@@ -256,6 +259,7 @@ export function renderGraphView(ws, host) {
   let panX = 0;
   let panY = 0;
   let forceZoom = 1;
+  let fitZoom = 1;
   let dragState = null;
   let cacheKey = '';
   let layoutWorker = null;
@@ -354,22 +358,19 @@ export function renderGraphView(ws, host) {
     return { nodes, edges, dedupedCount: view.dedupedCount ?? 0 };
   }
 
-  function computeDegree(edges) {
-    const degree = new Map();
-    for (const edge of edges) {
-      degree.set(edge.from_node_id, (degree.get(edge.from_node_id) ?? 0) + 1);
-      degree.set(edge.to_node_id, (degree.get(edge.to_node_id) ?? 0) + 1);
+  function indexNeighbors(edges) {
+    // Parallel provenance and reciprocal links connect the same two notes.
+    adjacency.clear();
+    for (const { from_node_id: a, to_node_id: b } of edges) {
+      if (!adjacency.has(a)) adjacency.set(a, new Set());
+      if (!adjacency.has(b)) adjacency.set(b, new Set());
+      adjacency.get(a).add(b);
+      adjacency.get(b).add(a);
     }
-    return degree;
   }
 
   function neighborsOf(id) {
-    const set = new Set();
-    for (const edge of visibleEdges) {
-      if (edge.from_node_id === id) set.add(edge.to_node_id);
-      if (edge.to_node_id === id) set.add(edge.from_node_id);
-    }
-    return set;
+    return adjacency.get(id) ?? new Set();
   }
 
   function resolveNodeColor(node) {
@@ -386,6 +387,8 @@ export function renderGraphView(ws, host) {
   function stopLayoutWorker(rejectPending = false) {
     if (layoutQueueTimer) { clearTimeout(layoutQueueTimer); layoutQueueTimer = 0; }
     if (layoutWorker) {
+      layoutWorker.onmessage = null;
+      layoutWorker.onerror = null;
       try { layoutWorker.terminate(); } catch { /* already stopped */ }
       layoutWorker = null;
     }
@@ -414,7 +417,7 @@ export function renderGraphView(ws, host) {
 
   function seedNodes(focusId, { resetLayout = false } = {}) {
     graphNodes = new Map();
-    const degree = computeDegree(visibleEdges);
+    indexNeighbors(visibleEdges);
     const total = currentView.nodes.length;
     if (!total) { ambientOrder = []; return { hadNew: false, cached: false }; }
     if (resetLayout) { POSITION_CACHE.delete(cacheKey); LAYOUT_INFO_CACHE.delete(cacheKey); }
@@ -426,8 +429,8 @@ export function renderGraphView(ws, host) {
       const fa = (a.path || '').split('/')[0] || '';
       const fb = (b.path || '').split('/')[0] || '';
       if (fa !== fb) return fa.localeCompare(fb);
-      const da = degree.get(a.node_id) ?? 0;
-      const db = degree.get(b.node_id) ?? 0;
+      const da = adjacency.get(a.node_id)?.size ?? 0;
+      const db = adjacency.get(b.node_id)?.size ?? 0;
       if (db !== da) return db - da;
       return String(a.path || a.node_id).localeCompare(String(b.path || b.node_id));
     });
@@ -439,7 +442,7 @@ export function renderGraphView(ws, host) {
     let hadNew = false;
     for (let i = 0; i < ordered.length; i += 1) {
       const node = ordered[i];
-      const deg = degree.get(node.node_id) ?? 0;
+      const deg = adjacency.get(node.node_id)?.size ?? 0;
       const folder = (node.path || '').split('/')[0] || '';
       const saved = cached.get(node.node_id);
       let x2; let y2;
@@ -481,14 +484,11 @@ export function renderGraphView(ws, host) {
   function refreshBaseRadii() {
     const total = graphNodes.size;
     if (!total) return;
-    const maxDegree = Math.max(1, ...Array.from(graphNodes.values(), item => item.degree));
-    const density = total <= 30 ? 1 : Math.max(0.82, Math.pow(30 / total, 0.08));
-    const zoom = Math.max(0.006, forceZoom);
-    const size = settings.nodeSize || 1;
+    const density = total <= 30 ? 1.22 : Math.max(0.64, Math.min(1, Math.sqrt(stageSize.width * stageSize.height / total) / 33));
     for (const item of graphNodes.values()) {
-      const norm = maxDegree > 0 ? Math.sqrt(Math.max(0, item.degree) / maxDegree) : 0;
-      const screenRadius = Math.max(1.9, (2.15 + 2.65 * norm) * size * density);
-      item.baseR = screenRadius / zoom;
+      // A large hub stands out without exaggerating tiny degree differences.
+      const radius = Math.min(8.6, 2.15 + 0.94 * (Math.sqrt(Math.max(1, item.degree)) - 1));
+      item.baseR = Math.min(8.6, radius * density) * settings.nodeSize / fitZoom;
     }
   }
 
@@ -503,8 +503,8 @@ export function renderGraphView(ws, host) {
     };
     mix(state.scope || 'global');
     mix(focusId || '');
-    const sortedIds = [...(input.ids ?? [])].sort();
-    for (const id of sortedIds) { mix(id); mix('|'); }
+    // Numeric pairs address this exact ordering, including isolated vertices.
+    for (const id of input.ids) { mix(id); mix('|'); }
     mix(`pairs:${input.pairs?.length ?? 0}`);
     for (const [a, b] of input.pairs ?? []) { mix(a); mix(','); mix(b); mix(';'); }
     mix(`force:${settings.linkDistance}:${settings.repelForce}:${settings.linkForce}:${settings.centerForce}`);
@@ -561,6 +561,7 @@ export function renderGraphView(ws, host) {
       },
     });
     applyGeometry();
+    panLayer.hidden = false;
     render();
     setSettled(true);
     updateDiagnostics();
@@ -576,6 +577,10 @@ export function renderGraphView(ws, host) {
       if (generation !== layoutGeneration || destroyed) return;
       layoutPending = null;
       layoutMeta.strategy = 'error';
+      panLayer.hidden = false;
+      applyGeometry();
+      render();
+      showMiniNotice('布局失败，显示初始位置');
       root.dataset.layoutRunner = runner;
       setSettled(true);
       console.warn('MindSpace graph layout failed', error);
@@ -598,13 +603,15 @@ export function renderGraphView(ws, host) {
       layoutPending.runner = 'main';
       layoutPending.options = options;
       const payload = { input, options, signature };
-      setTimeout(() => runLayoutMainThread(payload, generation, 'main'), 0);
+      setTimeout(() => { if (!destroyed && generation === layoutGeneration) runLayoutMainThread(payload, generation, 'main'); }, 0);
       return;
     }
     try {
       if (!layoutWorker) {
         layoutWorker = new Worker(new URL('./graph-layout-worker.mjs', import.meta.url), { type: 'module', name: 'mindspace-graph-layout' });
-        layoutWorker.onmessage = event => {
+        const worker = layoutWorker;
+        worker.onmessage = event => {
+          if (layoutWorker !== worker) return;
           const message = event?.data;
           if (!message || message.generation !== layoutGeneration || destroyed) return;
           if (message.type === 'error') {
@@ -621,7 +628,8 @@ export function renderGraphView(ws, host) {
             applyLayoutResult(message.result, { input: pending.input, signature: pending.signature, runner: 'worker' });
           }
         };
-        layoutWorker.onerror = () => {
+        worker.onerror = () => {
+          if (layoutWorker !== worker || destroyed) return;
           const failed = layoutPending;
           stopLayoutWorker(false);
           layoutPending = null;
@@ -657,10 +665,8 @@ export function renderGraphView(ws, host) {
     const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId || null) : null;
     POSITION_CACHE.delete(cacheKey);
     LAYOUT_INFO_CACHE.delete(cacheKey);
-    seedNodes(focusId, { resetLayout: false });
     const input = createLayoutInput(currentView.nodes, currentView.edges);
     const signature = layoutSignature(input, focusId);
-    renderElements();
     requestLayoutWithInput(input, signature);
   }
 
@@ -690,20 +696,35 @@ export function renderGraphView(ws, host) {
       minY = Math.min(minY, item.y2);
       maxY = Math.max(maxY, item.y2);
     }
-    const pad = graphNodes.size <= 12 ? 64 : 42;
+    const pad = Math.max(24, Math.min(stageSize.width, stageSize.height) * (graphNodes.size <= 250 ? 0.14 : 0.085));
     const w = Math.max(120, maxX - minX);
     const h = Math.max(120, maxY - minY);
     const maxFit = graphNodes.size <= 24 ? PLACEMENT_LIMITS.maxFitSmall : PLACEMENT_LIMITS.maxFitLarge;
-    const fit = Math.min((stageSize.width - pad * 2) / w, (stageSize.height - pad * 2) / h);
-    forceZoom = Math.max(0.004, Math.min(maxFit, Number.isFinite(fit) ? fit : 1));
+    const panel = settingsPanel && !settingsPanel.hidden && !settingsPanel.querySelector('details[open]')
+      ? settingsPanel : null;
+    const inset = panel ? panel.offsetWidth + 30 : 0;
+    const usableWidth = Math.max(120, stageSize.width - inset - pad);
+    const fit = Math.min((stageSize.width - pad * 2) / w, (stageSize.height - pad * 2) / h,
+      panel ? usableWidth / w : Infinity);
+    forceZoom = Math.max(0.006, Math.min(maxFit, Number.isFinite(fit) ? fit : 1));
+    fitZoom = forceZoom;
     panX = stageSize.width / 2 - ((minX + maxX) / 2) * forceZoom;
     panY = stageSize.height / 2 - ((minY + maxY) / 2) * forceZoom;
+    if (panel) {
+      // Move only as far as the upper-right controls require. Never distort world coordinates.
+      const panelTopBand = panel.offsetTop + panel.offsetHeight + 18;
+      let rightmost = 0;
+      for (const item of graphNodes.values()) {
+        if (panY + item.y2 * forceZoom < panelTopBand) rightmost = Math.max(rightmost, panX + item.x2 * forceZoom);
+      }
+      panX -= Math.max(0, rightmost - (stageSize.width - inset));
+    }
     refreshBaseRadii();
   }
 
   function zoomBy(factor, anchorX = stageSize.width / 2, anchorY = stageSize.height / 2) {
     const oldZoom = forceZoom;
-    const nextZoom = Math.max(0.006, Math.min(4.0, oldZoom * factor));
+    const nextZoom = Math.max(0.006, Math.min(4.0, fitZoom * 9, oldZoom * factor));
     const worldX = (anchorX - panX) / oldZoom;
     const worldY = (anchorY - panY) / oldZoom;
     forceZoom = nextZoom;
@@ -744,6 +765,9 @@ export function renderGraphView(ws, host) {
   }
 
   function hideSearchResults() {
+    searchSeq += 1;
+    if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
+    globalSearchDebounce = 0;
     if (searchResults) searchResults.hidden = true;
   }
 
@@ -811,7 +835,7 @@ export function renderGraphView(ws, host) {
     root.dataset.totalIndexed = String(state.graph?.total_nodes ?? currentFull.nodes.length);
     root.dataset.returnedNodes = String(state.graph?.nodes?.length ?? currentFull.nodes.length);
     root.dataset.totalEdges = String(state.graph?.total_edges ?? currentFull.edges.length);
-    root.dataset.sampled = state.graph?.sampled ? 'true' : 'false';
+    root.dataset.sampled = state.graph?.sampled || state.graph?.truncated ? 'true' : 'false';
     root.dataset.totalComponents = String(state.graph?.total_components ?? '');
     root.dataset.returnedComponents = String(state.graph?.returned_components ?? '');
     const realRendered = currentView.nodes.filter(node => !node.stub).length;
@@ -830,7 +854,9 @@ export function renderGraphView(ws, host) {
     const dist = Math.hypot(dx, dy) || 1;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const offset = entry.offset;
+    // The normal reverses with edge direction. Keep each provenance lane distinct.
+    const lane = Math.min(5, 0.72 / fitZoom);
+    const offset = lane * (edge.from_node_id < edge.to_node_id ? entry.offset : -entry.offset);
     return {
       dx, dy, dist,
       x1: from.x2 + nx * offset,
@@ -850,7 +876,6 @@ export function renderGraphView(ws, host) {
       entry.circle.setAttribute('r', item.baseR.toFixed(2));
       entry.halo.setAttribute('r', (item.baseR + 4 / zoom).toFixed(2));
       entry.hit.setAttribute('r', (item.baseR + 0.6 / zoom).toFixed(2));
-      entry.scaled = false;
     }
     for (const entry of edgeElements.values()) {
       const coords = edgeBaseCoords(entry);
@@ -866,6 +891,7 @@ export function renderGraphView(ws, host) {
       }
       entry.line.removeAttribute('marker-end');
       entry.arrowShown = false;
+      entry.flags = null;
     }
   }
 
@@ -880,6 +906,7 @@ export function renderGraphView(ws, host) {
       if (!coords) continue;
       edgeEntry.base = coords;
       edgeEntry.arrowShown = false;
+      edgeEntry.flags = null;
       for (const target of [edgeEntry.line, edgeEntry.hit]) {
         if (!target) continue;
         target.setAttribute('x1', coords.x1.toFixed(2));
@@ -895,19 +922,24 @@ export function renderGraphView(ws, host) {
   function renderEdges({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, selectedEdgeId: selectedEdge }) {
     const highlightId = hover || selected;
     const hasQuery = Boolean(query);
-    const baseWidth = (settings.linkThickness || 1) * (currentView.nodes.length > 120 ? 0.85 : 1);
+    const baseWidth = settings.linkThickness * 0.5;
     for (const entry of edgeElements.values()) {
       const edge = entry.edge;
       const from = graphNodes.get(edge.from_node_id);
       const to = graphNodes.get(edge.to_node_id);
       if (!from || !to) continue;
       const isHoverEdge = Boolean(hover) && (edge.from_node_id === hover || edge.to_node_id === hover);
-      const isSelEdge = Boolean(selected) && (edge.from_node_id === selected || edge.to_node_id === selected);
-      const isPickedEdge = edge.edge_id === selectedEdge;
+      const isSelEdge = !hover && Boolean(selected) && (edge.from_node_id === selected || edge.to_node_id === selected);
+      const isPickedEdge = !hover && edge.edge_id === selectedEdge;
       const isActive = isHoverEdge || isSelEdge || isPickedEdge;
       const queryEdge = hasQuery && matched.has(edge.from_node_id) && matched.has(edge.to_node_id);
       const isDim = (highlightId && !isActive) || (hasQuery && !queryEdge && !isActive);
-      const needsArrow = Boolean(settings.showArrows) || (isActive && edge.kind === 'relation') || isPickedEdge;
+      const needsArrow = settings.showArrows || isPickedEdge;
+      const flags = Number(isActive) | (Number(isPickedEdge) << 1) | (Number(Boolean(isDim)) << 2)
+        | (Number(queryEdge) << 3) | (Number(needsArrow) << 4);
+      if (entry.flags === flags && entry.width === baseWidth) continue;
+      entry.flags = flags;
+      entry.width = baseWidth;
       const coords = entry.base ?? edgeBaseCoords(entry);
       if (!coords) continue;
       if (needsArrow !== entry.arrowShown) {
@@ -941,22 +973,17 @@ export function renderGraphView(ws, host) {
 
       const semanticColor = edge.kind === 'relation' ? SEMANTIC_COLORS[edge.relation_type] : null;
       let stroke = '';
-      if (semanticColor && (isActive || queryEdge)) stroke = semanticColor;
+      if (semanticColor && (isPickedEdge || (queryEdge && !highlightId))) stroke = semanticColor;
       if (entry.lastStroke !== stroke) {
         if (stroke) entry.line.style.stroke = stroke;
         else entry.line.style.removeProperty('stroke');
         entry.lastStroke = stroke;
       }
 
-      let opacity;
-      if (isPickedEdge) opacity = 0.92;
-      else if (isActive) opacity = 0.78;
-      else if (isDim) opacity = 0.05;
-      else if (queryEdge) opacity = 0.48;
-      else opacity = edge.kind === 'relation' ? 0.32 : edge.kind === 'source' ? 0.26 : 0.18;
+      const opacity = isPickedEdge ? 1 : entry.weight * (isActive ? 0.94 : isDim ? 0.05 : queryEdge ? 0.75 : 0.27);
       const opacityText = opacity.toFixed(3);
       if (entry.lastOpacity !== opacityText) { entry.line.style.strokeOpacity = opacityText; entry.lastOpacity = opacityText; }
-      const widthText = `${(isPickedEdge ? baseWidth * 2 : isActive ? baseWidth * 1.5 : baseWidth).toFixed(2)}px`;
+      const widthText = `${(isPickedEdge ? baseWidth * 2 : baseWidth).toFixed(2)}px`;
       if (entry.lastWidth !== widthText) { entry.line.style.strokeWidth = widthText; entry.lastWidth = widthText; }
     }
   }
@@ -968,28 +995,14 @@ export function renderGraphView(ws, host) {
       if (!item) continue;
       const isHover = id === hover;
       const isNeighbor = hoverNeighbors.has(id);
-      const isSelected = id === selected;
-      const isSelNeighbor = selectNeighbors.has(id);
+      const isSelected = !hover && id === selected;
+      const isSelNeighbor = !hover && selectNeighbors.has(id);
       const isFocus = id === focusId;
-      const isMatch = matched.has(id);
-      const isDim = (Boolean(hover) && !isHover && !isNeighbor && !isSelected)
-        || (hasQuery && !isMatch && !isHover && !isSelected);
-      const scale = isHover ? 1.28 : isSelected ? 1.16 : isFocus ? 1.12 : 1;
-      if (scale !== 1) {
-        entry.circle.setAttribute('r', (item.baseR * scale).toFixed(2));
-        entry.halo.setAttribute('r', (item.baseR * scale + 4 / Math.max(0.006, forceZoom)).toFixed(2));
-        entry.scaled = true;
-      } else if (entry.scaled) {
-        entry.circle.setAttribute('r', item.baseR.toFixed(2));
-        entry.halo.setAttribute('r', (item.baseR + 4 / Math.max(0.006, forceZoom)).toFixed(2));
-        entry.scaled = false;
-      }
-      const highlight = isHover || isSelected || isMatch || isFocus;
-      let opacity;
-      if (highlight) opacity = 1;
-      else if (isNeighbor || isSelNeighbor) opacity = 0.94;
-      else if (isDim) opacity = 0.16;
-      else opacity = 0.9;
+      const isMatch = !hover && !selected && matched.has(id);
+      const isDim = (hover || selected)
+        ? !(isHover || isNeighbor || isSelected || isSelNeighbor)
+        : hasQuery && !isMatch;
+      const opacity = isDim ? 0.20 : 1;
       const opacityText = opacity.toFixed(3);
       if (entry.lastOpacity !== opacityText) { entry.group.style.opacity = opacityText; entry.lastOpacity = opacityText; }
       entry.group.classList.toggle('ms-hovered', isHover);
@@ -1032,10 +1045,10 @@ export function renderGraphView(ws, host) {
       if (sx < -70 || sx > stageSize.width + 70 || sy < -36 || sy > stageSize.height + 36) return false;
       const screenRadius = Math.max(2, item.baseR * zoom);
       const text = truncate(item.node.title || item.node.node_id, emphasis ? 24 : 18);
-      const fontSize = emphasis ? 12 : 11;
+      const fontSize = 11;
       const width = estimateLabelWidth(text, fontSize);
-      const lx = sx;
-      let ly = sy + screenRadius + 12;
+      const lx = Math.max(width / 2 + 4, Math.min(stageSize.width - width / 2 - 4, sx));
+      let ly = sy + screenRadius + 16;
       if (ly > stageSize.height - 6) ly = sy - screenRadius - 6;
       const box = { x1: lx - width * 0.5, x2: lx + width * 0.5, y1: ly - fontSize, y2: ly + 3 };
       if (checkOverlap) {
@@ -1048,10 +1061,10 @@ export function renderGraphView(ws, host) {
       return true;
     };
 
-    if (hover) tryPlace(hover, 1, true, false);
-    if (selected) tryPlace(selected, 1, true, true);
-    if (focusId) tryPlace(focusId, 1, true, true);
-    if (query) {
+    const primary = hover || selected || focusId;
+    const detail = zoom / fitZoom >= settings.textFadeThreshold;
+    if (primary) tryPlace(primary, 1, true, false);
+    if (query && !hover && !selected) {
       const matches = [...matched]
         .map(id => graphNodes.get(id))
         .filter(Boolean)
@@ -1059,7 +1072,7 @@ export function renderGraphView(ws, host) {
       for (const item of matches.slice(0, 10)) tryPlace(item.id, 1, true, true);
     }
     const neighborSet = hover ? hoverNeighbors : (selected ? selectNeighbors : null);
-    if (neighborSet && neighborSet.size) {
+    if (neighborSet?.size && (mode === 'always' || (mode === 'auto' && detail))) {
       const neighbors = [...neighborSet]
         .map(id => graphNodes.get(id))
         .filter(Boolean)
@@ -1072,28 +1085,12 @@ export function renderGraphView(ws, host) {
     }
 
     const isAll = mode === 'always';
-    const threshold = settings.textFadeThreshold || 1.55;
-    const density = settings.labelDensity || 1;
-    if (isAll) {
-      const cap = Math.min(280, Math.max(1, Math.round(graphNodes.size * Math.min(1, density))));
-      let placed = 0;
+    if (isAll || (mode === 'auto' && detail && !query && !primary)) {
+      const limit = isAll ? 280 : Math.min(100, 18 * zoom / fitZoom);
+      const cap = Math.max(1, Math.round(Math.min(graphNodes.size, limit) * settings.labelDensity));
       for (const item of ambientOrder) {
-        if (placed >= cap) break;
-        if (tryPlace(item.id, 0.92, false, true)) placed += 1;
-      }
-    } else if (mode === 'auto' && !query) {
-      const fitMode = zoom < threshold;
-      const cap = Math.max(1, Math.round(Math.min(
-        graphNodes.size,
-        fitMode
-          ? (graphNodes.size <= 30 ? graphNodes.size : graphNodes.size <= 200 ? 20 : 18)
-          : (graphNodes.size <= 30 ? graphNodes.size : graphNodes.size <= 200 ? 50 : 90),
-      ) * density * (fitMode ? 1 : Math.min(1.6, zoom / Math.max(0.1, threshold)))));
-      const zoomFade = fitMode ? 0.88 : 0.96;
-      let placed = 0;
-      for (const item of ambientOrder) {
-        if (placed >= cap) break;
-        if (tryPlace(item.id, zoomFade, false, true)) placed += 1;
+        if (shown.size >= cap) break;
+        tryPlace(item.id, 0.92, false);
       }
     }
 
@@ -1114,7 +1111,7 @@ export function renderGraphView(ws, host) {
       entry.text.setAttribute('x', wx.toFixed(2));
       entry.text.setAttribute('y', wy.toFixed(2));
       entry.text.style.fontSize = `${(spec.fontSize / zoom).toFixed(3)}px`;
-      entry.text.style.strokeWidth = `${(3 / zoom).toFixed(3)}px`;
+      entry.text.style.strokeWidth = `${((spec.emphasis ? 4 : 3) / zoom).toFixed(3)}px`;
       entry.text.style.opacity = spec.opacity.toFixed(3);
       entry.text.classList.toggle('ms-glabel-emphasis', spec.emphasis);
       if (entry.currentText !== spec.text) {
@@ -1159,10 +1156,13 @@ export function renderGraphView(ws, host) {
       if (!pairGroups.has(key)) pairGroups.set(key, []);
       pairGroups.get(key).push(edge);
     }
-    const offsetByEdge = new Map();
+    // Preserve separate click targets and directions, but keep the combined
+    // visual weight of a parallel bundle close to that of one connection.
+    const lanes = new Map();
     for (const group of pairGroups.values()) {
+      const weight = 1 / Math.sqrt(group.length);
       group.forEach((edge, index) => {
-        offsetByEdge.set(edge.edge_id, (index - (group.length - 1) / 2) * 5);
+        lanes.set(edge.edge_id, { offset: index - (group.length - 1) / 2, weight, siblings: group });
       });
     }
 
@@ -1176,18 +1176,8 @@ export function renderGraphView(ws, host) {
         class: 'ms-gedge-hit',
         'data-edge-id': edge.edge_id,
       });
-      hit.addEventListener('click', event => {
-        event.stopPropagation();
-        hideContextMenu();
-        selectEdge(edge.edge_id);
-      });
-      line.addEventListener('click', event => {
-        event.stopPropagation();
-        hideContextMenu();
-        selectEdge(edge.edge_id);
-      });
       edgesLayer.append(hit, line);
-      edgeElements.set(edge.edge_id, { edge, line, hit, offset: offsetByEdge.get(edge.edge_id) ?? 0 });
+      edgeElements.set(edge.edge_id, { edge, line, hit, ...lanes.get(edge.edge_id) });
     }
 
     const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
@@ -1241,12 +1231,14 @@ export function renderGraphView(ws, host) {
       group.addEventListener('keydown', event => handleNodeKey(event, node));
 
       nodesLayer.append(group);
-      nodeElements.set(node.node_id, { node, group, circle, halo, hit, scaled: false, lastOpacity: '', lastColor: null });
+      nodeElements.set(node.node_id, { node, group, circle, halo, hit, lastOpacity: '', lastColor: null });
     }
     root.dataset.mode = 'force';
     root.dataset.labels = settings.showLabels;
     root.dataset.arrows = settings.showArrows ? 'true' : 'false';
     stage?.classList.toggle('ms-graph-dense', graphNodes.size > 600);
+    panLayer.hidden = Boolean(layoutPending);
+    if (layoutPending) return;
     applyGeometry();
     render();
   }
@@ -1261,6 +1253,7 @@ export function renderGraphView(ws, host) {
 
   function positionTooltip(event) {
     if (!tooltip || !hoveredId || !stage) return;
+    if (!event.altKey) { hideTooltip(); return; }
     if ((contextMenu && !contextMenu.hidden)) return;
     const rect = stage.getBoundingClientRect();
     tooltip.hidden = false;
@@ -1270,6 +1263,33 @@ export function renderGraphView(ws, host) {
     const top = Math.max(8, Math.min(rect.height - 88, above ? relativeY - 78 : relativeY + 22));
     tooltip.style.left = `${left}px`;
     tooltip.style.top = `${top}px`;
+  }
+
+  function pickEdge(event) {
+    const targetId = event.target.dataset.edgeId;
+    if (!targetId || !edgeElements.has(targetId)) return;
+    event.stopPropagation();
+    hideContextMenu();
+    // Transparent hit strips overlap. Resolve the nearest segment only on
+    // click, in camera coordinates, independent of SVG insertion order.
+    const matrix = camera.getScreenCTM();
+    if (!matrix || event.detail === 0) return selectEdge(targetId);
+    const p = svg.createSVGPoint();
+    p.x = event.clientX;
+    p.y = event.clientY;
+    const point = p.matrixTransform(matrix.inverse());
+    let nearest = targetId;
+    let best = Infinity;
+    for (const [id, entry] of edgeElements) {
+      if (!entry.base) continue;
+      const { x1, y1, dx, dy, dist } = entry.base;
+      const x = point.x - x1;
+      const y = point.y - y1;
+      const t = Math.max(0, Math.min(1, (x * dx + y * dy) / (dist * dist)));
+      const distance = (x - t * dx) ** 2 + (y - t * dy) ** 2;
+      if (distance < best) { best = distance; nearest = id; }
+    }
+    selectEdge(nearest);
   }
 
   function renderEdgeCard() {
@@ -1296,7 +1316,20 @@ export function renderGraphView(ws, host) {
       ws.clearGraphSelection();
       render();
     });
-    head.append(el('span', 'ms-edge-card-badge', badgeText), closeBtn);
+    head.append(el('span', 'ms-edge-card-badge', badgeText));
+    const siblings = entry.siblings;
+    if (siblings.length > 1) {
+      const index = siblings.indexOf(edge);
+      const next = el('button', 'ms-edge-card-node', `下一条 · ${index + 1}/${siblings.length}`);
+      next.type = 'button';
+      next.setAttribute('aria-label', '查看同一对节点的下一条关系');
+      next.addEventListener('click', () => {
+        selectEdge(siblings[(index + 1) % siblings.length].edge_id);
+        edgeCard.querySelector('.ms-edge-card-head .ms-edge-card-node')?.focus();
+      });
+      head.append(next);
+    }
+    head.append(closeBtn);
     const flow = el('div', 'ms-edge-card-flow');
     const fromBtn = el('button', 'ms-edge-card-node', truncate(fromItem.node.title, 22));
     fromBtn.type = 'button';
@@ -1340,8 +1373,9 @@ export function renderGraphView(ws, host) {
       return;
     }
     const visibleCount = items.filter(item => graphNodes.has(item.node_id)).length;
-    searchResults.append(el('div', 'ms-graph-search-caption', `全部索引命中 ${items.length} 条 · 当前图谱可见 ${visibleCount} 条`));
-    for (const hit of items.slice(0, 20)) {
+    const count = stateInfo.truncated ? `仅显示前 ${items.length} 条，请细化搜索` : `命中 ${items.length} 条`;
+    searchResults.append(el('div', 'ms-graph-search-caption', `${count} · 当前图谱可见 ${visibleCount} 条`));
+    for (const hit of items) {
       const visible = graphNodes.has(hit.node_id);
       const row = el('button', 'ms-graph-search-row');
       row.type = 'button';
@@ -1390,6 +1424,7 @@ export function renderGraphView(ws, host) {
         query: trimmed,
         loading: false,
         error: result?.error || null,
+        truncated: Boolean(result?.truncated),
         items: Array.isArray(result?.items) ? result.items : [],
       };
       renderSearchResults();
@@ -1403,7 +1438,7 @@ export function renderGraphView(ws, host) {
   function focusNodeInView(nodeId) {
     const item = graphNodes.get(nodeId);
     if (!item) return;
-    forceZoom = Math.max(forceZoom, Math.min(1.4, Math.max(1.0, forceZoom)));
+    forceZoom = Math.max(forceZoom, Math.min(1.4, fitZoom * 2.5));
     panX = stageSize.width / 2 - item.x2 * forceZoom;
     panY = stageSize.height / 2 - item.y2 * forceZoom;
     render();
@@ -1558,7 +1593,7 @@ export function renderGraphView(ws, host) {
       panel.hidden = true;
       settingsButton?.setAttribute('aria-expanded', 'false');
     });
-    head.append(el('b', undefined, '图谱设置'), close);
+    head.append(close);
     panel.append(head);
 
     const section = (title, open = false) => {
@@ -1570,7 +1605,7 @@ export function renderGraphView(ws, host) {
     };
 
     // 1. Filters.
-    const filtersSec = section('筛选', true);
+    const filtersSec = section('筛选');
     const catField = el('label', 'ms-graph-field');
     catField.append(el('span', undefined, '关系类别'));
     const catSelect = el('select', 'ms-select ms-select-small');
@@ -1665,7 +1700,7 @@ export function renderGraphView(ws, host) {
     }
 
     // 2. Color groups.
-    const colorSection = section('颜色分组', false);
+    const colorSection = section('颜色组');
     const colorRow = el('label', 'ms-graph-check');
     const colorToggle = el('input');
     colorToggle.type = 'checkbox';
@@ -1736,7 +1771,7 @@ export function renderGraphView(ws, host) {
     colorSection.append(groupsList, addGrpBtn, legendHost);
 
     // 3. Display.
-    const displaySec = section('显示', true);
+    const displaySec = section('外观');
     const labelField = el('label', 'ms-graph-field');
     labelField.append(el('span', undefined, '标题显示'));
     const labelSelect = el('select', 'ms-select ms-select-small');
@@ -1809,7 +1844,7 @@ export function renderGraphView(ws, host) {
     addSlider(displaySec, 'labelDensity', '标题疏密度', 0.4, 2.0, 0.1, value => `${Math.round(value * 100)}%`, () => render());
 
     // 4. Forces and layout.
-    const forcesSec = section('布局与力学', false);
+    const forcesSec = section('力度');
     addSlider(forcesSec, 'centerForce', '中心力', 0.004, 0.12, 0.004, value => value.toFixed(3), () => queueLayout());
     addSlider(forcesSec, 'repelForce', '斥力', 120, 1200, 20, value => String(Math.round(value)), () => queueLayout());
     addSlider(forcesSec, 'linkForce', '连接力', 0.02, 0.24, 0.01, value => value.toFixed(2), () => queueLayout());
@@ -1845,12 +1880,21 @@ export function renderGraphView(ws, host) {
       LAYOUT_INFO_CACHE.delete(cacheKey);
       paintRoot();
     });
-    const diagSec = section('数据与布局', false);
+    const reset = el('button', 'ms-tool-btn');
+    reset.type = 'button';
+    reset.title = '恢复默认设置';
+    reset.setAttribute('aria-label', reset.title);
+    reset.append(iconNode('refresh', { size: 15 }));
+    reset.addEventListener('click', () => resetDefaultBtn.click());
+    head.prepend(reset);
+    const diagSec = el('details', 'ms-graph-diagnostic-details');
+    diagSec.append(el('summary', 'ms-graph-settings-summary', '数据与布局'));
+    diagSec.addEventListener('toggle', () => { if (diagSec.open) updateDiagnostics(); });
     const diagHost = el('div', 'ms-graph-diagnostics');
     diagHost.setAttribute('aria-label', '图谱数据与布局诊断');
     diagSec.append(diagHost);
     actions.append(resetViewBtn, relayoutBtn, resetDefaultBtn);
-    panel.append(actions);
+    panel.append(actions, diagSec);
     return panel;
   }
 
@@ -1859,6 +1903,13 @@ export function renderGraphView(ws, host) {
   function rebuildGraph({ resetViewState = false, forceLayout = false, resetLayoutPositions = false } = {}) {
     if (destroyed || !stage) return;
     hideContextMenu();
+    // A cached or empty view must also invalidate an in-flight layout.
+    if (layoutPending) {
+      layoutGeneration += 1;
+      stopLayoutWorker(true);
+    }
+    hoveredId = null;
+    hideTooltip();
     const data = fullGraphData();
     currentFull = data.full;
     const focusId = state.scope === 'local' ? (data.focusId || state.focusId || state.selectedNodeId || null) : null;
@@ -1886,35 +1937,26 @@ export function renderGraphView(ws, host) {
       LAYOUT_INFO_CACHE.delete(cacheKey);
     }
     seedNodes(focusId, { resetLayout: false });
+    const input = createLayoutInput(currentView.nodes, currentView.edges);
+    const signature = layoutSignature(input, focusId);
+    const cachedInfo = forceLayout ? null : LAYOUT_INFO_CACHE.get(cacheKey);
+    const cached = cachedInfo?.signature === signature && POSITION_CACHE.has(cacheKey);
+    if (!currentView.nodes.length) {
+      layoutMeta = { strategy: 'empty', runner: 'none', communities: 0, components: 0, isolates: 0, iterations: 0, overlaps: 0, ms: 0 };
+      decorateLayoutDataset();
+    } else if (cached) {
+      layoutMeta = { ...cachedInfo.metrics, runner: 'cache' };
+      decorateLayoutDataset();
+    } else {
+      // Overlap SVG construction with the layout. Never paint the temporary seed cloud.
+      requestLayoutWithInput(input, signature);
+    }
     fitForce2D();
     renderElements();
     renderLegend();
     updateStatsLine();
     updateEmptyState();
     updateDiagnostics();
-
-    if (!currentView.nodes.length) {
-      layoutMeta = { strategy: 'empty', runner: 'none', communities: 0, components: 0, isolates: 0, iterations: 0, overlaps: 0, ms: 0 };
-      decorateLayoutDataset();
-      render();
-      setSettled(true);
-      return;
-    }
-    const input = createLayoutInput(currentView.nodes, currentView.edges);
-    const signature = layoutSignature(input, focusId);
-    const cachedInfo = forceLayout ? null : LAYOUT_INFO_CACHE.get(cacheKey);
-    if (cachedInfo && cachedInfo.signature === signature && POSITION_CACHE.has(cacheKey)) {
-      layoutMeta = { ...cachedInfo.metrics, runner: 'cache' };
-      decorateLayoutDataset();
-      root.dataset.layoutRunner = 'cache';
-      fitForce2D();
-      applyGeometry();
-      render();
-      setSettled(true);
-      updateDiagnostics();
-      return;
-    }
-    requestLayoutWithInput(input, signature);
   }
 
   function updateEmptyState() {
@@ -1951,11 +1993,13 @@ export function renderGraphView(ws, host) {
       return;
     }
     const sampled = Boolean(base.sampled) || Boolean(base.truncated) || returned < totalIndexed;
-    const filtered = realRendered < returned;
+    const filtered = realRendered < returned || edgesRendered + (currentView.dedupedCount || 0) < (base.edges?.length ?? 0);
     const shown = formatCount(realRendered);
     const denominator = formatCount(sampled || filtered ? totalIndexed : returned);
-    const sampledNote = sampled ? ' · 代表性抽样' : '';
-    const filterNote = filtered && !sampled ? ' · 当前筛选' : '';
+    const sampledNote = sampled
+      ? base.sampling_strategy === 'edge_capped' ? ' · 关系抽样' : ' · 代表性抽样'
+      : '';
+    const filterNote = filtered ? ' · 当前筛选' : '';
     stats.textContent = `显示 ${shown} / ${denominator} 个节点 · ${formatCount(edgesRendered)} 条边${sampledNote}${filterNote}`;
     const detail = [
       `已索引 ${formatCount(totalIndexed)} 个节点`,
@@ -1977,8 +2021,10 @@ export function renderGraphView(ws, host) {
     const base = state.graph ?? {};
     const rows = [
       ['索引节点', formatCount(Number(base.total_nodes ?? 0))],
+      ['查询匹配', formatCount(Number(base.total_nodes ?? 0))],
       ['查询返回', formatCount(Number(base.nodes?.length ?? 0))],
       ['当前渲染', `${formatCount(currentView.nodes.filter(node => !node.stub).length)} / ${formatCount(currentView.edges.length)} 边`],
+      ['合并重复关系', formatCount(currentView.dedupedCount ?? 0)],
       ['全图关系', formatCount(Number(base.total_edges ?? 0))],
       ['抽样策略', base.sampling_strategy || 'full'],
       ['连通分量', `${base.returned_components ?? '—'} / ${base.total_components ?? '—'}`],
@@ -2008,6 +2054,7 @@ export function renderGraphView(ws, host) {
       pointerId: event.pointerId,
       nodeId,
       mode: 'node',
+      origin: { x2: item.x2, y2: item.y2, fixed2D: item.fixed2D },
       startX: event.clientX,
       startY: event.clientY,
       lastX: event.clientX,
@@ -2167,11 +2214,16 @@ export function renderGraphView(ws, host) {
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value;
       const trimmed = searchQuery.trim();
-      if (searchDebounce) clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(() => {
-        if (destroyed) return;
-        render();
-      }, 70);
+      if (trimmed) {
+        hoveredId = null;
+        hideTooltip();
+        if (selectedNodeId || selectedEdgeId) clearSelection();
+      }
+      if (searchDebounce) cancelAnimationFrame(searchDebounce);
+      searchDebounce = requestAnimationFrame(() => {
+        searchDebounce = 0;
+        if (!destroyed) render();
+      });
       if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
       if (!trimmed) {
         searchSeq += 1;
@@ -2187,7 +2239,6 @@ export function renderGraphView(ws, host) {
         event.preventDefault();
         searchQuery = '';
         searchInput.value = '';
-        searchSeq += 1;
         externalSearch = { query: '', loading: false, error: null, items: [] };
         hideSearchResults();
         render();
@@ -2225,7 +2276,6 @@ export function renderGraphView(ws, host) {
     toolbar.append(topSettingsBtn);
 
     const stats = el('div', 'ms-graph-stats');
-    toolbar.append(stats);
     root.append(toolbar);
 
     stage = el('div', 'ms-graph-stage ms-graph-stage-force');
@@ -2249,6 +2299,7 @@ export function renderGraphView(ws, host) {
     svg.append(defs);
     camera = svgNode('g', { class: 'ms-graph-camera' });
     edgesLayer = svgNode('g', { class: 'ms-edges' });
+    edgesLayer.addEventListener('click', pickEdge);
     nodesLayer = svgNode('g', { class: 'ms-nodes' });
     labelsLayer = svgNode('g', { class: 'ms-labels' });
     camera.append(edgesLayer, nodesLayer, labelsLayer);
@@ -2274,7 +2325,7 @@ export function renderGraphView(ws, host) {
     helpSummary.setAttribute('aria-label', '图谱操作帮助');
     helpSummary.textContent = '?';
     const helpPop = el('div', 'ms-graph-help-pop',
-      '悬停聚焦邻居 · 点击节点打开笔记 · 右键更多操作 · 滚轮/双指缩放 · 拖空白平移 · 拖节点微调 · 双击空白适配视图 · Esc 清除选择 · +/− 缩放 · 0 适配视图');
+      '悬停聚焦邻居 · Alt / Option 悬停查看详情 · 空格选中 · 点击节点打开笔记 · 右键更多操作 · 滚轮/双指缩放 · 拖空白平移 · 拖节点微调 · 双击空白适配视图 · Esc 清除选择 · +/− 缩放 · 0 适配视图');
     helpMenu.append(helpSummary, helpPop);
 
     const zoomBox = el('div', 'ms-graph-zoom');
@@ -2292,23 +2343,31 @@ export function renderGraphView(ws, host) {
     zoomButton('⌖', '重置 / 适配视图', () => resetView());
 
     const footer = el('div', 'ms-graph-footer');
-    footer.append(helpMenu, zoomBox);
+    footer.append(helpMenu, stats, zoomBox);
     root.append(stage, footer);
 
     settingsPanel = buildSettingsPanel();
-    settingsPanel.hidden = true;
+    settingsPanel.hidden = state.scope === 'local' || stage.clientWidth < 710;
     stage.append(settingsPanel);
     settingsButton = topSettingsBtn;
     topSettingsBtn.addEventListener('click', () => {
-      settingsPanel.hidden = !settingsPanel.hidden;
-      topSettingsBtn.setAttribute('aria-expanded', String(!settingsPanel.hidden));
-      if (!settingsPanel.hidden) updateDiagnostics();
+      const open = settingsPanel.hidden || !settingsPanel.querySelector('details[open]');
+      settingsPanel.hidden = !open;
+      topSettingsBtn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const sections = settingsPanel.querySelectorAll('.ms-graph-settings-section');
+        sections[0].open = true;
+        sections[2].open = true;
+        updateDiagnostics();
+      }
     });
 
-    root.addEventListener('pointerdown', event => {
+    stageEvents = new AbortController();
+    const dismissOverlays = event => {
       if (contextMenu && !contextMenu.hidden && !contextMenu.contains(event.target)) hideContextMenu();
       if (searchResults && !searchResults.hidden && !searchWrap?.contains(event.target)) hideSearchResults();
-    }, true);
+    };
+    root.addEventListener('pointerdown', dismissOverlays, { capture: true, signal: stageEvents.signal });
 
     svg.addEventListener('wheel', event => {
       if (containsToolbarRect(event.target)) return;
@@ -2343,7 +2402,7 @@ export function renderGraphView(ws, host) {
     });
 
     svg.addEventListener('pointermove', event => {
-      if (!dragState) return;
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
       const dx = event.clientX - dragState.lastX;
       const dy = event.clientY - dragState.lastY;
       dragState.lastX = event.clientX;
@@ -2372,11 +2431,28 @@ export function renderGraphView(ws, host) {
     });
 
     const endPointer = event => {
-      if (!dragState) return;
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
       const drag = dragState;
       dragState = null;
       stage?.classList.remove('ms-dragging');
       try { svg.releasePointerCapture?.(event.pointerId); } catch { /* released */ }
+      if (event.type === 'pointercancel') {
+        if (drag.mode === 'node') {
+          const item = graphNodes.get(drag.nodeId);
+          if (drag.moved && item) {
+            Object.assign(item, drag.origin);
+            updateDraggedNodeGeometry(drag.nodeId);
+            render();
+          }
+        } else {
+          if (panFrame) { cancelAnimationFrame(panFrame); panFrame = 0; }
+          if (panLayer) panLayer.style.transform = '';
+          panX = drag.origPanX;
+          panY = drag.origPanY;
+          updateCamera({ syncPoints: true });
+        }
+        return;
+      }
       if (drag.mode === 'node' && drag.nodeId) {
         const item = graphNodes.get(drag.nodeId);
         const isFocus = state.scope === 'local' && drag.nodeId === (state.focusId || state.selectedNodeId);
@@ -2466,9 +2542,10 @@ export function renderGraphView(ws, host) {
     if (panFrame) { cancelAnimationFrame(panFrame); panFrame = 0; }
     layoutGeneration += 1;
     stopLayoutWorker(true);
-    if (searchDebounce) clearTimeout(searchDebounce);
-    if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
+    if (searchDebounce) cancelAnimationFrame(searchDebounce);
+    hideSearchResults();
     if (toastTimer) clearTimeout(toastTimer);
+    stageEvents?.abort();
     observer?.disconnect();
     observer = null;
     dragState = null;
