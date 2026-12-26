@@ -17026,8 +17026,30 @@
             "$ref": "#/definitions/UiMindSpaceGraphNode"
           }
         },
+        "returned_components": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sampled": {
+          "description": "True when the bounded projection selected a representative subgraph or capped edges instead of returning the complete active graph.",
+          "default": false,
+          "type": "boolean"
+        },
+        "sampling_strategy": {
+          "description": "`full`, `representative_bfs` or `edge_capped`.",
+          "default": "",
+          "type": "string"
+        },
         "space_id": {
           "type": "string"
+        },
+        "total_components": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         },
         "total_edges": {
           "type": "integer",

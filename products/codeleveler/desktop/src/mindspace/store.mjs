@@ -10,8 +10,8 @@ export const INSPECTOR_TABS = ['related', 'sources', 'history'];
 export const MAX_TABS = 48;
 export const MAX_TITLE = 200;
 export const EXPLORER_PAGE_LIMIT = 200;
-export const GRAPH_NODE_LIMIT = 300;
-export const GRAPH_EDGE_LIMIT = 600;
+export const GRAPH_NODE_LIMIT = 2000;
+export const GRAPH_EDGE_LIMIT = 6000;
 
 export function formatCount(value) {
   const number = Number(value ?? 0);

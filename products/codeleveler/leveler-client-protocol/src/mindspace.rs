@@ -28,9 +28,9 @@ pub const MINDSPACE_FILENAME_MAX_CHARS: u32 = 80;
 pub const MINDSPACE_NOTE_MAX_BYTES: u32 = 256 * 1024;
 pub const MINDSPACE_REASON_MAX_CHARS: u32 = 2000;
 pub const MINDSPACE_GRAPH_NODE_DEFAULT: u16 = 120;
-pub const MINDSPACE_GRAPH_NODE_MAX: u16 = 300;
+pub const MINDSPACE_GRAPH_NODE_MAX: u16 = 2000;
 pub const MINDSPACE_GRAPH_EDGE_DEFAULT: u16 = 240;
-pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 600;
+pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 6000;
 pub const MINDSPACE_CONTENT_MAX_BYTES: u32 = 256 * 1024;
 pub const MINDSPACE_HEALTH_FINDINGS_MAX: u16 = 200;
 pub const MINDSPACE_VISUAL_PAGES_HARD_MAX: u16 = 200;
@@ -1001,6 +1001,17 @@ pub struct UiMindSpaceGraph {
     pub total_nodes: u64,
     pub total_edges: u64,
     pub truncated: bool,
+    /// True when the bounded projection selected a representative subgraph
+    /// or capped edges instead of returning the complete active graph.
+    #[serde(default)]
+    pub sampled: bool,
+    /// `full`, `representative_bfs` or `edge_capped`.
+    #[serde(default)]
+    pub sampling_strategy: String,
+    #[serde(default)]
+    pub total_components: u32,
+    #[serde(default)]
+    pub returned_components: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

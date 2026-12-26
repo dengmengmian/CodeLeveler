@@ -4,6 +4,7 @@
 // projection: nodes keep stable ids, edges keep their provenance (wikilink,
 // MKP relation, source) and direction. Layout and camera preferences are UI
 // state only; Markdown and MKP frontmatter are never written here.
+/* global Worker */
 import { el, iconNode } from '../ui.mjs';
 import {
   buildLocalGraph, edgeCategory, filterGraph, formatCount, nodeTypeLabel,
@@ -11,6 +12,7 @@ import {
 } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
+import { computeGraphLayout, createLayoutInput } from './graph-layout.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SETTINGS_KEY = 'codeleveler.mindspace.graph.settings.v6';
@@ -164,6 +166,7 @@ function storeSettings(settings) {
 // Survives graph-view remounts in one renderer session so tab switches keep
 // a stable layout. Keyed by space/scope/focus and bounded to avoid growth.
 const POSITION_CACHE = new Map();
+const LAYOUT_INFO_CACHE = new Map();
 function cachePositions(key, graphNodes) {
   if (!key) return;
   const snapshot = new Map();
@@ -174,6 +177,14 @@ function cachePositions(key, graphNodes) {
   POSITION_CACHE.set(key, snapshot);
   while (POSITION_CACHE.size > MAX_POSITION_CACHE) {
     POSITION_CACHE.delete(POSITION_CACHE.keys().next().value);
+  }
+}
+function cacheLayoutInfo(key, info) {
+  if (!key) return;
+  LAYOUT_INFO_CACHE.delete(key);
+  LAYOUT_INFO_CACHE.set(key, info);
+  while (LAYOUT_INFO_CACHE.size > MAX_POSITION_CACHE) {
+    LAYOUT_INFO_CACHE.delete(LAYOUT_INFO_CACHE.keys().next().value);
   }
 }
 
@@ -206,6 +217,7 @@ export function renderGraphView(ws, host) {
   let stage = null;
   let svg = null;
   let camera = null;
+  let panLayer = null;
   let edgesLayer = null;
   let nodesLayer = null;
   let labelsLayer = null;
@@ -244,10 +256,15 @@ export function renderGraphView(ws, host) {
   let panX = 0;
   let panY = 0;
   let forceZoom = 1;
-  let physicsAlpha = 0;
-  let physicsSteps = 0;
   let dragState = null;
   let cacheKey = '';
+  let layoutWorker = null;
+  let layoutGeneration = 0;
+  let layoutPending = null;
+  let layoutQueueTimer = 0;
+  let layoutMeta = { strategy: 'seed', runner: null, communities: 0, components: 0, isolates: 0, iterations: 0, overlaps: 0, ms: 0 };
+  let ambientOrder = [];
+  let panFrame = 0;
 
   const systemReducedMotion = typeof window !== 'undefined' && window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -355,17 +372,6 @@ export function renderGraphView(ws, host) {
     return set;
   }
 
-  function densityScaleFor(totalNodes) {
-    if (totalNodes <= 120) return 1;
-    return Math.max(0.72, Math.pow(90 / totalNodes, 0.16));
-  }
-
-  function baseRadiusFor(degree, totalNodes) {
-    const scale = densityScaleFor(totalNodes);
-    const base = 2.9 + Math.min(3.8, Math.sqrt(Math.max(0, degree)) * 0.78);
-    return Math.max(2.1, base * scale * (settings.nodeSize || 1));
-  }
-
   function resolveNodeColor(node) {
     if (node.stub) return null;
     const custom = matchColorGroup(node, settings.colorGroups);
@@ -377,25 +383,45 @@ export function renderGraphView(ws, host) {
 
   // ------------------------------------------------------------------ layout
 
-  function stopPhysicsLoop() {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+  function stopLayoutWorker(rejectPending = false) {
+    if (layoutQueueTimer) { clearTimeout(layoutQueueTimer); layoutQueueTimer = 0; }
+    if (layoutWorker) {
+      try { layoutWorker.terminate(); } catch { /* already stopped */ }
+      layoutWorker = null;
+    }
+    if (rejectPending && layoutPending) {
+      const pending = layoutPending;
+      layoutPending = null;
+      pending.reject?.(new Error('layout cancelled'));
+    }
+  }
+
+  function setSettled(value) {
+    root.dataset.settled = value ? 'true' : 'false';
+  }
+
+  function decorateLayoutDataset() {
+    root.dataset.layoutWidth = String(layoutMeta.bounds?.width ?? 0);
+    root.dataset.layoutHeight = String(layoutMeta.bounds?.height ?? 0);
+    root.dataset.layoutMs = String(layoutMeta.ms ?? 0);
+    root.dataset.layoutRunner = layoutMeta.runner ?? 'cache';
+    root.dataset.layoutStrategy = layoutMeta.strategy ?? 'seed';
+    root.dataset.layoutCommunities = String(layoutMeta.communities ?? 0);
+    root.dataset.layoutComponents = String(layoutMeta.components ?? 0);
+    root.dataset.layoutOverlaps = String(layoutMeta.overlaps ?? 0);
+    root.dataset.layoutIterations = String(layoutMeta.iterations ?? 0);
   }
 
   function seedNodes(focusId, { resetLayout = false } = {}) {
     graphNodes = new Map();
     const degree = computeDegree(visibleEdges);
     const total = currentView.nodes.length;
-    if (!total) return { hadNew: false };
-    if (resetLayout) POSITION_CACHE.delete(cacheKey);
+    if (!total) { ambientOrder = []; return { hadNew: false, cached: false }; }
+    if (resetLayout) { POSITION_CACHE.delete(cacheKey); LAYOUT_INFO_CACHE.delete(cacheKey); }
     const cached = POSITION_CACHE.get(cacheKey) ?? new Map();
-
     const folders = [...new Set(currentView.nodes.map(node => (node.path || '').split('/')[0] || ''))].sort();
     const folderAngle = new Map();
-    folders.forEach((folder, index) => {
-      folderAngle.set(folder, (index / Math.max(1, folders.length)) * Math.PI * 2);
-    });
-
+    folders.forEach((folder, index) => folderAngle.set(folder, (index / Math.max(1, folders.length)) * Math.PI * 2));
     const ordered = [...currentView.nodes].sort((a, b) => {
       const fa = (a.path || '').split('/')[0] || '';
       const fb = (b.path || '').split('/')[0] || '';
@@ -405,24 +431,20 @@ export function renderGraphView(ws, host) {
       if (db !== da) return db - da;
       return String(a.path || a.node_id).localeCompare(String(b.path || b.node_id));
     });
-
     const isLocal = state.scope === 'local' && Boolean(focusId);
-    const spread = Math.max(170, Math.sqrt(total) * 82);
+    const spread = Math.max(160, Math.sqrt(total) * 82);
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     let neighborIdx = 0;
     const neighborCount = Math.max(1, ordered.length - 1);
     let hadNew = false;
-
     for (let i = 0; i < ordered.length; i += 1) {
       const node = ordered[i];
       const deg = degree.get(node.node_id) ?? 0;
       const folder = (node.path || '').split('/')[0] || '';
       const saved = cached.get(node.node_id);
-      let x2;
-      let y2;
+      let x2; let y2;
       if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
-        x2 = saved.x;
-        y2 = saved.y;
+        x2 = saved.x; y2 = saved.y;
       } else {
         hadNew = true;
         if (isLocal && node.node_id === focusId) {
@@ -430,183 +452,216 @@ export function renderGraphView(ws, host) {
         } else if (isLocal) {
           const angle = (neighborIdx / neighborCount) * Math.PI * 2 + 0.35;
           const dist = Math.max(1, node.hop || 1) * settings.linkDistance * 1.35;
-          x2 = Math.cos(angle) * dist;
-          y2 = Math.sin(angle) * dist;
+          x2 = Math.cos(angle) * dist; y2 = Math.sin(angle) * dist;
         } else if (deg === 0) {
           const angle = (folderAngle.get(folder) ?? 0) + hash01(`${node.node_id}:iso`) * Math.PI * 2;
-          const dist = spread * (0.72 + hash01(`${node.node_id}:isod`) * 0.42);
-          x2 = Math.cos(angle) * dist;
-          y2 = Math.sin(angle) * dist;
+          const dist = spread * (1.08 + hash01(`${node.node_id}:isod`) * 0.24);
+          x2 = Math.cos(angle) * dist; y2 = Math.sin(angle) * dist;
         } else {
           const frac = (i + 0.5) / total;
           const baseAngle = (folderAngle.get(folder) ?? 0) + goldenAngle * i * 0.35;
           const jitter = (hash01(`${node.node_id}:angle`) - 0.5) * 0.9;
           const dist = spread * (0.2 + 0.8 * Math.sqrt(frac)) * (0.86 + hash01(`${node.node_id}:dist`) * 0.28);
-          x2 = Math.cos(baseAngle + jitter) * dist;
-          y2 = Math.sin(baseAngle + jitter) * dist;
+          x2 = Math.cos(baseAngle + jitter) * dist; y2 = Math.sin(baseAngle + jitter) * dist;
         }
       }
       if (isLocal && node.node_id !== focusId) neighborIdx += 1;
       graphNodes.set(node.node_id, {
-        id: node.node_id,
-        node,
-        folder,
-        degree: deg,
-        baseR: baseRadiusFor(deg, total),
+        id: node.node_id, node, folder, degree: deg,
+        baseR: 4,
         fixed2D: isLocal && node.node_id === focusId,
-        x2,
-        y2,
-        vx: 0,
-        vy: 0,
-        fx: 0,
-        fy: 0,
-        sx: 0,
-        sy: 0,
+        x2, y2, vx: 0, vy: 0, sx: 0, sy: 0,
       });
     }
-    return { hadNew };
+    refreshBaseRadii();
+    ambientOrder = [...graphNodes.values()].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    return { hadNew, cached: Boolean(cached.size) };
   }
 
-  // Deterministic, bounded, NaN-safe Obsidian-like force physics. Cooling stops
-  // the simulation; no perpetual animation keeps the layout alive.
-  function stepPhysics(alpha) {
-    const list = [...graphNodes.values()];
-    const total = list.length;
-    if (total <= 1) return 0;
-    for (const item of list) { item.fx = 0; item.fy = 0; }
-    const repelScale = settings.repelForce * 0.08 * alpha;
-    for (let i = 0; i < total; i += 1) {
-      const a = list[i];
-      for (let j = i + 1; j < total; j += 1) {
-        const b = list[j];
-        let dx = b.x2 - a.x2;
-        let dy = b.y2 - a.y2;
-        let d2 = dx * dx + dy * dy;
-        if (d2 < 0.01) {
-          dx = 0.3 + ((i * 7 + j * 3) % 11) * 0.05;
-          dy = 0.2 + ((i * 5 + j * 7) % 9) * 0.05;
-          d2 = dx * dx + dy * dy;
-        }
-        const dist = Math.sqrt(d2);
-        const ux = dx / dist;
-        const uy = dy / dist;
-        const rep = repelScale / Math.max(d2 / 100, 1);
-        a.fx -= ux * rep; a.fy -= uy * rep;
-        b.fx += ux * rep; b.fy += uy * rep;
-        const minDist = a.baseR + b.baseR + 14;
-        if (dist < minDist) {
-          const push = (minDist - dist) * 0.5 * alpha;
-          a.fx -= ux * push; a.fy -= uy * push;
-          b.fx += ux * push; b.fy += uy * push;
-        }
-      }
+  function refreshBaseRadii() {
+    const total = graphNodes.size;
+    if (!total) return;
+    const maxDegree = Math.max(1, ...Array.from(graphNodes.values(), item => item.degree));
+    const density = total <= 30 ? 1 : Math.max(0.82, Math.pow(30 / total, 0.08));
+    const zoom = Math.max(0.006, forceZoom);
+    const size = settings.nodeSize || 1;
+    for (const item of graphNodes.values()) {
+      const norm = maxDegree > 0 ? Math.sqrt(Math.max(0, item.degree) / maxDegree) : 0;
+      const screenRadius = Math.max(1.9, (2.15 + 2.65 * norm) * size * density);
+      item.baseR = screenRadius / zoom;
     }
-    const linkK = settings.linkForce * 0.35;
-    const linkDist = settings.linkDistance;
-    const seenPairs = new Set();
-    for (const edge of visibleEdges) {
-      const pairKey = edge.from_node_id < edge.to_node_id
-        ? `${edge.from_node_id}|${edge.to_node_id}`
-        : `${edge.to_node_id}|${edge.from_node_id}`;
-      if (seenPairs.has(pairKey)) continue;
-      seenPairs.add(pairKey);
-      const a = graphNodes.get(edge.from_node_id);
-      const b = graphNodes.get(edge.to_node_id);
-      if (!a || !b) continue;
-      const dx = b.x2 - a.x2;
-      const dy = b.y2 - a.y2;
-      const dist = Math.hypot(dx, dy) || 1;
-      const force = (dist - linkDist) * linkK * alpha;
-      const ux = dx / dist;
-      const uy = dy / dist;
-      a.fx += ux * force; a.fy += uy * force;
-      b.fx -= ux * force; b.fy -= uy * force;
-    }
-    const centerK = settings.centerForce * 0.05 * alpha;
-    let maxSpeed = 0;
-    for (const item of list) {
-      if (item.fixed2D) {
-        item.vx = 0; item.vy = 0;
-        continue;
-      }
-      const centerFactor = item.degree === 0 ? 6 : 1;
-      const vx = (item.vx + item.fx - item.x2 * centerK * centerFactor) * 0.72;
-      const vy = (item.vy + item.fy - item.y2 * centerK * centerFactor) * 0.72;
-      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
-        item.vx = 0; item.vy = 0;
-        continue;
-      }
-      let speed = Math.hypot(vx, vy);
-      if (speed > 22) {
-        item.vx = (vx / speed) * 22;
-        item.vy = (vy / speed) * 22;
-        speed = 22;
-      } else {
-        item.vx = vx;
-        item.vy = vy;
-      }
-      item.x2 += item.vx;
-      item.y2 += item.vy;
-      if (!Number.isFinite(item.x2) || !Number.isFinite(item.y2)) {
-        item.x2 = hash01(`${item.id}:fallbackx`) * 200 - 100;
-        item.y2 = hash01(`${item.id}:fallbacky`) * 200 - 100;
-        item.vx = 0; item.vy = 0;
-        speed = 0;
-      }
-      maxSpeed = Math.max(maxSpeed, speed);
-    }
-    return maxSpeed;
   }
 
-  function settlePhysics(iterations = 180) {
-    let maxSpeed = 0;
-    for (let i = 0; i < iterations; i += 1) {
-      const alpha = Math.max(0.05, 1 - i / iterations);
-      maxSpeed = stepPhysics(alpha);
-      if (i > 40 && maxSpeed < 0.06) break;
-    }
-    physicsAlpha = 0;
-    physicsSteps = 0;
-    return maxSpeed;
+  function layoutSignature(input, focusId) {
+    let hash = 2166136261;
+    const mix = value => {
+      const text = String(value);
+      for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+    };
+    mix(state.scope || 'global');
+    mix(focusId || '');
+    const sortedIds = [...(input.ids ?? [])].sort();
+    for (const id of sortedIds) { mix(id); mix('|'); }
+    mix(`pairs:${input.pairs?.length ?? 0}`);
+    for (const [a, b] of input.pairs ?? []) { mix(a); mix(','); mix(b); mix(';'); }
+    mix(`force:${settings.linkDistance}:${settings.repelForce}:${settings.linkForce}:${settings.centerForce}`);
+    return `${hash >>> 0}`;
   }
 
-  function ensurePhysicsLoop() {
-    if (destroyed || raf) return;
-    raf = requestAnimationFrame(stepPhysicsAnimation);
+  function layoutOptionsFor(input) {
+    return {
+      linkDistance: settings.linkDistance,
+      repelForce: settings.repelForce,
+      linkForce: settings.linkForce,
+      centerForce: settings.centerForce,
+      communityGravity: 1.4,
+      iterations: Math.min(220, Math.max(70, Math.round(70 + 22 * Math.log2(Math.max(2, input.ids.length))))),
+    };
   }
 
-  function stepPhysicsAnimation() {
-    raf = 0;
-    if (destroyed || !stage) return;
-    if (physicsAlpha <= 0.04) {
-      physicsAlpha = 0;
-      cachePositions(cacheKey, graphNodes);
-      render();
-      return;
+  function applyLayoutResult(result, { input, signature, runner }) {
+    if (destroyed) return;
+    if (input.ids.length !== graphNodes.size) return;
+    const positions = result.positions ?? [];
+    for (let i = 0; i < input.ids.length; i += 1) {
+      const item = graphNodes.get(input.ids[i]);
+      if (!item) continue;
+      const x = Number(positions[i * 2]);
+      const y = Number(positions[i * 2 + 1]);
+      item.x2 = Number.isFinite(x) ? x : 0;
+      item.y2 = Number.isFinite(y) ? y : 0;
     }
-    const speed = stepPhysics(physicsAlpha);
-    physicsAlpha *= 0.94;
-    physicsSteps += 1;
+    layoutMeta = {
+      strategy: result.communityCount > 0 ? 'community-force-bh' : 'force-bh',
+      runner,
+      communities: result.communityCount ?? 0,
+      components: result.componentCount ?? 0,
+      isolates: result.isolateCount ?? 0,
+      iterations: result.metrics?.iterations ?? 0,
+      overlaps: result.metrics?.overlaps ?? 0,
+      ms: Math.round(result.metrics?.durationMs ?? 0),
+      edgeLengthMedian: Math.round(result.metrics?.edgeLengthMedian ?? 0),
+      bounds: result.bounds ? { width: Math.round(result.bounds.width), height: Math.round(result.bounds.height) } : null,
+    };
+    decorateLayoutDataset();
+    fitForce2D();
+    cachePositions(cacheKey, graphNodes);
+    cacheLayoutInfo(cacheKey, {
+      signature,
+      metrics: { ...layoutMeta },
+      raw: {
+        componentCount: result.componentCount ?? 0,
+        communityCount: result.communityCount ?? 0,
+        isolateCount: result.isolateCount ?? 0,
+        componentSizes: result.componentSizes?.slice(0, 12) ?? [],
+        communitySizes: result.communitySizes?.slice(0, 12) ?? [],
+      },
+    });
+    applyGeometry();
     render();
-    if (physicsAlpha > 0.045 && speed > 0.06 && physicsSteps < 160) {
-      raf = requestAnimationFrame(stepPhysicsAnimation);
-    } else {
-      physicsAlpha = 0;
-      cachePositions(cacheKey, graphNodes);
-      render();
+    setSettled(true);
+    updateDiagnostics();
+  }
+
+  function runLayoutMainThread(payload, generation, runner = 'main-fallback') {
+    try {
+      const result = computeGraphLayout(payload.input, payload.options);
+      if (generation !== layoutGeneration || destroyed) return;
+      layoutPending = null;
+      applyLayoutResult(result, { input: payload.input, signature: payload.signature, runner });
+    } catch (error) {
+      if (generation !== layoutGeneration || destroyed) return;
+      layoutPending = null;
+      layoutMeta.strategy = 'error';
+      root.dataset.layoutRunner = runner;
+      setSettled(true);
+      console.warn('MindSpace graph layout failed', error);
     }
   }
 
-  function reheatPhysics(alpha = 0.55) {
-    if (reducedMotion() || graphNodes.size > 180) {
-      settlePhysics(graphNodes.size > 180 ? 70 : 120);
-      cachePositions(cacheKey, graphNodes);
-      render();
+  function requestLayoutWithInput(input, signature) {
+    if (destroyed || !stage) return;
+    layoutGeneration += 1;
+    const generation = layoutGeneration;
+    if (layoutPending) {
+      stopLayoutWorker(false);
+      layoutPending = null;
+    }
+    const options = layoutOptionsFor(input);
+    layoutPending = { generation, input, signature, options };
+    setSettled(false);
+    root.dataset.layoutRunner = 'pending';
+    if (typeof Worker === 'undefined') {
+      layoutPending.runner = 'main';
+      layoutPending.options = options;
+      const payload = { input, options, signature };
+      setTimeout(() => runLayoutMainThread(payload, generation, 'main'), 0);
       return;
     }
-    physicsAlpha = Math.max(physicsAlpha, alpha);
-    physicsSteps = 0;
-    ensurePhysicsLoop();
+    try {
+      if (!layoutWorker) {
+        layoutWorker = new Worker(new URL('./graph-layout-worker.mjs', import.meta.url), { type: 'module', name: 'mindspace-graph-layout' });
+        layoutWorker.onmessage = event => {
+          const message = event?.data;
+          if (!message || message.generation !== layoutGeneration || destroyed) return;
+          if (message.type === 'error') {
+            const failed = layoutPending;
+            stopLayoutWorker(false);
+            layoutPending = null;
+            if (failed) runLayoutMainThread({ input: failed.input, options: failed.options, signature: failed.signature }, layoutGeneration, 'main-fallback');
+            return;
+          }
+          if (message.type === 'result') {
+            const pending = layoutPending;
+            layoutPending = null;
+            if (!pending) return;
+            applyLayoutResult(message.result, { input: pending.input, signature: pending.signature, runner: 'worker' });
+          }
+        };
+        layoutWorker.onerror = () => {
+          const failed = layoutPending;
+          stopLayoutWorker(false);
+          layoutPending = null;
+          if (failed) runLayoutMainThread({ input: failed.input, options: failed.options, signature: failed.signature }, layoutGeneration, 'main-fallback');
+        };
+      }
+      layoutPending.runner = 'worker';
+      layoutWorker.postMessage({
+        type: 'layout',
+        generation,
+        input: { ids: input.ids, pairs: input.pairs, degree: input.degree },
+        options,
+      });
+    } catch (error) {
+      stopLayoutWorker(false);
+      layoutPending = { generation, input, signature, options, runner: 'main' };
+      runLayoutMainThread({ input, options, signature }, generation, 'main');
+    }
+  }
+
+  function queueLayout({ reset = false, resetView = false } = {}) {
+    if (destroyed || !stage) return;
+    if (layoutQueueTimer) clearTimeout(layoutQueueTimer);
+    layoutQueueTimer = setTimeout(() => {
+      layoutQueueTimer = 0;
+      if (destroyed) return;
+      rebuildGraph({ resetViewState: resetView, forceLayout: true, resetLayoutPositions: reset });
+    }, 110);
+  }
+
+  function requestFreshLayout({ resetView = false } = {}) {
+    if (destroyed || !stage) return;
+    const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId || null) : null;
+    POSITION_CACHE.delete(cacheKey);
+    LAYOUT_INFO_CACHE.delete(cacheKey);
+    seedNodes(focusId, { resetLayout: false });
+    const input = createLayoutInput(currentView.nodes, currentView.edges);
+    const signature = layoutSignature(input, focusId);
+    renderElements();
+    requestLayoutWithInput(input, signature);
   }
 
   function measureStage() {
@@ -625,40 +680,61 @@ export function renderGraphView(ws, host) {
       panX = stageSize.width / 2;
       panY = stageSize.height / 2;
       forceZoom = 1;
+      refreshBaseRadii();
       return;
     }
     let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
     for (const item of graphNodes.values()) {
-      const pad = Math.max(18, item.baseR + 16);
-      minX = Math.min(minX, item.x2 - pad);
-      maxX = Math.max(maxX, item.x2 + pad);
-      minY = Math.min(minY, item.y2 - pad);
-      maxY = Math.max(maxY, item.y2 + pad);
+      minX = Math.min(minX, item.x2);
+      maxX = Math.max(maxX, item.x2);
+      minY = Math.min(minY, item.y2);
+      maxY = Math.max(maxY, item.y2);
     }
-    const pad = graphNodes.size <= 12 ? 64 : 44;
+    const pad = graphNodes.size <= 12 ? 64 : 42;
     const w = Math.max(120, maxX - minX);
     const h = Math.max(120, maxY - minY);
     const maxFit = graphNodes.size <= 24 ? PLACEMENT_LIMITS.maxFitSmall : PLACEMENT_LIMITS.maxFitLarge;
     const fit = Math.min((stageSize.width - pad * 2) / w, (stageSize.height - pad * 2) / h);
-    forceZoom = Math.max(0.28, Math.min(maxFit, Number.isFinite(fit) ? fit : 1));
+    forceZoom = Math.max(0.004, Math.min(maxFit, Number.isFinite(fit) ? fit : 1));
     panX = stageSize.width / 2 - ((minX + maxX) / 2) * forceZoom;
     panY = stageSize.height / 2 - ((minY + maxY) / 2) * forceZoom;
+    refreshBaseRadii();
   }
 
   function zoomBy(factor, anchorX = stageSize.width / 2, anchorY = stageSize.height / 2) {
     const oldZoom = forceZoom;
-    const nextZoom = Math.max(0.25, Math.min(3.5, oldZoom * factor));
+    const nextZoom = Math.max(0.006, Math.min(4.0, oldZoom * factor));
     const worldX = (anchorX - panX) / oldZoom;
     const worldY = (anchorY - panY) / oldZoom;
     forceZoom = nextZoom;
     panX = anchorX - worldX * nextZoom;
     panY = anchorY - worldY * nextZoom;
-    render();
+    renderViewOnly({ zoomChanged: true });
+    root.dataset.zoom = forceZoom.toFixed(2);
   }
 
   function resetView() {
     fitForce2D();
+    applyGeometry();
     render();
+  }
+
+  function renderViewOnly({ zoomChanged = false } = {}) {
+    if (!svg || destroyed) return;
+    updateCamera({ syncPoints: zoomChanged });
+    if (zoomChanged) {
+      const query = searchQuery.trim().toLowerCase();
+      renderLabels({
+        query,
+        matched: matchSetFor(query),
+        hoveredId,
+        hoverNeighbors: hoveredId ? neighborsOf(hoveredId) : new Set(),
+        selectedNodeId,
+        selectNeighbors: selectedNodeId ? neighborsOf(selectedNodeId) : new Set(),
+        focusId: state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null,
+      });
+    }
+    root.dataset.zoom = forceZoom.toFixed(2);
   }
 
   // ------------------------------------------------------------------ render
@@ -693,13 +769,29 @@ export function renderGraphView(ws, host) {
     return matched;
   }
 
-  function updateCamera() {
+  function updateCamera({ syncPoints = true } = {}) {
     if (!camera) return;
-    camera.setAttribute('transform', `translate(${panX.toFixed(2)} ${panY.toFixed(2)}) scale(${forceZoom.toFixed(4)})`);
-    for (const item of graphNodes.values()) {
-      item.sx = panX + item.x2 * forceZoom;
-      item.sy = panY + item.y2 * forceZoom;
+    // The camera transform is the committed view. During an active pan the
+    // HTML wrapper (panLayer) carries a compositor-only translate delta and
+    // the camera transform is committed once at pointerup.
+    if (panLayer && panLayer.style.transform) panLayer.style.transform = '';
+    const transform = `translate(${panX.toFixed(2)} ${panY.toFixed(2)}) scale(${forceZoom.toFixed(4)})`;
+    if (camera.getAttribute('transform') !== transform) camera.setAttribute('transform', transform);
+    if (syncPoints) {
+      for (const item of graphNodes.values()) {
+        item.sx = panX + item.x2 * forceZoom;
+        item.sy = panY + item.y2 * forceZoom;
+      }
     }
+  }
+
+  function schedulePanRender() {
+    if (panFrame || destroyed) return;
+    panFrame = requestAnimationFrame(() => {
+      panFrame = 0;
+      if (destroyed || !panLayer || !dragState || dragState.mode !== 'pan') return;
+      panLayer.style.transform = `translate(${(panX - dragState.origPanX).toFixed(2)}px, ${(panY - dragState.origPanY).toFixed(2)}px)`;
+    });
   }
 
   function render() {
@@ -710,19 +802,94 @@ export function renderGraphView(ws, host) {
     const hoverNeighbors = hoveredId ? neighborsOf(hoveredId) : new Set();
     const selectNeighbors = selectedNodeId ? neighborsOf(selectedNodeId) : new Set();
     const focusId = state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null;
-
     renderEdges({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, selectedEdgeId });
     renderNodes({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, focusId });
     renderLabels({ query, matched, hoveredId, hoverNeighbors, selectedNodeId, selectNeighbors, focusId });
     renderEdgeCard();
-    root.dataset.settled = physicsAlpha > 0.05 ? 'false' : 'true';
+    setSettled(!layoutPending);
     root.dataset.zoom = forceZoom.toFixed(2);
     root.dataset.totalIndexed = String(state.graph?.total_nodes ?? currentFull.nodes.length);
     root.dataset.returnedNodes = String(state.graph?.nodes?.length ?? currentFull.nodes.length);
+    root.dataset.totalEdges = String(state.graph?.total_edges ?? currentFull.edges.length);
+    root.dataset.sampled = state.graph?.sampled ? 'true' : 'false';
+    root.dataset.totalComponents = String(state.graph?.total_components ?? '');
+    root.dataset.returnedComponents = String(state.graph?.returned_components ?? '');
     const realRendered = currentView.nodes.filter(node => !node.stub).length;
     root.dataset.renderedNodes = String(realRendered);
     root.dataset.renderedStubs = String(currentView.nodes.length - realRendered);
     root.dataset.renderedEdges = String(currentView.edges.length);
+  }
+
+  function edgeBaseCoords(entry) {
+    const edge = entry.edge;
+    const from = graphNodes.get(edge.from_node_id);
+    const to = graphNodes.get(edge.to_node_id);
+    if (!from || !to) return null;
+    const dx = to.x2 - from.x2;
+    const dy = to.y2 - from.y2;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const offset = entry.offset;
+    return {
+      dx, dy, dist,
+      x1: from.x2 + nx * offset,
+      y1: from.y2 + ny * offset,
+      x2: to.x2 + nx * offset,
+      y2: to.y2 + ny * offset,
+    };
+  }
+
+  function applyGeometry() {
+    if (!svg || destroyed) return;
+    const zoom = Math.max(0.006, forceZoom);
+    for (const [id, entry] of nodeElements) {
+      const item = graphNodes.get(id);
+      if (!item) continue;
+      entry.group.setAttribute('transform', `translate(${item.x2.toFixed(2)} ${item.y2.toFixed(2)})`);
+      entry.circle.setAttribute('r', item.baseR.toFixed(2));
+      entry.halo.setAttribute('r', (item.baseR + 4 / zoom).toFixed(2));
+      entry.hit.setAttribute('r', (item.baseR + 0.6 / zoom).toFixed(2));
+      entry.scaled = false;
+    }
+    for (const entry of edgeElements.values()) {
+      const coords = edgeBaseCoords(entry);
+      if (!coords) continue;
+      entry.base = coords;
+      const { x1, y1, x2, y2 } = coords;
+      for (const target of [entry.line, entry.hit]) {
+        if (!target) continue;
+        target.setAttribute('x1', x1.toFixed(2));
+        target.setAttribute('y1', y1.toFixed(2));
+        target.setAttribute('x2', x2.toFixed(2));
+        target.setAttribute('y2', y2.toFixed(2));
+      }
+      entry.line.removeAttribute('marker-end');
+      entry.arrowShown = false;
+    }
+  }
+
+  function updateDraggedNodeGeometry(nodeId) {
+    const item = graphNodes.get(nodeId);
+    const entry = nodeElements.get(nodeId);
+    if (!item || !entry) return;
+    entry.group.setAttribute('transform', `translate(${item.x2.toFixed(2)} ${item.y2.toFixed(2)})`);
+    for (const edgeEntry of edgeElements.values()) {
+      if (edgeEntry.edge.from_node_id !== nodeId && edgeEntry.edge.to_node_id !== nodeId) continue;
+      const coords = edgeBaseCoords(edgeEntry);
+      if (!coords) continue;
+      edgeEntry.base = coords;
+      edgeEntry.arrowShown = false;
+      for (const target of [edgeEntry.line, edgeEntry.hit]) {
+        if (!target) continue;
+        target.setAttribute('x1', coords.x1.toFixed(2));
+        target.setAttribute('y1', coords.y1.toFixed(2));
+        target.setAttribute('x2', coords.x2.toFixed(2));
+        target.setAttribute('y2', coords.y2.toFixed(2));
+      }
+      edgeEntry.line.removeAttribute('marker-end');
+    }
+    updateCamera();
   }
 
   function renderEdges({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, selectedEdgeId: selectedEdge }) {
@@ -734,16 +901,6 @@ export function renderGraphView(ws, host) {
       const from = graphNodes.get(edge.from_node_id);
       const to = graphNodes.get(edge.to_node_id);
       if (!from || !to) continue;
-      const dx = to.x2 - from.x2;
-      const dy = to.y2 - from.y2;
-      const dist = Math.hypot(dx, dy) || 1;
-      const nx = -dy / dist;
-      const ny = dx / dist;
-      const offset = entry.offset;
-      let x1 = from.x2 + nx * offset;
-      let y1 = from.y2 + ny * offset;
-      let x2 = to.x2 + nx * offset;
-      let y2 = to.y2 + ny * offset;
       const isHoverEdge = Boolean(hover) && (edge.from_node_id === hover || edge.to_node_id === hover);
       const isSelEdge = Boolean(selected) && (edge.from_node_id === selected || edge.to_node_id === selected);
       const isPickedEdge = edge.edge_id === selectedEdge;
@@ -751,25 +908,28 @@ export function renderGraphView(ws, host) {
       const queryEdge = hasQuery && matched.has(edge.from_node_id) && matched.has(edge.to_node_id);
       const isDim = (highlightId && !isActive) || (hasQuery && !queryEdge && !isActive);
       const needsArrow = Boolean(settings.showArrows) || (isActive && edge.kind === 'relation') || isPickedEdge;
-      if (needsArrow) {
-        const padEnd = to.baseR + 2.5;
-        if (dist > padEnd + 6) {
-          x2 -= (dx / dist) * padEnd;
-          y2 -= (dy / dist) * padEnd;
+      const coords = entry.base ?? edgeBaseCoords(entry);
+      if (!coords) continue;
+      if (needsArrow !== entry.arrowShown) {
+        let { x1, y1, x2, y2 } = coords;
+        if (needsArrow) {
+          const padEnd = to.baseR + 2.5;
+          if (coords.dist > padEnd + 6) {
+            x2 -= (coords.dx / coords.dist) * padEnd;
+            y2 -= (coords.dy / coords.dist) * padEnd;
+          }
         }
+        for (const target of [entry.line, entry.hit]) {
+          if (!target) continue;
+          target.setAttribute('x1', x1.toFixed(2));
+          target.setAttribute('y1', y1.toFixed(2));
+          target.setAttribute('x2', x2.toFixed(2));
+          target.setAttribute('y2', y2.toFixed(2));
+        }
+        entry.arrowShown = needsArrow;
       }
-      entry.line.setAttribute('x1', x1.toFixed(2));
-      entry.line.setAttribute('y1', y1.toFixed(2));
-      entry.line.setAttribute('x2', x2.toFixed(2));
-      entry.line.setAttribute('y2', y2.toFixed(2));
-      if (entry.hit) {
-        entry.hit.setAttribute('x1', x1.toFixed(2));
-        entry.hit.setAttribute('y1', y1.toFixed(2));
-        entry.hit.setAttribute('x2', x2.toFixed(2));
-        entry.hit.setAttribute('y2', y2.toFixed(2));
-      }
-      const category = edgeCategory(edge);
       if (needsArrow) {
+        const category = edgeCategory(edge);
         entry.line.setAttribute('marker-end', `url(#ms-arrow-${category === 'semantic' ? 'semantic' : category === 'source' ? 'source' : 'wikilink'})`);
       } else {
         entry.line.removeAttribute('marker-end');
@@ -780,9 +940,13 @@ export function renderGraphView(ws, host) {
       entry.line.classList.toggle('ms-gedge-match', queryEdge && !isDim);
 
       const semanticColor = edge.kind === 'relation' ? SEMANTIC_COLORS[edge.relation_type] : null;
-      if (semanticColor && isActive) entry.line.style.stroke = semanticColor;
-      else if (semanticColor && queryEdge) entry.line.style.stroke = semanticColor;
-      else entry.line.style.removeProperty('stroke');
+      let stroke = '';
+      if (semanticColor && (isActive || queryEdge)) stroke = semanticColor;
+      if (entry.lastStroke !== stroke) {
+        if (stroke) entry.line.style.stroke = stroke;
+        else entry.line.style.removeProperty('stroke');
+        entry.lastStroke = stroke;
+      }
 
       let opacity;
       if (isPickedEdge) opacity = 0.92;
@@ -790,8 +954,10 @@ export function renderGraphView(ws, host) {
       else if (isDim) opacity = 0.05;
       else if (queryEdge) opacity = 0.48;
       else opacity = edge.kind === 'relation' ? 0.32 : edge.kind === 'source' ? 0.26 : 0.18;
-      entry.line.style.strokeOpacity = opacity.toFixed(3);
-      entry.line.style.strokeWidth = `${(isPickedEdge ? baseWidth * 2 : isActive ? baseWidth * 1.5 : baseWidth).toFixed(2)}px`;
+      const opacityText = opacity.toFixed(3);
+      if (entry.lastOpacity !== opacityText) { entry.line.style.strokeOpacity = opacityText; entry.lastOpacity = opacityText; }
+      const widthText = `${(isPickedEdge ? baseWidth * 2 : isActive ? baseWidth * 1.5 : baseWidth).toFixed(2)}px`;
+      if (entry.lastWidth !== widthText) { entry.line.style.strokeWidth = widthText; entry.lastWidth = widthText; }
     }
   }
 
@@ -809,18 +975,23 @@ export function renderGraphView(ws, host) {
       const isDim = (Boolean(hover) && !isHover && !isNeighbor && !isSelected)
         || (hasQuery && !isMatch && !isHover && !isSelected);
       const scale = isHover ? 1.28 : isSelected ? 1.16 : isFocus ? 1.12 : 1;
-      const radius = Math.max(2, item.baseR * scale);
-      entry.group.setAttribute('transform', `translate(${item.x2.toFixed(2)} ${item.y2.toFixed(2)})`);
-      entry.circle.setAttribute('r', radius.toFixed(2));
-      entry.halo.setAttribute('r', (radius + 4).toFixed(2));
-      entry.hit.setAttribute('r', (radius + 9).toFixed(2));
+      if (scale !== 1) {
+        entry.circle.setAttribute('r', (item.baseR * scale).toFixed(2));
+        entry.halo.setAttribute('r', (item.baseR * scale + 4 / Math.max(0.006, forceZoom)).toFixed(2));
+        entry.scaled = true;
+      } else if (entry.scaled) {
+        entry.circle.setAttribute('r', item.baseR.toFixed(2));
+        entry.halo.setAttribute('r', (item.baseR + 4 / Math.max(0.006, forceZoom)).toFixed(2));
+        entry.scaled = false;
+      }
       const highlight = isHover || isSelected || isMatch || isFocus;
       let opacity;
       if (highlight) opacity = 1;
       else if (isNeighbor || isSelNeighbor) opacity = 0.94;
       else if (isDim) opacity = 0.16;
       else opacity = 0.9;
-      entry.group.style.opacity = opacity.toFixed(3);
+      const opacityText = opacity.toFixed(3);
+      if (entry.lastOpacity !== opacityText) { entry.group.style.opacity = opacityText; entry.lastOpacity = opacityText; }
       entry.group.classList.toggle('ms-hovered', isHover);
       entry.group.classList.toggle('ms-neighbor', isNeighbor || isSelNeighbor);
       entry.group.classList.toggle('selected', isSelected);
@@ -828,17 +999,20 @@ export function renderGraphView(ws, host) {
       entry.group.classList.toggle('ms-match', isMatch);
       entry.group.classList.toggle('ms-dim', isDim);
       const color = resolveNodeColor(item.node);
-      if (color) {
-        entry.group.classList.add('ms-colored');
-        entry.group.style.setProperty('--folder-color', color);
-      } else {
-        entry.group.classList.remove('ms-colored');
-        entry.group.style.removeProperty('--folder-color');
+      if (entry.lastColor !== color) {
+        if (color) {
+          entry.group.classList.add('ms-colored');
+          entry.group.style.setProperty('--folder-color', color);
+        } else {
+          entry.group.classList.remove('ms-colored');
+          entry.group.style.removeProperty('--folder-color');
+        }
+        entry.lastColor = color;
       }
     }
   }
 
-  function renderLabels({ query, matched, hoveredId: hover, hoverNeighbors, selectedNodeId: selected, selectNeighbors, focusId }) {
+  function renderLabels({ query = '', matched = new Set(), hoveredId: hover = null, hoverNeighbors = new Set(), selectedNodeId: selected = null, selectNeighbors = new Set(), focusId = null } = {}) {
     if (!labelsLayer) return;
     const mode = settings.showLabels || 'auto';
     if (mode === 'none') {
@@ -848,20 +1022,21 @@ export function renderGraphView(ws, host) {
     }
     const placedBoxes = [];
     const shown = new Map();
+    const zoom = Math.max(0.006, forceZoom);
     const tryPlace = (id, opacity, emphasis, checkOverlap = true) => {
       if (shown.has(id)) return false;
       const item = graphNodes.get(id);
-      const entry = labelElements.get(id);
-      if (!item || !entry) return false;
-      const screenRadius = Math.max(2, item.baseR * forceZoom);
-      if (item.sx < -60 || item.sx > stageSize.width + 60 || item.sy < -30 || item.sy > stageSize.height + 30) return false;
+      if (!item) return false;
+      const sx = panX + item.x2 * zoom;
+      const sy = panY + item.y2 * zoom;
+      if (sx < -70 || sx > stageSize.width + 70 || sy < -36 || sy > stageSize.height + 36) return false;
+      const screenRadius = Math.max(2, item.baseR * zoom);
       const text = truncate(item.node.title || item.node.node_id, emphasis ? 24 : 18);
       const fontSize = emphasis ? 12 : 11;
       const width = estimateLabelWidth(text, fontSize);
-      const height = fontSize + 4;
-      const lx = item.sx;
-      let ly = item.sy + screenRadius + 13;
-      if (ly > stageSize.height - 6) ly = item.sy - screenRadius - 7;
+      const lx = sx;
+      let ly = sy + screenRadius + 12;
+      if (ly > stageSize.height - 6) ly = sy - screenRadius - 6;
       const box = { x1: lx - width * 0.5, x2: lx + width * 0.5, y1: ly - fontSize, y2: ly + 3 };
       if (checkOverlap) {
         for (const other of placedBoxes) {
@@ -869,11 +1044,10 @@ export function renderGraphView(ws, host) {
         }
       }
       placedBoxes.push(box);
-      shown.set(id, { opacity, emphasis, text, lx, ly });
+      shown.set(id, { opacity, emphasis, text, lx, ly, fontSize });
       return true;
     };
 
-    // Focus states always win: hovered, selected, local centre, search hits.
     if (hover) tryPlace(hover, 1, true, false);
     if (selected) tryPlace(selected, 1, true, true);
     if (focusId) tryPlace(focusId, 1, true, true);
@@ -884,7 +1058,6 @@ export function renderGraphView(ws, host) {
         .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
       for (const item of matches.slice(0, 10)) tryPlace(item.id, 1, true, true);
     }
-
     const neighborSet = hover ? hoverNeighbors : (selected ? selectNeighbors : null);
     if (neighborSet && neighborSet.size) {
       const neighbors = [...neighborSet]
@@ -900,34 +1073,64 @@ export function renderGraphView(ws, host) {
 
     const isAll = mode === 'always';
     const threshold = settings.textFadeThreshold || 1.55;
-    const showAmbient = isAll || (mode === 'auto' && forceZoom >= threshold && !query);
-    if (showAmbient) {
-      const zoomFade = isAll
-        ? 0.92
-        : Math.max(0.18, Math.min(0.94, (forceZoom - threshold + 0.35) / Math.max(0.35, threshold * 0.8)));
-      const density = settings.labelDensity || 1;
-      const cap = isAll
-        ? Math.max(1, Math.round(graphNodes.size * Math.min(1, density)))
-        : Math.max(2, Math.round((graphNodes.size <= 30 ? 10 : graphNodes.size <= 100 ? 16 : 24) * density));
-      const candidates = [...graphNodes.values()].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    const density = settings.labelDensity || 1;
+    if (isAll) {
+      const cap = Math.min(280, Math.max(1, Math.round(graphNodes.size * Math.min(1, density))));
       let placed = 0;
-      for (const item of candidates) {
+      for (const item of ambientOrder) {
+        if (placed >= cap) break;
+        if (tryPlace(item.id, 0.92, false, true)) placed += 1;
+      }
+    } else if (mode === 'auto' && !query) {
+      const fitMode = zoom < threshold;
+      const cap = Math.max(1, Math.round(Math.min(
+        graphNodes.size,
+        fitMode
+          ? (graphNodes.size <= 30 ? graphNodes.size : graphNodes.size <= 200 ? 20 : 18)
+          : (graphNodes.size <= 30 ? graphNodes.size : graphNodes.size <= 200 ? 50 : 90),
+      ) * density * (fitMode ? 1 : Math.min(1.6, zoom / Math.max(0.1, threshold)))));
+      const zoomFade = fitMode ? 0.88 : 0.96;
+      let placed = 0;
+      for (const item of ambientOrder) {
         if (placed >= cap) break;
         if (tryPlace(item.id, zoomFade, false, true)) placed += 1;
       }
     }
 
-    for (const [id, entry] of labelElements) {
-      const spec = shown.get(id);
-      if (!spec) { entry.text.style.display = 'none'; continue; }
+    for (const [id, spec] of shown) {
+      let entry = labelElements.get(id);
+      if (!entry) {
+        const text = svgNode('text', { class: 'ms-glabel', 'text-anchor': 'middle', 'data-node-id': id });
+        entry = { text, currentText: '' };
+        labelElements.set(id, entry);
+      }
+      if (!entry.attached) {
+        labelsLayer.append(entry.text);
+        entry.attached = true;
+      }
+      const wx = (spec.lx - panX) / zoom;
+      const wy = (spec.ly - panY) / zoom;
       entry.text.style.display = '';
-      entry.text.setAttribute('x', spec.lx.toFixed(1));
-      entry.text.setAttribute('y', spec.ly.toFixed(1));
+      entry.text.setAttribute('x', wx.toFixed(2));
+      entry.text.setAttribute('y', wy.toFixed(2));
+      entry.text.style.fontSize = `${(spec.fontSize / zoom).toFixed(3)}px`;
+      entry.text.style.strokeWidth = `${(3 / zoom).toFixed(3)}px`;
       entry.text.style.opacity = spec.opacity.toFixed(3);
       entry.text.classList.toggle('ms-glabel-emphasis', spec.emphasis);
       if (entry.currentText !== spec.text) {
         entry.text.textContent = spec.text;
         entry.currentText = spec.text;
+      }
+    }
+    for (const [id, entry] of labelElements) {
+      if (!shown.has(id) && entry.attached) entry.text.style.display = 'none';
+    }
+    if (labelElements.size > 220) {
+      for (const [id, entry] of labelElements) {
+        if (labelElements.size <= 160) break;
+        if (shown.has(id)) continue;
+        entry.text.remove();
+        labelElements.delete(id);
       }
     }
     root.dataset.visibleLabels = String(shown.size);
@@ -969,14 +1172,6 @@ export function renderGraphView(ws, host) {
         class: `ms-gedge ms-gedge-${category}${edge.dangling ? ' ms-gedge-dangling' : ''}`,
         'data-edge-id': edge.edge_id,
       });
-      const title = svgNode('title');
-      const fromTitle = nodeById.get(edge.from_node_id)?.title ?? edge.from_node_id;
-      const toTitle = nodeById.get(edge.to_node_id)?.title ?? edge.to_node_id;
-      title.textContent = edge.kind === 'relation'
-        ? `${fromTitle} → ${toTitle} · ${relationTypeLabel(edge.relation_type)}`
-        : edge.kind === 'source'
-          ? `来源：${fromTitle} → ${toTitle}`
-          : `双链：${fromTitle} → ${toTitle}`;
       const hit = svgNode('line', {
         class: 'ms-gedge-hit',
         'data-edge-id': edge.edge_id,
@@ -986,7 +1181,6 @@ export function renderGraphView(ws, host) {
         hideContextMenu();
         selectEdge(edge.edge_id);
       });
-      line.append(title);
       line.addEventListener('click', event => {
         event.stopPropagation();
         hideContextMenu();
@@ -1011,9 +1205,7 @@ export function renderGraphView(ws, host) {
       const hit = svgNode('circle', { class: 'ms-gnode-hit', r: (item.baseR + 9).toFixed(2) });
       const halo = svgNode('circle', { class: 'ms-gnode-halo', r: (item.baseR + 4).toFixed(2) });
       const circle = svgNode('circle', { class: 'ms-gnode-shape', r: item.baseR.toFixed(2) });
-      const nodeTitle = svgNode('title');
-      nodeTitle.textContent = `${node.title}${node.path ? ` · ${node.path}` : ''}`;
-      group.append(hit, halo, circle, nodeTitle);
+      group.append(hit, halo, circle);
 
       group.addEventListener('pointerenter', event => {
         if (dragState?.moved) return;
@@ -1049,18 +1241,13 @@ export function renderGraphView(ws, host) {
       group.addEventListener('keydown', event => handleNodeKey(event, node));
 
       nodesLayer.append(group);
-      nodeElements.set(node.node_id, { node, group, circle, halo, hit });
-
-      const shortTitle = truncate(node.title, 18);
-      const label = svgNode('text', { class: 'ms-glabel', 'text-anchor': 'middle', 'data-node-id': node.node_id });
-      label.textContent = shortTitle;
-      label.style.display = 'none';
-      labelsLayer.append(label);
-      labelElements.set(node.node_id, { text: label, currentText: shortTitle, shortTitle });
+      nodeElements.set(node.node_id, { node, group, circle, halo, hit, scaled: false, lastOpacity: '', lastColor: null });
     }
     root.dataset.mode = 'force';
     root.dataset.labels = settings.showLabels;
     root.dataset.arrows = settings.showArrows ? 'true' : 'false';
+    stage?.classList.toggle('ms-graph-dense', graphNodes.size > 600);
+    applyGeometry();
     render();
   }
 
@@ -1613,8 +1800,8 @@ export function renderGraphView(ws, host) {
     };
 
     addSlider(displaySec, 'nodeSize', '节点大小', 0.6, 2.0, 0.05, value => `${Math.round(value * 100)}%`, () => {
-      const total = graphNodes.size;
-      for (const item of graphNodes.values()) item.baseR = baseRadiusFor(item.degree, total);
+      refreshBaseRadii();
+      applyGeometry();
       render();
     });
     addSlider(displaySec, 'linkThickness', '连线粗细', 0.4, 2.5, 0.1, value => value.toFixed(1), () => render());
@@ -1623,10 +1810,10 @@ export function renderGraphView(ws, host) {
 
     // 4. Forces and layout.
     const forcesSec = section('布局与力学', false);
-    addSlider(forcesSec, 'centerForce', '中心力', 0.004, 0.12, 0.004, value => value.toFixed(3), () => reheatPhysics(0.45));
-    addSlider(forcesSec, 'repelForce', '斥力', 120, 1200, 20, value => String(Math.round(value)), () => reheatPhysics(0.45));
-    addSlider(forcesSec, 'linkForce', '连接力', 0.02, 0.24, 0.01, value => value.toFixed(2), () => reheatPhysics(0.45));
-    addSlider(forcesSec, 'linkDistance', '连线距离', 40, 220, 5, value => String(Math.round(value)), () => reheatPhysics(0.45));
+    addSlider(forcesSec, 'centerForce', '中心力', 0.004, 0.12, 0.004, value => value.toFixed(3), () => queueLayout());
+    addSlider(forcesSec, 'repelForce', '斥力', 120, 1200, 20, value => String(Math.round(value)), () => queueLayout());
+    addSlider(forcesSec, 'linkForce', '连接力', 0.02, 0.24, 0.01, value => value.toFixed(2), () => queueLayout());
+    addSlider(forcesSec, 'linkDistance', '连线距离', 40, 220, 5, value => String(Math.round(value)), () => queueLayout());
 
     const reduceRow = el('label', 'ms-graph-check');
     const reduceToggle = el('input');
@@ -1635,8 +1822,6 @@ export function renderGraphView(ws, host) {
     reduceToggle.addEventListener('change', () => {
       settings.reduceMotion = reduceToggle.checked;
       storeSettings(settings);
-      if (reduceToggle.checked) stopPhysicsLoop();
-      else if (physicsAlpha > 0.05) ensurePhysicsLoop();
     });
     reduceRow.append(reduceToggle, el('span', undefined, '减少动效'));
     forcesSec.append(reduceRow);
@@ -1648,12 +1833,7 @@ export function renderGraphView(ws, host) {
     const relayoutBtn = el('button', 'button ghost small', '重新布局');
     relayoutBtn.type = 'button';
     relayoutBtn.addEventListener('click', () => {
-      POSITION_CACHE.delete(cacheKey);
-      const { hadNew } = seedNodes(state.scope === 'local' ? (state.focusId || state.selectedNodeId) : null, { resetLayout: true });
-      if (hadNew || graphNodes.size) settlePhysics(graphNodes.size > 180 ? 80 : 160);
-      cachePositions(cacheKey, graphNodes);
-      fitForce2D();
-      render();
+      requestFreshLayout({ resetView: true });
     });
     const resetDefaultBtn = el('button', 'button ghost small', '恢复默认');
     resetDefaultBtn.type = 'button';
@@ -1662,8 +1842,13 @@ export function renderGraphView(ws, host) {
       Object.assign(settings, defaultGraphSettings());
       storeSettings(settings);
       POSITION_CACHE.delete(cacheKey);
+      LAYOUT_INFO_CACHE.delete(cacheKey);
       paintRoot();
     });
+    const diagSec = section('数据与布局', false);
+    const diagHost = el('div', 'ms-graph-diagnostics');
+    diagHost.setAttribute('aria-label', '图谱数据与布局诊断');
+    diagSec.append(diagHost);
     actions.append(resetViewBtn, relayoutBtn, resetDefaultBtn);
     panel.append(actions);
     return panel;
@@ -1671,9 +1856,8 @@ export function renderGraphView(ws, host) {
 
   // ----------------------------------------------------------------- lifecycle
 
-  function rebuildGraph({ resetViewState = false } = {}) {
+  function rebuildGraph({ resetViewState = false, forceLayout = false, resetLayoutPositions = false } = {}) {
     if (destroyed || !stage) return;
-    stopPhysicsLoop();
     hideContextMenu();
     const data = fullGraphData();
     currentFull = data.full;
@@ -1695,20 +1879,42 @@ export function renderGraphView(ws, host) {
 
     const spaceKey = ws.state.spaceId ?? ws.spaceField?.()?.space_id ?? '';
     const nextCacheKey = `${spaceKey}|${state.scope || 'global'}|${focusId || ''}|${state.scope === 'local' ? settings.localDepth : ''}`;
-    if (resetViewState || cacheKey !== nextCacheKey) {
-      cacheKey = nextCacheKey;
-    }
+    if (cacheKey !== nextCacheKey) cacheKey = nextCacheKey;
     measureStage();
-    const { hadNew } = seedNodes(focusId, { resetLayout: resetViewState });
-    if (hadNew || resetViewState) {
-      settlePhysics(graphNodes.size > 180 ? 80 : 180);
+    if (resetLayoutPositions) {
+      POSITION_CACHE.delete(cacheKey);
+      LAYOUT_INFO_CACHE.delete(cacheKey);
     }
-    if (resetViewState || hadNew) fitForce2D();
-    cachePositions(cacheKey, graphNodes);
+    seedNodes(focusId, { resetLayout: false });
+    fitForce2D();
     renderElements();
     renderLegend();
     updateStatsLine();
     updateEmptyState();
+    updateDiagnostics();
+
+    if (!currentView.nodes.length) {
+      layoutMeta = { strategy: 'empty', runner: 'none', communities: 0, components: 0, isolates: 0, iterations: 0, overlaps: 0, ms: 0 };
+      decorateLayoutDataset();
+      render();
+      setSettled(true);
+      return;
+    }
+    const input = createLayoutInput(currentView.nodes, currentView.edges);
+    const signature = layoutSignature(input, focusId);
+    const cachedInfo = forceLayout ? null : LAYOUT_INFO_CACHE.get(cacheKey);
+    if (cachedInfo && cachedInfo.signature === signature && POSITION_CACHE.has(cacheKey)) {
+      layoutMeta = { ...cachedInfo.metrics, runner: 'cache' };
+      decorateLayoutDataset();
+      root.dataset.layoutRunner = 'cache';
+      fitForce2D();
+      applyGeometry();
+      render();
+      setSettled(true);
+      updateDiagnostics();
+      return;
+    }
+    requestLayoutWithInput(input, signature);
   }
 
   function updateEmptyState() {
@@ -1730,27 +1936,65 @@ export function renderGraphView(ws, host) {
   function updateStatsLine() {
     const stats = root.querySelector('.ms-graph-stats');
     if (!stats) return;
-    const { base, focusId } = fullGraphData();
-    const dedupNote = currentView.dedupedCount > 0 ? ` · 合并重复 ${currentView.dedupedCount} 条` : '';
-    if (state.scope === 'local') {
-      stats.textContent = focusId
-        ? `局部图谱（${settings.localDepth} 层） · ${currentView.nodes.length} 个节点 · ${currentView.edges.length} 条边${dedupNote}`
-        : '局部图谱 · 请先选择一个节点';
-      return;
-    }
-    const returned = base.nodes?.length ?? currentFull.nodes.length;
+    const base = state.graph ?? {};
+    const returned = base.nodes?.length ?? currentView.nodes.length;
     const totalIndexed = Number(base.total_nodes ?? returned);
     const realRendered = currentView.nodes.filter(node => !node.stub).length;
-    const stubs = currentView.nodes.length - realRendered;
-    const stubNote = stubs > 0 ? ` · ${stubs} 个未解析目标` : '';
-    const truncated = Boolean(base.truncated) || returned < totalIndexed;
-    if (truncated) {
-      stats.textContent = `已索引 ${formatCount(totalIndexed)} 个节点 · 已返回 ${formatCount(returned)} · 当前渲染 ${formatCount(realRendered)} 个节点 / ${formatCount(currentView.edges.length)} 条边${stubNote}${dedupNote}（按渲染上限展示；可用搜索定位全部笔记，或打开局部图谱）`;
-      stats.title = '节点数超过有界渲染上限；未返回的节点仍可通过搜索或局部图谱访问。';
+    const edgesRendered = currentView.edges.length;
+    const dedupNote = currentView.dedupedCount > 0 ? ` · 合并重复 ${currentView.dedupedCount} 条` : '';
+    if (state.scope === 'local') {
+      const focusId = state.focusId || state.selectedNodeId || ws.state.lastNoteId || null;
+      stats.textContent = focusId
+        ? `局部图谱（${settings.localDepth} 层） · ${formatCount(currentView.nodes.length)} 个节点 · ${formatCount(edgesRendered)} 条边${dedupNote}`
+        : '局部图谱 · 请先选择一个节点';
+      stats.title = '';
       return;
     }
-    stats.textContent = `${formatCount(realRendered)} 个节点 · ${formatCount(currentView.edges.length)} 条边${stubNote}${dedupNote} · 滚轮缩放 · 拖空白平移 · 拖节点微调 · 右键节点更多操作`;
-    stats.title = '';
+    const sampled = Boolean(base.sampled) || Boolean(base.truncated) || returned < totalIndexed;
+    const filtered = realRendered < returned;
+    const shown = formatCount(realRendered);
+    const denominator = formatCount(sampled || filtered ? totalIndexed : returned);
+    const sampledNote = sampled ? ' · 代表性抽样' : '';
+    const filterNote = filtered && !sampled ? ' · 当前筛选' : '';
+    stats.textContent = `显示 ${shown} / ${denominator} 个节点 · ${formatCount(edgesRendered)} 条边${sampledNote}${filterNote}`;
+    const detail = [
+      `已索引 ${formatCount(totalIndexed)} 个节点`,
+      `已返回 ${formatCount(returned)} 个节点`,
+      `当前渲染 ${formatCount(realRendered)} 个节点 / ${formatCount(edgesRendered)} 条边`,
+      `总关系 ${formatCount(Number(base.total_edges ?? edgesRendered))} 条`,
+      `抽样策略 ${base.sampling_strategy || 'full'}`,
+      `连通分量 ${formatCount(base.returned_components ?? '')} / ${formatCount(base.total_components ?? '')}`,
+      `合并重复 ${formatCount(currentView.dedupedCount || 0)} 条`,
+      '详细诊断见设置面板「数据与布局」',
+    ].join(' · ');
+    stats.title = detail;
+  }
+
+  function updateDiagnostics() {
+    if (!root || destroyed) return;
+    const hostNode = root.querySelector('.ms-graph-diagnostics');
+    if (!hostNode) return;
+    const base = state.graph ?? {};
+    const rows = [
+      ['索引节点', formatCount(Number(base.total_nodes ?? 0))],
+      ['查询返回', formatCount(Number(base.nodes?.length ?? 0))],
+      ['当前渲染', `${formatCount(currentView.nodes.filter(node => !node.stub).length)} / ${formatCount(currentView.edges.length)} 边`],
+      ['全图关系', formatCount(Number(base.total_edges ?? 0))],
+      ['抽样策略', base.sampling_strategy || 'full'],
+      ['连通分量', `${base.returned_components ?? '—'} / ${base.total_components ?? '—'}`],
+      ['布局社区', String(layoutMeta.communities ?? 0)],
+      ['布局耗时', `${layoutMeta.ms ?? 0} ms`],
+      ['布局线程', layoutMeta.runner || 'pending'],
+      ['布局迭代', String(layoutMeta.iterations ?? 0)],
+      ['重叠对', String(layoutMeta.overlaps ?? 0)],
+      ['可见标签', root.dataset.visibleLabels ?? '0'],
+    ];
+    hostNode.replaceChildren();
+    for (const [label, value] of rows) {
+      const row = el('div', 'ms-graph-diag-row');
+      row.append(el('span', undefined, label), el('b', undefined, value));
+      hostNode.append(row);
+    }
   }
 
   function startNodeDrag(event, nodeId) {
@@ -1791,6 +2035,7 @@ export function renderGraphView(ws, host) {
     stage = null;
     svg = null;
     camera = null;
+    panLayer = null;
     edgesLayer = null;
     nodesLayer = null;
     labelsLayer = null;
@@ -2006,9 +2251,11 @@ export function renderGraphView(ws, host) {
     edgesLayer = svgNode('g', { class: 'ms-edges' });
     nodesLayer = svgNode('g', { class: 'ms-nodes' });
     labelsLayer = svgNode('g', { class: 'ms-labels' });
-    camera.append(edgesLayer, nodesLayer);
-    svg.append(camera, labelsLayer);
-    stage.append(svg);
+    camera.append(edgesLayer, nodesLayer, labelsLayer);
+    svg.append(camera);
+    panLayer = el('div', 'ms-graph-pan');
+    panLayer.append(svg);
+    stage.append(panLayer);
 
     tooltip = el('div', 'ms-graph-tooltip');
     tooltip.hidden = true;
@@ -2055,6 +2302,7 @@ export function renderGraphView(ws, host) {
     topSettingsBtn.addEventListener('click', () => {
       settingsPanel.hidden = !settingsPanel.hidden;
       topSettingsBtn.setAttribute('aria-expanded', String(!settingsPanel.hidden));
+      if (!settingsPanel.hidden) updateDiagnostics();
     });
 
     root.addEventListener('pointerdown', event => {
@@ -2066,7 +2314,7 @@ export function renderGraphView(ws, host) {
       if (containsToolbarRect(event.target)) return;
       event.preventDefault();
       hideContextMenu();
-      const rect = svg.getBoundingClientRect();
+      const rect = stage.getBoundingClientRect();
       const step = event.ctrlKey ? 0.008 : 0.0015;
       const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
       zoomBy(Math.exp(-delta * step), event.clientX - rect.left, event.clientY - rect.top);
@@ -2110,16 +2358,16 @@ export function renderGraphView(ws, host) {
       if (dragState.mode === 'pan') {
         panX = dragState.origPanX + (event.clientX - dragState.startX);
         panY = dragState.origPanY + (event.clientY - dragState.startY);
-        render();
+        schedulePanRender();
       } else if (dragState.mode === 'node' && dragState.nodeId) {
         const item = graphNodes.get(dragState.nodeId);
         if (!item) return;
-        const rect = svg.getBoundingClientRect();
+        const rect = stage.getBoundingClientRect();
         item.x2 = (event.clientX - rect.left - panX) / forceZoom;
         item.y2 = (event.clientY - rect.top - panY) / forceZoom;
         item.vx = 0; item.vy = 0;
         item.fixed2D = true;
-        render();
+        updateDraggedNodeGeometry(dragState.nodeId);
       }
     });
 
@@ -2135,7 +2383,8 @@ export function renderGraphView(ws, host) {
         if (drag.moved) {
           if (item && !isFocus) item.fixed2D = false;
           cachePositions(cacheKey, graphNodes);
-          reheatPhysics(0.24);
+          applyGeometry();
+          render();
           return;
         }
         if (item) {
@@ -2145,7 +2394,13 @@ export function renderGraphView(ws, host) {
         return;
       }
       if (drag.mode === 'pan') {
-        if (drag.moved) return;
+        if (panFrame) { cancelAnimationFrame(panFrame); panFrame = 0; }
+        if (panLayer) panLayer.style.transform = '';
+        if (drag.moved) {
+          updateCamera({ syncPoints: true });
+          render();
+          return;
+        }
         hideContextMenu();
         hideSearchResults();
         if (selectedNodeId || selectedEdgeId) clearSelection();
@@ -2165,6 +2420,7 @@ export function renderGraphView(ws, host) {
       if (!containsToolbarRect(event.target)) {
         event.preventDefault();
         fitForce2D();
+        applyGeometry();
         render();
       }
     });
@@ -2200,13 +2456,16 @@ export function renderGraphView(ws, host) {
       if (Math.abs(box.width - stageSize.width) < 12 && Math.abs(box.height - stageSize.height) < 12) return;
       measureStage();
       fitForce2D();
+      applyGeometry();
       render();
     });
     observer.observe(stage);
   }
 
   function destroyStage() {
-    stopPhysicsLoop();
+    if (panFrame) { cancelAnimationFrame(panFrame); panFrame = 0; }
+    layoutGeneration += 1;
+    stopLayoutWorker(true);
     if (searchDebounce) clearTimeout(searchDebounce);
     if (globalSearchDebounce) clearTimeout(globalSearchDebounce);
     if (toastTimer) clearTimeout(toastTimer);

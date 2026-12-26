@@ -209,8 +209,8 @@ function validMindspaceCommand(command){
         &&msOptional(command,'limit',value=>Number.isInteger(value)&&value>=1&&value<=100);
     case 'query_mind_space_graph':
       return msBase(command,[],['max_nodes','max_edges'])
-        && msOptional(command,'max_nodes',value=>Number.isInteger(value)&&value>=1&&value<=300)
-        && msOptional(command,'max_edges',value=>Number.isInteger(value)&&value>=1&&value<=600);
+        && msOptional(command,'max_nodes',value=>Number.isInteger(value)&&value>=1&&value<=2000)
+        && msOptional(command,'max_edges',value=>Number.isInteger(value)&&value>=1&&value<=6000);
     case 'list_mind_space_proposals':
       return msPage(command,[],['state'])
         && msOptional(command,'state',msFilter);

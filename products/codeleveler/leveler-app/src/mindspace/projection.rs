@@ -843,6 +843,218 @@ pub(crate) fn search_nodes(
     })
 }
 
+const GRAPH_WIKILINK_READ_LIMIT: usize = 1_000_000;
+
+struct GraphEdgeCandidate {
+    from_idx: usize,
+    to_idx: Option<usize>,
+    relation_idx: Option<usize>,
+    edge_id: String,
+    kind: &'static str,
+    from_node_id: String,
+    to_node_id: String,
+    relation_type: Option<String>,
+    status: Option<String>,
+    dangling: bool,
+    sources: Vec<String>,
+}
+
+fn graph_components(adjacency: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let count = adjacency.len();
+    let mut component_of = vec![usize::MAX; count];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for start in 0..count {
+        if component_of[start] != usize::MAX {
+            continue;
+        }
+        let component_id = components.len();
+        let mut stack = vec![start];
+        component_of[start] = component_id;
+        let mut members = Vec::new();
+        while let Some(current) = stack.pop() {
+            members.push(current);
+            for &neighbor in &adjacency[current] {
+                if component_of[neighbor] == usize::MAX {
+                    component_of[neighbor] = component_id;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        members.sort_unstable();
+        components.push(members);
+    }
+    (component_of, components)
+}
+
+fn best_degree_member(members: &[usize], degree: &[u32]) -> usize {
+    let mut best = members[0];
+    for &member in &members[1..] {
+        if degree[member] > degree[best] || (degree[member] == degree[best] && member < best) {
+            best = member;
+        }
+    }
+    best
+}
+
+/// Select a bounded representative node set. Small budgets keep the historical
+/// degree-ordered slice; larger budgets guarantee one node per connected
+/// component (all isolates when they fit), then seed deterministic strata
+/// across the remaining graph and expand each seed with a bounded BFS so
+/// local structure survives instead of an arbitrary high-degree slice.
+fn graph_select_nodes(
+    max_nodes: usize,
+    degree: &[u32],
+    adjacency: &[Vec<usize>],
+    components: &[Vec<usize>],
+) -> Vec<bool> {
+    let total = degree.len();
+    let mut selected = vec![false; total];
+    if total <= max_nodes {
+        selected.fill(true);
+        return selected;
+    }
+    if max_nodes < 8 || max_nodes < components.len().saturating_mul(2) {
+        let mut order: Vec<usize> = (0..total).collect();
+        order.sort_by(|&left, &right| {
+            degree[right]
+                .cmp(&degree[left])
+                .then_with(|| left.cmp(&right))
+        });
+        for index in order.into_iter().take(max_nodes) {
+            selected[index] = true;
+        }
+        return selected;
+    }
+
+    let mut selected_count = 0usize;
+    // 1. Component coverage: keep at least one real node per connected component.
+    if components.len() <= max_nodes {
+        for members in components {
+            let best = best_degree_member(members, degree);
+            if !selected[best] {
+                selected[best] = true;
+                selected_count += 1;
+            }
+        }
+    } else {
+        let mut order: Vec<usize> = (0..components.len()).collect();
+        order.sort_by(|&left, &right| {
+            components[right]
+                .len()
+                .cmp(&components[left].len())
+                .then_with(|| left.cmp(&right))
+        });
+        for component_id in order.into_iter().take(max_nodes) {
+            let members = &components[component_id];
+            let best = best_degree_member(members, degree);
+            if !selected[best] {
+                selected[best] = true;
+                selected_count += 1;
+            }
+        }
+    }
+    if selected_count >= max_nodes {
+        return selected;
+    }
+
+    // 2. Deterministic strata seeds: spread expansion across paths/spaces and
+    // prefer the strongest hub inside each stratum.
+    let remaining = max_nodes - selected_count;
+    let target_seeds = (max_nodes / 16).clamp(1, remaining.min(128));
+    let candidates: Vec<usize> = (0..total).filter(|&index| !selected[index]).collect();
+    let strata = target_seeds.min(candidates.len());
+    let mut seeds: Vec<usize> = Vec::new();
+    for stratum in 0..strata {
+        let low = stratum * candidates.len() / strata;
+        let high = (stratum + 1) * candidates.len() / strata;
+        if low >= high {
+            continue;
+        }
+        let mut best = candidates[low];
+        for &index in &candidates[low + 1..high] {
+            if degree[index] > degree[best] || (degree[index] == degree[best] && index < best) {
+                best = index;
+            }
+        }
+        if !selected[best] {
+            selected[best] = true;
+            selected_count += 1;
+            seeds.push(best);
+            if selected_count >= max_nodes {
+                return selected;
+            }
+        }
+    }
+
+    // 3. Bounded BFS expansion from each seed with a fair per-seed quota, then
+    // round-robin leftovers. Every edge used here is a real active graph edge.
+    let mut frontiers: Vec<std::collections::VecDeque<usize>> = seeds
+        .iter()
+        .map(|&seed| std::collections::VecDeque::from(adjacency[seed].clone()))
+        .collect();
+    let left = max_nodes - selected_count;
+    let seed_count = seeds.len().max(1);
+    let base_quota = left / seed_count;
+    let extra_quota = left % seed_count;
+    for (seed_index, frontier) in frontiers.iter_mut().enumerate() {
+        let mut quota = base_quota + usize::from(seed_index < extra_quota);
+        while quota > 0 && selected_count < max_nodes {
+            let Some(node) = frontier.pop_front() else {
+                break;
+            };
+            if selected[node] {
+                continue;
+            }
+            selected[node] = true;
+            selected_count += 1;
+            quota -= 1;
+            for &neighbor in &adjacency[node] {
+                if !selected[neighbor] {
+                    frontier.push_back(neighbor);
+                }
+            }
+        }
+    }
+    let mut progressed = true;
+    while selected_count < max_nodes && progressed {
+        progressed = false;
+        for frontier in frontiers.iter_mut() {
+            if selected_count >= max_nodes {
+                break;
+            }
+            while let Some(node) = frontier.pop_front() {
+                if selected[node] {
+                    continue;
+                }
+                selected[node] = true;
+                selected_count += 1;
+                progressed = true;
+                for &neighbor in &adjacency[node] {
+                    if !selected[neighbor] {
+                        frontier.push_back(neighbor);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // 4. Last resort when the reachable frontiers were exhausted early.
+    if selected_count < max_nodes {
+        let mut order: Vec<usize> = (0..total).filter(|&index| !selected[index]).collect();
+        order.sort_by(|&left, &right| {
+            degree[right]
+                .cmp(&degree[left])
+                .then_with(|| left.cmp(&right))
+        });
+        for index in order.into_iter().take(max_nodes - selected_count) {
+            selected[index] = true;
+            selected_count += 1;
+        }
+    }
+    selected
+}
+
 pub(crate) fn graph(
     service: &MindSpaceService,
     max_nodes: u16,
@@ -851,101 +1063,66 @@ pub(crate) fn graph(
     let space_id = service.space().space_id.clone();
     let max_nodes = max_nodes.clamp(1, MINDSPACE_GRAPH_NODE_MAX) as usize;
     let max_edges = max_edges.clamp(1, MINDSPACE_GRAPH_EDGE_MAX) as usize;
-    let all_nodes = service
+    let mut all_nodes = service
         .state()
         .list_nodes(&space_id, false)
         .map_err(|error| error.to_string())?;
+    all_nodes.retain(|node| node.status != NodeStatus::Deleted);
+    all_nodes.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.node_id.cmp(&right.node_id))
+    });
+    let total_nodes = all_nodes.len();
+    let index_of: std::collections::HashMap<&str, usize> = all_nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.node_id.as_str(), index))
+        .collect();
     let index =
         leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
             .map_err(|error| error.to_string())?;
     let wikilinks = index
-        .resolved_wikilink_pairs(&space_id, max_edges.saturating_mul(8).min(8192))
+        .resolved_wikilink_pairs(&space_id, GRAPH_WIKILINK_READ_LIMIT.saturating_add(1))
         .map_err(|error| error.to_string())?;
-    let relations = service
+    if wikilinks.len() > GRAPH_WIKILINK_READ_LIMIT {
+        return Err("MindSpace graph exceeds the supported wikilink limit".to_owned());
+    }
+    let mut relations = service
         .state()
         .list_relations(&space_id)
         .map_err(|error| error.to_string())?;
+    relations.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
 
-    // Compute degree over valid edges so bounded selection keeps connected
-    // structure instead of an arbitrary alphabetical slice of paths.
-    let active_nodes: BTreeMap<&str, &Node> = all_nodes
-        .iter()
-        .filter(|node| node.status != NodeStatus::Deleted)
-        .map(|node| (node.node_id.as_str(), node))
-        .collect();
-    let total_nodes = active_nodes.len() as u64;
-    let mut degree: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut degree: Vec<u32> = vec![0; total_nodes];
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); total_nodes];
     let mut total_edges = 0u64;
-    for relation in &relations {
-        if relation.status == leveler_mindspace::model::RelationStatus::Deleted
-            || relation.from_node_id == relation.to_node_id
-        {
-            continue;
-        }
-        if !active_nodes.contains_key(relation.from_node_id.as_str()) {
-            continue;
-        }
-        total_edges += 1;
-        if active_nodes.contains_key(relation.to_node_id.as_str()) {
-            *degree.entry(relation.from_node_id.as_str()).or_insert(0) += 1;
-            *degree.entry(relation.to_node_id.as_str()).or_insert(0) += 1;
-        }
-    }
-    for (from, to) in &wikilinks {
-        if from == to {
-            continue;
-        }
-        if !active_nodes.contains_key(from.as_str()) || !active_nodes.contains_key(to.as_str()) {
-            continue;
-        }
-        total_edges += 1;
-        *degree.entry(from.as_str()).or_insert(0) += 1;
-        *degree.entry(to.as_str()).or_insert(0) += 1;
-    }
+    let mut candidates: Vec<GraphEdgeCandidate> = Vec::new();
 
-    let mut sorted: Vec<&Node> = active_nodes.values().copied().collect();
-    sorted.sort_by(|left, right| {
-        let dl = degree.get(left.node_id.as_str()).copied().unwrap_or(0);
-        let dr = degree.get(right.node_id.as_str()).copied().unwrap_or(0);
-        dr.cmp(&dl)
-            .then_with(|| left.path.cmp(&right.path))
-            .then_with(|| left.node_id.cmp(&right.node_id))
-    });
-    let truncated_nodes = sorted.len() > max_nodes;
-    let selected: Vec<&Node> = sorted.into_iter().take(max_nodes).collect();
-    let included: BTreeSet<&str> = selected.iter().map(|node| node.node_id.as_str()).collect();
-    let nodes: Vec<UiMindSpaceGraphNode> = selected
-        .iter()
-        .map(|node| UiMindSpaceGraphNode {
-            node_id: node.node_id.clone(),
-            path: node.path.clone(),
-            title: node.title.clone(),
-            node_type: node.node_type.clone(),
-            status: node.status.as_str().to_owned(),
-            trust: node.trust.as_str().to_owned(),
-            content_hash: node.content_hash.clone(),
-            revision_id: node.current_revision_id.clone(),
-        })
-        .collect();
-    let mut candidate_edges: Vec<UiMindSpaceGraphEdge> = Vec::new();
-    for relation in relations {
+    for (relation_idx, relation) in relations.iter().enumerate() {
         if relation.status == leveler_mindspace::model::RelationStatus::Deleted
             || relation.from_node_id == relation.to_node_id
         {
             continue;
         }
-        if !included.contains(relation.from_node_id.as_str()) {
+        let Some(&from_idx) = index_of.get(relation.from_node_id.as_str()) else {
             continue;
+        };
+        let to_idx = index_of.get(relation.to_node_id.as_str()).copied();
+        total_edges += 1;
+        if let Some(target_idx) = to_idx {
+            degree[from_idx] += 1;
+            degree[target_idx] += 1;
+            adjacency[from_idx].push(target_idx);
+            adjacency[target_idx].push(from_idx);
         }
-        let target_exists = active_nodes.contains_key(relation.to_node_id.as_str());
-        let dangling = !target_exists;
-        if !dangling && !included.contains(relation.to_node_id.as_str()) {
-            continue;
-        }
-        candidate_edges.push(UiMindSpaceGraphEdge {
+        let dangling = to_idx.is_none();
+        candidates.push(GraphEdgeCandidate {
+            from_idx,
+            to_idx,
+            relation_idx: Some(relation_idx),
+            kind: "relation",
             edge_id: format!("rel:{}", relation.relation_id),
-            kind: "relation".to_owned(),
-            relation_id: Some(relation.relation_id.clone()),
             from_node_id: relation.from_node_id.clone(),
             to_node_id: relation.to_node_id.clone(),
             relation_type: Some(relation.relation_type.as_str().to_owned()),
@@ -954,41 +1131,143 @@ pub(crate) fn graph(
             sources: relation.sources.clone(),
         });
     }
-    for (from, to) in wikilinks {
+    for (from, to) in &wikilinks {
         if from == to {
             continue;
         }
-        if !included.contains(from.as_str()) || !included.contains(to.as_str()) {
+        let (Some(&from_idx), Some(&to_idx)) =
+            (index_of.get(from.as_str()), index_of.get(to.as_str()))
+        else {
             continue;
-        }
-        candidate_edges.push(UiMindSpaceGraphEdge {
+        };
+        total_edges += 1;
+        degree[from_idx] += 1;
+        degree[to_idx] += 1;
+        adjacency[from_idx].push(to_idx);
+        adjacency[to_idx].push(from_idx);
+        candidates.push(GraphEdgeCandidate {
+            from_idx,
+            to_idx: Some(to_idx),
+            relation_idx: None,
+            kind: "wikilink",
             edge_id: format!("wl:{from}:{to}"),
-            kind: "wikilink".to_owned(),
-            relation_id: None,
-            from_node_id: from,
-            to_node_id: to,
+            from_node_id: from.clone(),
+            to_node_id: to.clone(),
             relation_type: None,
             status: None,
             dangling: false,
             sources: Vec::new(),
         });
     }
-    candidate_edges.sort_by(|left, right| {
+    for neighbors in adjacency.iter_mut() {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+
+    let (_component_of, components) = graph_components(&adjacency);
+    let total_components = components.len() as u32;
+    let selected = graph_select_nodes(max_nodes, &degree, &adjacency, &components);
+    let selected_nodes: Vec<usize> = (0..total_nodes).filter(|&index| selected[index]).collect();
+    let returned_components = components
+        .iter()
+        .filter(|members| members.iter().any(|&member| selected[member]))
+        .count() as u32;
+
+    let mut nodes: Vec<UiMindSpaceGraphNode> = selected_nodes
+        .iter()
+        .map(|&index| {
+            let node = &all_nodes[index];
+            UiMindSpaceGraphNode {
+                node_id: node.node_id.clone(),
+                path: node.path.clone(),
+                title: node.title.clone(),
+                node_type: node.node_type.clone(),
+                status: node.status.as_str().to_owned(),
+                trust: node.trust.as_str().to_owned(),
+                content_hash: node.content_hash.clone(),
+                revision_id: node.current_revision_id.clone(),
+            }
+        })
+        .collect();
+    nodes.sort_by(|left, right| {
+        let left_index = index_of.get(left.node_id.as_str()).copied().unwrap_or(0);
+        let right_index = index_of.get(right.node_id.as_str()).copied().unwrap_or(0);
+        degree[right_index]
+            .cmp(&degree[left_index])
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.node_id.cmp(&right.node_id))
+    });
+
+    let mut edges: Vec<UiMindSpaceGraphEdge> = candidates
+        .into_iter()
+        .filter(|edge| {
+            if !selected[edge.from_idx] {
+                return false;
+            }
+            match edge.to_idx {
+                Some(target_idx) => selected[target_idx],
+                None => edge.dangling,
+            }
+        })
+        .map(|edge| match edge.relation_idx {
+            Some(relation_idx) => {
+                let relation = &relations[relation_idx];
+                UiMindSpaceGraphEdge {
+                    edge_id: edge.edge_id,
+                    kind: edge.kind.to_owned(),
+                    relation_id: Some(relation.relation_id.clone()),
+                    from_node_id: edge.from_node_id,
+                    to_node_id: edge.to_node_id,
+                    relation_type: edge.relation_type,
+                    status: edge.status,
+                    dangling: edge.dangling,
+                    sources: edge.sources,
+                }
+            }
+            None => UiMindSpaceGraphEdge {
+                edge_id: edge.edge_id,
+                kind: edge.kind.to_owned(),
+                relation_id: None,
+                from_node_id: edge.from_node_id,
+                to_node_id: edge.to_node_id,
+                relation_type: None,
+                status: None,
+                dangling: false,
+                sources: Vec::new(),
+            },
+        })
+        .collect();
+    edges.sort_by(|left, right| {
         left.edge_id
             .cmp(&right.edge_id)
             .then_with(|| left.kind.cmp(&right.kind))
     });
-    let truncated_edges = candidate_edges.len() > max_edges;
-    let edges = candidate_edges.into_iter().take(max_edges).collect();
+    let truncated_edges = edges.len() > max_edges;
+    if truncated_edges {
+        edges.truncate(max_edges);
+    }
+    let truncated_nodes = nodes.len() < total_nodes;
+    let sampled = truncated_nodes || truncated_edges;
+    let sampling_strategy = if !sampled {
+        "full"
+    } else if truncated_nodes {
+        "representative_bfs"
+    } else {
+        "edge_capped"
+    };
     Ok(UiMindSpaceGraph {
         space_id,
         nodes,
         edges,
         node_limit: max_nodes as u32,
         edge_limit: max_edges as u32,
-        total_nodes,
+        total_nodes: total_nodes as u64,
         total_edges,
-        truncated: truncated_nodes || truncated_edges,
+        truncated: sampled,
+        sampled,
+        sampling_strategy: sampling_strategy.to_owned(),
+        total_components,
+        returned_components,
     })
 }
 
@@ -2371,6 +2650,102 @@ mod graph_projection_tests {
                 .filter(|edge| edge.kind == "wikilink")
                 .count(),
             1
+        );
+    }
+    #[test]
+    fn graph_representative_sampling_keeps_components_hubs_and_valid_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let state = dir.path().join("state");
+        let mut config = MindSpaceConfig::for_paths(vault, state);
+        config.enabled = true;
+        let space = init_space(&config, "Graph Sampling", SpaceKind::Personal).unwrap();
+        let home = config.vault_path.join("Home.md");
+        if home.exists() {
+            fs::remove_file(home).unwrap();
+        }
+        fs::create_dir_all(config.vault_path.join("03-Knowledge")).unwrap();
+        fs::create_dir_all(config.vault_path.join("04-Resources")).unwrap();
+        fs::write(
+            config.vault_path.join("03-Knowledge/Hub.md"),
+            note("# Hub\n\nCore hub note.\n"),
+        )
+        .unwrap();
+        for index in 1..=8 {
+            fs::write(
+                config
+                    .vault_path
+                    .join(format!("03-Knowledge/Leaf-{index}.md")),
+                note(&format!("# Leaf {index}\n\n[[Hub]]\n")),
+            )
+            .unwrap();
+        }
+        for index in 1..=4 {
+            let body = if index < 4 {
+                format!("# Chain {index}\n\n[[Chain {}]]\n", index + 1)
+            } else {
+                format!("# Chain {index}\n\nend\n")
+            };
+            fs::write(
+                config
+                    .vault_path
+                    .join(format!("03-Knowledge/Chain-{index}.md")),
+                note(&body),
+            )
+            .unwrap();
+        }
+        for index in 1..=5 {
+            fs::write(
+                config
+                    .vault_path
+                    .join(format!("04-Resources/Isolate-{index}.md")),
+                note(&format!("# Isolate {index}\n\nlonely\n")),
+            )
+            .unwrap();
+        }
+        let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+        service.reconcile().unwrap();
+
+        let full = graph(&service, 500, 1000).unwrap();
+        assert!(!full.sampled, "full graph must not report sampling");
+        assert_eq!(full.sampling_strategy, "full");
+        assert_eq!(full.total_nodes, 18);
+        assert_eq!(full.nodes.len(), 18);
+        assert_eq!(full.total_components, 7);
+        assert_eq!(full.returned_components, 7);
+
+        let sampled = graph(&service, 14, 1000).unwrap();
+        assert!(sampled.sampled);
+        assert!(sampled.truncated);
+        assert_eq!(sampled.sampling_strategy, "representative_bfs");
+        assert_eq!(sampled.total_nodes, 18);
+        assert_eq!(sampled.nodes.len(), 14);
+        assert_eq!(sampled.total_components, 7);
+        assert_eq!(
+            sampled.returned_components, 7,
+            "every component, including each isolate, keeps a representative node"
+        );
+        assert!(
+            sampled.nodes.iter().any(|node| node.title == "Hub"),
+            "the strongest hub in a component must survive sampling"
+        );
+        let included: std::collections::BTreeSet<&str> = sampled
+            .nodes
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect();
+        for edge in &sampled.edges {
+            assert!(included.contains(edge.from_node_id.as_str()));
+            assert!(included.contains(edge.to_node_id.as_str()));
+        }
+        assert!(
+            sampled
+                .nodes
+                .iter()
+                .filter(|node| node.path.contains("Isolate-"))
+                .count()
+                == 5,
+            "isolated notes are preserved as their own components"
         );
     }
 }
