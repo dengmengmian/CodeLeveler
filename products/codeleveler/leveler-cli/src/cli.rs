@@ -3367,7 +3367,7 @@ pub enum BotCommand {
         /// Allowed MCP server name (repeatable). Omitted grants no MCP.
         #[arg(long = "mcp", value_name = "NAME")]
         mcp: Vec<String>,
-        /// MindSpace read prefix, relative to the Vault (repeatable). Default `*`.
+        /// MindSpace read prefix, relative to the Vault (repeatable). Default none.
         #[arg(long = "knowledge-read", value_name = "PREFIX")]
         knowledge_read: Vec<String>,
         /// MindSpace write prefix, relative to the Vault (repeatable). Default none.
@@ -3378,6 +3378,9 @@ pub enum BotCommand {
         no_knowledge: bool,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Show one Bot by id or exact name.
     Show {
@@ -3602,6 +3605,9 @@ pub enum BotAutomationCommand {
         allow_external_side_effects: bool,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Update an automation rule under its observed version.
     Update {
@@ -3746,6 +3752,9 @@ pub enum BotAutomationCommand {
         reason: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// List recent entries of the Bot's durable event inbox.
     Events {
@@ -3810,6 +3819,15 @@ pub enum BotTaskCommand {
         workspace: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
+        /// Require a relative file in the bound task workspace (repeatable).
+        #[arg(long = "accept-workspace-file", value_name = "PATH")]
+        workspace_files: Vec<String>,
+        /// Minimum size for each required workspace file, in bytes (default 1).
+        #[arg(long, requires = "workspace_files")]
+        min_bytes: Option<u64>,
     },
     /// Show one task with its Workers, pending items and completion record.
     Show {
@@ -3835,6 +3853,12 @@ pub enum BotTaskCommand {
         accept_json_file: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Require a relative file in the bound task workspace (repeatable).
+        #[arg(long = "accept-workspace-file", value_name = "PATH")]
+        workspace_files: Vec<String>,
+        /// Minimum size for each required workspace file, in bytes (default 1).
+        #[arg(long, requires = "workspace_files")]
+        min_bytes: Option<u64>,
     },
     /// Start a Planned task.
     Start {
@@ -3844,6 +3868,9 @@ pub enum BotTaskCommand {
         expected_version: Option<u64>,
         #[arg(long)]
         json: bool,
+        /// Bind to the Bot's own home chat, opening it through the Runtime.
+        #[arg(long)]
+        bind_home: bool,
     },
     /// Apply a typed non-terminal state transition.
     SetState {
@@ -3862,7 +3889,7 @@ pub enum BotTaskCommand {
     Complete {
         bot: String,
         task: String,
-        /// `worker:<worker_id>` or `file:<worker_id>:<relative path>` (repeatable).
+        /// worker:ID, file:ID:PATH or workspace_file:PATH (repeatable).
         #[arg(long = "evidence", value_name = "REF")]
         evidence: Vec<String>,
         /// Explicit trusted-user acceptance of manual requirements.
@@ -3934,6 +3961,9 @@ pub enum BotWorkerCommand {
         timeout_secs: Option<u64>,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Show one Worker (state, workspace, result).
     Show {
@@ -3956,6 +3986,9 @@ pub enum BotWorkerCommand {
         content: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Request Runtime cancellation of an active Worker.
     Cancel {
@@ -3963,6 +3996,9 @@ pub enum BotWorkerCommand {
         worker: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Bounded wait until any listed Worker settles or the timeout elapses.
     Wait {
@@ -3982,6 +4018,9 @@ pub enum BotWorkerCommand {
         release: bool,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Exclude a settled Worker from task completion requirements.
     Dismiss {
@@ -3991,6 +4030,9 @@ pub enum BotWorkerCommand {
         reason: String,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Release a Worker's host-owned workspace (refuses uncommitted/unmerged work).
     Cleanup {
@@ -4000,6 +4042,9 @@ pub enum BotWorkerCommand {
         discard_changes: bool,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Open the Worker's Runtime session in the interactive TUI.
     Open { bot: String, worker: String },

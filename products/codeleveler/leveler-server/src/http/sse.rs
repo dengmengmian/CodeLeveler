@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use leveler_client_protocol::{InteractiveRuntimeClient as _, SessionId};
+use leveler_client_protocol::{InteractiveRuntimeClient as _, RuntimeEvent, SessionId};
 use serde_json::json;
 use tokio::sync::broadcast;
 
@@ -30,6 +30,20 @@ pub struct SessionPath {
 
 pub struct SseGuard {
     state: Arc<ServerState>,
+}
+
+impl SseGuard {
+    pub(super) fn acquire(state: &Arc<ServerState>) -> Result<Self, ApiError> {
+        state
+            .sse_active
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < MAX_SSE_CONNECTIONS).then_some(current + 1)
+            })
+            .map_err(|_| ApiError::at_capacity())?;
+        Ok(Self {
+            state: Arc::clone(state),
+        })
+    }
 }
 
 impl Drop for SseGuard {
@@ -58,18 +72,10 @@ async fn events_inner(
     let path = parse_path(path)?;
     validate_id(&path.session_id, "session_id")?;
 
-    let reserved = state
-        .sse_active
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-            (current < MAX_SSE_CONNECTIONS).then_some(current + 1)
-        });
-    if reserved.is_err() {
-        return Err(ApiError::at_capacity());
+    if path.session_id == leveler_client_protocol::bot::WORKSPACE_CHANNEL {
+        return Err(ApiError::session_not_found());
     }
-    let guard = SseGuard {
-        state: Arc::clone(&state),
-    };
-
+    let guard = SseGuard::acquire(&state)?;
     let session_id = SessionId::new(path.session_id);
     // Subscribe BEFORE snapshot so no event between snapshot and subscription
     // can be lost; the snapshot remains the authoritative first frame.
@@ -109,6 +115,8 @@ async fn events_inner(
                 }
                 received = receiver.recv() => {
                     match received {
+                        // Management replies belong to the trusted local caller.
+                        Ok(RuntimeEvent::BotManaged { .. } | RuntimeEvent::BotProjectionChanged { .. }) => continue,
                         Ok(event) => {
                             let mut value = match serde_json::to_value(&event) {
                                 Ok(value) => value,

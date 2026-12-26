@@ -321,15 +321,22 @@ pub(crate) fn render_recall_brief_with_assets(
     query: &str,
     limit: usize,
     max_bytes: usize,
-    include_assets: bool,
+    prefixes: Option<&[String]>,
 ) -> Result<Option<Arc<str>>, String> {
     if limit == 0 || max_bytes < 256 || query.trim().is_empty() {
         return Ok(None);
     }
     let per_item = (max_bytes / 2).clamp(256, 1200);
     let budget = max_bytes.saturating_sub(256);
-    let result = recall_with_fallback(service, query, limit, per_item, budget)?;
-    let asset_hits = if limit == 0 || !include_assets {
+    let mut result = recall_with_fallback(service, query, limit, per_item, budget)?;
+    // A principal-authorized hit may still be outside this Worker's snapshot.
+    // Filter structured hits before rendering any title, excerpt or source.
+    if let Some(prefixes) = prefixes {
+        result
+            .items
+            .retain(|item| prefixes.iter().any(|p| item.path.starts_with(p)));
+    }
+    let asset_hits = if prefixes.is_some() {
         Vec::new()
     } else {
         recall_assets_with_fallback(service, query, limit.min(4), per_item)
@@ -477,4 +484,46 @@ fn format_locator(hit: &AssetSearchHit) -> String {
         }
     }
     "locator=filename".to_owned()
+}
+
+#[test]
+fn worker_knowledge_filters_recall_even_when_principal_can_read() {
+    use leveler_mindspace::user::{UserNoteDraft, create_user_note};
+    use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
+
+    let root = tempfile::tempdir().unwrap();
+    let config = MindSpaceConfig::for_paths(root.path().join("vault"), root.path().join("state"));
+    let space = init_space(&config, "Scoped recall", SpaceKind::Personal).unwrap();
+    let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+    let note = create_user_note(
+        &service,
+        UserNoteDraft {
+            directory: None,
+            filename: Some("atlas".into()),
+            title: "Atlas phrase".into(),
+            content: "Atlas launch phrase is Juniper Orchid.".into(),
+        },
+        service.principal_id(),
+        None,
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let recall = |prefix: &str| {
+        render_recall_brief_with_assets(
+            &service,
+            "worker-recall",
+            "Atlas",
+            5,
+            4096,
+            Some(&[prefix.to_owned()]),
+        )
+        .unwrap()
+    };
+    let (inbox, _) = note.path.rsplit_once('/').unwrap();
+    assert!(recall(&format!("{inbox}/private/")).is_none());
+    assert!(
+        recall(&format!("{inbox}/"))
+            .unwrap()
+            .contains("Juniper Orchid")
+    );
 }

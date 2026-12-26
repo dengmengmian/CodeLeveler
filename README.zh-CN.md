@@ -57,6 +57,22 @@ leveler
 | 在终端界面运行带验收条件的目标 | `/goal <任务>` |
 | 使用隔离环境自动化网页 | 内置浏览器工具（默认每个 Agent 会话临时环境）或 `leveler browser profiles` |
 
+## 持久 Bot
+
+从桌面端的 Bots 或终端的 `/bots` 打开 Bot。任务、Worker 和自动化共用本地运行状态。新建 Bot 默认不读取知识库，修改已有 Bot 不会自动增加授权。
+
+Worker 只能访问创建时和当前 Bot 授权范围的交集。扩大 Bot 的知识权限不会给已有 Worker 增加权限。只读 Worker 不能写入知识库。
+
+在项目目录运行 `leveler bot list --json` 查看 Bot ID。把 `BOT` 设为该 ID，执行第一条命令后把 `TASK` 设为返回的任务 ID。第二条命令将任务关联到该 Bot 的主会话。等会话写出文件后再提交验收。
+
+```sh
+leveler bot task create "$BOT" --title "Report" --accept-workspace-file report.md --min-bytes 6 --json
+leveler bot task start "$BOT" "$TASK" --bind-home --json
+leveler bot task complete "$BOT" "$TASK" --evidence workspace_file:report.md --json
+```
+
+用 `leveler bot worker show --help` 和 `leveler bot automation run --help` 查看用量与终态的查询参数。自动化每次运行最多累计创建 8 个 Worker。需要远程查看时，请参阅 [Server 只读查询](docs/SERVER_MODE.zh-CN.md#65-bot-只读查询与订阅)。
+
 ## 权限与隐私
 
 默认 Auto 模式允许日常开发操作，危险操作需要批准。Restricted 采用更严格的资源与授权边界。Full 在 CodeLeveler 层开放文件和网络访问。

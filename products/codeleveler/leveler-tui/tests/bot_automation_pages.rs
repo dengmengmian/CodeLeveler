@@ -213,9 +213,9 @@ fn automation_page_lists_rules_and_runs_and_controls_them() {
     let text = render_text(&mut state, 180, 40);
     assert!(text.contains("Waiting review"), "{text}");
     assert!(text.contains("Hourly report"), "{text}");
-    assert!(text.contains("needs_grant"), "{text}");
+    assert!(text.contains("Needs grant"), "{text}");
     assert!(text.contains("Review the waiting work"), "{text}");
-    assert!(text.contains("on event: task_state_changed"), "{text}");
+    assert!(text.contains("Task state changed"), "{text}");
 
     // Enter opens the selected rule's run history through the host query.
     let effects = press(&mut state, KeyCode::Enter);
@@ -246,7 +246,7 @@ fn automation_page_lists_rules_and_runs_and_controls_them() {
     let text = render_text(&mut state, 180, 40);
     assert!(text.contains("brun_live"), "{text}");
     assert!(text.contains("brun_1"), "{text}");
-    assert!(text.contains("failed"), "{text}");
+    assert!(text.contains("Failed"), "{text}");
 
     // Cancel asks for confirmation, then emits the typed cancellation.
     press(&mut state, KeyCode::Char('c'));
@@ -502,4 +502,82 @@ fn bots_page_uppercase_a_opens_automations() {
     assert!(matches!(request, BotRequest::AutomationList { .. }));
     assert_eq!(state.active_screen, Screen::BotAutomations);
     assert_eq!(state.bot_automations.bot_ref, "bot_alpha");
+}
+
+#[test]
+fn run_history_localizes_worker_wait_and_budget_stop() {
+    let mut state = fresh_state();
+    open_page(&mut state);
+    state.bot_automations.show_runs = true;
+    let mut waiting = run("wait", "a", BotAutomationRunState::WaitingWorkers, None);
+    waiting.outcome = None;
+    let mut stopped = run("stop", "a", BotAutomationRunState::Failed, None);
+    stopped.outcome = Some("budget_exhausted".into());
+    stopped.stop = stopped.outcome.clone();
+    state.bot_automations.runs = vec![waiting, stopped];
+    for (locale, label, budget) in [
+        (
+            leveler_tui::Locale::En,
+            "Waiting for Workers",
+            "Budget exhausted",
+        ),
+        (leveler_tui::Locale::Zh, "等待 Worker", "预算耗尽"),
+    ] {
+        state.locale = locale;
+        let text = render_text(&mut state, 180, 40);
+        assert!(text.contains(label) && text.contains(budget), "{text}");
+        assert!(
+            !text.contains("waiting_workers") && !text.contains("budget_exhausted"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn edit_automation_retains_trigger_and_authority_uses_cas_and_updates_total_budget() {
+    let mut state = fresh_state();
+    let query = open_page(&mut state);
+    let automation = rule(
+        "bauto_1",
+        "Review",
+        BotAutomationTrigger::Schedule {
+            trigger: ScheduleTriggerWire::Every {
+                every_secs: 3600,
+                anchor: None,
+            },
+        },
+        "active",
+    );
+    let expected = automation.version;
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Automations {
+            automations: vec![automation],
+        },
+    );
+    press(&mut state, KeyCode::Char('m'));
+    type_text(&mut state, " weekly");
+    let form = state.bot_automations.form.as_mut().expect("edit dialog");
+    form.fields
+        .iter_mut()
+        .find(|field| field.key == "requests")
+        .unwrap()
+        .value = "9".into();
+    let effects = press(&mut state, KeyCode::Enter);
+    let (_, request) = manage_request(&effects).expect("edit request");
+    let BotRequest::AutomationUpdate {
+        expected_version,
+        update,
+        ..
+    } = request
+    else {
+        panic!()
+    };
+    assert_eq!(expected_version, expected);
+    assert_eq!(update.name.as_deref(), Some("Review weekly"));
+    assert_eq!(update.trigger, None);
+    assert_eq!(update.grant_unattended, None);
+    assert_eq!(update.allow_external_side_effects, None);
+    assert_eq!(update.budget.unwrap().max_model_requests, 9);
 }

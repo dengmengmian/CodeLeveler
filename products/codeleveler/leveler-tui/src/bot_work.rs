@@ -14,7 +14,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use leveler_client_protocol::bot::{BotInteractionKind, BotRequest, BotResponse};
 use leveler_client_protocol::bot_work::{
-    BotTaskCheck, BotTaskState, BotTaskView, BotWorkerId, BotWorkerResultView, BotWorkerView,
+    BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
+    BotTaskUpdate, BotTaskView, BotWorkerId, BotWorkerResultView, BotWorkerState, BotWorkerView,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, SessionId};
 
@@ -26,6 +27,9 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
 pub struct BotTasksState {
+    pub(crate) form: Option<TaskForm>,
+    pending_start: Option<(BotTaskId, u64)>,
+    ready_start: Option<BotRequest>,
     pub bot_ref: String,
     pub tasks: Vec<BotTaskView>,
     pub selected: usize,
@@ -158,6 +162,7 @@ fn tasks_list_effect(state: &mut AppState) -> Effect {
 
 fn tasks_action_effect(state: &mut AppState, request: BotRequest) -> Effect {
     let query_id = CommandId::generate();
+    state.bot_tasks.list_query = None;
     state.bot_tasks.action_query = Some(query_id.clone());
     Effect::Send(ClientCommand::ManageBots {
         requester_session_id: state.session_id.clone(),
@@ -182,6 +187,7 @@ fn workers_list_effect(state: &mut AppState) -> Effect {
 
 fn workers_action_effect(state: &mut AppState, request: BotRequest) -> Effect {
     let query_id = CommandId::generate();
+    state.bot_workers.list_query = None;
     state.bot_workers.action_query = Some(query_id.clone());
     Effect::Send(ClientCommand::ManageBots {
         requester_session_id: state.session_id.clone(),
@@ -202,7 +208,241 @@ fn selected_worker(state: &AppState) -> Option<BotWorkerView> {
         .cloned()
 }
 
+#[derive(Debug)]
+enum TaskDialog {
+    Create { request_id: CommandId },
+    Edit,
+    Verify { manual: bool },
+}
+
+#[derive(Debug)]
+pub(crate) struct TaskForm {
+    mode: TaskDialog,
+    task: Option<BotTaskView>,
+    fields: Vec<String>,
+    focus: usize,
+}
+
+impl TaskForm {
+    fn new(mode: TaskDialog, task: Option<BotTaskView>) -> Self {
+        let fields = match (&mode, task.as_ref()) {
+            (TaskDialog::Edit, Some(task)) => vec![task.title.clone(), task.description.clone()],
+            (TaskDialog::Verify { .. }, Some(task)) => vec![
+                task.acceptance
+                    .iter()
+                    .filter_map(|item| match &item.check {
+                        Some(BotTaskCheck::WorkspaceFile { path, .. }) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ],
+            _ => vec![String::new(), String::new(), String::new(), "1".into()],
+        };
+        Self {
+            mode,
+            task,
+            fields,
+            focus: 0,
+        }
+    }
+
+    fn submit(&self, state: &AppState) -> Result<BotRequest, &'static str> {
+        let bot_ref = state.bot_tasks.bot_ref.clone();
+        let value = |n: usize| self.fields[n].trim().to_owned();
+        if !matches!(self.mode, TaskDialog::Verify { .. }) && value(0).is_empty() {
+            return Err(tr(state, "Title required", "请填写任务标题"));
+        }
+        match (&self.mode, self.task.as_ref()) {
+            (TaskDialog::Create { request_id }, _) => {
+                let mut acceptance = Vec::new();
+                let path = value(2);
+                if !path.is_empty() {
+                    let min_bytes = value(3)
+                        .parse()
+                        .map_err(|_| tr(state, "Enter a valid byte count", "请填写有效的字节数"))?;
+                    acceptance.push(BotTaskAcceptance {
+                        id: "workspace-1".into(),
+                        description: format!("{} {path}", tr(state, "Verify", "核验")),
+                        check: Some(BotTaskCheck::WorkspaceFile { path, min_bytes }),
+                    });
+                }
+                Ok(BotRequest::TaskCreate {
+                    bot_ref,
+                    request_id: Some(request_id.clone()),
+                    create: BotTaskCreate {
+                        title: value(0),
+                        description: value(1),
+                        acceptance,
+                        workspace: None,
+                        session_id: None,
+                    },
+                })
+            }
+            (TaskDialog::Edit, Some(task)) => Ok(BotRequest::TaskUpdate {
+                bot_ref,
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: None,
+                update: BotTaskUpdate {
+                    title: Some(value(0)),
+                    description: Some(value(1)),
+                    acceptance: None,
+                },
+            }),
+            (TaskDialog::Verify { manual }, Some(task)) => {
+                let mut evidence = task
+                    .acceptance
+                    .iter()
+                    .filter_map(|item| match item.check.as_ref()? {
+                        BotTaskCheck::WorkerCompleted { worker_id } => {
+                            Some(BotTaskEvidence::Worker {
+                                worker_id: worker_id.clone(),
+                            })
+                        }
+                        BotTaskCheck::DeliverableFile {
+                            worker_id, path, ..
+                        } => Some(BotTaskEvidence::File {
+                            worker_id: worker_id.clone(),
+                            path: path.clone(),
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                evidence.extend(
+                    value(0)
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(|path| BotTaskEvidence::WorkspaceFile {
+                            path: path.to_owned(),
+                        }),
+                );
+                Ok(BotRequest::TaskComplete {
+                    bot_ref,
+                    task_id: task.id.clone(),
+                    expected_version: task.version,
+                    evidence,
+                    user_acceptance: *manual,
+                    session_id: None,
+                })
+            }
+            _ => Err(tr(state, "Select a task", "请先选择任务")),
+        }
+    }
+}
+
+fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bot_tasks.action_query.is_some() {
+        return vec![];
+    }
+    let Some(form) = state.bot_tasks.form.as_mut() else {
+        return vec![];
+    };
+    match key.code {
+        KeyCode::Esc => {
+            state.bot_tasks.form = None;
+            state.bot_tasks.error = None;
+        }
+        KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % form.fields.len(),
+        KeyCode::BackTab | KeyCode::Up => {
+            form.focus = (form.focus + form.fields.len() - 1) % form.fields.len()
+        }
+        KeyCode::Backspace => {
+            form.fields[form.focus].pop();
+        }
+        KeyCode::Char(c)
+            if !key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
+            form.fields[form.focus].push(c)
+        }
+        KeyCode::Enter => match state.bot_tasks.form.as_ref().unwrap().submit(state) {
+            Ok(request) => {
+                state.bot_tasks.error = None;
+                return vec![tasks_action_effect(state, request)];
+            }
+            Err(message) => state.bot_tasks.error = Some(message.to_owned()),
+        },
+        _ => {}
+    }
+    vec![]
+}
+
+fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &TaskForm) {
+    let verify = matches!(form.mode, TaskDialog::Verify { .. });
+    let title = match form.mode {
+        TaskDialog::Create { .. } => tr(state, "New task", "新建任务"),
+        TaskDialog::Edit => tr(state, "Edit task", "编辑任务"),
+        TaskDialog::Verify { manual: false } => {
+            tr(state, "Verify evidence & complete", "核验证据并完成任务")
+        }
+        TaskDialog::Verify { manual: true } => tr(
+            state,
+            "Confirm manual acceptance & verify evidence",
+            "确认人工验收并核验证据",
+        ),
+    };
+    let mut lines = vec![Line::styled(
+        title,
+        Style::default()
+            .fg(state.theme.accent.primary)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(task) = &form.task {
+        lines.push(Line::from(format!("{} · v{}", task.title, task.version)));
+        if verify {
+            for item in &task.acceptance {
+                lines.push(Line::from(format!("  • {}", item.description)));
+            }
+        }
+    }
+    let labels = [
+        tr(state, "Title", "任务标题"),
+        tr(state, "Description", "任务说明"),
+        tr(
+            state,
+            "Required file (optional relative path)",
+            "必需文件（可选，相对路径）",
+        ),
+        tr(state, "Minimum bytes", "最少字节数"),
+    ];
+    for (idx, field) in form.fields.iter().enumerate() {
+        let label = if verify {
+            tr(
+                state,
+                "Workspace evidence (relative path)",
+                "工作区证据（相对路径）",
+            )
+        } else {
+            labels[idx]
+        };
+        let cursor = if idx == form.focus { "▏" } else { "" };
+        let style = if idx == form.focus {
+            Style::default().fg(state.theme.accent.primary)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::styled(
+            format!("{label} · {}{cursor}", field.replace('\n', " · ")),
+            style,
+        ));
+    }
+    if let Some(error) = &state.bot_tasks.error {
+        lines.push(Line::styled(
+            error.as_str(),
+            Style::default().fg(state.theme.status.error),
+        ));
+    } else if state.bot_tasks.action_query.is_some() {
+        lines.push(Line::from(tr(state, "Submitting…", "正在提交…")));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+}
+
 pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bot_tasks.form.is_some() {
+        return handle_task_dialog(state, key);
+    }
     if state.bot_tasks.confirm_cancel {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
@@ -252,6 +492,58 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 Vec::new()
             }
         }
+        KeyCode::Enter => {
+            let Some(task) = selected_task(state) else {
+                return vec![];
+            };
+            let pending = task
+                .pending
+                .iter()
+                .find(|item| !item.state.is_terminal())
+                .map(|item| item.session_id.clone());
+            if let Some(session_id) = pending.or(task.execution_session_id) {
+                state.active_screen = Screen::Conversation;
+                state.screen_scroll = 0;
+                return vec![Effect::Send(ClientCommand::OpenSessionFor {
+                    requester_session_id: state.session_id.clone(),
+                    session_id,
+                })];
+            }
+            state.bot_tasks.notice = Some(
+                tr(
+                    state,
+                    "No bound session or pending request",
+                    "尚无关联会话或待处理事项",
+                )
+                .into(),
+            );
+            vec![]
+        }
+        KeyCode::Char(op @ ('n' | 'e' | 'v' | 'a')) if state.bot_tasks.action_query.is_none() => {
+            let (mode, task) = if op == 'n' {
+                (
+                    TaskDialog::Create {
+                        request_id: CommandId::generate(),
+                    },
+                    None,
+                )
+            } else {
+                let Some(task) = selected_task(state) else {
+                    return vec![];
+                };
+                let mode = if op == 'e' {
+                    TaskDialog::Edit
+                } else {
+                    TaskDialog::Verify { manual: op == 'a' }
+                };
+                (mode, Some(task))
+            };
+            state.bot_tasks.list_query = None;
+            state.bot_tasks.form = Some(TaskForm::new(mode, task));
+            state.bot_tasks.error = None;
+            state.bot_tasks.notice = None;
+            vec![]
+        }
         KeyCode::Char('w') => {
             let bot_ref = state.bot_tasks.bot_ref.clone();
             open_workers(state, bot_ref)
@@ -263,11 +555,26 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             if state.bot_tasks.action_query.is_some() {
                 return Vec::new();
             }
+            let bind_home = task.execution_session_id.is_none()
+                && task
+                    .acceptance
+                    .iter()
+                    .any(|item| matches!(item.check, Some(BotTaskCheck::WorkspaceFile { .. })));
+            if bind_home && matches!(task.state, BotTaskState::Planned | BotTaskState::Working) {
+                state.bot_tasks.pending_start = Some((task.id, task.version));
+                let request = BotRequest::OpenChat {
+                    bot_ref: state.bot_tasks.bot_ref.clone(),
+                    session_id: None,
+                    new_session: false,
+                    request_id: Some(CommandId::generate()),
+                };
+                return vec![tasks_action_effect(state, request)];
+            }
             if task.state != BotTaskState::Planned {
                 state.bot_tasks.notice = Some(format!(
                     "{} {}",
                     tr(state, "Task is not Planned:", "任务不是 Planned 状态:"),
-                    task.state.as_str()
+                    task_label(state, task.state)
                 ));
                 return Vec::new();
             }
@@ -288,7 +595,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     state.bot_tasks.notice = Some(format!(
                         "{} {}",
                         tr(state, "Task is already closed:", "任务已结束:"),
-                        task.state.as_str()
+                        task_label(state, task.state)
                     ));
                     return Vec::new();
                 }
@@ -311,7 +618,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                         "Only a Done or Failed task can be reopened (state:",
                         "只有 Done 或 Failed 任务可以重新打开（当前:"
                     ),
-                    task.state.as_str()
+                    task_label(state, task.state)
                 ));
                 return Vec::new();
             }
@@ -480,7 +787,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     state.bot_workers.notice = Some(format!(
                         "{} {}",
                         tr(state, "Worker is already settled:", "Worker 已结束:"),
-                        worker.state.as_str()
+                        worker_label(state, worker.state)
                     ));
                     return Vec::new();
                 }
@@ -646,6 +953,7 @@ pub fn apply_response(
             if state.bot_tasks.action_query.as_ref() == Some(query_id) {
                 state.bot_tasks.action_query = None;
             }
+            state.bot_tasks.pending_start = None;
             state.bot_tasks.error = Some(text.clone());
             state.notification = Some(Notification {
                 level: leveler_client_protocol::NotificationLevel::Warning,
@@ -654,6 +962,19 @@ pub fn apply_response(
             return true;
         }
         match response {
+            BotResponse::Chat {
+                session_id, bot_id, ..
+            } if state.bot_tasks.action_query.as_ref() == Some(query_id) => {
+                state.bot_tasks.action_query = None;
+                if let Some((task_id, expected_version)) = state.bot_tasks.pending_start.take() {
+                    state.bot_tasks.ready_start = Some(BotRequest::TaskStart {
+                        bot_ref: bot_id.to_string(),
+                        task_id,
+                        expected_version,
+                        session_id: Some(session_id.clone()),
+                    });
+                }
+            }
             BotResponse::Tasks { tasks } => {
                 if state.bot_tasks.list_query.as_ref() == Some(query_id) {
                     state.bot_tasks.tasks = tasks.clone();
@@ -668,8 +989,15 @@ pub fn apply_response(
             }
             BotResponse::Task { task } => {
                 if state.bot_tasks.action_query.as_ref() == Some(query_id) {
-                    let summary = format!("{} {}", task.id, task.state.as_str());
+                    let summary = format!("{} {}", task.id, task_label(state, task.state));
+                    state.bot_tasks.form = None;
                     upsert_task(state, (**task).clone());
+                    state.bot_tasks.selected = state
+                        .bot_tasks
+                        .tasks
+                        .iter()
+                        .position(|row| row.id == task.id)
+                        .unwrap_or(0);
                     state.bot_tasks.action_query = None;
                     state.bot_tasks.error = None;
                     state.bot_tasks.notice = Some(summary);
@@ -720,7 +1048,7 @@ pub fn apply_response(
             }
             BotResponse::Worker { worker } => {
                 if state.bot_workers.action_query.as_ref() == Some(query_id) {
-                    let summary = format!("{} {}", worker.id, worker.state.as_str());
+                    let summary = format!("{} {}", worker.id, worker_label(state, worker.state));
                     upsert_worker(state, (**worker).clone());
                     state.bot_workers.action_query = None;
                     state.bot_workers.error = None;
@@ -736,7 +1064,12 @@ pub fn apply_response(
 
 pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
+    if let Some(request) = state.bot_tasks.ready_start.take() {
+        effects.push(tasks_action_effect(state, request));
+    }
     if state.active_screen == Screen::BotTasks
+        && state.bot_tasks.form.is_none()
+        && !state.bot_tasks.confirm_cancel
         && state.bot_tasks.list_query.is_none()
         && state.bot_tasks.action_query.is_none()
         && state
@@ -747,6 +1080,8 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         effects.push(tasks_list_effect(state));
     }
     if state.active_screen == Screen::BotWorkers
+        && !state.bot_workers.confirm_cancel
+        && !state.bot_workers.confirm_cleanup
         && state.bot_workers.list_query.is_none()
         && state.bot_workers.action_query.is_none()
         && state
@@ -771,6 +1106,8 @@ pub fn observe_failure(state: &mut AppState, message: Option<&str>) {
     if state.active_screen == Screen::BotTasks {
         state.bot_tasks.list_query = None;
         state.bot_tasks.action_query = None;
+        state.bot_tasks.pending_start = None;
+        state.bot_tasks.ready_start = None;
         state.bot_tasks.error = Some(text.clone());
     }
     if state.active_screen == Screen::BotWorkers {
@@ -784,6 +1121,34 @@ pub fn observe_failure(state: &mut AppState, message: Option<&str>) {
     });
 }
 
+pub(crate) fn task_label(state: &AppState, value: BotTaskState) -> &'static str {
+    use BotTaskState::*;
+    match value {
+        Planned => tr(state, "Planned", "计划中"),
+        Working => tr(state, "Working", "执行中"),
+        Waiting => tr(state, "Waiting", "等待中"),
+        NeedsUser => tr(state, "Needs You", "需要处理"),
+        Blocked => tr(state, "Blocked", "已阻塞"),
+        Done => tr(state, "Done", "已完成"),
+        Failed => tr(state, "Failed", "已失败"),
+        Cancelled => tr(state, "Cancelled", "已取消"),
+        Cancelling => tr(state, "Cancelling", "取消中"),
+    }
+}
+pub(crate) fn worker_label(state: &AppState, value: BotWorkerState) -> &'static str {
+    use BotWorkerState::*;
+    match value {
+        Created => tr(state, "Created", "已创建"),
+        Preparing => tr(state, "Preparing", "准备中"),
+        Running => tr(state, "Running", "运行中"),
+        WaitingUser => tr(state, "Needs You", "需要处理"),
+        Completed => tr(state, "Completed", "已完成"),
+        Failed => tr(state, "Failed", "已失败"),
+        Cancelled => tr(state, "Cancelled", "已取消"),
+        Interrupted => tr(state, "Interrupted", "已中断"),
+        Unknown => tr(state, "Unknown", "状态未知"),
+    }
+}
 fn task_detail_lines(
     state: &AppState,
     task: &BotTaskView,
@@ -794,7 +1159,7 @@ fn task_detail_lines(
         format!(
             "{}  [{} v{}]",
             task.title,
-            task.state.as_str(),
+            task_label(state, task.state),
             task.version
         ),
         Style::default()
@@ -802,11 +1167,23 @@ fn task_detail_lines(
             .add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(format!(
-        "{}  ·  created {} by {}",
-        task.id, task.created_at, task.created_by
+        "{}  ·  {} {} · {}",
+        task.id,
+        tr(state, "Created", "创建"),
+        task.created_at,
+        task.created_by
     )));
+    if let Some(session) = &task.execution_session_id {
+        lines.push(Line::from(format!(
+            "{} · {session}",
+            tr(state, "Execution session", "执行会话")
+        )));
+    }
     if let Some(reason) = &task.reason {
-        lines.push(Line::from(format!("reason: {reason}")));
+        lines.push(Line::from(format!(
+            "{} · {reason}",
+            tr(state, "Reason", "原因")
+        )));
     }
     if !task.description.is_empty() {
         lines.push(Line::from(""));
@@ -825,7 +1202,10 @@ fn task_detail_lines(
         for item in &task.acceptance {
             let check = match &item.check {
                 Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                    format!("worker_completed {worker_id}")
+                    format!(
+                        "{} {worker_id}",
+                        tr(state, "Completed Worker", "已完成的 Worker")
+                    )
                 }
                 Some(BotTaskCheck::DeliverableFile {
                     worker_id,
@@ -833,9 +1213,14 @@ fn task_detail_lines(
                     min_bytes,
                 }) => format!("file {path} in {worker_id} >= {min_bytes}B"),
                 Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
-                    format!("workspace file {path} >= {min_bytes}B")
+                    format!(
+                        "{} {path} ≥ {min_bytes}B",
+                        tr(state, "Workspace file", "工作区文件")
+                    )
                 }
-                Some(BotTaskCheck::Manual { .. }) | None => "manual / user acceptance".into(),
+                Some(BotTaskCheck::Manual { .. }) | None => {
+                    tr(state, "Manual acceptance", "人工验收").into()
+                }
             };
             lines.push(Line::from(format!(
                 "  [{}] {} — {check}",
@@ -846,11 +1231,15 @@ fn task_detail_lines(
     if let Some(completion) = &task.completion {
         lines.push(Line::from(""));
         lines.push(Line::from(format!(
-            "{}: {} at {} (user_acceptance={})",
+            "{} · {} · {} · {}",
             tr(state, "Completed", "已完成"),
             completion.completed_by,
             completion.completed_at,
-            completion.user_acceptance
+            if completion.user_acceptance {
+                tr(state, "User accepted", "人工验收")
+            } else {
+                tr(state, "Verified", "已核验")
+            }
         )));
         for check in &completion.checks {
             lines.push(Line::from(format!(
@@ -861,7 +1250,20 @@ fn task_detail_lines(
             )));
         }
         for item in &completion.evidence {
-            lines.push(Line::from(format!("  · {} {}", item.kind, item.detail)));
+            let status = if item.verified {
+                tr(state, "Verified", "已核验")
+            } else {
+                tr(state, "Unverified", "未核验")
+            };
+            lines.push(Line::from(format!("  · {status} · {}", item.detail)));
+            if let Some(path) = &item.path {
+                lines.push(Line::from(format!(
+                    "  {path} · {} B · SHA-256 {}",
+                    item.size_bytes
+                        .map_or_else(|| "-".into(), |n| n.to_string()),
+                    item.sha256.as_deref().unwrap_or("-")
+                )));
+            }
         }
     }
     if !task.pending.is_empty() {
@@ -880,8 +1282,10 @@ fn task_detail_lines(
                 BotInteractionKind::Clarification => tr(state, "question", "提问"),
             };
             lines.push(Line::from(format!(
-                "  {kind} · {:?} · {} · {}",
-                item.state, item.summary, item.session_id
+                "  {kind} · {} · {} · {}",
+                crate::bots::interaction_label(state, item.state),
+                item.summary,
+                item.session_id
             )));
         }
     }
@@ -901,7 +1305,7 @@ fn task_detail_lines(
         lines.push(Line::from(format!(
             "  {} [{}] attempt {} · {}",
             worker.id,
-            worker.state.as_str(),
+            worker_label(state, worker.state),
             worker.attempt,
             worker.title
         )));
@@ -916,7 +1320,7 @@ fn worker_result_lines(state: &AppState, result: &BotWorkerResultView) -> Vec<Li
     let mut lines = Vec::new();
     lines.push(Line::from(format!(
         "    result: {} outcome={} files={} commits={} dirty={:?}",
-        result.state.as_str(),
+        worker_label(state, result.state),
         result.outcome,
         result.modified_files.len(),
         result.commits.len(),
@@ -957,7 +1361,7 @@ fn worker_detail_lines(
         format!(
             "{}  [{}]  attempt {}",
             worker.title,
-            worker.state.as_str(),
+            worker_label(state, worker.state),
             worker.attempt
         ),
         Style::default()
@@ -973,6 +1377,31 @@ fn worker_detail_lines(
         tr(state, "Control", "控制权"),
         worker.controlled_by
     )));
+    if let Some(at) = &worker.taken_over_at {
+        lines.push(Line::from(format!(
+            "{} · {at}",
+            tr(state, "Taken over", "接管时间")
+        )));
+    }
+    for (label, usage) in [
+        (tr(state, "Worker usage", "Worker 用量"), &worker.usage),
+        (
+            tr(state, "Attributed to run", "计入运行预算"),
+            &worker.attributed_usage,
+        ),
+    ] {
+        if let Some(u) = usage {
+            lines.push(Line::from(format!(
+                "{label} · {} {} · {} ↑ {} ↓ · {} {}",
+                u.requests,
+                tr(state, "requests", "次请求"),
+                u.input_tokens,
+                u.output_tokens,
+                tr(state, "cached", "缓存"),
+                u.cached_input_tokens
+            )));
+        }
+    }
     if worker.pending_count > 0 {
         lines.push(Line::from(Span::styled(
             format!(
@@ -1082,6 +1511,28 @@ pub fn render_workers_screen(frame: &mut Frame, area: Rect, state: &mut AppState
     render_page(frame, area, state, false);
 }
 
+pub(crate) fn page_hint(state: &AppState, tasks: bool) -> &'static str {
+    if tasks && state.bot_tasks.form.is_some() {
+        tr(
+            state,
+            "Tab next · Enter submit · Esc cancel",
+            "Tab 下一项 · Enter 提交 · Esc 取消",
+        )
+    } else if tasks {
+        tr(
+            state,
+            "n new · e edit · s start · v verify · a accept · c cancel · u reopen · w Workers · Enter session · Esc back",
+            "n 新建 · e 编辑 · s 开始 · v 核验 · a 人工验收 · c 取消 · u 重开 · w Workers · Enter 会话 · Esc 返回",
+        )
+    } else {
+        tr(
+            state,
+            "↑↓ select · Enter open session · m continue · c cancel · t takeover · x release workspace · r refresh · Esc back",
+            "↑↓ 选择 · Enter 打开会话 · m 继续 · c 取消 · t 接管 · x 释放工作空间 · r 刷新 · Esc 返回",
+        )
+    }
+}
+
 fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool) {
     let theme = state.theme.clone();
     let bot_ref = if tasks {
@@ -1090,27 +1541,23 @@ fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool)
         state.bot_workers.bot_ref.clone()
     };
     let page = crate::secondary::SecondaryPage {
-        title: if tasks { "Bot Tasks" } else { "Bot Workers" },
-        status: crate::secondary::main_status_spans(state, area.width as usize),
-        hint: if tasks {
-            tr(
-                state,
-                "↑↓ select · s start · c cancel · u reopen · w Workers · r refresh · Esc back",
-                "↑↓ 选择 · s 开始 · c 取消 · u 重新打开 · w Workers · r 刷新 · Esc 返回",
-            )
+        title: if tasks {
+            tr(state, "Bot Tasks", "Bot 任务")
         } else {
-            tr(
-                state,
-                "↑↓ select · Enter open session · m continue · c cancel · t takeover · x release workspace · r refresh · Esc back",
-                "↑↓ 选择 · Enter 打开会话 · m 继续 · c 取消 · t 接管 · x 释放工作空间 · r 刷新 · Esc 返回",
-            )
+            tr(state, "Bot Workers", "Bot 工作代理")
         },
+        status: crate::secondary::main_status_spans(state, area.width as usize),
+        hint: page_hint(state, tasks),
     };
     let layout = crate::secondary::page_layout(state, area, 0);
     crate::secondary::draw_header(frame, state, &layout, &page);
     crate::secondary::draw_footer(frame, state, &layout, &page);
     let body = layout.content;
     if body.width == 0 || body.height == 0 {
+        return;
+    }
+    if tasks && let Some(form) = state.bot_tasks.form.as_ref() {
+        render_task_form(frame, body, state, form);
         return;
     }
     if tasks && state.bot_tasks.confirm_cancel {
@@ -1284,7 +1731,7 @@ fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool)
                 format!(
                     " {}  [{}]  {}  ({} W)",
                     task.title,
-                    task.state.as_str(),
+                    task_label(state, task.state),
                     task.id,
                     task.workers.len()
                 ),
@@ -1354,7 +1801,7 @@ fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool)
                 format!(
                     " {}  [{}]  {}  a{}{}{}",
                     worker.title,
-                    worker.state.as_str(),
+                    worker_label(state, worker.state),
                     worker.id,
                     worker.attempt,
                     pending,

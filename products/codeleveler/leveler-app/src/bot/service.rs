@@ -325,11 +325,20 @@ impl Application {
 pub(crate) struct StoreInteractionRecorder {
     store: std::sync::Arc<super::store::BotStore>,
     bot_id: BotId,
+    notify: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl StoreInteractionRecorder {
-    pub(crate) fn new(store: std::sync::Arc<super::store::BotStore>, bot_id: BotId) -> Self {
-        Self { store, bot_id }
+    pub(crate) fn new(
+        store: std::sync::Arc<super::store::BotStore>,
+        bot_id: BotId,
+        notify: std::sync::Arc<tokio::sync::Notify>,
+    ) -> Self {
+        Self {
+            store,
+            bot_id,
+            notify,
+        }
     }
 }
 
@@ -351,6 +360,8 @@ impl crate::prompt_bridge::InteractionRecorder for StoreInteractionRecorder {
             summary,
         ) {
             tracing::error!(%error, session = %session_id, "could not persist Bot pending interaction");
+        } else {
+            self.notify.notify_one();
         }
     }
 
@@ -366,6 +377,8 @@ impl crate::prompt_bridge::InteractionRecorder for StoreInteractionRecorder {
             .resolve_interaction(session_id, kind, request_id, state)
         {
             tracing::error!(%error, session = %session_id, "could not persist Bot interaction settlement");
+        } else {
+            self.notify.notify_one();
         }
     }
 }

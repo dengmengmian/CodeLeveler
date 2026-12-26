@@ -1370,6 +1370,13 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             );
             crate::schedules::apply_response(state, &query_id, *response);
         }
+        RuntimeEvent::BotProjectionChanged { .. } => {
+            state.bots.last_refresh = None;
+            state.bot_tasks.last_refresh = None;
+            state.bot_workers.last_refresh = None;
+            state.bot_automations.last_refresh = None;
+            state.bot_automations.last_runs_refresh = None;
+        }
         RuntimeEvent::BotManaged {
             requester_session_id,
             query_id,

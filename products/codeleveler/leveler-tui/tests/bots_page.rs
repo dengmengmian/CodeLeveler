@@ -177,10 +177,10 @@ fn bots_page_paints_real_runtime_state_pending_and_workspace_access() {
     assert_eq!(state.bots.selected, 0);
 
     let text = render_text(&mut state, 100, 30);
-    assert!(text.contains("Bots"), "{text}");
+    assert!(text.contains("持久 Bot"), "{text}");
     assert!(text.contains("Alpha Bot"), "{text}");
-    assert!(text.contains("active"), "{text}");
-    assert!(text.contains("needs user"), "{text}");
+    assert!(text.contains("已启用"), "{text}");
+    assert!(text.contains("需要处理"), "{text}");
     assert!(text.contains("[1!]"), "pending marker is visible: {text}");
     assert!(text.contains("待处理"), "pending interaction row: {text}");
     assert!(text.contains("Alpha SOUL"), "{text}");
@@ -292,6 +292,7 @@ fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
         })
         .expect("create command");
     assert_eq!(create.name, "Form Bot");
+    assert_eq!(create.knowledge_read, Some(vec![]));
     assert_eq!(create.description, "Maker");
     assert_eq!(
         create.permission_mode,
@@ -568,4 +569,28 @@ fn bot_conversation_never_requests_automatic_idle_assists() {
         "a Bot conversation must not start an automatic recap model call"
     );
     assert!(!state.away_summary_pending);
+}
+
+#[test]
+fn needs_you_opens_the_pending_session_without_consuming_approval() {
+    let mut state = fresh_state();
+    refresh_list(
+        &mut state,
+        vec![bot_view(
+            "bot_alpha",
+            "Alpha Bot",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::NeedsUser,
+        )],
+    );
+    let effects = press(&mut state, KeyCode::Char('!'));
+    assert!(
+        matches!(effects.as_slice(),[Effect::Send(ClientCommand::OpenSessionFor { session_id,.. })] if session_id.as_str()=="bot-session-1")
+    );
+    assert_eq!(state.active_screen, Screen::Conversation);
+    assert_eq!(
+        state.bots.list[0].pending[0].state,
+        BotInteractionState::Pending
+    );
 }

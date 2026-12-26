@@ -927,6 +927,8 @@ pub struct InProcessRuntimeClient {
     session_wakeups_started: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the single Bot work driver loop.
     bot_work_driver_started: Arc<std::sync::atomic::AtomicBool>,
+    bot_projection_version: Arc<Mutex<Option<(i64, i64)>>>,
+
     /// Active Worker sessions that already have a terminal-event watcher.
     bot_worker_watchers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// Active automation-run sessions with a usage/terminal watcher.
@@ -2521,6 +2523,7 @@ impl InProcessRuntimeClient {
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_work_driver_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bot_projection_version: Arc::new(Mutex::new(None)),
             bot_worker_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_automation_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_event_delivery: Arc::new(tokio::sync::Mutex::new(())),
@@ -6820,7 +6823,11 @@ impl InProcessRuntimeClient {
         let bot_id = self.bot_sessions.lock().ok()?.get(session_id).cloned()?;
         let store = self.app.bot_store().ok()?;
         Some(Arc::new(
-            crate::bot::service::StoreInteractionRecorder::new(store, bot_id),
+            crate::bot::service::StoreInteractionRecorder::new(
+                store,
+                bot_id,
+                self.app.bot_work_notify(),
+            ),
         ))
     }
 
@@ -11365,7 +11372,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         .ensure_for_write(session_id.as_str(), false)
                         .await
                 };
-                let bot_membership = self.app.session_bot_record(&session_id).await;
+                let bot_membership = self.app.bot_runtime_context(&session_id).await;
                 let bot_lane = !matches!(bot_membership, Ok(None));
                 if bot_lane && !matches!(target, Ok(true)) {
                     let message = match (&bot_membership, &target) {
@@ -11398,42 +11405,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     return Ok(());
                 }
                 if !matches!(target, Ok(false)) {
-                    let bot_principal = match self.app.session_bot_record(&session_id).await {
-                        Ok(Some(record)) => {
-                            if record.lifecycle
-                                != leveler_client_protocol::bot::BotLifecycle::Active
-                            {
-                                Some(Err(mindspace_failed_action(
-                                    "remember_note",
-                                    &format!(
-                                        "Bot {} is {}; resume it before contributing knowledge",
-                                        record.name,
-                                        record.lifecycle.as_str()
-                                    ),
-                                )))
-                            } else {
-                                let verification = (|| -> Result<String, String> {
-                                    if let Ok(store) = self.app.bot_store() {
-                                        store
-                                            .read_soul(&record)
-                                            .map_err(|error| error.to_string())?;
-                                    }
-                                    self.app.bot_workspace_matches(&record)?;
-                                    self.app.sync_bot_mindspace_policy(&record).map_err(|error| {
-                                        format!(
-                                            "knowledge access policy cannot be verified: {error}"
-                                        )
-                                    })?;
-                                    Ok(crate::bot::policy::BotRuntimeContext::principal_id(&record))
-                                })();
-                                match verification {
-                                    Ok(principal) => Some(Ok(principal)),
-                                    Err(error) => {
-                                        Some(Err(mindspace_failed_action("remember_note", &error)))
-                                    }
-                                }
-                            }
-                        }
+                    let bot_principal = match bot_membership {
+                        Ok(Some(context)) => Some(Ok((
+                            context.principal,
+                            context.effective_config.knowledge_write,
+                        ))),
                         Ok(None) => None,
                         Err(error) => Some(Err(mindspace_failed_action(
                             "remember_note",
@@ -11472,11 +11448,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             let task_session = session_id.clone();
                             let principal = bot_principal;
                             tokio::task::spawn_blocking(move || match principal {
-                                Some(principal) => app.mindspace().remember_active_as(
-                                    &principal,
-                                    Some(task_session.as_str()),
-                                    &content,
-                                ),
+                                Some((principal, write_scope)) => {
+                                    app.mindspace().remember_active_as(
+                                        &principal,
+                                        &write_scope,
+                                        Some(task_session.as_str()),
+                                        &content,
+                                    )
+                                }
                                 None => app
                                     .mindspace()
                                     .remember_active(Some(task_session.as_str()), &content),

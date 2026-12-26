@@ -344,6 +344,23 @@ impl BotStore {
                 execution_session_id.map(SessionId::as_str)
             ],
         )?;
+        if let Some(session) = execution_session_id {
+            let (chain, depth, origin, automation) =
+                super::automation_store::session_chain(&tx, session)?;
+            if let Some(run_id) = origin {
+                tx.execute(
+                    "UPDATE bot_tasks SET origin_run_id = ?2, origin_automation_id = ?3,
+                     chain_json = ?4, chain_depth = ?5 WHERE id = ?1",
+                    params![
+                        id.as_str(),
+                        run_id,
+                        automation,
+                        serde_json::json!(chain).to_string(),
+                        depth
+                    ],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
              VALUES (?1, ?2, 'task_created', ?3, ?4)",
@@ -377,38 +394,24 @@ impl BotStore {
         Ok((record, true))
     }
 
-    /// Bind the task's direct-execution session exactly once. The caller must
-    /// verify the session belongs to this Bot and is not a Worker session.
-    pub fn bind_task_execution_session(
+    pub fn start_task(
         &self,
         id: &BotTaskId,
-        session_id: &SessionId,
+        expected_version: u64,
+        session: Option<&SessionId>,
         actor: &str,
     ) -> Result<BotTaskRecord, BotError> {
-        let now = now_rfc3339();
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
-            "UPDATE bot_tasks SET execution_session_id = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND execution_session_id IS NULL",
-            params![id.as_str(), session_id.as_str(), now],
-        )?;
-        conn.execute(
-            "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
-             SELECT bot_id, ?2, 'task_execution_session_bound', ?3, ?4 FROM bot_tasks WHERE id = ?1",
-            params![
-                id.as_str(),
-                actor,
-                serde_json::json!({"task_id": id, "session_id": session_id.as_str()}).to_string(),
-                now
-            ],
-        )?;
-        drop(conn);
-        self.task(id)?
-            .ok_or_else(|| BotError::internal("bound task row disappeared"))
+        self.transition_task_with_session(
+            id,
+            expected_version,
+            BotTaskState::Working,
+            None,
+            None,
+            None,
+            actor,
+            "task_started",
+            session,
+        )
     }
 
     pub fn update_task(
@@ -501,6 +504,32 @@ impl BotStore {
         actor: &str,
         action: &str,
     ) -> Result<BotTaskRecord, BotError> {
+        self.transition_task_with_session(
+            id,
+            expected_version,
+            to,
+            reason,
+            cancel_requested,
+            completion,
+            actor,
+            action,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transition_task_with_session(
+        &self,
+        id: &BotTaskId,
+        expected_version: u64,
+        to: BotTaskState,
+        reason: Option<&str>,
+        cancel_requested: Option<bool>,
+        completion: Option<&BotTaskCompletionView>,
+        actor: &str,
+        action: &str,
+        execution_session: Option<&SessionId>,
+    ) -> Result<BotTaskRecord, BotError> {
         let now = now_rfc3339();
         let mut conn = self
             .inner
@@ -528,6 +557,22 @@ impl BotStore {
         }
         let old_state = BotTaskState::parse(&state)
             .ok_or_else(|| BotError::internal(format!("task {id} has invalid state `{state}`")))?;
+        if let Some(session) = execution_session {
+            let claimed = tx.execute(
+                "UPDATE bot_tasks SET execution_session_id = ?2 WHERE id = ?1
+                 AND (execution_session_id IS NULL OR execution_session_id = ?2)
+                 AND (origin_run_id IS NULL OR EXISTS (
+                    SELECT 1 FROM bot_automation_runs WHERE id = bot_tasks.origin_run_id AND session_id = ?2
+                 ))",
+                params![id.as_str(), session.as_str()],
+            )?;
+            if claimed != 1 {
+                return Err(BotError::conflict(
+                    "task is owned by a different execution session",
+                    Some(expected_version),
+                ));
+            }
+        }
         let started =
             started_at.or_else(|| matches!(to, BotTaskState::Working).then(|| now.clone()));
         let completed = to.is_terminal().then(|| now.clone());
@@ -870,21 +915,34 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    /// Cumulative Worker creations linked to a run's originated task (human
-    /// or Bot created) for the per-run dispatch bound.
-    pub fn automation_worker_create_count(&self, run_id: &str) -> Result<usize, BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id \
-             WHERE t.origin_run_id = ?1",
-            params![run_id],
+    // Admission and insertion share the immediate transaction. Completed
+    // receipts must be checked first, including when the last slot was used.
+    fn check_run_capacity(conn: &rusqlite::Connection, task: &BotTaskId) -> Result<(), BotError> {
+        let origin: Option<String> = conn.query_row(
+            "SELECT origin_run_id FROM bot_tasks WHERE id = ?1",
+            params![task.as_str()],
             |row| row.get(0),
         )?;
-        Ok(count.max(0) as usize)
+        let Some(run) = origin else { return Ok(()) };
+        let active: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_automation_runs WHERE id = ?1 AND cancel_requested = 0
+             AND state IN ('running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'))",
+            params![run], |row| row.get(0))?;
+        if !active {
+            return Err(BotError::blocked(
+                "automation is cancelled or no longer active",
+            ));
+        }
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id WHERE t.origin_run_id = ?1",
+            params![run], |row| row.get(0))?;
+        let limit = leveler_client_protocol::bot_automation::BOT_AUTOMATION_MAX_WORKERS_PER_RUN;
+        if count as usize >= limit {
+            return Err(BotError::blocked(format!(
+                "automation run reached its cumulative Worker limit ({limit})"
+            )));
+        }
+        Ok(())
     }
 
     pub fn automation_worker_usage_snapshot(
@@ -1153,6 +1211,7 @@ impl BotStore {
                 return Ok((record, false));
             }
         }
+        Self::check_run_capacity(&tx, &new.task_id)?;
         tx.execute(
             "INSERT INTO bot_workers(id, bot_id, task_id, title, brief, session_id, \
              session_request_id, workspace_kind, workspace_path, workspace_branch, \

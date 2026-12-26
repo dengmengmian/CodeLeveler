@@ -919,3 +919,402 @@ fn server_command_is_exposed_and_serve_remains_unchanged() {
         "{stderr}"
     );
 }
+
+fn local_bot(env: &TestEnv, args: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .arg("--repo")
+        .arg(&env.repo)
+        .arg("bot")
+        .args(args)
+        .arg("--json")
+        .env("LEVELER_HOME", &env.home)
+        .env("HOME", env._tmp.path())
+        .env_remove("LEVELER_DAEMON_TOKEN")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "bot {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bot_read_grants_isolate_workspaces_and_resnapshot_on_reconnect() {
+    const OTHER: &str = "other-workspace-ccccccccccccccccccccccccc";
+    const ADMIN: &str = "service-admin-dddddddddddddddddddddddddddd";
+    let provider =
+        MockServer::start(vec![sse_text("done"), sse_text("done"), sse_text("done")]).await;
+    let env = setup(&provider.base_url());
+    let other = env._tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let tokens = json!({"tokens": [
+        {"name":"reader","scopes":["read"],"token":READ_TOKEN,"bot_workspace":env.repo},
+        {"name":"writer","scopes":["write"],"token":WRITE_TOKEN},
+        {"name":"other","scopes":["read"],"token":OTHER,"bot_workspace":other},
+        {"name":"admin","scopes":["admin"],"token":ADMIN,"bot_workspace":env.repo}
+    ]});
+    std::fs::write(env.home.join("secrets/tokens.json"), tokens.to_string()).unwrap();
+    let addr = free_addr();
+    let mut child = spawn_server(&env, &addr, 3, &[]);
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    wait_ready(&client, &base, Duration::from_secs(15)).await;
+    let get = |path: &str, token: &str| client.get(format!("{base}/v1/{path}")).bearer_auth(token);
+    let read = |path: &str| {
+        let request = get(path, READ_TOKEN);
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+
+    let missing = client.get(format!("{base}/v1/bots")).send().await.unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    for (token, expected) in [
+        ("incorrect", StatusCode::UNAUTHORIZED),
+        (WRITE_TOKEN, StatusCode::FORBIDDEN),
+        (OTHER, StatusCode::FORBIDDEN),
+    ] {
+        for path in ["bots", "bots/unknown/events"] {
+            let response = get(path, token)
+                .header("x-command-source", "trusted-local")
+                .header("x-leveler-workspace", env.repo.to_str().unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
+    assert_eq!(read("capabilities").await["features"]["bot_read"], true);
+    assert_eq!(
+        get("capabilities", WRITE_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["features"]["bot_events_sse"],
+        false
+    );
+    assert_eq!(
+        get("sessions/bot%3Aworkspace/events", ADMIN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(read("bots").await["bots"], json!([]));
+    let created = local_bot(
+        &env,
+        &[
+            "create",
+            "Visible",
+            "--description",
+            "private-details",
+            "--model",
+            "mock/m",
+        ],
+    );
+    let bot = created["id"].as_str().unwrap();
+    let root = format!("bots/{bot}");
+    let initial = read(&root).await;
+    assert_eq!(initial["bot"]["name"], "Visible");
+    assert_eq!(initial["bot"]["config_version"], created["config_version"]);
+    assert!(!initial.to_string().contains("private-details"));
+    assert_eq!(read(&root).await, initial);
+    let open = || {
+        let request = get(&format!("{root}/events"), READ_TOKEN);
+        async move {
+            let response = request.send().await.unwrap().error_for_status().unwrap();
+            SseStream {
+                response,
+                buffer: String::new(),
+            }
+        }
+    };
+    let mut stream = open().await;
+    let (event, data) = stream.next_event().await.unwrap();
+    assert_eq!(event, "snapshot");
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["bot"],
+        initial["bot"]
+    );
+    assert!(!data.contains("private-details") && !data.contains(env.repo.to_str().unwrap()));
+
+    let foreign = local_bot(
+        &env,
+        &["create", "Foreign", "--workspace", other.to_str().unwrap()],
+    );
+    let external = foreign["id"].as_str().unwrap();
+    assert_eq!(read("bots").await["bots"], json!([initial["bot"]]));
+    assert_eq!(read("bots?offset=1").await["bots"], json!([]));
+    assert_eq!(
+        get("bots?workspace=other", READ_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for suffix in ["", "/events", "/tasks", "/workers", "/automations", "/runs"] {
+        let response = get(&format!("bots/{external}{suffix}"), READ_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(!response.text().await.unwrap().contains("Foreign"));
+    }
+    let excluded = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            bot,
+            "--title",
+            "Hidden",
+            "--workspace",
+            other.to_str().unwrap(),
+        ],
+    );
+    let foreign_task = excluded["id"].as_str().unwrap();
+    assert_eq!(
+        get(&format!("{root}/tasks/{foreign_task}"), READ_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(read(&format!("{root}/tasks")).await["tasks"], json!([]));
+    let task = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            bot,
+            "--title",
+            "Visible task",
+            "--description",
+            "private-details",
+        ],
+    );
+    let task_id = task["id"].as_str().unwrap();
+    let sibling = local_bot(&env, &["create", "Sibling"]);
+    let sibling_id = sibling["id"].as_str().unwrap();
+    let wrong_parent = get(&format!("bots/{sibling_id}/tasks/{task_id}"), READ_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_parent.status(), StatusCode::NOT_FOUND);
+    let (event, data) = stream.next_event().await.unwrap();
+    assert_eq!(event, "snapshot");
+    assert!(
+        !data.contains("Foreign") && !data.contains("Hidden") && !data.contains("private-details")
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["tasks"][0]["id"],
+        task_id
+    );
+    drop(stream);
+
+    for (token, suffix) in [
+        (READ_TOKEN, "tasks"),
+        (ADMIN, "approvals/decision"),
+        (ADMIN, "grants/allow"),
+    ] {
+        for _ in 0..2 {
+            let mutation = client
+                .post(format!("{base}/v1/{root}/{suffix}"))
+                .bearer_auth(token)
+                .header("x-leveler-trusted-local", "true")
+                .header("x-command-source", "trusted-local")
+                .header("idempotency-key", "bot-forged")
+                .json(&json!({
+                    "expected_version": 0,
+                    "source": "trusted_local",
+                    "decision": "approve_once"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(mutation.status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+    }
+    assert_eq!(provider.request_count(), 0);
+    let automation = local_bot(
+        &env,
+        &[
+            "automation",
+            "create",
+            bot,
+            "--name",
+            "Watch",
+            "--prompt",
+            "private-details",
+            "--on",
+            "task_state_changed",
+            "--task-state",
+            "blocked",
+        ],
+    );
+    let automation_id = automation["id"].as_str().unwrap();
+    let mut stream = open().await;
+    let (event, data) = stream.next_event().await.unwrap();
+    assert_eq!(event, "snapshot");
+    assert!(!data.contains("private-details"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["automations"][0]["id"],
+        automation_id
+    );
+    drop(stream);
+    let run = local_bot(
+        &env,
+        &[
+            "automation",
+            "trigger",
+            bot,
+            automation_id,
+            "--request-id",
+            "server-e2e-run",
+        ],
+    );
+    let worker = local_bot(
+        &env,
+        &[
+            "worker",
+            "create",
+            bot,
+            "--task",
+            task_id,
+            "--title",
+            "Worker",
+            "--brief",
+            "private-details",
+            "--read-only",
+        ],
+    );
+    for (kind, item) in [
+        ("task", task),
+        ("worker", worker),
+        ("automation", automation),
+        ("run", run),
+    ] {
+        let id = item["id"].as_str().unwrap();
+        let path = format!("{root}/{kind}s");
+        let list = read(&path).await;
+        assert!(
+            list[format!("{kind}s")]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == id),
+            "{list}"
+        );
+        let one = read(&format!("{path}/{id}")).await;
+        assert_eq!(one[kind]["id"], id);
+        assert_eq!(one[kind]["bot_id"], bot);
+        for hidden in [
+            "private-details",
+            "session_id",
+            "workspace_path",
+            "prompt_text",
+            "trigger_json",
+            "config_snapshot",
+            "result_json",
+        ] {
+            assert!(!one.to_string().contains(hidden), "{one}");
+        }
+    }
+    signal(child.pid(), "TERM");
+    assert!(
+        wait_exit(&mut child, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bot_read_service_cannot_answer_worker_human_consent_with_forged_source() {
+    let provider = MockServer::start(vec![sse_tool_call(
+        "worker-consent",
+        "request_permissions",
+        json!({"action":"connect to the test endpoint", "network":true}),
+    )])
+    .await;
+    let env = setup(&provider.base_url());
+    let addr = free_addr();
+    let mut child = spawn_server(&env, &addr, 1, &[]);
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    wait_ready(&client, &base, Duration::from_secs(15)).await;
+    let bot = local_bot(&env, &["create", "Approval bot", "--model", "mock/m"]);
+    let id = bot["id"].as_str().unwrap();
+    let task = local_bot(&env, &["task", "create", id, "--title", "Review"]);
+    let worker = local_bot(
+        &env,
+        &[
+            "worker",
+            "create",
+            id,
+            "--task",
+            task["id"].as_str().unwrap(),
+            "--title",
+            "Need permission",
+            "--brief",
+            "Request network permission.",
+        ],
+    );
+    let session = worker["session_id"].as_str().unwrap();
+    let pending = wait_snapshot(
+        &client,
+        &base,
+        session,
+        |snapshot| snapshot["pending_interactions"][0]["request"]["requires_human_consent"] == true,
+        Duration::from_secs(12),
+    )
+    .await;
+    let approval = pending["pending_interactions"][0]["request"]["id"]
+        .as_str()
+        .unwrap();
+    for decision in ["approve_once", "deny"] {
+        let reply = client
+            .post(format!(
+                "{base}/v1/sessions/{session}/approvals/{approval}/decision"
+            ))
+            .bearer_auth(WRITE_TOKEN)
+            .header("idempotency-key", format!("forged-{decision}"))
+            .header("x-command-source", "trusted-local")
+            .header("x-leveler-trusted-local", "true")
+            .json(&json!({"decision": decision}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            reply.json::<Value>().await.unwrap()["error"]["code"],
+            "policy_denied"
+        );
+        assert_eq!(
+            snapshot(&client, &base, session).await["pending_interactions"][0]["request"]["id"],
+            approval
+        );
+    }
+    assert_eq!(provider.request_count(), 1);
+    signal(child.pid(), "TERM");
+    assert!(
+        wait_exit(&mut child, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+}

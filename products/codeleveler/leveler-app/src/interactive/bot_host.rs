@@ -9,8 +9,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use leveler_client_protocol::bot::{
-    BotConfig, BotCreate, BotId, BotInteractionKind, BotInteractionView, BotLifecycle,
-    BotMemoryResult, BotRequest, BotResponse, BotRuntimeState, BotSessionView, BotUpdate, BotView,
+    BotConfig, BotCreate, BotId, BotInteractionKind, BotInteractionState, BotInteractionView,
+    BotLifecycle, BotMemoryResult, BotRequest, BotResponse, BotRuntimeState, BotSessionView,
+    BotUpdate, BotView,
 };
 use leveler_client_protocol::{CommandId, PermissionProfile as WireMode, RuntimeEvent, SessionId};
 use leveler_local_transport::{
@@ -56,14 +57,59 @@ fn validate_configured_tools(tools: &[String]) -> Result<(), BotError> {
 }
 
 impl InProcessRuntimeClient {
+    pub(super) fn notify_bot_projection(&self) {
+        // The driver and the initiating command may observe the same commit.
+        // Coalesce on this host, without suppressing events on other hosts.
+        let mut previous = self
+            .bot_projection_version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self
+            .bot_store()
+            .and_then(|store| store.projection_version())
+        {
+            Ok(version) if *previous == Some(version) => return,
+            Ok(version) => *previous = Some(version),
+            Err(error) => tracing::warn!(%error, "Bot projection change check failed"),
+        }
+        drop(previous);
+        let session_id = SessionId::new(leveler_client_protocol::bot::WORKSPACE_CHANNEL);
+        let _ = self
+            .events_for(&session_id)
+            .send(RuntimeEvent::BotProjectionChanged { session_id });
+    }
+
     pub(super) async fn handle_manage_bots(
         &self,
         requester_session_id: SessionId,
         query_id: CommandId,
         request: BotRequest,
     ) -> Result<(), leveler_client_protocol::ClientError> {
+        // Query replies share this stream with invalidations. Never let a
+        // snapshot read trigger a new snapshot on every connected client.
+        let read = matches!(
+            &request,
+            BotRequest::List
+                | BotRequest::Get { .. }
+                | BotRequest::TaskList { .. }
+                | BotRequest::TaskGet { .. }
+                | BotRequest::WorkerList { .. }
+                | BotRequest::WorkerGet { .. }
+                | BotRequest::WorkerWait { .. }
+                | BotRequest::WorkerResult { .. }
+                | BotRequest::AutomationList { .. }
+                | BotRequest::AutomationGet { .. }
+                | BotRequest::AutomationRuns { .. }
+                | BotRequest::AutomationRunGet { .. }
+                | BotRequest::AutomationEvents { .. }
+        );
         let response = match self.handle_bot_request_as("user:local", request).await {
-            Ok(response) => response,
+            Ok(response) => {
+                if !read {
+                    self.notify_bot_projection();
+                }
+                response
+            }
             Err(error) => error.into_response(),
         };
         let _ = self
@@ -466,10 +512,12 @@ impl InProcessRuntimeClient {
                             "knowledge access policy cannot be verified: {error}"
                         ))
                     })?;
-                let result = self
-                    .app
-                    .mindspace()
-                    .remember_active_as(&principal, None, &content);
+                let result = self.app.mindspace().remember_active_as(
+                    &principal,
+                    &record.config.knowledge_write,
+                    None,
+                    &content,
+                );
                 store.audit(
                     &record.id,
                     &principal,
@@ -919,6 +967,10 @@ impl InProcessRuntimeClient {
             .open_database()
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
+        // Read the candidates before collecting live waiters. A request
+        // registered during an await belongs to the next projection. Never
+        // settle an interaction from a possibly stale read-only snapshot.
+        let interactions = store.list_interactions(&record.id)?;
         let sessions = if accessible {
             let identity = SessionIdentity {
                 kind: BOT_IDENTITY_KIND.to_owned(),
@@ -932,7 +984,7 @@ impl InProcessRuntimeClient {
             Vec::new()
         };
         let mut session_views = Vec::with_capacity(sessions.len());
-        let mut live_set: HashSet<(BotInteractionKind, String)> = HashSet::new();
+        let mut live_set = HashSet::new();
         let mut aggregate = BotRuntimeState::Idle;
         let mut any_unknown = false;
         for linked in sessions {
@@ -940,7 +992,7 @@ impl InProcessRuntimeClient {
             self.mark_bot_session(&sid, &record.id);
             let pending = self.live_session_pending(&sid).await?;
             for item in &pending {
-                live_set.insert((item.kind, item.request_id.clone()));
+                live_set.insert((sid.clone(), item.kind, item.request_id.clone()));
             }
             let running = self.active.is_running(&sid);
             let runtime_state = if !pending.is_empty() {
@@ -989,25 +1041,35 @@ impl InProcessRuntimeClient {
             if any_unknown && aggregate == BotRuntimeState::Idle {
                 aggregate = BotRuntimeState::Unknown;
             }
-            store.invalidate_missing(&record.id, &live_set)?;
         } else {
             aggregate = BotRuntimeState::Unknown;
         }
-        let pending = store
-            .list_interactions(&record.id)?
+        let pending = interactions
             .into_iter()
-            .map(|item| BotInteractionView {
-                interaction_id: item.interaction_id,
-                bot_id: item.bot_id,
-                session_id: item.session_id,
-                kind: item.kind,
-                request_id: item.request_id,
-                tool: item.tool,
-                summary: item.summary,
-                state: item.state,
-                created_at: item.created_at,
-                updated_at: item.updated_at,
-                resolved_at: item.resolved_at,
+            .map(|mut item| {
+                if accessible
+                    && item.state == BotInteractionState::Pending
+                    && !live_set.contains(&(
+                        item.session_id.clone(),
+                        item.kind,
+                        item.request_id.clone(),
+                    ))
+                {
+                    item.state = BotInteractionState::Invalidated;
+                }
+                BotInteractionView {
+                    interaction_id: item.interaction_id,
+                    bot_id: item.bot_id,
+                    session_id: item.session_id,
+                    kind: item.kind,
+                    request_id: item.request_id,
+                    tool: item.tool,
+                    summary: item.summary,
+                    state: item.state,
+                    created_at: item.created_at,
+                    updated_at: item.updated_at,
+                    resolved_at: item.resolved_at,
+                }
             })
             .collect();
         Ok(BotView {
@@ -1061,9 +1123,7 @@ impl InProcessRuntimeClient {
             allowed_tools,
             allowed_skills: create.allowed_skills.unwrap_or_default(),
             allowed_mcp: create.allowed_mcp.unwrap_or_default(),
-            knowledge_read: create
-                .knowledge_read
-                .unwrap_or_else(|| vec!["*".to_owned()]),
+            knowledge_read: create.knowledge_read.unwrap_or_default(),
             knowledge_write: create.knowledge_write.unwrap_or_default(),
         };
         self.validate_model(&config)?;

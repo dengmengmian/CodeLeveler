@@ -807,7 +807,10 @@ app.whenReady().then(async()=>{
     child.unref();
     return {ok:true};
   });
-  handle('desktop:bots',request=>bridge.request('bots',request));handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
+  handle('desktop:bots-subscribe',()=>bridge.request('bots_subscribe',{}));
+  handle('desktop:bots-unsubscribe',()=>bridge.request('bots_unsubscribe',{}));
+  handle('desktop:bots',request=>bridge.request('bots',request));
+  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
   // Read-only credential review: the host runs the same detector the runtime
   // admission uses and returns masks, names and spans — never the value.
   handle('desktop:secret-scan',content=>{if(typeof content!=='string'||content.length>200000)throw new Error('Invalid secret scan request');return bridge.request('secret_scan',{content});});

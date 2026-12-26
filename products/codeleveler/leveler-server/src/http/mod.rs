@@ -1,6 +1,7 @@
 //! HTTP REST + SSE adapter: router, middleware and discovery endpoints.
 
 pub mod attachments;
+mod bots;
 pub mod error;
 pub mod request;
 pub mod sessions;
@@ -48,6 +49,11 @@ pub fn router(state: Arc<ServerState>) -> Router {
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/models", get(models))
         .route("/v1/workspace", get(workspace))
+        .route("/v1/bots", get(bots::read))
+        .route("/v1/bots/{bot_id}", get(bots::read))
+        .route("/v1/bots/{bot_id}/events", get(bots::events))
+        .route("/v1/bots/{bot_id}/{collection}", get(bots::read))
+        .route("/v1/bots/{bot_id}/{collection}/{id}", get(bots::read))
         .route(
             "/v1/sessions",
             get(sessions::list_sessions).post(sessions::create_session),
@@ -526,7 +532,8 @@ async fn capabilities(
         async {
             auth.require(Scope::Read)?;
             let browser = state.app.browser_capability_fact().await;
-            Ok(Json(capabilities_body(&state, &browser)).into_response())
+            let bot_read = state.tokens.permits_bot_reads(&auth.name, &state.workspace);
+            Ok(Json(capabilities_body(&state, &browser, bot_read)).into_response())
         }
         .await,
     )
@@ -573,6 +580,7 @@ fn browser_capability_json(
 fn capabilities_body(
     state: &ServerState,
     browser_fact: &leveler_browser::BrowserCapabilityFact,
+    bot_read: bool,
 ) -> Value {
     let browser = browser_capability_json(browser_fact, |message| state.sanitize_message(message));
     let computer_use = if leveler_cua::ComputerUse::platform_supported() {
@@ -589,6 +597,8 @@ fn capabilities_body(
         "features": {
             "sessions": true,
             "events_sse": true,
+            "bot_read": bot_read,
+            "bot_events_sse": bot_read,
             "attachments": true,
             "approvals": true,
             "clarifications": true,

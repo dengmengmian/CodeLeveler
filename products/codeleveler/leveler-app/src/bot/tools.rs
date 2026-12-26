@@ -144,9 +144,13 @@ impl_work_tool!(
 async fn send(
     host: &Arc<InProcessRuntimeClient>,
     actor: &str,
+    context: &ToolContext,
     request: BotRequest,
 ) -> Result<ToolOutput, ToolError> {
-    match host.bot_work_request(actor, request).await {
+    match host
+        .bot_work_request(actor, context_session(context).as_ref(), request)
+        .await
+    {
         Ok(response) => render("bot_work", &response),
         Err(error) => Ok(ToolOutput::error(format!("{}: {error}", error.code()))),
     }
@@ -254,7 +258,7 @@ impl WorkTool for TaskInspectTool {
     async fn call(
         &self,
         input: serde_json::Value,
-        _context: &ToolContext,
+        context: &ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         let input: TaskInspectInput =
             leveler_tools::tools::parse_input(WorkTool::name(self), input)?;
@@ -268,7 +272,7 @@ impl WorkTool for TaskInspectTool {
                 task_id: parse_task_id(WorkTool::name(self), input.task_id)?,
             },
         };
-        send(&self.host, &self.actor, request).await
+        send(&self.host, &self.actor, context, request).await
     }
 }
 
@@ -668,7 +672,7 @@ impl WorkTool for TaskManageTool {
                 }
             }
         };
-        send(&self.host, &self.actor, request).await
+        send(&self.host, &self.actor, context, request).await
     }
 }
 
@@ -793,6 +797,7 @@ impl WorkTool for WorkerCreateTool {
         send(
             &self.host,
             &self.actor,
+            context,
             BotRequest::WorkerCreate {
                 bot_ref: self.bot_ref.clone(),
                 request_id: Some(request_id(context, "worker_create")),
@@ -874,7 +879,7 @@ impl WorkTool for WorkerInspectTool {
     async fn call(
         &self,
         input: serde_json::Value,
-        _context: &ToolContext,
+        context: &ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         let tool = WorkTool::name(self);
         let input: WorkerInspectInput = leveler_tools::tools::parse_input(tool, input)?;
@@ -958,7 +963,7 @@ impl WorkTool for WorkerInspectTool {
                 }
             }
         };
-        send(&self.host, &self.actor, request).await
+        send(&self.host, &self.actor, context, request).await
     }
 }
 
@@ -1074,6 +1079,6 @@ impl WorkTool for WorkerControlTool {
                 }
             }
         };
-        send(&self.host, &self.actor, request).await
+        send(&self.host, &self.actor, context, request).await
     }
 }

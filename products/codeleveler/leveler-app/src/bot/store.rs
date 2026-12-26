@@ -466,6 +466,11 @@ pub fn validate_soul(raw: &str) -> Result<String, BotError> {
     if raw.contains('\0') {
         return Err(BotError::invalid("SOUL must not contain NUL"));
     }
+    if !leveler_core::detect_secrets(raw).is_empty() {
+        return Err(BotError::invalid(
+            "remove credentials from SOUL before saving",
+        ));
+    }
     Ok(raw.to_owned())
 }
 
@@ -654,6 +659,21 @@ pub fn default_allowed_tools() -> Vec<String> {
 }
 
 impl BotStore {
+    /// Local commits and changes by other hosts use separate SQLite counters.
+    /// Compare only on this connection, as a hint to re-read authoritative rows.
+    pub(crate) fn projection_version(&self) -> Result<(i64, i64), BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(conn.query_row(
+            "SELECT total_changes(), data_version FROM pragma_data_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// Open (or initialize) the Bot store under `<home>/bots/`.
     pub fn open(home_root: &Path) -> Result<Self, BotError> {
         let root = home_root.join("bots");
@@ -1024,7 +1044,7 @@ impl BotStore {
         }
         let soul_text = match soul {
             Some(raw) => validate_soul(raw)?,
-            None => default_soul(&name, &description),
+            None => validate_soul(&default_soul(&name, &description))?,
         };
         let id = BotId::generate();
         let dir = ensure_bot_dir(&self.inner.root, id.as_str())?;

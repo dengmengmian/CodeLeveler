@@ -47,6 +47,7 @@ use crate::bot::automation_store::{
     NewAutomation, NewAutomationRun, NewRunTask,
 };
 use crate::bot::store::{BotRecord, BotStore};
+use crate::bot::work_store::BotWorkerRecord;
 
 const USER_ACTOR: &str = "user:local";
 /// Task reason written by the host so the same NeedsUser projection can be
@@ -276,6 +277,20 @@ fn definition_hash(
             "knowledge_write": record.config.knowledge_write,
         }
     }))
+}
+
+fn scope_matches(record: &BotRecord, automation: &BotAutomationRecord) -> Result<bool, BotError> {
+    Ok(automation.definition_hash
+        == definition_hash(
+            record,
+            &automation.id,
+            &automation.name,
+            &automation.trigger,
+            &automation.prompt,
+            &automation.task_title,
+            automation.create_task,
+            &automation.budget,
+        )?)
 }
 
 fn require_automation(
@@ -618,10 +633,10 @@ impl InProcessRuntimeClient {
             BotRequest::AutomationCancelRun {
                 bot_ref,
                 run_id,
-                request_id: _,
+                request_id,
                 reason,
             } => {
-                self.automation_cancel_run(actor, &bot_ref, &run_id, reason)
+                self.automation_cancel_run(actor, &bot_ref, &run_id, request_id.as_ref(), reason)
                     .await
             }
             BotRequest::AutomationEvents { bot_ref, limit } => {
@@ -1277,7 +1292,6 @@ impl InProcessRuntimeClient {
         allow_external_side_effects: bool,
     ) -> Result<BotResponse, BotError> {
         require_human(actor)?;
-        let _guard = self.bot_automation_lock.lock().await;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
         self.require_accessible(&record, "authorize an automation")?;
@@ -1292,38 +1306,20 @@ impl InProcessRuntimeClient {
                 "a Bot automation turn can use tools with effects outside the workspace; the grant must allow external side effects",
             ));
         }
-        let Some(schedule_id) = automation.schedule_id.as_deref() else {
-            return Err(BotError::blocked(
-                "the automation has no linked schedule definition to authorize",
-            ));
-        };
-        let manager = self
-            .app
-            .schedule_manager()
-            .await
-            .map_err(|error| BotError::internal(error.to_string()))?;
-        match manager
-            .handle(ScheduleRequest::Grant {
-                id: schedule_id.to_owned(),
-                allow_external_side_effects: true,
-            })
-            .await
-        {
-            ScheduleResponse::Changed { .. } => {}
-            ScheduleResponse::Error { message } => {
-                return Err(BotError::blocked(format!(
-                    "the unattended grant could not be issued: {message}"
-                )));
-            }
-            other => {
-                return Err(BotError::internal(format!(
-                    "unexpected schedule response: {other:?}"
-                )));
-            }
-        }
-        Ok(BotResponse::Automation {
-            automation: Box::new(self.automation_view(&store, &record, &automation).await?),
-        })
+        // Re-grant through the versioned update path so a changed Bot scope
+        // is bound to both the scheduler action and the Bot definition.
+        self.automation_update(
+            actor,
+            bot_ref,
+            automation_id,
+            automation.version,
+            BotAutomationUpdate {
+                grant_unattended: Some(true),
+                allow_external_side_effects: Some(allow_external_side_effects),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     async fn automation_delete(
@@ -1376,8 +1372,13 @@ impl InProcessRuntimeClient {
                 "schedule automation has no linked schedule definition",
             ));
         };
+        if !scope_matches(record, automation)? {
+            return Err(BotError::blocked(
+                "the Bot scope changed; re-issue the unattended grant",
+            ));
+        }
         let schedule = self.show_schedule(schedule_id).await?;
-        if !schedule.enabled {
+        if automation.enabled && !schedule.enabled {
             return Err(BotError::blocked(
                 "the linked schedule definition is paused",
             ));
@@ -1467,6 +1468,7 @@ impl InProcessRuntimeClient {
             }
         };
         if let Some(existing) = store.automation_run_by_source_key(&source_key)? {
+            existing.check_trigger_owner(&record.id, automation_id)?;
             return Ok(BotResponse::AutomationRun {
                 run: Box::new(self.automation_run_view(&existing).await?),
             });
@@ -1491,7 +1493,7 @@ impl InProcessRuntimeClient {
                 "automation {automation_id} is disabled; enable it before triggering"
             )));
         }
-        if matches!(origin, BotAutomationTriggerInput::Schedule { .. }) {
+        if matches!(automation.trigger, BotAutomationTrigger::Schedule { .. }) {
             self.verify_schedule_link(&record, &automation).await?;
         }
         let now = leveler_core::now();
@@ -1506,6 +1508,7 @@ impl InProcessRuntimeClient {
             id: id.clone(),
             title: automation.task_title.clone(),
             description: automation_task_description(&automation),
+            workspace: record.config.workspace.clone(),
         });
         let prompt_text =
             automation_run_prompt(&automation, &run_id, task_id.as_ref(), &prompt_detail, None);
@@ -1543,24 +1546,53 @@ impl InProcessRuntimeClient {
         actor: &str,
         bot_ref: &str,
         run_id: &BotAutomationRunId,
+        request_id: Option<&CommandId>,
         reason: Option<String>,
     ) -> Result<BotResponse, BotError> {
         require_human(actor)?;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
         self.require_accessible(&record, "cancel an automation run")?;
+        let _guard = self.bot_automation_lock.lock().await;
         let run = require_run(&store, &record, run_id)?;
-        if run.state.is_terminal() {
-            return Ok(BotResponse::AutomationRun {
-                run: Box::new(self.automation_run_view(&run).await?),
-            });
-        }
         let reason = reason
             .map(|raw| validate_text(&raw, "cancel reason", 2_000, false))
             .transpose()?
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "cancelled by the user".to_owned());
-        let updated = store.request_run_cancel(&run.id, &reason, "user")?;
+        let fingerprint =
+            command_fingerprint(&json!({"bot_id":record.id, "run_id":run.id, "reason":reason}))?;
+        let action = "automation_cancel_run";
+        if let Some(key) = request_id
+            && matches!(
+                store.begin_command(key.as_str(), actor, action, &fingerprint)?,
+                crate::bot::store::BotCommandClaim::Completed(_)
+            )
+        {
+            return Ok(BotResponse::AutomationRun {
+                run: Box::new(self.automation_run_view(&run).await?),
+            });
+        }
+        let updated = if run.state.is_terminal() {
+            None
+        } else {
+            store.request_run_cancel(&run.id, &reason, "user")?
+        };
+        if let Some(key) = request_id {
+            store.complete_command(
+                key.as_str(),
+                Some(&record.id),
+                actor,
+                action,
+                &fingerprint,
+                &json!({"run_id":run.id}),
+            )?;
+        }
+        if run.state.is_terminal() {
+            return Ok(BotResponse::AutomationRun {
+                run: Box::new(self.automation_run_view(&run).await?),
+            });
+        }
         if run.state.is_queued() {
             if let Some(settled) = store.settle_automation_run(
                 &run.id,
@@ -1643,14 +1675,14 @@ impl InProcessRuntimeClient {
         &self,
         run: &BotAutomationRunRecord,
     ) -> Result<BotAutomationRunView, BotError> {
-        let (pending_kinds, live) = match &run.session_id {
+        let (pending_kinds, mut live) = match &run.session_id {
             Some(session) => (
                 self.session_pending_kinds(session).await?,
                 self.active.is_running(session),
             ),
             None => (Vec::new(), false),
         };
-        let pending_count = pending_kinds.len() as u32;
+        let mut pending_count = pending_kinds.len() as u32;
         let state = if run.state.is_active() && pending_count > 0 {
             if pending_kinds
                 .iter()
@@ -1662,6 +1694,29 @@ impl InProcessRuntimeClient {
             }
         } else {
             run.state
+        };
+        let usage = if run.state.is_active()
+            && let Some(session) = &run.session_id
+        {
+            let store = self.bot_store()?;
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|e| BotError::internal(e.to_string()))?;
+            for worker in Self::attached_workers(&store, &run.id)? {
+                if worker.state.is_active()
+                    && let Some(worker_session) = worker.session_id
+                {
+                    live |= self.active.is_running(&worker_session);
+                    pending_count = pending_count.saturating_add(
+                        self.session_live_pending_count(&worker_session).await? as u32,
+                    );
+                }
+            }
+            Some(self.run_usage(&store, &db, session, run).await?)
+        } else {
+            run.usage.clone()
         };
         let runtime_state = if pending_count > 0 {
             BotRuntimeState::NeedsUser
@@ -1698,7 +1753,7 @@ impl InProcessRuntimeClient {
             cancel_requested: run.cancel_requested,
             chain_depth: run.chain_depth,
             budget: run.budget.clone(),
-            usage: run.usage.clone(),
+            usage,
             summary,
             created_at: run.created_at.clone(),
             updated_at: run.updated_at.clone(),
@@ -1761,7 +1816,8 @@ impl InProcessRuntimeClient {
                                 && automation_id == automation.id.as_str()
                                 && automation_revision == &automation.definition_hash
                         );
-                        valid = view.enabled
+                        valid = (view.enabled || !automation.enabled)
+                            && scope_matches(record, automation)?
                             && view.grant.granted
                             && !view.grant.requires_regrant
                             && view.grant.external_side_effects
@@ -1976,6 +2032,7 @@ impl InProcessRuntimeClient {
                 id: id.clone(),
                 title: automation.task_title.clone(),
                 description: automation_task_description(&automation),
+                workspace: bot.config.workspace.clone(),
             });
             let prompt_text = automation_run_prompt(
                 &automation,
@@ -2292,6 +2349,58 @@ impl InProcessRuntimeClient {
             "LEVELER_TEST_BEFORE_AUTOMATION_RUN_SUBMIT_BARRIER",
             b"before_automation_run_submit\n",
         );
+        // Session setup and policy resolution yield to other clients. A
+        // cancellation acknowledged during setup must win over late delivery.
+        // Serialize only final admission with rule edits and cancellation.
+        let _guard = self.bot_automation_lock.lock().await;
+        let Some(latest) = store.automation_run(&current.id)? else {
+            return Ok(true);
+        };
+        if !latest.state.is_queued() {
+            return Ok(true);
+        }
+        if latest.cancel_requested {
+            self.finalize_run(
+                store,
+                &latest,
+                BotAutomationRunState::Cancelled,
+                Some("cancelled"),
+                Some("cancelled"),
+                latest.cancel_reason.as_deref(),
+                None,
+                None,
+            )
+            .await?;
+            return Ok(true);
+        }
+        let Some(owner) = store.get(&bot.id)? else {
+            return Ok(false);
+        };
+        if owner.lifecycle != BotLifecycle::Active {
+            return Ok(false);
+        }
+        if matches!(latest.source, BotAutomationSource::Schedule { .. }) {
+            let permitted = match store.automation(&latest.automation_id)? {
+                Some(rule) if rule.enabled && rule.bot_id == owner.id => {
+                    self.verify_schedule_link(&owner, &rule).await.is_ok()
+                }
+                _ => false,
+            };
+            if !permitted {
+                self.finalize_run(
+                    store,
+                    &latest,
+                    BotAutomationRunState::Failed,
+                    Some("rejected"),
+                    None,
+                    Some("schedule grant unavailable"),
+                    Some("scheduled execution no longer has a valid grant"),
+                    None,
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
         let command_id = CommandId::new(format!("automation-run-{}", current.id));
         let delivered = self
             .handle_submit_message(
@@ -2429,11 +2538,6 @@ impl InProcessRuntimeClient {
             let current = store
                 .automation_run(&run.id)?
                 .unwrap_or_else(|| run.clone());
-            if let Some(task_id) = current.task_id.as_ref()
-                && let Some(session) = current.session_id.as_ref()
-            {
-                let _ = store.bind_task_execution_session(task_id, session, "host");
-            }
             if let Some(session) = current.session_id.clone() {
                 self.ensure_automation_watcher(&session);
                 // A deadline notify lets the driver enforce the duration
@@ -2619,9 +2723,17 @@ impl InProcessRuntimeClient {
                 current = store.automation_run(&current.id)?.unwrap_or(current);
                 self.project_task_for_waiting(store, &current).await?;
             }
-            store.note_run_waiting(&current.id, true, &now_text)?;
-            // A human decision is pending: the run waits without consuming its
-            // budget or model requests.
+            let executing = Self::attached_workers(store, &current.id)?
+                .iter()
+                .any(|worker| {
+                    worker.state.is_active() && worker.state != BotWorkerState::WaitingUser
+                });
+            store.note_run_waiting(&current.id, !executing, &now_text)?;
+            if executing {
+                current = store.automation_run(&current.id)?.unwrap_or(current);
+                self.enforce_run_budget(store, &db, &session, &current)
+                    .await?;
+            }
             return Ok(());
         }
         if matches!(
@@ -2666,7 +2778,7 @@ impl InProcessRuntimeClient {
                     .terminal_turn_ordinal
                     .is_none_or(|ordinal| current.turn_ordinal == Some(ordinal));
             if owns_terminal {
-                let usage = self.run_usage(store, &db, &session, &current).await.ok();
+                let usage = Some(self.run_usage(store, &db, &session, &current).await?);
                 let cancel_succeeded = terminal.stop.as_deref() == Some("cancelled")
                     || status == UiTaskStatus::Cancelled
                     || status == UiTaskStatus::Interrupted;
@@ -2718,8 +2830,7 @@ impl InProcessRuntimeClient {
                         (state, Some(terminal.outcome.clone()), reason, error)
                     };
                 if state == BotAutomationRunState::Completed
-                    && !current.cancel_requested
-                    && self.automation_run_has_active_workers(store, &current.id)?
+                    && !Self::attached_workers(store, &current.id)?.is_empty()
                 {
                     let waiting = store
                         .set_run_state(
@@ -2737,20 +2848,9 @@ impl InProcessRuntimeClient {
                             false,
                         )?
                         .unwrap_or(current.clone());
-                    self.enforce_run_budget(store, &db, &session, &waiting)
-                        .await?;
-                    self.project_task_for_active_run(store, &waiting).await?;
+                    self.reconcile_waiting_workers_run(store, &waiting).await?;
                     self.app.bot_work_notify().notify_one();
                     return Ok(());
-                }
-                if state != BotAutomationRunState::Completed {
-                    self.cancel_attributed_workers(
-                        store,
-                        &current,
-                        "automation run ended without success",
-                        "host",
-                    )
-                    .await?;
                 }
                 self.finalize_run(
                     store,
@@ -2905,15 +3005,22 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
-    fn automation_run_has_active_workers(
-        &self,
-        store: &Arc<BotStore>,
+    // A frozen handoff remains in the usage ledger but later user turns
+    // cannot affect the run's waiting, failure or cancellation decisions.
+    fn attached_workers(
+        store: &BotStore,
         run_id: &BotAutomationRunId,
-    ) -> Result<bool, BotError> {
-        Ok(store
-            .automation_workers_for_run(run_id.as_str())?
-            .iter()
-            .any(|worker| worker.state.is_active()))
+    ) -> Result<Vec<BotWorkerRecord>, BotError> {
+        let mut attached = Vec::new();
+        for worker in store.automation_workers_for_run(run_id.as_str())? {
+            if store
+                .automation_worker_usage_snapshot(&worker.id)?
+                .is_none()
+            {
+                attached.push(worker);
+            }
+        }
+        Ok(attached)
     }
 
     async fn cancel_attributed_workers(
@@ -2923,7 +3030,7 @@ impl InProcessRuntimeClient {
         reason: &str,
         actor: &str,
     ) -> Result<(), BotError> {
-        for worker in store.automation_workers_for_run(run.id.as_str())? {
+        for worker in Self::attached_workers(store, &run.id)? {
             if worker.takeover_by.is_some() || !worker.state.is_active() {
                 continue;
             }
@@ -2961,17 +3068,28 @@ impl InProcessRuntimeClient {
             self.cancel_attributed_workers(store, &current, &reason, "host")
                 .await?;
         }
-        let mut workers = store.automation_workers_for_run(current.id.as_str())?;
+        let mut workers = Self::attached_workers(store, &current.id)?;
         // A taken-over Worker with a live turn still owns pre-takeover
         // in-flight requests, so the run waits for that turn to settle and
         // freezes its attributed usage at handoff. New user-owned turns after
         // settlement never re-enter this run's budget.
         let active_attributed = workers.iter().any(|worker| worker.state.is_active());
         if active_attributed {
+            let waiting = workers
+                .iter()
+                .filter(|worker| worker.state.is_active())
+                .all(|worker| worker.state == BotWorkerState::WaitingUser);
+            store.note_run_waiting(&current.id, waiting, &leveler_core::now().to_rfc3339())?;
+            if waiting && !current.cancel_requested {
+                return Ok(());
+            }
             if !current.cancel_requested
                 && let Some(session) = current.session_id.as_ref()
             {
-                self.enforce_run_budget(store, &db, session, &current)
+                let refreshed = store
+                    .automation_run(&current.id)?
+                    .unwrap_or_else(|| current.clone());
+                self.enforce_run_budget(store, &db, session, &refreshed)
                     .await?;
                 current = store.automation_run(&current.id)?.unwrap_or(current);
                 if current.cancel_requested {
@@ -2988,7 +3106,7 @@ impl InProcessRuntimeClient {
         // A cancel or budget stop triggers cancellation and may settle the
         // Worker immediately (e.g. no live turn); re-read the durable rows so
         // terminal settlement is based on the actual settled facts.
-        workers = store.automation_workers_for_run(current.id.as_str())?;
+        workers = Self::attached_workers(store, &current.id)?;
         if workers.iter().any(|worker| worker.state.is_active()) {
             return Ok(());
         }
@@ -3006,7 +3124,7 @@ impl InProcessRuntimeClient {
             .await?;
             return Ok(());
         };
-        let usage = self.run_usage(store, &db, &session, &current).await.ok();
+        let usage = Some(self.run_usage(store, &db, &session, &current).await?);
         if current.cancel_requested {
             if current
                 .cancel_origin
@@ -3090,7 +3208,7 @@ impl InProcessRuntimeClient {
     /// cancellation exactly once; the real Runtime terminal settles the run
     /// as `Failed { outcome: budget_exhausted }` only when the cancel actually
     /// stopped the turn.
-    async fn enforce_run_budget(
+    pub(super) async fn enforce_run_budget(
         &self,
         store: &Arc<BotStore>,
         db: &leveler_storage::Database,
@@ -3101,10 +3219,12 @@ impl InProcessRuntimeClient {
             return Ok(());
         }
         let now = leveler_core::now();
+        // Submission precedes Runtime admission. Setup time is not active
+        // execution, and may itself exceed a short run's entire budget.
         let started = run
-            .submitted_at
+            .started_at
             .as_deref()
-            .or(run.started_at.as_deref())
+            .or(run.submitted_at.as_deref())
             .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
             .map(|value| value.with_timezone(&chrono::Utc));
         if let Some(started) = started {
@@ -3120,9 +3240,7 @@ impl InProcessRuntimeClient {
                 return Ok(());
             }
         }
-        let Ok(usage) = self.run_usage(store, db, session, run).await else {
-            return Ok(());
-        };
+        let usage = self.run_usage(store, db, session, run).await?;
         let requests_used = usage.requests;
         let tokens_used = usage.input_tokens.saturating_add(usage.output_tokens);
         if requests_used >= u64::from(run.budget.max_model_requests) {
@@ -3196,7 +3314,13 @@ impl InProcessRuntimeClient {
         // Aggregate attributed Worker sessions into the same run usage. Past
         // usage remains counted through the handoff snapshot after a user
         // takeover; a Worker taken over mid-turn stays counted until settled.
+        let mut counted = std::collections::HashSet::from([session.clone()]);
         for worker in store.automation_workers_for_run(run.id.as_str())? {
+            if let Some(id) = &worker.session_id
+                && !counted.insert(id.clone())
+            {
+                continue;
+            }
             if let Some(snapshot) = store.automation_worker_usage_snapshot(&worker.id)? {
                 usage.requests = usage.requests.saturating_add(snapshot.requests);
                 usage.input_tokens = usage.input_tokens.saturating_add(snapshot.input_tokens);
@@ -3212,9 +3336,10 @@ impl InProcessRuntimeClient {
             let Some(worker_session) = worker.session_id.as_ref() else {
                 continue;
             };
-            let Ok(totals) = repo.reconcile_session(worker_session).await else {
-                continue;
-            };
+            let totals = repo
+                .reconcile_session(worker_session)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?;
             let worker_usage = totals.total;
             usage.requests = usage.requests.saturating_add(worker_usage.requests);
             usage.input_tokens = usage.input_tokens.saturating_add(worker_usage.input_tokens);
@@ -3249,6 +3374,15 @@ impl InProcessRuntimeClient {
         error: Option<&str>,
         usage: Option<&BotAutomationUsage>,
     ) -> Result<Option<BotAutomationRunRecord>, BotError> {
+        if to != BotAutomationRunState::Completed && run.state.is_active() {
+            self.cancel_attributed_workers(
+                store,
+                run,
+                "automation run ended without success",
+                "host",
+            )
+            .await?;
+        }
         let settled = store.settle_automation_run(
             &run.id,
             &[run.state],

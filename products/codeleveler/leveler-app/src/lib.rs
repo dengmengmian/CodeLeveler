@@ -2874,18 +2874,12 @@ impl Application {
                 // The access policy was synchronized when this turn resolved
                 // its Bot context; an unsynchronizable policy already failed
                 // that step closed before any knowledge was read.
-                let include_assets = bot
-                    .effective_config
-                    .knowledge_read
-                    .iter()
-                    .any(|prefix| prefix == "*");
                 match self
                     .mindspace
                     .prompt_brief_as(
                         session_scope,
-                        Some(&bot.principal),
+                        Some((&bot.principal, &bot.effective_config.knowledge_read)),
                         recall_query,
-                        include_assets,
                     )
                     .await
                 {

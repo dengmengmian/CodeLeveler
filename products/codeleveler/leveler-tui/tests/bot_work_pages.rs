@@ -131,6 +131,8 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
 
 fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
     BotWorkerView {
+        usage: None,
+        attributed_usage: None,
         id: BotWorkerId::new("bworker_1"),
         bot_id: BotId::new("bot_alpha"),
         task_id: BotTaskId::new("btask_1"),
@@ -448,4 +450,58 @@ fn slash_bot_workers_without_a_bot_reports_usage() {
     assert_eq!(state.active_screen, Screen::Conversation);
     let notice = state.notification.expect("usage notification");
     assert!(notice.message.contains("Usage"), "{}", notice.message);
+}
+
+#[test]
+fn create_task_with_workspace_check_and_submit_evidence() {
+    let mut state = fresh_state();
+    let request = submit_slash(&mut state, "/bot-tasks bot_alpha");
+    let (id, _) = manage_request(&request).unwrap();
+    apply_response(&mut state, id, BotResponse::Tasks { tasks: vec![] });
+    press(&mut state, KeyCode::Char('n'));
+    type_text(&mut state, "Write report");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "Document findings");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "report.md");
+    let submitted = press(&mut state, KeyCode::Enter);
+    let (query, request) = manage_request(&submitted).expect("create task");
+    let BotRequest::TaskCreate {
+        create, request_id, ..
+    } = request
+    else {
+        panic!()
+    };
+    assert!(request_id.is_some());
+    assert_eq!(create.title, "Write report");
+    assert!(
+        matches!(&create.acceptance[0].check,Some(BotTaskCheck::WorkspaceFile{path,min_bytes:1}) if path == "report.md")
+    );
+    let mut working = task("btask_a", BotTaskState::Working, 4);
+    working.acceptance = create.acceptance.clone();
+    working.execution_session_id = Some(SessionId::new("owner"));
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Task {
+            task: Box::new(working),
+        },
+    );
+    press(&mut state, KeyCode::Char('v'));
+    let submitted = press(&mut state, KeyCode::Enter);
+    let (_, request) = manage_request(&submitted).expect("submit for verification");
+    let BotRequest::TaskComplete {
+        evidence,
+        expected_version,
+        user_acceptance,
+        ..
+    } = request
+    else {
+        panic!()
+    };
+    assert_eq!(expected_version, 4);
+    assert!(!user_acceptance);
+    assert!(
+        matches!(&evidence[0], leveler_client_protocol::bot_work::BotTaskEvidence::WorkspaceFile{path} if path == "report.md")
+    );
 }

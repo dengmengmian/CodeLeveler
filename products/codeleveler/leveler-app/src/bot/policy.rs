@@ -303,6 +303,27 @@ fn intersect_tools(bot: &[String], snapshot: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Both lists contain normalized directory prefixes (including the trailing
+/// slash), or a single wildcard. Each overlap is the more specific subtree.
+fn intersect_knowledge(current: &[String], snapshot: &[String]) -> Vec<String> {
+    let mut scopes = Vec::new();
+    for live in current {
+        for saved in snapshot {
+            let narrower = if saved == "*" || live.starts_with(saved) {
+                live
+            } else if live == "*" || saved.starts_with(live) {
+                saved
+            } else {
+                continue;
+            };
+            if !scopes.contains(narrower) {
+                scopes.push(narrower.clone());
+            }
+        }
+    }
+    scopes
+}
+
 /// Effective Worker configuration: inherits the Bot's current authority and
 /// narrows it with the captured creation snapshot. A later Bot widening never
 /// widens an existing Worker; a later Bot narrowing still reaches it.
@@ -337,8 +358,6 @@ pub(crate) fn effective_worker_config(
     if read_only {
         tools.retain(|tool| !READ_ONLY_STRIPPED_TOOLS.contains(&tool.as_str()));
     }
-    // Knowledge access is principal-scoped in the shared MindSpace: the Bot's
-    // current ACL is synced for the principal and applies to every session.
     BotConfig {
         model: snapshot.model.clone().or_else(|| current.model.clone()),
         workspace: current.workspace.clone(),
@@ -351,8 +370,12 @@ pub(crate) fn effective_worker_config(
         allowed_tools: tools,
         allowed_skills: skills,
         allowed_mcp: mcp,
-        knowledge_read: current.knowledge_read.clone(),
-        knowledge_write: current.knowledge_write.clone(),
+        knowledge_read: intersect_knowledge(&current.knowledge_read, &snapshot.knowledge_read),
+        knowledge_write: if read_only {
+            Vec::new()
+        } else {
+            intersect_knowledge(&current.knowledge_write, &snapshot.knowledge_write)
+        },
     }
 }
 
@@ -413,4 +436,50 @@ pub(crate) fn worker_assignment_reminder(worker: &WorkerRuntimeContext) -> Strin
         worker.task_title,
         worker.workspace_root.display()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scoped(prefixes: &[&str]) -> BotConfig {
+        let paths: Vec<_> = prefixes.iter().map(|s| s.to_string()).collect();
+        BotConfig {
+            model: None,
+            workspace: ".".into(),
+            permission_mode: WireMode::Assisted,
+            allowed_tools: vec!["read".to_owned()],
+            allowed_skills: vec![],
+            allowed_mcp: vec![],
+            knowledge_read: paths.clone(),
+            knowledge_write: paths,
+        }
+    }
+
+    #[test]
+    fn worker_knowledge_never_widens_on_continue() {
+        let initial = scoped(&["00-Inbox/alpha/", "03-Projects/"]);
+        let changed = scoped(&["00-Inbox/", "03-Projects/p/", "new/"]);
+        let intersection = scoped(&["00-Inbox/alpha/", "03-Projects/p/"]);
+        for (current, snapshot, expected) in [
+            (changed.clone(), initial.clone(), intersection.clone()),
+            (initial.clone(), changed.clone(), intersection),
+            (scoped(&["*"]), initial.clone(), initial.clone()),
+            (initial.clone(), scoped(&["*"]), initial.clone()),
+            (scoped(&[]), initial.clone(), scoped(&[])),
+            (initial.clone(), scoped(&[]), scoped(&[])),
+            (
+                scoped(&["00-Inbox/alphabeta/"]),
+                initial.clone(),
+                scoped(&[]),
+            ),
+        ] {
+            let effective = effective_worker_config(&current, &snapshot, false);
+            assert_eq!(effective.knowledge_read, expected.knowledge_read);
+            assert_eq!(effective.knowledge_write, expected.knowledge_write);
+        }
+        let read_only = effective_worker_config(&initial, &initial, true);
+        assert_eq!(read_only.knowledge_read, initial.knowledge_read);
+        assert!(read_only.knowledge_write.is_empty());
+    }
 }

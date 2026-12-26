@@ -92,6 +92,8 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   runtimeInfo:()=>invoke('desktop:info'),
   deliver:envelope=>invoke('desktop:deliver',envelope),
   bots:request=>invoke('desktop:bots',request),
+  botsSubscribe:()=>invoke('desktop:bots-subscribe'),
+  botsUnsubscribe:()=>invoke('desktop:bots-unsubscribe'),
   clipboardImage:()=>invoke('desktop:clipboard-image'),
   browserState:()=>invoke('desktop:browser-state'),
   browserCommand:command=>invoke('desktop:browser-command',command),

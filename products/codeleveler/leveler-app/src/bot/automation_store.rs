@@ -162,6 +162,7 @@ pub struct NewAutomationRun {
 /// Optional BotTask created atomically with an accepted run.
 #[derive(Debug, Clone)]
 pub struct NewRunTask {
+    pub workspace: String,
     pub id: BotTaskId,
     pub title: String,
     pub description: String,
@@ -264,6 +265,22 @@ fn source_from_json(raw: &str) -> Result<BotAutomationSource, rusqlite::Error> {
             Box::new(error),
         )
     })
+}
+
+impl BotAutomationRunRecord {
+    pub fn check_trigger_owner(
+        &self,
+        bot_id: &BotId,
+        automation_id: &BotAutomationId,
+    ) -> Result<(), BotError> {
+        if self.bot_id != *bot_id || self.automation_id != *automation_id {
+            return Err(BotError::conflict(
+                "trigger identity is already bound to a different Bot or automation",
+                None,
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl BotStore {
@@ -897,6 +914,7 @@ impl BotStore {
             .query_row(&existing_sql, params![new.source_key], Self::run_from_row)
             .optional()?
         {
+            existing.check_trigger_owner(&new.bot_id, &new.automation_id)?;
             tx.commit()?;
             return Ok(EnqueueRunOutcome {
                 run: existing,
@@ -935,7 +953,7 @@ impl BotStore {
                  started_at, completed_at, workspace, completion_json, origin_run_id, \
                  origin_automation_id, chain_json, chain_depth) \
                  VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, 'host', ?6, ?6, NULL, NULL, \
-                 NULL, NULL, ?7, ?8, ?9, ?10)",
+                 ?11, NULL, ?7, ?8, ?9, ?10)",
                 params![
                     id.as_str(),
                     new.bot_id.as_str(),
@@ -947,6 +965,7 @@ impl BotStore {
                     new.automation_id.as_str(),
                     chain_json(&task_chain),
                     task_chain.len() as i64,
+                    task.workspace,
                 ],
             )?;
             tx.execute(
@@ -1045,6 +1064,21 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sql = format!("SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE id = ?1");
         conn.query_row(&sql, params![id.as_str()], Self::run_from_row)
+            .optional()
+            .map_err(BotError::from)
+    }
+
+    pub fn automation_for_session(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<BotAutomationRunRecord>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sql = format!("SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE session_id = ?1");
+        conn.query_row(&sql, params![session.as_str()], Self::run_from_row)
             .optional()
             .map_err(BotError::from)
     }
@@ -1291,18 +1325,27 @@ impl BotStore {
         started_at: &str,
     ) -> Result<bool, BotError> {
         let now = now_rfc3339();
-        let conn = self
+        let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = conn.execute(
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
             "UPDATE bot_automation_runs SET state = 'running', \
              turn_ordinal = COALESCE(turn_ordinal, ?2), \
              started_at = COALESCE(started_at, ?3), updated_at = ?4 \
              WHERE id = ?1 AND state IN ('queued', 'paused', 'running')",
             params![id.as_str(), turn_ordinal, started_at, now],
         )?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE bot_tasks SET execution_session_id = (SELECT session_id FROM bot_automation_runs WHERE id = ?1)
+                 WHERE origin_run_id = ?1 AND execution_session_id IS NULL",
+                params![id.as_str()],
+            )?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -1438,7 +1481,11 @@ impl BotStore {
              stop = COALESCE(?4, stop), reason = COALESCE(?5, reason), \
              error = COALESCE(?6, error), usage_json = COALESCE(?7, usage_json), \
              finished_at = COALESCE(finished_at, ?8), updated_at = ?8 \
-             WHERE id = ?1 AND state IN ({placeholders})"
+             WHERE id = ?1 AND state IN ({placeholders}) AND NOT EXISTS (
+                SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id = w.task_id
+                WHERE t.origin_run_id = ?1 AND w.state IN ('created','preparing','running','waiting_user')
+                AND NOT EXISTS (SELECT 1 FROM bot_automation_worker_usage u WHERE u.worker_id = w.id)
+             )"
         );
         let changed = tx.execute(
             &sql,
@@ -1498,7 +1545,7 @@ impl BotStore {
         if waiting {
             conn.execute(
                 "UPDATE bot_automation_runs SET waiting_since = COALESCE(waiting_since, ?2), \
-                 updated_at = ?2 WHERE id = ?1",
+                 updated_at = ?2 WHERE id = ?1 AND waiting_since IS NULL",
                 params![id.as_str(), now],
             )?;
         } else {
@@ -1953,7 +2000,7 @@ pub(super) fn append_interaction_event(
 /// Causal chain of events produced by work inside `session_id`: an automation
 /// run's session adds that rule to its chain; a Worker session inherits its
 /// task's chain. Unknown sessions have an empty chain.
-fn session_chain(
+pub(super) fn session_chain(
     conn: &Connection,
     session_id: &SessionId,
 ) -> Result<(Vec<String>, u32, Option<String>, Option<String>), BotError> {
@@ -2165,6 +2212,7 @@ mod tests {
     fn run_source_key_is_idempotent_and_queue_overflow_is_recorded() {
         let (_tmp, store) = new_store();
         let task = |id: &str| NewRunTask {
+            workspace: "/fixture".into(),
             id: BotTaskId::new(id),
             title: "Task".into(),
             description: "work".into(),

@@ -70,7 +70,7 @@ impl BotForm {
                 field(
                     "knowledge_read",
                     "Knowledge read prefixes (comma separated)",
-                    "*",
+                    "",
                 ),
                 field(
                     "knowledge_write",
@@ -756,6 +756,37 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 Vec::new()
             }
         }
+        KeyCode::Char('!') => {
+            let Some(bot) = state.bots.selected_bot() else {
+                return vec![];
+            };
+            if !bot.accessible_here {
+                state.bots.notice = Some(
+                    tr(
+                        state,
+                        "Open this Bot in its workspace",
+                        "请在此 Bot 所属工作区打开",
+                    )
+                    .into(),
+                );
+                return vec![];
+            }
+            let Some(item) = bot
+                .pending
+                .iter()
+                .find(|item| item.state == BotInteractionState::Pending)
+            else {
+                state.bots.notice = Some(tr(state, "No pending requests", "暂无待处理事项").into());
+                return vec![];
+            };
+            let session_id = item.session_id.clone();
+            state.active_screen = Screen::Conversation;
+            state.screen_scroll = 0;
+            vec![Effect::Send(ClientCommand::OpenSessionFor {
+                requester_session_id: state.session_id.clone(),
+                session_id,
+            })]
+        }
         KeyCode::Char('n') => open_chat_selected(state, true),
         KeyCode::Enter => open_chat_selected(state, false),
         KeyCode::Char('o') => {
@@ -973,8 +1004,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         status: crate::secondary::main_status_spans(state, area.width as usize),
         hint: tr(
             state,
-            "↑↓ select · Enter chat · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
-            "↑↓ 选择 · Enter 对话 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
+            "↑↓ select · Enter chat · ! Needs You · A automations · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
+            "↑↓ 选择 · Enter 对话 · ! 待处理 · A 自动化 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
         ),
     };
     let layout = crate::secondary::page_layout(state, area, 0);
@@ -1085,8 +1116,8 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             format!(
                 " {}  {}  {}{}",
                 bot.name,
-                bot.lifecycle.as_str(),
-                runtime_state_label(bot.runtime_state),
+                lifecycle_label(state, bot.lifecycle),
+                runtime_state_label(state, bot.runtime_state),
                 marker
             ),
             style,
@@ -1161,8 +1192,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
     )));
     let lifecycle = format!(
         "{} / {}",
-        bot.lifecycle.as_str(),
-        runtime_state_label(bot.runtime_state)
+        lifecycle_label(state, bot.lifecycle),
+        runtime_state_label(state, bot.runtime_state)
     );
     lines.push(Line::from(format!(
         "{}: {lifecycle}",
@@ -1237,7 +1268,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             format!(
                 "  {} {} {} pending={} archived={}{}",
                 session.session_id,
-                runtime_state_label(session.runtime_state),
+                runtime_state_label(state, session.runtime_state),
                 session.status,
                 session.pending_count,
                 session.archived,
@@ -1260,19 +1291,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             BotInteractionKind::Approval => tr(state, "approval", "审批"),
             BotInteractionKind::Clarification => tr(state, "question", "提问"),
         };
-        let state_label = match item.state {
-            BotInteractionState::Pending => tr(state, "pending", "待处理"),
-            BotInteractionState::Invalidated => tr(
-                state,
-                "invalidated · needs reconfirmation",
-                "已失效 · 需重新确认",
-            ),
-            BotInteractionState::Approved => tr(state, "approved", "已批准"),
-            BotInteractionState::Denied => tr(state, "denied", "已拒绝"),
-            BotInteractionState::Answered => tr(state, "answered", "已回答"),
-            BotInteractionState::Skipped => tr(state, "skipped", "已跳过"),
-            BotInteractionState::Cancelled => tr(state, "cancelled", "已取消"),
-        };
+        let state_label = interaction_label(state, item.state);
         lines.push(Line::from(format!(
             "  [{kind}] {state_label} · {} · {}",
             item.session_id,
@@ -1341,7 +1360,24 @@ fn render_form(frame: &mut Frame, area: Rect, state: &mut AppState) {
         lines.push(Line::from(Span::styled(
             format!(
                 "{marker} {}: {}{}",
-                field.label,
+                tr(
+                    state,
+                    field.label,
+                    match field.key {
+                        "name" => "名称",
+                        "description" => "职责",
+                        "workspace" => "工作区（留空使用当前目录）",
+                        "model" => "模型（留空沿用默认模型）",
+                        "permission" => "权限（request_approval | assisted | full_access）",
+                        "tools" => "可用工具（逗号分隔）",
+                        "skills" => "可用技能（逗号分隔）",
+                        "mcp" => "可用 MCP（逗号分隔）",
+                        "knowledge_read" => "知识可读前缀（逗号分隔）",
+                        "knowledge_write" => "知识可写前缀（逗号分隔）",
+                        "soul" => "初始 SOUL（可选单行）",
+                        _ => field.label,
+                    }
+                ),
                 field.value,
                 if focused { "▌" } else { "" }
             ),
@@ -1373,12 +1409,37 @@ fn list_text(items: &[String]) -> String {
     }
 }
 
-fn runtime_state_label(state: BotRuntimeState) -> &'static str {
-    match state {
-        BotRuntimeState::Idle => "idle",
-        BotRuntimeState::Running => "running",
-        BotRuntimeState::NeedsUser => "needs user",
-        BotRuntimeState::Unknown => "unknown",
+pub(crate) fn interaction_label(
+    state: &AppState,
+    interaction: BotInteractionState,
+) -> &'static str {
+    match interaction {
+        BotInteractionState::Pending => tr(state, "pending", "待处理"),
+        BotInteractionState::Invalidated => tr(
+            state,
+            "invalidated · needs reconfirmation",
+            "已失效 · 需重新确认",
+        ),
+        BotInteractionState::Approved => tr(state, "approved", "已批准"),
+        BotInteractionState::Denied => tr(state, "denied", "已拒绝"),
+        BotInteractionState::Answered => tr(state, "answered", "已回答"),
+        BotInteractionState::Skipped => tr(state, "skipped", "已跳过"),
+        BotInteractionState::Cancelled => tr(state, "cancelled", "已取消"),
+    }
+}
+fn lifecycle_label(state: &AppState, lifecycle: BotLifecycle) -> &'static str {
+    match lifecycle {
+        BotLifecycle::Active => tr(state, "active", "已启用"),
+        BotLifecycle::Paused => tr(state, "paused", "已暂停"),
+        BotLifecycle::Archived => tr(state, "archived", "已归档"),
+    }
+}
+pub(crate) fn runtime_state_label(state: &AppState, runtime: BotRuntimeState) -> &'static str {
+    match runtime {
+        BotRuntimeState::Idle => tr(state, "idle", "空闲"),
+        BotRuntimeState::Running => tr(state, "running", "运行中"),
+        BotRuntimeState::NeedsUser => tr(state, "Needs You", "需要处理"),
+        BotRuntimeState::Unknown => tr(state, "unknown", "未知"),
     }
 }
 

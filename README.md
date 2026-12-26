@@ -57,6 +57,22 @@ Try asking “Find the test entry points for this project and run the smallest r
 | Run a goal with acceptance criteria in the terminal UI | `/goal <task>` |
 | Automate pages with isolated environments | built-in browser tools (temporary per Agent session by default) or `leveler browser profiles` |
 
+## Persistent Bots
+
+Open Bots on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
+
+Workers can only access knowledge allowed by both their original grants and the Bot's current grants. Expanding a Bot's knowledge access does not expand existing Workers' access. Read-only Workers cannot write to the knowledge base.
+
+Run `leveler bot list --json` in the project and set `BOT` to the desired ID. Set `TASK` to the task ID returned by the first command. The second command binds the task to the Bot’s home session. Submit evidence after that session produces the file.
+
+```sh
+leveler bot task create "$BOT" --title "Report" --accept-workspace-file report.md --min-bytes 6 --json
+leveler bot task start "$BOT" "$TASK" --bind-home --json
+leveler bot task complete "$BOT" "$TASK" --evidence workspace_file:report.md --json
+```
+
+See `leveler bot worker show --help` and `leveler bot automation run --help` to inspect usage and outcomes. Each automation run can create up to eight Workers in total. For read-only remote access, see [Server mode](docs/SERVER_MODE.md).
+
 ## Permissions and privacy
 
 The default Auto mode allows ordinary development actions and asks for approval for risky operations. Restricted applies tighter resource and approval boundaries. Full permits unrestricted filesystem and network access at the CodeLeveler layer.

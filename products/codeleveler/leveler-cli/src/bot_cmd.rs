@@ -21,7 +21,78 @@ pub async fn cmd_bot(
     config_dir: Option<PathBuf>,
     command: BotCommand,
 ) -> anyhow::Result<std::process::ExitCode> {
-    imp::run(layout, config_dir, command).await
+    let json = match &command {
+        BotCommand::List { json, .. }
+        | BotCommand::Create { json, .. }
+        | BotCommand::Show { json, .. }
+        | BotCommand::Update { json, .. }
+        | BotCommand::Sessions { json, .. }
+        | BotCommand::Pause { json, .. }
+        | BotCommand::Resume { json, .. }
+        | BotCommand::Archive { json, .. }
+        | BotCommand::Delete { json, .. }
+        | BotCommand::Pending { json, .. }
+        | BotCommand::Remember { json, .. } => *json,
+        BotCommand::Chat { .. } | BotCommand::Open { .. } => false,
+        BotCommand::Worker { command } => match command {
+            BotWorkerCommand::List { json, .. }
+            | BotWorkerCommand::Create { json, .. }
+            | BotWorkerCommand::Show { json, .. }
+            | BotWorkerCommand::Result { json, .. }
+            | BotWorkerCommand::Continue { json, .. }
+            | BotWorkerCommand::Cancel { json, .. }
+            | BotWorkerCommand::Wait { json, .. }
+            | BotWorkerCommand::Takeover { json, .. }
+            | BotWorkerCommand::Dismiss { json, .. }
+            | BotWorkerCommand::Cleanup { json, .. } => *json,
+            BotWorkerCommand::Open { .. } => false,
+        },
+        BotCommand::Task { command } => match command {
+            BotTaskCommand::List { json, .. }
+            | BotTaskCommand::Create { json, .. }
+            | BotTaskCommand::Show { json, .. }
+            | BotTaskCommand::Update { json, .. }
+            | BotTaskCommand::Start { json, .. }
+            | BotTaskCommand::SetState { json, .. }
+            | BotTaskCommand::Complete { json, .. }
+            | BotTaskCommand::Cancel { json, .. }
+            | BotTaskCommand::Reopen { json, .. } => *json,
+        },
+        BotCommand::Automation { command } => match command {
+            BotAutomationCommand::List { json, .. }
+            | BotAutomationCommand::Show { json, .. }
+            | BotAutomationCommand::Create { json, .. }
+            | BotAutomationCommand::Update { json, .. }
+            | BotAutomationCommand::Enable { json, .. }
+            | BotAutomationCommand::Disable { json, .. }
+            | BotAutomationCommand::Grant { json, .. }
+            | BotAutomationCommand::Delete { json, .. }
+            | BotAutomationCommand::Trigger { json, .. }
+            | BotAutomationCommand::Runs { json, .. }
+            | BotAutomationCommand::Run { json, .. }
+            | BotAutomationCommand::Cancel { json, .. }
+            | BotAutomationCommand::Events { json, .. } => *json,
+        },
+        BotCommand::Soul { command } => match command {
+            BotSoulCommand::Show { json, .. } | BotSoulCommand::Set { json, .. } => *json,
+        },
+    };
+    let error = match imp::run(layout, config_dir, command).await {
+        Ok(status) => return Ok(status),
+        Err(error) => error,
+    };
+    if !json {
+        return Err(error);
+    }
+    if let Some(failure) = error.downcast_ref::<imp::BotFailure>() {
+        eprintln!("{}", serde_json::to_string(&failure.0)?);
+    } else {
+        eprintln!(
+            "{}",
+            serde_json::json!({"type":"error","code":"client_error","message":error.to_string()})
+        );
+    }
+    Ok(std::process::ExitCode::FAILURE)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -74,6 +145,38 @@ mod imp {
         Ok(client)
     }
 
+    #[derive(Debug)]
+    pub(super) struct BotFailure(pub(super) Box<BotResponse>);
+
+    impl std::fmt::Display for BotFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if let BotResponse::Error {
+                code,
+                message,
+                current_version,
+                candidates,
+            } = self.0.as_ref()
+            {
+                write!(f, "{code}: {message}")?;
+                if let Some(version) = current_version {
+                    write!(f, " (current version {version})")?;
+                }
+                for candidate in candidates {
+                    write!(
+                        f,
+                        "\n  {}  {}  {}  {}",
+                        candidate.id,
+                        candidate.name,
+                        candidate.lifecycle.as_str(),
+                        candidate.workspace
+                    )?;
+                }
+            }
+            Ok(())
+        }
+    }
+    impl std::error::Error for BotFailure {}
+
     async fn send_bot(
         client: &LocalSocketRuntimeClient,
         request: BotRequest,
@@ -108,6 +211,9 @@ mod imp {
                     query_id: answered,
                     response,
                 })) if answered == query_id && requester_session_id == requester => {
+                    if matches!(response.as_ref(), BotResponse::Error { .. }) {
+                        return Err(BotFailure(response).into());
+                    }
                     return Ok(*response);
                 }
                 Ok(Ok(_)) => continue,
@@ -146,27 +252,7 @@ mod imp {
                     "unexpected task/Worker/automation response where one Bot was expected"
                 )
             }
-            BotResponse::Error {
-                code,
-                message,
-                current_version,
-                candidates,
-            } => {
-                let mut detail = format!("{code}: {message}");
-                if let Some(version) = current_version {
-                    detail.push_str(&format!(" (current version {version})"));
-                }
-                for candidate in candidates {
-                    detail.push_str(&format!(
-                        "\n  {}  {}  {}  {}",
-                        candidate.id,
-                        candidate.name,
-                        candidate.lifecycle.as_str(),
-                        candidate.workspace
-                    ));
-                }
-                anyhow::bail!(detail)
-            }
+            error @ BotResponse::Error { .. } => Err(BotFailure(Box::new(error)).into()),
         }
     }
 
@@ -233,6 +319,21 @@ mod imp {
             .collect()
     }
 
+    fn workspace_checks(paths: Vec<String>, min_bytes: Option<u64>) -> Vec<BotTaskAcceptance> {
+        paths
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| BotTaskAcceptance {
+                id: format!("workspace-{}", index + 1),
+                description: format!("Verify {path}"),
+                check: Some(BotTaskCheck::WorkspaceFile {
+                    path,
+                    min_bytes: min_bytes.unwrap_or(1),
+                }),
+            })
+            .collect()
+    }
+
     fn parse_evidence_refs(refs: &[String]) -> anyhow::Result<Vec<BotTaskEvidence>> {
         let mut evidence = Vec::with_capacity(refs.len());
         for raw in refs {
@@ -242,6 +343,13 @@ mod imp {
                 }
                 evidence.push(BotTaskEvidence::Worker {
                     worker_id: BotWorkerId::new(worker.trim()),
+                });
+            } else if let Some(path) = raw.strip_prefix("workspace_file:") {
+                if path.trim().is_empty() {
+                    anyhow::bail!("workspace_file evidence requires a relative path");
+                }
+                evidence.push(BotTaskEvidence::WorkspaceFile {
+                    path: path.to_owned(),
                 });
             } else if let Some(rest) = raw.strip_prefix("file:") {
                 let Some((worker, path)) = rest.split_once(':') else {
@@ -256,7 +364,7 @@ mod imp {
                 });
             } else {
                 anyhow::bail!(
-                    "evidence `{raw}` must be `worker:<worker_id>` or `file:<worker_id>:<relative path>`"
+                    "evidence `{raw}` must be worker:ID, file:ID:PATH or workspace_file:PATH"
                 );
             }
         }
@@ -271,6 +379,12 @@ mod imp {
             task.version
         );
         println!("  description: {}", task.description);
+        if let Some(session) = &task.execution_session_id {
+            println!("  execution:   {session}");
+        }
+        if let Some(run) = &task.origin_run_id {
+            println!("  origin run:  {run}");
+        }
         if let Some(workspace) = &task.workspace {
             println!("  workspace:   {workspace}");
         }
@@ -322,6 +436,14 @@ mod imp {
                     "    evidence {} — {} (verified={})",
                     item.kind, item.detail, item.verified
                 );
+                if let Some(path) = &item.path {
+                    println!(
+                        "      {path} bytes={} sha256={}",
+                        item.size_bytes
+                            .map_or_else(|| "-".into(), |n| n.to_string()),
+                        item.sha256.as_deref().unwrap_or("-")
+                    );
+                }
             }
         }
         if !task.pending.is_empty() {
@@ -433,6 +555,24 @@ mod imp {
             );
         }
         println!("  control:     {}", worker.controlled_by);
+        if let Some(at) = &worker.taken_over_at {
+            println!("  taken over:  {at}");
+        }
+        for (name, usage) in [
+            ("usage", &worker.usage),
+            ("attributed to run", &worker.attributed_usage),
+        ] {
+            if let Some(u) = usage {
+                println!(
+                    "  {name}: requests={} input={} cached={} output={} reasoning={}",
+                    u.requests,
+                    u.input_tokens,
+                    u.cached_input_tokens,
+                    u.output_tokens,
+                    u.reasoning_tokens
+                );
+            }
+        }
         if worker.cancel_requested {
             println!(
                 "  cancelling:  requested ({})",
@@ -974,6 +1114,12 @@ mod imp {
             "  runtime:     {:?} pending={} cancel_requested={}",
             run.runtime_state, run.pending_count, run.cancel_requested
         );
+        println!(
+            "  budget:      requests={} tokens={} seconds={}",
+            run.budget.max_model_requests,
+            run.budget.max_model_tokens,
+            run.budget.max_duration_secs
+        );
         if let Some(usage) = &run.usage {
             println!(
                 "  usage:       requests={} input={} cached={} output={} reasoning={}",
@@ -1116,6 +1262,7 @@ mod imp {
                 disabled,
                 grant_unattended,
                 allow_external_side_effects,
+                request_id,
                 json,
             } => {
                 let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1147,7 +1294,11 @@ mod imp {
                         &client,
                         BotRequest::AutomationCreate {
                             bot_ref: bot.clone(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotAutomationCreate {
                                 name,
                                 description,
@@ -1542,6 +1693,7 @@ mod imp {
                 bot,
                 run,
                 reason,
+                request_id,
                 json,
             } => {
                 let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1551,7 +1703,11 @@ mod imp {
                         BotRequest::AutomationCancelRun {
                             bot_ref: bot.clone(),
                             run_id: BotAutomationRunId::new(run.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             reason: (!reason.is_empty()).then_some(reason),
                         },
                     )
@@ -1636,11 +1792,15 @@ mod imp {
                 description,
                 accept,
                 acceptance_json,
+                request_id,
+                workspace_files,
+                min_bytes,
                 workspace,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
                 let mut acceptance = manual_acceptance(&accept);
+                acceptance.extend(workspace_checks(workspace_files, min_bytes));
                 if let Some(text) = acceptance_json {
                     acceptance.extend(parse_acceptance_json(&text)?);
                 }
@@ -1649,7 +1809,11 @@ mod imp {
                         &client,
                         BotRequest::TaskCreate {
                             bot_ref: view.id.to_string(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotTaskCreate {
                                 title,
                                 description,
@@ -1687,6 +1851,8 @@ mod imp {
                 title,
                 description,
                 acceptance_json,
+                workspace_files,
+                min_bytes,
                 accept_json_file,
                 json,
             } => {
@@ -1696,7 +1862,12 @@ mod imp {
                     Some(version) => version,
                     None => current_task(&client, &bot_ref, &task).await?.version,
                 };
-                let acceptance = read_json_arg(acceptance_json, accept_json_file)?;
+                let mut acceptance = read_json_arg(acceptance_json, accept_json_file)?;
+                if !workspace_files.is_empty() {
+                    acceptance
+                        .get_or_insert_with(Vec::new)
+                        .extend(workspace_checks(workspace_files, min_bytes));
+                }
                 let updated = unwrap_task(
                     send_bot(
                         &client,
@@ -1725,6 +1896,7 @@ mod imp {
                 bot,
                 task,
                 expected_version,
+                bind_home,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1733,6 +1905,28 @@ mod imp {
                     Some(version) => version,
                     None => current_task(&client, &bot_ref, &task).await?.version,
                 };
+                let session_id = if bind_home {
+                    match send_bot(
+                        &client,
+                        BotRequest::OpenChat {
+                            bot_ref: bot_ref.clone(),
+                            session_id: None,
+                            new_session: false,
+                            request_id: Some(CommandId::generate()),
+                        },
+                    )
+                    .await?
+                    {
+                        BotResponse::Chat { session_id, .. } => Some(session_id),
+                        other => {
+                            return Err(unwrap_bot(other)
+                                .err()
+                                .unwrap_or_else(|| anyhow::anyhow!("expected Bot home session")));
+                        }
+                    }
+                } else {
+                    None
+                };
                 let updated = unwrap_task(
                     send_bot(
                         &client,
@@ -1740,7 +1934,7 @@ mod imp {
                             bot_ref,
                             task_id: BotTaskId::new(task.trim()),
                             expected_version: version,
-                            session_id: None,
+                            session_id,
                         },
                     )
                     .await?,
@@ -1952,6 +2146,7 @@ mod imp {
                 model,
                 read_only,
                 timeout_secs,
+                request_id,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1981,7 +2176,11 @@ mod imp {
                         &client,
                         BotRequest::WorkerCreate {
                             bot_ref: view.id.to_string(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotWorkerCreate {
                                 task_id: BotTaskId::new(task.trim()),
                                 title,
@@ -2051,6 +2250,7 @@ mod imp {
                 bot,
                 worker,
                 content,
+                request_id,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2060,7 +2260,11 @@ mod imp {
                         BotRequest::WorkerContinue {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             content,
                         },
                     )
@@ -2073,7 +2277,12 @@ mod imp {
                 }
                 Ok(std::process::ExitCode::SUCCESS)
             }
-            BotWorkerCommand::Cancel { bot, worker, json } => {
+            BotWorkerCommand::Cancel {
+                bot,
+                worker,
+                request_id,
+                json,
+            } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
                 let worker = unwrap_worker(
                     send_bot(
@@ -2081,7 +2290,11 @@ mod imp {
                         BotRequest::WorkerCancel {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                         },
                     )
                     .await?,
@@ -2137,6 +2350,7 @@ mod imp {
                 bot,
                 worker,
                 release,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2147,7 +2361,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             release,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2171,6 +2385,7 @@ mod imp {
                 bot,
                 worker,
                 reason,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2181,7 +2396,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             reason,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2201,6 +2416,7 @@ mod imp {
                 bot,
                 worker,
                 discard_changes,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2211,7 +2427,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             discard_changes,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2325,6 +2541,7 @@ mod imp {
                 knowledge_read,
                 knowledge_write,
                 no_knowledge,
+                request_id,
                 json,
             } => {
                 if no_knowledge && !knowledge_read.is_empty() {
@@ -2340,7 +2557,11 @@ mod imp {
                 let workspace = workspace.map(|path| path.to_string_lossy().into_owned());
                 let client = connect(&layout).await?;
                 let request = BotRequest::Create {
-                    request_id: Some(CommandId::generate()),
+                    request_id: Some(
+                        request_id
+                            .map(CommandId::new)
+                            .unwrap_or_else(CommandId::generate),
+                    ),
                     create: leveler_client_protocol::bot::BotCreate {
                         name,
                         description,
@@ -2351,13 +2572,7 @@ mod imp {
                         allowed_tools: (!tools.is_empty()).then_some(tools),
                         allowed_skills: (!skills.is_empty()).then_some(skills),
                         allowed_mcp: (!mcp.is_empty()).then_some(mcp),
-                        knowledge_read: if no_knowledge {
-                            Some(Vec::new())
-                        } else if knowledge_read.is_empty() {
-                            None
-                        } else {
-                            Some(knowledge_read)
-                        },
+                        knowledge_read: Some(knowledge_read),
                         knowledge_write: (!knowledge_write.is_empty()).then_some(knowledge_write),
                     },
                 };

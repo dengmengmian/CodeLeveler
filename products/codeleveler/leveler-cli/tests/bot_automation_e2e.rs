@@ -683,3 +683,81 @@ mod crash {
         let _ = daemon2.wait();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_task_cli_binds_home_checks_file_and_replays_creation() {
+    let server = MockServer::start(vec![]).await;
+    let env = test_env(&server.base_url());
+    let ready = env.home.join("daemon-ready.json");
+    let mut daemon = spawn_daemon(&env, &ready, None);
+    wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+    let bot = create_bot(&env, "Direct evidence");
+    let create = [
+        "bot",
+        "task",
+        "create",
+        &bot,
+        "--title",
+        "Prepare report",
+        "--accept-workspace-file",
+        "report.md",
+        "--min-bytes",
+        "6",
+        "--request-id",
+        "cli-evidence",
+        "--json",
+    ];
+    let task = cli_json(&env, &create);
+    let id = task["id"].as_str().unwrap();
+    assert_eq!(task["acceptance"][0]["check"]["min_bytes"], 6);
+    assert_eq!(cli_json(&env, &create)["id"], id);
+    let mut conflict = create;
+    conflict[5] = "Changed payload";
+    assert!(!run_cli(&env, &conflict).status.success());
+    let start = ["bot", "task", "start", &bot, id, "--bind-home", "--json"];
+    let started = cli_json(&env, &start);
+    let owner = started["execution_session_id"].as_str().unwrap();
+    let stale = run_cli(
+        &env,
+        &[
+            "bot",
+            "task",
+            "update",
+            &bot,
+            id,
+            "--expected-version",
+            "0",
+            "--title",
+            "Stale write",
+            "--json",
+        ],
+    );
+    assert!(!stale.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&stale.stderr).unwrap();
+    assert_eq!(error["code"], "conflict");
+    assert_eq!(error["current_version"], started["version"]);
+    assert_eq!(
+        cli_json(&env, &["bot", "show", &bot, "--json"])["sessions"][0]["session_id"],
+        owner
+    );
+    let complete = [
+        "bot",
+        "task",
+        "complete",
+        &bot,
+        id,
+        "--evidence",
+        "workspace_file:report.md",
+        "--json",
+    ];
+    assert!(!run_cli(&env, &complete).status.success());
+    std::fs::write(env.repo.join("report.md"), "tiny").unwrap();
+    assert!(!run_cli(&env, &complete).status.success());
+    std::fs::write(env.repo.join("report.md"), "a report").unwrap();
+    let done = cli_json(&env, &complete);
+    assert_eq!(done["state"], "done");
+    let evidence = &done["completion"]["evidence"][0];
+    assert_eq!(evidence["verified"], true);
+    assert_eq!(evidence["size_bytes"], 8);
+    assert_eq!(server.request_count(), 0);
+}

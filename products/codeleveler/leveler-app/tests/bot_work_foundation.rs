@@ -2994,6 +2994,67 @@ async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::
 }
 
 #[tokio::test]
+async fn editing_or_rejecting_a_task_command_never_claims_execution() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot_id = create_direct_bot(&h, "Task ownership").await.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Report", "Write a report", vec![]).await;
+    let edit = |version| BotRequest::TaskUpdate {
+        bot_ref: bot_id.clone(),
+        task_id: task.id.clone(),
+        expected_version: version,
+        update: BotTaskUpdate {
+            title: Some("Revised report".into()),
+            ..Default::default()
+        },
+        session_id: Some(chat.clone()),
+    };
+    expect_error(ask_bots(&h.client, edit(task.version + 1)).await);
+    assert!(
+        task_get(&h, &bot_id, &task.id)
+            .await
+            .execution_session_id
+            .is_none()
+    );
+    let updated = expect_task(ask_bots(&h.client, edit(task.version)).await);
+    assert!(updated.execution_session_id.is_none());
+    expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: updated.version,
+                state: BotTaskState::Working,
+                reason: None,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    assert!(
+        task_get(&h, &bot_id, &task.id)
+            .await
+            .execution_session_id
+            .is_none()
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: updated.version,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(started.execution_session_id, Some(chat));
+}
+
+#[tokio::test]
 async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;

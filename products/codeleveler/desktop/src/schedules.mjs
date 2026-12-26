@@ -223,6 +223,7 @@ export function matchesScheduleFilter(filter, schedule) {
 
 export function actionKindLabel(action) {
   switch (action?.kind) {
+    case 'bot': return 'Bot';
     case 'agent': return 'Agent';
     case 'shell': return '命令';
     case 'native': return '原生操作';
