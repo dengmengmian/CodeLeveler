@@ -638,10 +638,20 @@ fn header_status_line(state: &AppState, width: usize) -> Line<'static> {
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
             let name = name.trim();
-            if name.is_empty() {
+            let base = if name.is_empty() {
                 format!("bot:{}", identity.id)
             } else {
                 format!("Bot {name}")
+            };
+            match identity.worker_title.as_deref() {
+                Some(title) if !title.trim().is_empty() => {
+                    let title: String = title
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    format!("{base} · Worker {}", title.trim())
+                }
+                _ => base,
             }
         });
     // Richest → sparsest plain-text candidates; first that fits wins.

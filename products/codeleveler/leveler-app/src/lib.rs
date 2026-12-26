@@ -1140,6 +1140,10 @@ pub struct Application {
     /// Wakes the runtime's session-wakeup driver when a declaration changes or
     /// a session stream gains a subscriber, so it need not poll an idle store.
     session_wakeup_notify: Arc<tokio::sync::Notify>,
+    /// Wakes the Bot work driver (Worker reconciliation and pending internal
+    /// event delivery) without polling; a low-frequency fallback tick handles
+    /// external filesystem changes.
+    bot_work_notify: Arc<tokio::sync::Notify>,
     /// Commands this boot is handling — see
     /// [`interactive::InProcessRuntimeClient`]. Kept beside the boot because
     /// "a receipt of this boot that is not in flight" is a fact about the
@@ -1162,6 +1166,11 @@ pub struct Application {
     /// Unavailable storage fails closed for Bot operations and Bot sessions
     /// while ordinary Chat keeps working.
     bot_store: std::sync::OnceLock<Result<Arc<bot::BotStore>, String>>,
+    /// The process's interactive runtime host, when one is serving this
+    /// application. Bot business tools and Worker orchestration reach the
+    /// existing Runtime session/turn paths through this weak handle; without
+    /// it those tools are simply not registered (no second execution path).
+    bot_work_host: std::sync::Mutex<Option<std::sync::Weak<InProcessRuntimeClient>>>,
     /// The live permission profile of each session, keyed by session scope.
     ///
     /// The persisted `sessions.mode` column is the durable record; this is the
@@ -1704,11 +1713,13 @@ impl Application {
             native,
             schedule: tokio::sync::Mutex::new(None),
             session_wakeup_notify: Arc::new(tokio::sync::Notify::new()),
+            bot_work_notify: Arc::new(tokio::sync::Notify::new()),
             in_flight_commands: Default::default(),
             review_live: Default::default(),
             memory,
             mindspace,
             bot_store: std::sync::OnceLock::new(),
+            bot_work_host: std::sync::Mutex::new(None),
             secret_vault: std::sync::Arc::new(leveler_execution::secret_vault::SecretVault::new()),
             plaintext_disclosures: std::sync::Arc::new(
                 plaintext_disclosure::PlaintextDisclosures::new(),
@@ -1738,6 +1749,10 @@ impl Application {
 
     pub fn session_wakeup_notify(&self) -> Arc<tokio::sync::Notify> {
         self.session_wakeup_notify.clone()
+    }
+
+    pub(crate) fn bot_work_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.bot_work_notify.clone()
     }
 
     /// The configuration generation in force right now.
@@ -2652,6 +2667,21 @@ impl Application {
         &self.memory
     }
 
+    pub(crate) fn set_bot_work_host(&self, host: std::sync::Weak<InProcessRuntimeClient>) {
+        *self
+            .bot_work_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(host);
+    }
+
+    pub(crate) fn bot_work_host_client(&self) -> Option<Arc<InProcessRuntimeClient>> {
+        self.bot_work_host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
     /// Open (once) the persistent Bot store under the resolved home.
     pub(crate) fn bot_store(&self) -> Result<Arc<bot::BotStore>, bot::BotError> {
         let stored = self.bot_store.get_or_init(|| {
@@ -2703,19 +2733,27 @@ impl Application {
                 bot.record.name
             )));
         }
+        let read_only = read_only
+            || bot_context
+                .as_ref()
+                .and_then(|bot| bot.worker.as_ref())
+                .is_some_and(|worker| worker.read_only);
         let bot_knowledge = bot_context.as_ref().and_then(|bot| {
             self.mindspace
-                .bot_knowledge_roots(&bot.record.config.knowledge_read)
+                .bot_knowledge_roots(&bot.effective_config.knowledge_read)
         });
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
         let workspace = match managed {
             Some(workspace) => Some(workspace),
-            None => self
-                .layout
-                .primary_workspace()
-                .map(Workspace::new)
-                .transpose()?,
+            None => match &bot_context {
+                Some(bot) => Some(Workspace::new(bot.execution_root.as_path())?),
+                None => self
+                    .layout
+                    .primary_workspace()
+                    .map(Workspace::new)
+                    .transpose()?,
+            },
         };
         // The ablation seam (`leveler eval ablate`): overrides reach BOTH
         // consumers — the executor factory's resolver and the tool-context
@@ -2785,9 +2823,12 @@ impl Application {
         if let Some(bot) = &bot_context {
             // Instance constraints: workspace write ceiling, command read
             // horizon and the file-tool policy all remain in force under Full
-            // or an exact-call approval.
-            tool_context = tool_context.with_hard_write_root(bot.workspace.clone());
-            let mut read_roots = vec![bot.workspace.clone()];
+            // or an exact-call approval. A Worker session replaces the working
+            // directory with its own durable workspace while keeping the same
+            // boundaries in force around it.
+            let execution_root = bot.execution_root.clone();
+            tool_context = tool_context.with_hard_write_root(execution_root.clone());
+            let mut read_roots = vec![execution_root.clone()];
             let vault = bot_knowledge.as_ref().map(|(vault, _, _)| vault.clone());
             if let Some((_, roots, _)) = &bot_knowledge {
                 read_roots.extend(roots.iter().cloned());
@@ -2795,7 +2836,7 @@ impl Application {
             tool_context = tool_context
                 .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
             tool_context = tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
-                bot.workspace.clone(),
+                execution_root,
                 vault,
                 bot_knowledge
                     .as_ref()
@@ -2803,9 +2844,9 @@ impl Application {
                     .unwrap_or_default(),
             ));
             tool_context = tool_context.with_tool_allowlists(
-                crate::bot::policy::effective_allowed_tools(&bot.record.config),
-                bot.record.config.allowed_mcp.clone(),
-                bot.record.config.allowed_skills.clone(),
+                crate::bot::policy::effective_allowed_tools(&bot.effective_config),
+                bot.effective_config.allowed_mcp.clone(),
+                bot.effective_config.allowed_skills.clone(),
             );
         }
         // Knowledge backend routing is exclusive per workspace/session. When
@@ -2821,8 +2862,7 @@ impl Application {
                 // its Bot context; an unsynchronizable policy already failed
                 // that step closed before any knowledge was read.
                 let include_assets = bot
-                    .record
-                    .config
+                    .effective_config
                     .knowledge_read
                     .iter()
                     .any(|prefix| prefix == "*");
@@ -2923,9 +2963,21 @@ impl Application {
                 leveler_core::SessionId::new(scope.to_string()),
             )));
         }
+        // Bot business task/worker tools are host-domain adapters over the
+        // existing Runtime session/turn paths. They exist only for a Bot's
+        // main conversation, never for a Worker session (whose effective tool
+        // allowlist already strips them) and only when this process has an
+        // interactive host serving Bot sessions.
+        if let Some(bot) = &bot_context
+            && bot.worker.is_none()
+            && let Some(host) = self.bot_work_host_client()
+        {
+            crate::bot::tools::register_bot_work_tools(&mut registry, host, &bot.record.id);
+        }
         let registry = if let Some(bot) = &bot_context {
-            registry
-                .filtered_subset(|name| crate::bot::policy::tool_in_scope(name, &bot.record.config))
+            registry.filtered_subset(|name| {
+                crate::bot::policy::tool_in_scope(name, &bot.effective_config)
+            })
         } else if self.layout.primary_workspace().is_none() {
             let mut subset = registry.workspace_independent_subset();
             if managed_workspace {
@@ -3176,10 +3228,15 @@ impl Application {
         };
         let mode = match &bot_context {
             Some(bot) => {
-                crate::bot::policy::clamp_runtime_mode(mode, bot.record.config.permission_mode)
+                crate::bot::policy::clamp_runtime_mode(mode, bot.effective_config.permission_mode)
             }
             None => mode,
         };
+        let read_only = read_only
+            || bot_context
+                .as_ref()
+                .and_then(|bot| bot.worker.as_ref())
+                .is_some_and(|worker| worker.read_only);
         if let Some(scope) = session_scope
             && bot_context.is_some()
         {
@@ -3290,7 +3347,7 @@ impl Application {
         // does not grant, even though the host could technically provide it.
         let permitted: Vec<CapabilityId> = match &bot_context {
             Some(bot) => {
-                let allowed = crate::bot::policy::permitted_capabilities(&bot.record.config);
+                let allowed = crate::bot::policy::permitted_capabilities(&bot.effective_config);
                 base_permitted
                     .into_iter()
                     .filter(|id| allowed.contains(id))
@@ -3333,7 +3390,7 @@ impl Application {
         let default_active = match &bot_context {
             Some(bot) => {
                 let mut active =
-                    crate::bot::policy::default_active_capabilities(&bot.record.config);
+                    crate::bot::policy::default_active_capabilities(&bot.effective_config);
                 if !host_input {
                     active.retain(|id| *id != CapabilityId::HostInteraction);
                 }
@@ -3426,8 +3483,7 @@ impl Application {
                 allow_delegation: self.project_config().agents.delegation
                     && snapshot.loaded.agents_delegation
                     && bot_context.as_ref().is_none_or(|bot| {
-                        bot.record
-                            .config
+                        bot.effective_config
                             .allowed_tools
                             .iter()
                             .any(|tool| tool == "spawn_agent")
@@ -3454,18 +3510,32 @@ impl Application {
                     }))
                 },
                 session_brief: bot_context.as_ref().map(|bot| {
-                    crate::bot::policy::identity_brief(
+                    let identity = crate::bot::policy::identity_brief(
                         &bot.record,
                         bot.record.soul_version,
                         &bot.soul,
-                    )
+                    );
+                    match &bot.worker {
+                        Some(worker) => format!(
+                            "{identity}\n\n{}",
+                            crate::bot::policy::worker_assignment_brief(&bot.record, worker)
+                        ),
+                        None => identity,
+                    }
                 }),
                 session_reminder: bot_context.as_ref().map(|bot| {
-                    crate::bot::policy::identity_reminder(
+                    let identity = crate::bot::policy::identity_reminder(
                         &bot.record,
                         bot.record.soul_version,
                         &bot.soul,
-                    )
+                    );
+                    match &bot.worker {
+                        Some(worker) => format!(
+                            "{identity}\n\n{}",
+                            crate::bot::policy::worker_assignment_reminder(worker)
+                        ),
+                        None => identity,
+                    }
                 }),
             },
             approver,

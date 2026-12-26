@@ -86,6 +86,8 @@ fn a_session_snapshot_carries_the_rounds_of_its_running_calls() {
             kind: "bot".into(),
             id: "bot_snapshot".into(),
             name: "Snapshot Bot".into(),
+            worker_id: None,
+            worker_title: None,
         }),
         history: None,
         id: SessionId::new("s1"),

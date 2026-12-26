@@ -74,12 +74,12 @@ pub enum BotCommandClaim {
 /// Cheaply cloneable handle over the process Bot store.
 #[derive(Clone)]
 pub struct BotStore {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
-struct Inner {
-    conn: Mutex<Connection>,
-    root: PathBuf,
+pub(super) struct Inner {
+    pub(super) conn: Mutex<Connection>,
+    pub(super) root: PathBuf,
 }
 
 impl std::fmt::Debug for BotStore {
@@ -90,11 +90,11 @@ impl std::fmt::Debug for BotStore {
     }
 }
 
-fn now_rfc3339() -> String {
+pub(super) fn now_rfc3339() -> String {
     leveler_core::now().to_rfc3339()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -478,6 +478,11 @@ pub fn default_allowed_tools() -> Vec<String> {
         "command",
         "read_project_rules",
         "update_plan",
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -557,7 +562,109 @@ impl BotStore {
                 action TEXT NOT NULL,
                 detail_json TEXT NOT NULL,
                 at TEXT NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS bot_tasks (
+                id TEXT PRIMARY KEY NOT NULL,
+                bot_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                acceptance_json TEXT NOT NULL,
+                state TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                reason TEXT,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                workspace TEXT,
+                completion_json TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot ON bot_tasks(bot_id);
+             CREATE TABLE IF NOT EXISTS bot_workers (
+                id TEXT PRIMARY KEY NOT NULL,
+                bot_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                brief TEXT NOT NULL,
+                session_id TEXT,
+                session_request_id TEXT NOT NULL,
+                workspace_kind TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                workspace_branch TEXT,
+                workspace_base_ref TEXT,
+                workspace_base_commit TEXT,
+                workspace_repo TEXT,
+                workspace_state TEXT NOT NULL,
+                workspace_managed INTEGER NOT NULL DEFAULT 0,
+                workspace_released_at TEXT,
+                model TEXT,
+                permission_mode TEXT NOT NULL,
+                config_snapshot_json TEXT NOT NULL,
+                read_only INTEGER NOT NULL DEFAULT 0,
+                timeout_secs INTEGER,
+                state TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                attempt INTEGER NOT NULL DEFAULT 0,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                cancel_reason TEXT,
+                takeover_by TEXT,
+                taken_over_at TEXT,
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                dismissed_reason TEXT,
+                result_json TEXT,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                create_request_id TEXT,
+                create_fingerprint TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_bot_workers_bot ON bot_workers(bot_id);
+             CREATE INDEX IF NOT EXISTS idx_bot_workers_task ON bot_workers(task_id);
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_workers_session
+                ON bot_workers(session_id) WHERE session_id IS NOT NULL;
+             CREATE TABLE IF NOT EXISTS bot_worker_attempts (
+                attempt_id TEXT PRIMARY KEY NOT NULL,
+                worker_id TEXT NOT NULL,
+                attempt INTEGER NOT NULL,
+                request_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                outcome TEXT,
+                baseline_sequence INTEGER,
+                baseline_turn_ordinal INTEGER,
+                turn_ordinal INTEGER,
+                baseline_message_count INTEGER,
+                instruction TEXT,
+                submitted_at TEXT,
+                settled_at TEXT,
+                error TEXT,
+                result_json TEXT,
+                command_request_id TEXT,
+                UNIQUE(worker_id, attempt)
+             );
+             CREATE INDEX IF NOT EXISTS idx_bot_worker_attempts_worker
+                ON bot_worker_attempts(worker_id, attempt);
+             CREATE INDEX IF NOT EXISTS idx_bot_worker_attempts_command
+                ON bot_worker_attempts(command_request_id)
+                WHERE command_request_id IS NOT NULL;
+             CREATE TABLE IF NOT EXISTS bot_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                bot_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                worker_id TEXT,
+                attempt_id TEXT,
+                kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                state TEXT NOT NULL,
+                delivery_request_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                delivered_at TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_bot_events_state ON bot_events(state, bot_id);",
         )?;
         ensure_bot_command_columns(&conn)?;
         let store = Self {
@@ -1137,6 +1244,23 @@ impl BotStore {
         tx.execute("DELETE FROM bots WHERE id = ?1", params![id.as_str()])?;
         tx.execute(
             "DELETE FROM bot_interactions WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_worker_attempts WHERE worker_id IN \
+             (SELECT id FROM bot_workers WHERE bot_id = ?1)",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_workers WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_tasks WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_events WHERE bot_id = ?1",
             params![id.as_str()],
         )?;
         tx.execute(

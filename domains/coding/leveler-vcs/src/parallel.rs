@@ -63,6 +63,17 @@ impl GitWorkflow {
         Ok(())
     }
 
+    /// Delete a local branch (used by explicit Worker workspace cleanup when
+    /// the worktree path is already gone but its branch still exists).
+    pub async fn delete_branch(
+        &self,
+        branch: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), VcsError> {
+        self.git(&["branch", "-D", branch], cancellation).await?;
+        Ok(())
+    }
+
     /// Integrate `candidates` into the current worktree (which must be a clean
     /// checkout at the base). Verified candidates merge first; a candidate that
     /// conflicts with already-merged edits is aborted and skipped (first-wins on

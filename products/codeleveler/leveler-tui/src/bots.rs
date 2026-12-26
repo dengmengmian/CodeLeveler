@@ -447,6 +447,10 @@ pub fn apply_response(
                 message: notice,
             });
         }
+        BotResponse::Task { .. }
+        | BotResponse::Tasks { .. }
+        | BotResponse::Worker { .. }
+        | BotResponse::Workers { .. } => {}
     }
 }
 
@@ -832,6 +836,18 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 },
             )]
         }
+        KeyCode::Char('t') => {
+            if let Some(bot) = state.bots.selected_bot().cloned() {
+                return crate::bot_work::open_tasks_for_bot(state, bot.id.as_str());
+            }
+            Vec::new()
+        }
+        KeyCode::Char('w') => {
+            if let Some(bot) = state.bots.selected_bot().cloned() {
+                return crate::bot_work::open_workers_for_bot(state, bot.id.as_str());
+            }
+            Vec::new()
+        }
         KeyCode::Char('d') => {
             if let Some(bot) = state.bots.selected_bot() {
                 if state.bots.action_query.is_some() {
@@ -945,8 +961,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         status: crate::secondary::main_status_spans(state, area.width as usize),
         hint: tr(
             state,
-            "↑↓ select · Enter chat · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
-            "↑↓ 选择 · Enter 对话 · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
+            "↑↓ select · Enter chat · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
+            "↑↓ 选择 · Enter 对话 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
         ),
     };
     let layout = crate::secondary::page_layout(state, area, 0);
@@ -1200,14 +1216,20 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
         } else {
             Style::default().fg(theme.text.secondary)
         };
+        let worker = match (&session.worker_id, &session.worker_title) {
+            (Some(id), Some(title)) => format!(" [Worker {title} · {id}]"),
+            (Some(id), None) => format!(" [Worker {id}]"),
+            (None, _) => String::new(),
+        };
         lines.push(Line::from(Span::styled(
             format!(
-                "  {} {} {} pending={} archived={}",
+                "  {} {} {} pending={} archived={}{}",
                 session.session_id,
                 runtime_state_label(session.runtime_state),
                 session.status,
                 session.pending_count,
-                session.archived
+                session.archived,
+                worker
             ),
             style,
         )));

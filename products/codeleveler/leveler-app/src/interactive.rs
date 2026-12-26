@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod bot_host;
+mod bot_work_host;
 mod idle_eviction;
 #[cfg(target_os = "macos")]
 mod recordings;
@@ -923,6 +924,15 @@ pub struct InProcessRuntimeClient {
     config_announced: Arc<std::sync::atomic::AtomicU64>,
     /// Guards spawning one session-wakeup driver loop for this runtime.
     session_wakeups_started: Arc<std::sync::atomic::AtomicBool>,
+    /// Guards spawning the single Bot work driver loop.
+    bot_work_driver_started: Arc<std::sync::atomic::AtomicBool>,
+    /// Active Worker sessions that already have a terminal-event watcher.
+    bot_worker_watchers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// Serializes internal Bot event delivery within this host.
+    bot_event_delivery: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes Worker creation, admission and observation transitions so
+    /// reader-triggered reconciliation cannot race the background driver.
+    bot_worker_transition: Arc<tokio::sync::Mutex<()>>,
 }
 
 type ChildCancels = Arc<Mutex<HashMap<SessionId, HashMap<String, CancellationToken>>>>;
@@ -2504,6 +2514,10 @@ impl InProcessRuntimeClient {
             auxiliary_assists: Arc::new(AuxiliaryAssists::default()),
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bot_work_driver_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bot_worker_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            bot_event_delivery: Arc::new(tokio::sync::Mutex::new(())),
+            bot_worker_transition: Arc::new(tokio::sync::Mutex::new(())),
             user_shells: Arc::new(crate::user_shell::UserShellStore::default()),
             checkpoints: Arc::new(crate::checkpoints::CheckpointStore::default()),
             live_views: Arc::new(crate::live_view::LiveViews::default()),

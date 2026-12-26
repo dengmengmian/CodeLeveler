@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 
-use crate::cli::{BotCommand, BotSoulCommand, RunMode};
+use crate::cli::{
+    BotCommand, BotSoulCommand, BotTaskCommand, BotTaskStateArg, BotWorkerCommand,
+    BotWorkerWorkspaceArg, RunMode,
+};
 use crate::common::{map_mode, wire_mode};
 use crate::output::Line;
 
@@ -40,6 +43,11 @@ mod imp {
 
     use leveler_client_protocol::bot::{
         BotInteractionState, BotRequest, BotResponse, BotRuntimeState, BotView, WORKSPACE_CHANNEL,
+    };
+    use leveler_client_protocol::bot_work::{
+        BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
+        BotTaskUpdate, BotTaskView, BotWorkerCreate, BotWorkerId, BotWorkerResultView,
+        BotWorkerView, BotWorkerWorkspaceRequest,
     };
     use leveler_client_protocol::{
         ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
@@ -117,6 +125,12 @@ mod imp {
             BotResponse::Memory { result, .. } => {
                 anyhow::bail!("unexpected memory response: {}", result.message)
             }
+            BotResponse::Task { .. }
+            | BotResponse::Tasks { .. }
+            | BotResponse::Worker { .. }
+            | BotResponse::Workers { .. } => {
+                anyhow::bail!("unexpected task/Worker response where one Bot was expected")
+            }
             BotResponse::Error {
                 code,
                 message,
@@ -151,6 +165,283 @@ mod imp {
             )
             .await?,
         )
+    }
+
+    fn unwrap_task(response: BotResponse) -> anyhow::Result<BotTaskView> {
+        match response {
+            BotResponse::Task { task } => Ok(*task),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn unwrap_tasks(response: BotResponse) -> anyhow::Result<Vec<BotTaskView>> {
+        match response {
+            BotResponse::Tasks { tasks } => Ok(tasks),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn unwrap_worker(response: BotResponse) -> anyhow::Result<BotWorkerView> {
+        match response {
+            BotResponse::Worker { worker } => Ok(*worker),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn unwrap_workers(response: BotResponse) -> anyhow::Result<Vec<BotWorkerView>> {
+        match response {
+            BotResponse::Workers { workers } => Ok(workers),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn parse_acceptance_json(text: &str) -> anyhow::Result<Vec<BotTaskAcceptance>> {
+        serde_json::from_str::<Vec<BotTaskAcceptance>>(text)
+            .map_err(|error| anyhow::anyhow!("invalid acceptance JSON: {error}"))
+    }
+
+    fn manual_acceptance(descriptions: &[String]) -> Vec<BotTaskAcceptance> {
+        descriptions
+            .iter()
+            .enumerate()
+            .map(|(index, description)| BotTaskAcceptance {
+                id: format!("manual-{}", index + 1),
+                description: description.clone(),
+                check: Some(BotTaskCheck::Manual {
+                    description: description.clone(),
+                }),
+            })
+            .collect()
+    }
+
+    fn parse_evidence_refs(refs: &[String]) -> anyhow::Result<Vec<BotTaskEvidence>> {
+        let mut evidence = Vec::with_capacity(refs.len());
+        for raw in refs {
+            if let Some(worker) = raw.strip_prefix("worker:") {
+                if worker.trim().is_empty() {
+                    anyhow::bail!("evidence `{raw}` needs a worker id after `worker:`");
+                }
+                evidence.push(BotTaskEvidence::Worker {
+                    worker_id: BotWorkerId::new(worker.trim()),
+                });
+            } else if let Some(rest) = raw.strip_prefix("file:") {
+                let Some((worker, path)) = rest.split_once(':') else {
+                    anyhow::bail!("evidence `{raw}` must be `file:<worker_id>:<relative path>`");
+                };
+                if worker.trim().is_empty() || path.trim().is_empty() {
+                    anyhow::bail!("evidence `{raw}` needs a worker id and a relative path");
+                }
+                evidence.push(BotTaskEvidence::File {
+                    worker_id: BotWorkerId::new(worker.trim()),
+                    path: path.trim().to_owned(),
+                });
+            } else {
+                anyhow::bail!(
+                    "evidence `{raw}` must be `worker:<worker_id>` or `file:<worker_id>:<relative path>`"
+                );
+            }
+        }
+        Ok(evidence)
+    }
+
+    fn print_task(task: &BotTaskView) {
+        println!("{}  {}", task.id, task.title);
+        println!(
+            "  state:       {} (version {})",
+            task.state.as_str(),
+            task.version
+        );
+        println!("  description: {}", task.description);
+        if let Some(workspace) = &task.workspace {
+            println!("  workspace:   {workspace}");
+        }
+        if task.cancel_requested {
+            println!("  cancelling:  requested");
+        }
+        if let Some(reason) = &task.reason {
+            println!("  reason:      {reason}");
+        }
+        println!(
+            "  created:     {} by {} at {}",
+            task.created_at, task.created_by, task.updated_at
+        );
+        if !task.acceptance.is_empty() {
+            println!("  acceptance:");
+            for item in &task.acceptance {
+                let check = match &item.check {
+                    Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
+                        format!("worker_completed({worker_id})")
+                    }
+                    Some(BotTaskCheck::DeliverableFile {
+                        worker_id,
+                        path,
+                        min_bytes,
+                    }) => format!("deliverable_file({worker_id}, {path}, >= {min_bytes} bytes)"),
+                    Some(BotTaskCheck::Manual { .. }) | None => "manual (user acceptance)".into(),
+                };
+                println!("    [{}] {} — {}", item.id, item.description, check);
+            }
+        }
+        if let Some(completion) = &task.completion {
+            println!(
+                "  completed:   by {} at {} (user acceptance: {})",
+                completion.completed_by, completion.completed_at, completion.user_acceptance
+            );
+            for check in &completion.checks {
+                println!(
+                    "    check [{}] {} — {}",
+                    check.id,
+                    if check.passed { "PASS" } else { "FAIL" },
+                    check.detail
+                );
+            }
+            for item in &completion.evidence {
+                println!(
+                    "    evidence {} — {} (verified={})",
+                    item.kind, item.detail, item.verified
+                );
+            }
+        }
+        if !task.pending.is_empty() {
+            println!("  pending items: {}", task.pending.len());
+        }
+        if task.workers.is_empty() {
+            println!("  workers:     (none)");
+        } else {
+            println!("  workers:     {}", task.workers.len());
+            for worker in &task.workers {
+                println!(
+                    "    {}  {}  attempt {}  session={}  workspace={}",
+                    worker.id,
+                    worker.state.as_str(),
+                    worker.attempt,
+                    worker
+                        .session_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "-".into()),
+                    worker.workspace.path
+                );
+                if let Some(result) = &worker.result {
+                    print_worker_result_inline(result);
+                }
+            }
+        }
+    }
+
+    fn print_worker_result_inline(result: &BotWorkerResultView) {
+        println!(
+            "      result: attempt {} {} outcome={} stop={} dirty={:?} files={} commits={}",
+            result.attempt,
+            result.state.as_str(),
+            result.outcome,
+            result.stop.as_deref().unwrap_or("-"),
+            result.workspace_dirty,
+            result.modified_files.len(),
+            result.commits.len()
+        );
+        if let Some(error) = &result.error {
+            println!("      error: {error}");
+        }
+        if let Some(summary) = &result.summary {
+            let first = summary.lines().next().unwrap_or("");
+            println!(
+                "      summary: {}",
+                first.chars().take(200).collect::<String>()
+            );
+        }
+        if let Some(head) = &result.head_commit {
+            println!(
+                "      head: {} (base {})",
+                head,
+                result.base_commit.as_deref().unwrap_or("-")
+            );
+        }
+        if !result.modified_files.is_empty() {
+            println!("      modified: {}", result.modified_files.join(", "));
+        }
+    }
+
+    fn print_worker(worker: &BotWorkerView) {
+        println!(
+            "{}  {}  [{}]",
+            worker.id,
+            worker.title,
+            worker.state.as_str()
+        );
+        println!(
+            "  task:        {} (version {})",
+            worker.task_id, worker.version
+        );
+        println!("  attempt:     {}", worker.attempt);
+        println!(
+            "  session:     {}",
+            worker
+                .session_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "(none)".into())
+        );
+        println!(
+            "  model:       {}",
+            worker
+                .model
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "(default)".into())
+        );
+        println!(
+            "  permission:  {} read_only={}",
+            worker.permission_mode.as_str(),
+            worker.read_only
+        );
+        println!(
+            "  workspace:   {} {} state={} managed",
+            worker.workspace.kind.as_str(),
+            worker.workspace.path,
+            worker.workspace.state
+        );
+        if let Some(branch) = &worker.workspace.branch {
+            println!(
+                "    branch {} base_ref {} base_commit {} repo {}",
+                branch,
+                worker.workspace.base_ref.as_deref().unwrap_or("-"),
+                worker.workspace.base_commit.as_deref().unwrap_or("-"),
+                worker.workspace.repo_root.as_deref().unwrap_or("-")
+            );
+        }
+        println!("  control:     {}", worker.controlled_by);
+        if worker.cancel_requested {
+            println!(
+                "  cancelling:  requested ({})",
+                worker.cancel_reason.as_deref().unwrap_or("-")
+            );
+        }
+        if worker.dismissed {
+            println!(
+                "  dismissed:   {}",
+                worker.dismissed_reason.as_deref().unwrap_or("-")
+            );
+        }
+        println!(
+            "  runtime:     {:?} pending={} created={} started={} finished={}",
+            worker.runtime_state,
+            worker.pending_count,
+            worker.created_at,
+            worker.started_at.as_deref().unwrap_or("-"),
+            worker.finished_at.as_deref().unwrap_or("-")
+        );
+        println!(
+            "  brief:       {}",
+            worker.brief.lines().next().unwrap_or("")
+        );
+        if let Some(result) = &worker.result {
+            print_worker_result_inline(result);
+        }
     }
 
     fn canonical(path: &str) -> Option<PathBuf> {
@@ -295,12 +586,722 @@ mod imp {
         mode.map(|mode| wire_mode(map_mode(mode)))
     }
 
+    async fn current_task(
+        client: &LocalSocketRuntimeClient,
+        bot_ref: &str,
+        task_id: &str,
+    ) -> anyhow::Result<BotTaskView> {
+        unwrap_task(
+            send_bot(
+                client,
+                BotRequest::TaskGet {
+                    bot_ref: bot_ref.to_owned(),
+                    task_id: BotTaskId::new(task_id.trim()),
+                },
+            )
+            .await?,
+        )
+    }
+
+    fn read_json_arg(
+        inline: Option<String>,
+        file: Option<PathBuf>,
+    ) -> anyhow::Result<Option<Vec<BotTaskAcceptance>>> {
+        match (inline, file) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("pass acceptance JSON inline or from a file, not both")
+            }
+            (Some(text), None) => parse_acceptance_json(&text).map(Some),
+            (None, Some(path)) => {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| anyhow::anyhow!("reading {}: {error}", path.display()))?;
+                parse_acceptance_json(&text).map(Some)
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    async fn run_task(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        command: BotTaskCommand,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        match command {
+            BotTaskCommand::List { bot, all, json } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let tasks = unwrap_tasks(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskList {
+                            bot_ref: view.id.to_string(),
+                            include_closed: all,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&tasks)?;
+                } else if tasks.is_empty() {
+                    println!("no tasks for Bot {}", view.id);
+                } else {
+                    for task in &tasks {
+                        println!(
+                            "{}  {}  {}  workers={}  version={}  {}",
+                            task.id,
+                            task.state.as_str(),
+                            task.title,
+                            task.workers.len(),
+                            task.version,
+                            task.updated_at
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Create {
+                bot,
+                title,
+                description,
+                accept,
+                acceptance_json,
+                workspace,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let mut acceptance = manual_acceptance(&accept);
+                if let Some(text) = acceptance_json {
+                    acceptance.extend(parse_acceptance_json(&text)?);
+                }
+                let task = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskCreate {
+                            bot_ref: view.id.to_string(),
+                            request_id: Some(CommandId::generate()),
+                            create: BotTaskCreate {
+                                title,
+                                description,
+                                acceptance,
+                                workspace: workspace
+                                    .map(|path| path.to_string_lossy().into_owned()),
+                            },
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&task)?;
+                } else {
+                    println!("created task");
+                    print_task(&task);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Show { bot, task, json } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let task = current_task(&client, &view.id.to_string(), &task).await?;
+                if json {
+                    print_json(&task)?;
+                } else {
+                    print_task(&task);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Update {
+                bot,
+                task,
+                expected_version,
+                title,
+                description,
+                acceptance_json,
+                accept_json_file,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let acceptance = read_json_arg(acceptance_json, accept_json_file)?;
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskUpdate {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            update: BotTaskUpdate {
+                                title,
+                                description,
+                                acceptance,
+                            },
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Start {
+                bot,
+                task,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskStart {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::SetState {
+                bot,
+                task,
+                state,
+                reason,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let state = match state {
+                    BotTaskStateArg::Working => BotTaskState::Working,
+                    BotTaskStateArg::Waiting => BotTaskState::Waiting,
+                    BotTaskStateArg::NeedsUser => BotTaskState::NeedsUser,
+                    BotTaskStateArg::Blocked => BotTaskState::Blocked,
+                    BotTaskStateArg::Failed => BotTaskState::Failed,
+                };
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskSetState {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            state,
+                            reason,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Complete {
+                bot,
+                task,
+                evidence,
+                user_acceptance,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let evidence = parse_evidence_refs(&evidence)?;
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskComplete {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            evidence,
+                            user_acceptance,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Cancel {
+                bot,
+                task,
+                reason,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskCancel {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            reason,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotTaskCommand::Reopen {
+                bot,
+                task,
+                reason,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let version = match expected_version {
+                    Some(version) => version,
+                    None => current_task(&client, &bot_ref, &task).await?.version,
+                };
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskReopen {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            reason,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+        }
+    }
+
+    async fn run_worker(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        command: BotWorkerCommand,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        match command {
+            BotWorkerCommand::List {
+                bot,
+                task,
+                all,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let workers = unwrap_workers(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerList {
+                            bot_ref: view.id.to_string(),
+                            task_id: task.as_deref().map(|id| BotTaskId::new(id.trim())),
+                            include_closed: all,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&workers)?;
+                } else if workers.is_empty() {
+                    println!("no Workers for Bot {}", view.id);
+                } else {
+                    for worker in &workers {
+                        println!(
+                            "{}  {}  attempt={}  task={}  {}  workspace={}",
+                            worker.id,
+                            worker.state.as_str(),
+                            worker.attempt,
+                            worker.task_id,
+                            worker.title,
+                            worker.workspace.path
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Create {
+                bot,
+                task,
+                title,
+                brief,
+                brief_file,
+                workspace,
+                path,
+                base_ref,
+                model,
+                read_only,
+                timeout_secs,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let brief = match brief_file {
+                    Some(file) => std::fs::read_to_string(&file)
+                        .map_err(|error| anyhow::anyhow!("reading {}: {error}", file.display()))?,
+                    None => brief,
+                };
+                let workspace_request = match workspace {
+                    BotWorkerWorkspaceArg::Default => BotWorkerWorkspaceRequest::Default,
+                    BotWorkerWorkspaceArg::Worktree => {
+                        BotWorkerWorkspaceRequest::Worktree { base_ref }
+                    }
+                    BotWorkerWorkspaceArg::Directory => {
+                        let path = path.ok_or_else(|| {
+                            anyhow::anyhow!("--workspace directory requires --path <DIR>")
+                        })?;
+                        BotWorkerWorkspaceRequest::Directory {
+                            path: path.to_string_lossy().into_owned(),
+                        }
+                    }
+                    BotWorkerWorkspaceArg::Shared => BotWorkerWorkspaceRequest::Shared,
+                };
+                let model = parse_model_opt(model)?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerCreate {
+                            bot_ref: view.id.to_string(),
+                            request_id: Some(CommandId::generate()),
+                            create: BotWorkerCreate {
+                                task_id: BotTaskId::new(task.trim()),
+                                title,
+                                brief,
+                                workspace: workspace_request,
+                                model,
+                                read_only,
+                                timeout_secs,
+                            },
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    println!("created Worker");
+                    print_worker(&worker);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Show { bot, worker, json } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerGet {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    print_worker(&worker);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Result { bot, worker, json } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerResult {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker.result)?;
+                } else if let Some(result) = &worker.result {
+                    print_worker_result_inline(result);
+                } else {
+                    println!(
+                        "Worker {} has no result yet ({})",
+                        worker.id,
+                        worker.state.as_str()
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Continue {
+                bot,
+                worker,
+                content,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerContinue {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                            request_id: Some(CommandId::generate()),
+                            content,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    print_worker(&worker);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Cancel { bot, worker, json } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerCancel {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                            request_id: Some(CommandId::generate()),
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    print_worker(&worker);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Wait {
+                bot,
+                workers,
+                timeout_secs,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker_ids = workers
+                    .iter()
+                    .map(|id| BotWorkerId::new(id.trim()))
+                    .collect::<Vec<_>>();
+                let timeout_ms = timeout_secs.saturating_mul(1000).min(u64::from(
+                    leveler_client_protocol::bot_work::BOT_WORKER_WAIT_MAX_MS,
+                )) as u32;
+                let workers = unwrap_workers(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerWait {
+                            bot_ref: view.id.to_string(),
+                            worker_ids,
+                            timeout_ms,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&workers)?;
+                } else {
+                    for worker in &workers {
+                        println!(
+                            "{}  {}  attempt={}  task={}",
+                            worker.id,
+                            worker.state.as_str(),
+                            worker.attempt,
+                            worker.task_id
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Takeover {
+                bot,
+                worker,
+                release,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerTakeover {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                            release,
+                            expected_version: None,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    println!(
+                        "Worker {} control: {}",
+                        worker.id,
+                        if worker.controlled_by == "bot" {
+                            "Bot".to_owned()
+                        } else {
+                            worker.controlled_by.clone()
+                        }
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Dismiss {
+                bot,
+                worker,
+                reason,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerDismiss {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                            reason,
+                            expected_version: None,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    println!(
+                        "dismissed Worker {}: {}",
+                        worker.id,
+                        worker.dismissed_reason.as_deref().unwrap_or("-")
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Cleanup {
+                bot,
+                worker,
+                discard_changes,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerCleanup {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                            discard_changes,
+                            expected_version: None,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&worker)?;
+                } else {
+                    println!(
+                        "Worker {} workspace {}: {}",
+                        worker.id, worker.workspace.path, worker.workspace.state
+                    );
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotWorkerCommand::Open { bot, worker } => {
+                let (target_layout, client, view) =
+                    connect_for_bot(layout, config_dir, &bot).await?;
+                let worker = unwrap_worker(
+                    send_bot(
+                        &client,
+                        BotRequest::WorkerGet {
+                            bot_ref: view.id.to_string(),
+                            worker_id: BotWorkerId::new(worker.trim()),
+                        },
+                    )
+                    .await?,
+                )?;
+                let Some(session_id) = worker.session_id.clone() else {
+                    anyhow::bail!("Worker {} has no Runtime session yet", worker.id);
+                };
+                let response = send_bot(
+                    &client,
+                    BotRequest::OpenChat {
+                        bot_ref: view.id.to_string(),
+                        session_id: Some(session_id),
+                        new_session: false,
+                        request_id: None,
+                    },
+                )
+                .await?;
+                let session_id = match response {
+                    BotResponse::Chat { session_id, .. } => session_id,
+                    other => {
+                        return Err(unwrap_bot(other)
+                            .err()
+                            .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response")));
+                    }
+                };
+                crate::run_cmds::launch_tui_session(
+                    &target_layout,
+                    Arc::new(client),
+                    session_id,
+                    None,
+                )
+                .await
+            }
+        }
+    }
+
     pub(super) async fn run(
         layout: Layout,
         config_dir: Option<PathBuf>,
         command: BotCommand,
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
+            BotCommand::Task { command } => run_task(&layout, config_dir, command).await,
+            BotCommand::Worker { command } => run_worker(&layout, config_dir, command).await,
             BotCommand::List { json } => {
                 let client = connect(&layout).await?;
                 let response = send_bot(&client, BotRequest::List).await?;

@@ -12,6 +12,10 @@ use leveler_core::{CommandId, SessionId};
 use leveler_model::ModelRef;
 
 use crate::PermissionProfile;
+use crate::bot_work::{
+    BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState, BotTaskUpdate, BotTaskView,
+    BotWorkerCreate, BotWorkerId, BotWorkerView,
+};
 
 /// Trusted-local event stream used by clients that manage Bots outside a
 /// chat session (CLI, long-lived subscription helpers).
@@ -203,6 +207,13 @@ pub struct BotSessionView {
     pub updated_at: String,
     #[serde(default)]
     pub archived: bool,
+    /// Present when this session is the execution carrier of a persistent
+    /// Worker. Clients show the Worker identity instead of treating it as an
+    /// ordinary Bot chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<crate::bot_work::BotWorkerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -394,6 +405,147 @@ pub enum BotRequest {
         bot_ref: String,
         content: String,
     },
+    /// Create a persistent business task owned by this Bot.
+    TaskCreate {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        create: BotTaskCreate,
+    },
+    /// List a Bot's business tasks.
+    TaskList {
+        bot_ref: String,
+        #[serde(default)]
+        include_closed: bool,
+    },
+    /// Show one task with its linked Workers and pending interactions.
+    TaskGet {
+        bot_ref: String,
+        task_id: BotTaskId,
+    },
+    /// Replace title/description/acceptance under the observed version.
+    TaskUpdate {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        update: BotTaskUpdate,
+    },
+    /// Start a Planned task.
+    TaskStart {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+    },
+    /// Apply a typed non-terminal business state transition.
+    TaskSetState {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        state: BotTaskState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Verify structured evidence and close the task as Done.
+    TaskComplete {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        #[serde(default)]
+        evidence: Vec<BotTaskEvidence>,
+        /// Trusted local user explicit acceptance of manual requirements.
+        #[serde(default)]
+        user_acceptance: bool,
+    },
+    /// Cancel the task and every active Worker it owns.
+    TaskCancel {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Reopen a Done or Failed task as Planned (workers stay historical).
+    TaskReopen {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Create an independent Worker for this task.
+    WorkerCreate {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        create: BotWorkerCreate,
+    },
+    /// List this Bot's Workers, optionally filtered to one task.
+    WorkerList {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<BotTaskId>,
+        #[serde(default)]
+        include_closed: bool,
+    },
+    /// Show one Worker with its durable state and result projection.
+    WorkerGet {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+    },
+    /// Return the latest Worker result record.
+    WorkerResult {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+    },
+    /// Continue the same Worker in its existing root session as a new attempt.
+    WorkerContinue {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        content: String,
+    },
+    /// Request Runtime cancellation of the active Worker turn.
+    WorkerCancel {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+    },
+    /// Bounded wait until any listed Worker reaches a terminal state or time
+    /// out. Never starts a model turn.
+    WorkerWait {
+        bot_ref: String,
+        worker_ids: Vec<BotWorkerId>,
+        #[serde(default)]
+        timeout_ms: u32,
+    },
+    /// Trusted local user takes over or releases control of a Worker.
+    WorkerTakeover {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+        #[serde(default)]
+        release: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<u64>,
+    },
+    /// Exclude a settled Worker from this task's completion requirements.
+    WorkerDismiss {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<u64>,
+    },
+    /// Release a Worker's host-owned workspace after safety checks.
+    WorkerCleanup {
+        bot_ref: String,
+        worker_id: BotWorkerId,
+        #[serde(default)]
+        discard_changes: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,6 +570,18 @@ pub enum BotResponse {
     Memory {
         bot_id: BotId,
         result: BotMemoryResult,
+    },
+    Task {
+        task: Box<BotTaskView>,
+    },
+    Tasks {
+        tasks: Vec<BotTaskView>,
+    },
+    Worker {
+        worker: Box<BotWorkerView>,
+    },
+    Workers {
+        workers: Vec<BotWorkerView>,
     },
     Error {
         /// Stable error category for client decisions (`invalid`, `conflict`,
@@ -451,4 +615,10 @@ pub struct UiSessionIdentity {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    /// Present when this Bot-owned session is a persistent Worker's execution
+    /// carrier. Additive: absent on ordinary Bot chat sessions and old peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_title: Option<String>,
 }

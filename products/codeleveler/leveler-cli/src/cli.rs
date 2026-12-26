@@ -3497,6 +3497,264 @@ pub enum BotCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Manage this Bot's persistent business tasks.
+    Task {
+        #[command(subcommand)]
+        command: BotTaskCommand,
+    },
+    /// Manage this Bot's persistent Workers (independent root sessions).
+    Worker {
+        #[command(subcommand)]
+        command: BotWorkerCommand,
+    },
+}
+
+/// Workspace selection for `leveler bot worker create`.
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
+pub enum BotWorkerWorkspaceArg {
+    /// Isolated git worktree (git repo) or host-provisioned directory (non-git).
+    #[default]
+    Default,
+    /// Explicit git worktree on a Worker branch.
+    Worktree,
+    /// Existing isolated directory (trusted local user only).
+    Directory,
+    /// Share the Bot workspace (one active shared Worker at a time).
+    Shared,
+}
+
+/// Business-task state for `leveler bot task set-state`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BotTaskStateArg {
+    Working,
+    Waiting,
+    NeedsUser,
+    Blocked,
+    Failed,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotTaskCommand {
+    /// List a Bot's business tasks.
+    List {
+        bot: String,
+        /// Include Done/Failed/Cancelled tasks.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a persistent business task.
+    Create {
+        bot: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Manual acceptance requirement (repeatable). Stored as a manual check.
+        #[arg(long = "accept", value_name = "DESCRIPTION")]
+        accept: Vec<String>,
+        /// JSON array of structured acceptance requirements.
+        #[arg(long = "acceptance-json", value_name = "JSON")]
+        acceptance_json: Option<String>,
+        /// Optional task directory (trusted local user only, must exist).
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one task with its Workers, pending items and completion record.
+    Show {
+        bot: String,
+        task: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace title/description/acceptance under the observed version.
+    Update {
+        bot: String,
+        task: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        /// JSON array of structured acceptance requirements (replaces the list).
+        #[arg(long = "acceptance-json", value_name = "JSON")]
+        acceptance_json: Option<String>,
+        #[arg(long = "accept-json-file", value_name = "PATH")]
+        accept_json_file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a Planned task.
+    Start {
+        bot: String,
+        task: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply a typed non-terminal state transition.
+    SetState {
+        bot: String,
+        task: String,
+        #[arg(long, value_enum)]
+        state: BotTaskStateArg,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify structured evidence and close the task as Done.
+    Complete {
+        bot: String,
+        task: String,
+        /// `worker:<worker_id>` or `file:<worker_id>:<relative path>` (repeatable).
+        #[arg(long = "evidence", value_name = "REF")]
+        evidence: Vec<String>,
+        /// Explicit trusted-user acceptance of manual requirements.
+        #[arg(long = "user-accept")]
+        user_acceptance: bool,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel the task and every active Worker it owns.
+    Cancel {
+        bot: String,
+        task: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reopen a Done or Failed task as Planned.
+    Reopen {
+        bot: String,
+        task: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotWorkerCommand {
+    /// List a Bot's Workers.
+    List {
+        bot: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create an independent Worker for a task.
+    Create {
+        bot: String,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        brief: String,
+        #[arg(long = "brief-file", value_name = "PATH")]
+        brief_file: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = BotWorkerWorkspaceArg::Default)]
+        workspace: BotWorkerWorkspaceArg,
+        #[arg(long, value_name = "PATH")]
+        path: Option<PathBuf>,
+        #[arg(long = "base-ref")]
+        base_ref: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long = "read-only")]
+        read_only: bool,
+        #[arg(long = "timeout-secs")]
+        timeout_secs: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Worker (state, workspace, result).
+    Show {
+        bot: String,
+        worker: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Return the latest Worker result record.
+    Result {
+        bot: String,
+        worker: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Continue the same Worker in its existing session as a new attempt.
+    Continue {
+        bot: String,
+        worker: String,
+        content: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request Runtime cancellation of an active Worker.
+    Cancel {
+        bot: String,
+        worker: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bounded wait until any listed Worker settles or the timeout elapses.
+    Wait {
+        bot: String,
+        #[arg(required = true)]
+        workers: Vec<String>,
+        #[arg(long = "timeout-secs", default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take over or release control of a Worker (trusted local user only).
+    Takeover {
+        bot: String,
+        worker: String,
+        #[arg(long)]
+        release: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Exclude a settled Worker from task completion requirements.
+    Dismiss {
+        bot: String,
+        worker: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release a Worker's host-owned workspace (refuses uncommitted/unmerged work).
+    Cleanup {
+        bot: String,
+        worker: String,
+        #[arg(long = "discard-changes")]
+        discard_changes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open the Worker's Runtime session in the interactive TUI.
+    Open { bot: String, worker: String },
 }
 
 #[derive(Debug, Subcommand)]

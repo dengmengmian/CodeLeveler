@@ -1,6 +1,6 @@
 //! Host-side resolution of a session's Bot identity and runtime constraints.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use leveler_client_protocol::UiSessionIdentity;
 use leveler_client_protocol::bot::{BotId, BotLifecycle};
@@ -9,7 +9,7 @@ use leveler_storage::{SessionIdentity, SessionRepository};
 
 use crate::{AppError, Application};
 
-use super::policy::BotRuntimeContext;
+use super::policy::{self, BotRuntimeContext, WorkerRuntimeContext};
 use super::store::BotRecord;
 
 pub(crate) const BOT_IDENTITY_KIND: &str = "bot";
@@ -65,6 +65,8 @@ impl Application {
                 kind: identity.kind,
                 id: identity.id,
                 name: String::new(),
+                worker_id: None,
+                worker_title: None,
             }));
         }
         let id = BotId::new(identity.id.clone());
@@ -76,10 +78,16 @@ impl Application {
             Some(record) => record.name,
             None => format!("deleted Bot {id}"),
         };
+        let worker = self
+            .bot_store()
+            .ok()
+            .and_then(|store| store.worker_for_session(session_id).ok().flatten());
         Ok(Some(UiSessionIdentity {
             kind: BOT_IDENTITY_KIND.to_owned(),
             id: identity.id,
             name,
+            worker_id: worker.as_ref().map(|worker| worker.id.to_string()),
+            worker_title: worker.as_ref().map(|worker| worker.title.clone()),
         }))
     }
 
@@ -113,6 +121,22 @@ impl Application {
         }
         if let Err(reason) = self.bot_workspace_matches(&record) {
             return Some(reason);
+        }
+        if let Ok(store) = self.bot_store()
+            && let Ok(Some(worker)) = store.worker_for_session(session_id)
+        {
+            if worker.workspace_state != "ready" || worker.workspace_released_at.is_some() {
+                return Some(format!(
+                    "Worker {} workspace is {} and cannot accept new work; create a new Worker or continue after restoring its workspace",
+                    worker.id, worker.workspace_state
+                ));
+            }
+            if !Path::new(&worker.workspace_path).is_dir() {
+                return Some(format!(
+                    "Worker {} workspace {} is missing; its execution cannot continue",
+                    worker.id, worker.workspace_path
+                ));
+            }
         }
         if let Err(error) = self.sync_bot_mindspace_policy(&record) {
             return Some(format!(
@@ -224,11 +248,73 @@ impl Application {
                 record.name
             ))
         })?;
+        let worker_record = store
+            .worker_for_session(session_id)
+            .map_err(|error| AppError::Bot(error.to_string()))?;
+        let (execution_root, effective_config, worker) = match worker_record {
+            Some(worker) => {
+                if worker.bot_id != record.id {
+                    return Err(AppError::Bot(format!(
+                        "session {session_id} is linked to Worker {} of another Bot; refusing to run it",
+                        worker.id
+                    )));
+                }
+                if worker.workspace_state != "ready" || worker.workspace_released_at.is_some() {
+                    return Err(AppError::Bot(format!(
+                        "Worker {} workspace is {}; its workspace is not available for execution",
+                        worker.id, worker.workspace_state
+                    )));
+                }
+                let root = dunce::canonicalize(&worker.workspace_path).map_err(|error| {
+                    AppError::Bot(format!(
+                        "Worker {} workspace {} is unavailable: {error}",
+                        worker.id, worker.workspace_path
+                    ))
+                })?;
+                if !root.is_dir() {
+                    return Err(AppError::Bot(format!(
+                        "Worker {} workspace {} is not a directory",
+                        worker.id,
+                        root.display()
+                    )));
+                }
+                let task = store
+                    .task(&worker.task_id)
+                    .map_err(|error| AppError::Bot(error.to_string()))?
+                    .ok_or_else(|| {
+                        AppError::Bot(format!(
+                            "Worker {} belongs to task {}, which no longer exists",
+                            worker.id, worker.task_id
+                        ))
+                    })?;
+                let effective = policy::effective_worker_config(
+                    &record.config,
+                    &worker.config_snapshot,
+                    worker.read_only,
+                );
+                let context = WorkerRuntimeContext {
+                    worker_id: worker.id.clone(),
+                    task_id: worker.task_id.clone(),
+                    attempt: worker.attempt,
+                    title: worker.title.clone(),
+                    brief: worker.brief.clone(),
+                    task_title: task.title.clone(),
+                    task_description: task.description.clone(),
+                    acceptance: task.acceptance.clone(),
+                    workspace_root: root.clone(),
+                    read_only: worker.read_only,
+                };
+                (root, effective, Some(context))
+            }
+            None => (workspace.clone(), record.config.clone(), None),
+        };
         Ok(Some(BotRuntimeContext {
             record,
             soul,
-            workspace,
+            execution_root,
+            effective_config,
             principal,
+            worker,
         }))
     }
 }

@@ -83,6 +83,8 @@ fn bot_view(
             pending_count: 1,
             updated_at: "2026-12-25T00:00:00Z".into(),
             archived: false,
+            worker_id: None,
+            worker_title: None,
         }],
         pending: vec![BotInteractionView {
             interaction_id: "int_1".into(),
@@ -403,6 +405,8 @@ fn chat_entry_opens_the_typed_session_and_shows_the_bot_identity_badge() {
             kind: "bot".into(),
             id: "bot_alpha".into(),
             name: "Alpha Bot".into(),
+            worker_id: None,
+            worker_title: None,
         }),
         history: None,
         id: SessionId::new("bot-session-1"),
@@ -556,6 +560,8 @@ fn bot_conversation_never_requests_automatic_idle_assists() {
         kind: "bot".into(),
         id: "bot_alpha".into(),
         name: "Alpha Bot".into(),
+        worker_id: None,
+        worker_title: None,
     });
     assert!(
         leveler_tui::away_summary::request(&mut state).is_none(),

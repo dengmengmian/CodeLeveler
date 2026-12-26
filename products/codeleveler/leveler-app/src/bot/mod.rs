@@ -10,6 +10,8 @@ pub(crate) mod access;
 pub(crate) mod policy;
 pub(crate) mod service;
 pub(crate) mod store;
+pub(crate) mod tools;
+pub(crate) mod work_store;
 
 pub(crate) use store::BotStore;
 

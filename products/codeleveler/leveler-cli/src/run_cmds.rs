@@ -1594,6 +1594,7 @@ pub(crate) async fn cmd_tui(
     app.spawn_capability_refresh();
     in_process_client.spawn_config_bridge();
     in_process_client.spawn_session_wakeups();
+    in_process_client.install_bot_orchestration();
     // Recovery is real background work with out-of-process waits. Bind this
     // boot synchronously, start the stages, and let them finish behind the UI:
     // snapshots and the settlement event carry the structured result, so a slow

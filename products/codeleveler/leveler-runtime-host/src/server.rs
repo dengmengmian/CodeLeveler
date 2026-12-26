@@ -141,6 +141,7 @@ pub async fn prepare_daemon(
     // snapshot carry the structured running/failed state. A crash between
     // committing a durable answer and admitting its next window still resumes;
     // it just no longer holds the first frame hostage.
+    runtime.install_bot_orchestration();
     runtime.spawn_startup_recovery(true);
     if let Some(path) = ready_path {
         let ready = ready_json(socket_path, bound.tcp.as_ref(), runtime_id.as_str())?;

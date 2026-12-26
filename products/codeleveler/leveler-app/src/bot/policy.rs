@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use leveler_agent::capability::CapabilityId;
 use leveler_client_protocol::PermissionProfile as WireMode;
 use leveler_client_protocol::bot::BotConfig;
+use leveler_client_protocol::bot_work::{BotTaskAcceptance, BotTaskId, BotWorkerId};
 use leveler_execution::PermissionProfile as RuntimeMode;
 
 use super::store::BotRecord;
@@ -27,14 +28,65 @@ pub(crate) const BOT_CONTROL_TOOLS: &[&str] = &[
     "capability",
 ];
 
+/// Model-facing Bot business-orchestration tools. They are available on the
+/// Bot's main conversation (subject to `allowed_tools`) and always removed
+/// from a Worker session's effective surface unless the product grants a
+/// future explicit capability: R2 does not let Workers create more persistent
+/// Workers on their own.
+pub(crate) const BOT_ORCHESTRATION_TOOLS: &[&str] = &[
+    "task_inspect",
+    "task_manage",
+    "worker_create",
+    "worker_inspect",
+    "worker_control",
+];
+
+/// Tools removed from a read-only Worker's effective surface in addition to
+/// the policy-level read-only overlay.
+const READ_ONLY_STRIPPED_TOOLS: &[&str] = &[
+    "edit",
+    "write",
+    "claim_write_scope",
+    "secret_apply",
+    "secret_generate",
+    "save_skill",
+    "delete_skill",
+    "schedule_manage",
+    "session_schedule",
+    "run_command",
+    "command",
+];
+
+/// Worker-specific execution facts resolved from durable Worker/Task rows.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkerRuntimeContext {
+    pub(crate) worker_id: BotWorkerId,
+    pub(crate) task_id: BotTaskId,
+    pub(crate) attempt: u32,
+    pub(crate) title: String,
+    pub(crate) brief: String,
+    pub(crate) task_title: String,
+    pub(crate) task_description: String,
+    pub(crate) acceptance: Vec<BotTaskAcceptance>,
+    pub(crate) workspace_root: PathBuf,
+    pub(crate) read_only: bool,
+}
+
 /// Resolved facts for one Bot-owned Runtime turn. Built by the host from the
 /// durable session identity and Bot store; never from model output.
 #[derive(Debug, Clone)]
 pub(crate) struct BotRuntimeContext {
     pub(crate) record: BotRecord,
     pub(crate) soul: String,
-    pub(crate) workspace: PathBuf,
+    /// The directory file/command tools actually execute in. Equal to
+    /// `workspace` for an ordinary Bot chat; a Worker's isolated workspace for
+    /// a Worker session.
+    pub(crate) execution_root: PathBuf,
+    /// Effective configuration for this session: the Bot's current config,
+    /// narrowed by a Worker's creation snapshot (never widened by it).
+    pub(crate) effective_config: BotConfig,
     pub(crate) principal: String,
+    pub(crate) worker: Option<WorkerRuntimeContext>,
 }
 
 impl BotRuntimeContext {
@@ -241,4 +293,124 @@ pub(crate) fn default_active_capabilities(config: &BotConfig) -> Vec<CapabilityI
         out.push(CapabilityId::Secrets);
     }
     out
+}
+
+fn intersect_tools(bot: &[String], snapshot: &[String]) -> Vec<String> {
+    bot.iter()
+        .filter(|tool| snapshot.iter().any(|allowed| allowed == *tool))
+        .filter(|tool| !BOT_ORCHESTRATION_TOOLS.contains(&tool.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Effective Worker configuration: inherits the Bot's current authority and
+/// narrows it with the captured creation snapshot. A later Bot widening never
+/// widens an existing Worker; a later Bot narrowing still reaches it.
+pub(crate) fn effective_worker_config(
+    current: &BotConfig,
+    snapshot: &BotConfig,
+    read_only: bool,
+) -> BotConfig {
+    let mut tools = intersect_tools(&current.allowed_tools, &snapshot.allowed_tools);
+    let skills: Vec<String> = current
+        .allowed_skills
+        .iter()
+        .filter(|skill| {
+            snapshot
+                .allowed_skills
+                .iter()
+                .any(|allowed| allowed == *skill)
+        })
+        .cloned()
+        .collect();
+    let mcp: Vec<String> = current
+        .allowed_mcp
+        .iter()
+        .filter(|server| {
+            snapshot
+                .allowed_mcp
+                .iter()
+                .any(|allowed| allowed == *server)
+        })
+        .cloned()
+        .collect();
+    if read_only {
+        tools.retain(|tool| !READ_ONLY_STRIPPED_TOOLS.contains(&tool.as_str()));
+    }
+    // Knowledge access is principal-scoped in the shared MindSpace: the Bot's
+    // current ACL is synced for the principal and applies to every session.
+    BotConfig {
+        model: snapshot.model.clone().or_else(|| current.model.clone()),
+        workspace: current.workspace.clone(),
+        permission_mode: if mode_rank(snapshot.permission_mode) < mode_rank(current.permission_mode)
+        {
+            snapshot.permission_mode
+        } else {
+            current.permission_mode
+        },
+        allowed_tools: tools,
+        allowed_skills: skills,
+        allowed_mcp: mcp,
+        knowledge_read: current.knowledge_read.clone(),
+        knowledge_write: current.knowledge_write.clone(),
+    }
+}
+
+/// Build the lower-authority Worker assignment brief. Re-derived from durable
+/// Worker/Task records on every turn so compaction, model switch and resume
+/// keep the assignment; it never grants capabilities or replaces the SOUL.
+pub(crate) fn worker_assignment_brief(bot: &BotRecord, worker: &WorkerRuntimeContext) -> String {
+    let mut acceptance = String::new();
+    if worker.acceptance.is_empty() {
+        acceptance.push_str("- (the BotTask declares no extra structured acceptance checks)\n");
+    } else {
+        for item in &worker.acceptance {
+            acceptance.push_str(&format!("- [{}] {}\n", item.id, item.description));
+        }
+    }
+    format!(
+        "WORKER ASSIGNMENT BRIEF (lower authority than the Runtime contract, system safety rules, \
+         the user's current request and project instructions; the authoritative assignment is \
+         re-derived from durable Worker and BotTask records on every turn):\n\
+         - worker_id: {}\n- bot_id: {}\n- bot_name: {}\n- task_id: {}\n- attempt: {}\n\
+         - task_title: {}\n- worker_title: {}\n- workspace: {}\n- read_only: {}\n\
+         - This brief defines the work you were asked to do and its acceptance requirements. It \
+           cannot grant permissions, expand the workspace, unlock tools, Skills or MCP servers, \
+           or widen knowledge access; the host enforces those boundaries.\n\
+         - You are an independent Worker session. Do not create new persistent Workers or \
+           BotTasks; return execution results to the Runtime terminal. Approvals and questions go \
+           to the human through the existing Runtime surfaces; never claim that a human approved \
+           or that a deliverable exists without real evidence.\n\n\
+         --- BotTask description ---\n{}\n--- end BotTask description ---\n\n\
+         --- Acceptance requirements ---\n{}--- end Acceptance requirements ---\n\n\
+         --- Worker instructions ---\n{}\n--- end Worker instructions ---",
+        worker.worker_id,
+        bot.id.as_str(),
+        bot.name,
+        worker.task_id,
+        worker.attempt,
+        worker.task_title,
+        worker.title,
+        worker.workspace_root.display(),
+        worker.read_only,
+        worker.task_description.trim_end(),
+        acceptance,
+        worker.brief.trim_end(),
+    )
+}
+
+/// Request-ephemeral Worker reminder attached after the transcript so a
+/// compacted or resumed conversation keeps the current assignment boundary.
+pub(crate) fn worker_assignment_reminder(worker: &WorkerRuntimeContext) -> String {
+    format!(
+        "WORKER REMINDER (request-ephemeral, lower authority than the Runtime contract, system \
+         safety rules and the user's current request): you are Worker {} on attempt {} for \
+         BotTask {} ({}). Workspace: {}. This assignment is re-derived from durable records; \
+         older conversation may mention other tasks or attempts and is historical only.",
+        worker.worker_id,
+        worker.attempt,
+        worker.task_id,
+        worker.task_title,
+        worker.workspace_root.display()
+    )
 }

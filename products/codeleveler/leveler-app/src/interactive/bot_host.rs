@@ -40,6 +40,7 @@ const KNOWN_EXTRA_TOOLS: &[&str] = &[
 fn known_tool(name: &str) -> bool {
     leveler_tools::MODEL_SURFACE_TOOLS.contains(&name)
         || policy::BOT_CONTROL_TOOLS.contains(&name)
+        || policy::BOT_ORCHESTRATION_TOOLS.contains(&name)
         || KNOWN_EXTRA_TOOLS.contains(&name)
 }
 
@@ -61,7 +62,7 @@ impl InProcessRuntimeClient {
         query_id: CommandId,
         request: BotRequest,
     ) -> Result<(), leveler_client_protocol::ClientError> {
-        let response = match self.handle_bot_request(request).await {
+        let response = match self.handle_bot_request_as("user:local", request).await {
             Ok(response) => response,
             Err(error) => error.into_response(),
         };
@@ -75,7 +76,35 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
-    async fn handle_bot_request(&self, request: BotRequest) -> Result<BotResponse, BotError> {
+    async fn handle_bot_request_as(
+        &self,
+        actor: &str,
+        request: BotRequest,
+    ) -> Result<BotResponse, BotError> {
+        if matches!(
+            &request,
+            BotRequest::TaskCreate { .. }
+                | BotRequest::TaskList { .. }
+                | BotRequest::TaskGet { .. }
+                | BotRequest::TaskUpdate { .. }
+                | BotRequest::TaskStart { .. }
+                | BotRequest::TaskSetState { .. }
+                | BotRequest::TaskComplete { .. }
+                | BotRequest::TaskCancel { .. }
+                | BotRequest::TaskReopen { .. }
+                | BotRequest::WorkerCreate { .. }
+                | BotRequest::WorkerList { .. }
+                | BotRequest::WorkerGet { .. }
+                | BotRequest::WorkerResult { .. }
+                | BotRequest::WorkerContinue { .. }
+                | BotRequest::WorkerCancel { .. }
+                | BotRequest::WorkerWait { .. }
+                | BotRequest::WorkerTakeover { .. }
+                | BotRequest::WorkerDismiss { .. }
+                | BotRequest::WorkerCleanup { .. }
+        ) {
+            return self.handle_bot_work_request(actor, request).await;
+        }
         match request {
             BotRequest::List => {
                 let store = self.bot_store()?;
@@ -180,15 +209,23 @@ impl InProcessRuntimeClient {
                     let record =
                         store.set_lifecycle(&record.id, BotLifecycle::Paused, "user:local")?;
                     if cancel_active {
+                        self.cancel_bot_workers_for_pause(&record)
+                            .await
+                            .map_err(|error| BotError::internal(error.to_string()))?;
                         self.cancel_bot_turns(&record.id).await?;
                     }
+                    self.app.bot_work_notify().notify_one();
                     Ok(BotResponse::Bot {
                         bot: Box::new(self.bot_view(&store, &record).await?),
                     })
                 } else {
                     if cancel_active {
+                        self.cancel_bot_workers_for_pause(&record)
+                            .await
+                            .map_err(|error| BotError::internal(error.to_string()))?;
                         self.cancel_bot_turns(&record.id).await?;
                     }
+                    self.app.bot_work_notify().notify_one();
                     Ok(BotResponse::Bot {
                         bot: Box::new(self.bot_view(&store, &record).await?),
                     })
@@ -206,6 +243,7 @@ impl InProcessRuntimeClient {
                     )));
                 }
                 let record = store.set_lifecycle(&record.id, BotLifecycle::Active, "user:local")?;
+                self.app.bot_work_notify().notify_one();
                 Ok(BotResponse::Bot {
                     bot: Box::new(self.bot_view(&store, &record).await?),
                 })
@@ -365,6 +403,7 @@ impl InProcessRuntimeClient {
                     }
                 };
                 self.mark_bot_session(&session_id, &record.id);
+                self.app.bot_work_notify().notify_one();
                 if let (Some(request_id), Some(fingerprint)) =
                     (request_id.as_ref(), fingerprint.as_deref())
                 {
@@ -432,23 +471,24 @@ impl InProcessRuntimeClient {
                     },
                 })
             }
+            _ => Err(BotError::invalid("unsupported Bot request")),
         }
     }
 
-    fn bot_store(&self) -> Result<std::sync::Arc<BotStore>, BotError> {
+    pub(super) fn bot_store(&self) -> Result<std::sync::Arc<BotStore>, BotError> {
         self.app
             .bot_store()
             .map_err(|error| BotError::internal(error.to_string()))
     }
 
-    fn mark_bot_session(&self, session_id: &SessionId, bot_id: &BotId) {
+    pub(super) fn mark_bot_session(&self, session_id: &SessionId, bot_id: &BotId) {
         self.bot_sessions
             .lock()
             .unwrap()
             .insert(session_id.clone(), bot_id.clone());
     }
 
-    fn bot_accessible(&self, record: &BotRecord) -> bool {
+    pub(super) fn bot_accessible(&self, record: &BotRecord) -> bool {
         let Some(workspace) = self.app.layout.primary_workspace() else {
             return false;
         };
@@ -479,7 +519,10 @@ impl InProcessRuntimeClient {
         Ok(identity.kind == BOT_IDENTITY_KIND && identity.id == bot_id.as_str())
     }
 
-    async fn default_bot_session(&self, bot_id: &BotId) -> Result<Option<SessionId>, BotError> {
+    pub(super) async fn default_bot_session(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<Option<SessionId>, BotError> {
         let db = self
             .app
             .open_database()
@@ -493,13 +536,23 @@ impl InProcessRuntimeClient {
             .list_all_by_identity(&identity)
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
+        let store = self.bot_store()?;
+        let worker_sessions: HashSet<SessionId> = store
+            .workers_for_bot(bot_id, None, true)
+            .map_err(|error| BotError::internal(error.to_string()))?
+            .into_iter()
+            .filter_map(|worker| worker.session_id)
+            .collect();
         Ok(sessions
             .into_iter()
-            .find(|linked| !linked.archived)
+            .find(|linked| {
+                !linked.archived
+                    && !worker_sessions.contains(&SessionId::new(linked.session.id.clone()))
+            })
             .map(|linked| SessionId::new(linked.session.id)))
     }
 
-    async fn create_bot_session(
+    pub(super) async fn create_bot_session(
         &self,
         record: &BotRecord,
         request_id: Option<&CommandId>,
@@ -555,36 +608,7 @@ impl InProcessRuntimeClient {
             BotError::internal(format!("could not create Bot session: {error}"))
         })?;
         let session_id = bootstrap.session.id;
-        let identity = SessionIdentity {
-            kind: BOT_IDENTITY_KIND.to_owned(),
-            id: record.id.to_string(),
-        };
-        let attached = async {
-            let db = self
-                .app
-                .open_database()
-                .await
-                .map_err(|error| BotError::internal(error.to_string()))?;
-            let repository = SessionRepository::new(&db);
-            match repository
-                .set_identity_with_automatic_behavior(
-                    &session_id,
-                    &identity,
-                    SessionAutomaticBehavior::disabled(),
-                    leveler_core::now(),
-                )
-                .await
-            {
-                Ok(_) => Ok(()),
-                Err(leveler_storage::StorageError::InvalidData(message)) => {
-                    // The session already belongs to another identity. Never
-                    // delete it; refuse and leave the other Bot untouched.
-                    Err(BotError::blocked(message))
-                }
-                Err(error) => Err(BotError::internal(error.to_string())),
-            }
-        }
-        .await;
+        let attached = self.attach_bot_identity(&session_id, &record.id).await;
         if let Err(error) = attached {
             if !matches!(error, BotError::Blocked(_)) {
                 self.discard_session(&session_id).await;
@@ -602,6 +626,43 @@ impl InProcessRuntimeClient {
             );
         }
         Ok((session_id, !had_creation_receipt))
+    }
+
+    /// Attach the durable Bot identity and disabled automatic-behavior policy
+    /// to a fresh session. Repeating the same association is idempotent; a
+    /// different identity is refused without touching the existing owner.
+    pub(super) async fn attach_bot_identity(
+        &self,
+        session_id: &SessionId,
+        bot_id: &BotId,
+    ) -> Result<(), BotError> {
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let repository = SessionRepository::new(&db);
+        let identity = SessionIdentity {
+            kind: BOT_IDENTITY_KIND.to_owned(),
+            id: bot_id.to_string(),
+        };
+        match repository
+            .set_identity_with_automatic_behavior(
+                session_id,
+                &identity,
+                SessionAutomaticBehavior::disabled(),
+                leveler_core::now(),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(leveler_storage::StorageError::InvalidData(message)) => {
+                // The session already belongs to another identity. Never
+                // delete it; refuse and leave the other owner untouched.
+                Err(BotError::blocked(message))
+            }
+            Err(error) => Err(BotError::internal(error.to_string())),
+        }
     }
 
     async fn cancel_bot_turns(&self, bot_id: &BotId) -> Result<(), BotError> {
@@ -670,6 +731,26 @@ impl InProcessRuntimeClient {
                     record.name
                 )));
             }
+        }
+        if let Ok(active) = store.active_workers_for_bot(&record.id)
+            && let Some(worker) = active.first()
+        {
+            return Err(BotError::blocked(format!(
+                "cannot {action} Bot {}: Worker {} is {}; cancel it or wait for it to settle",
+                record.name,
+                worker.id,
+                worker.state.as_str()
+            )));
+        }
+        if let Ok(tasks) = store.tasks_for_bot(&record.id, true)
+            && let Some(task) = tasks.iter().find(|task| {
+                task.state == leveler_client_protocol::bot_work::BotTaskState::Cancelling
+            })
+        {
+            return Err(BotError::blocked(format!(
+                "cannot {action} Bot {}: task {} is still cancelling its Workers; wait for them to settle",
+                record.name, task.id
+            )));
         }
         Ok(())
     }
@@ -763,7 +844,18 @@ impl InProcessRuntimeClient {
         Ok(out)
     }
 
-    async fn bot_view(&self, store: &BotStore, record: &BotRecord) -> Result<BotView, BotError> {
+    pub(super) async fn session_live_pending_count(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<usize, BotError> {
+        Ok(self.live_session_pending(session_id).await?.len())
+    }
+
+    pub(super) async fn bot_view(
+        &self,
+        store: &BotStore,
+        record: &BotRecord,
+    ) -> Result<BotView, BotError> {
         let (soul, soul_error) = match store.read_soul(record) {
             Ok(soul) => (soul, None),
             Err(error) => {
@@ -820,6 +912,9 @@ impl InProcessRuntimeClient {
             {
                 aggregate = BotRuntimeState::Running;
             }
+            let worker = store
+                .worker_for_session(&sid)
+                .map_err(|error| BotError::internal(error.to_string()))?;
             let title = linked.session.title.clone().or_else(|| {
                 (linked.session.goal == "interactive session")
                     .then(|| format!("{} chat", record.name))
@@ -838,6 +933,8 @@ impl InProcessRuntimeClient {
                 pending_count: pending.len() as u32,
                 updated_at: linked.session.updated_at,
                 archived: linked.archived,
+                worker_id: worker.as_ref().map(|item| item.id.clone()),
+                worker_title: worker.as_ref().map(|item| item.title.clone()),
             });
         }
         if accessible {
@@ -997,7 +1094,11 @@ impl InProcessRuntimeClient {
         Ok(update)
     }
 
-    fn require_accessible(&self, record: &BotRecord, action: &str) -> Result<(), BotError> {
+    pub(super) fn require_accessible(
+        &self,
+        record: &BotRecord,
+        action: &str,
+    ) -> Result<(), BotError> {
         if self.bot_accessible(record) {
             return Ok(());
         }
@@ -1053,13 +1154,13 @@ struct LivePending {
     request_id: String,
 }
 
-fn command_fingerprint(payload: &serde_json::Value) -> Result<String, BotError> {
+pub(super) fn command_fingerprint(payload: &serde_json::Value) -> Result<String, BotError> {
     let bytes = serde_json::to_vec(payload)
         .map_err(|error| BotError::internal(format!("serialize Bot command: {error}")))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
-fn resolve_bot(store: &BotStore, bot_ref: &str) -> Result<BotRecord, BotError> {
+pub(super) fn resolve_bot(store: &BotStore, bot_ref: &str) -> Result<BotRecord, BotError> {
     let reference = bot_ref.trim();
     if reference.is_empty() {
         return Err(BotError::invalid("Bot reference must not be empty"));

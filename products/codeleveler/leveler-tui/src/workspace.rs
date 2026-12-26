@@ -152,6 +152,8 @@ pub fn tab_label(screen: Screen, t: &UiText) -> &'static str {
         Screen::Plan => w.plan,
         Screen::Schedules => w.schedules,
         Screen::Bots => "Bots",
+        Screen::BotTasks => "Bot Tasks",
+        Screen::BotWorkers => "Bot Workers",
         Screen::Trace => w.trace,
         Screen::Diff => w.diff,
         Screen::Review => w.review,
@@ -186,7 +188,9 @@ pub fn page_class(screen: Screen) -> PageClass {
         | Screen::Help
         | Screen::Team
         | Screen::Schedules
-        | Screen::Bots => PageClass::ListDetail,
+        | Screen::Bots
+        | Screen::BotTasks
+        | Screen::BotWorkers => PageClass::ListDetail,
         Screen::Sessions
         | Screen::ForeignSessions
         | Screen::Skills
@@ -506,6 +510,14 @@ fn page_status(state: &AppState) -> Option<String> {
             let count = state.bots.list.len();
             (count > 0).then(|| count_items(w, count))
         }
+        Screen::BotTasks => {
+            let count = state.bot_tasks.tasks.len();
+            (count > 0).then(|| count_items(w, count))
+        }
+        Screen::BotWorkers => {
+            let count = state.bot_workers.workers.len();
+            (count > 0).then(|| count_items(w, count))
+        }
         Screen::Context => {
             let loaded = state.context.loaded.as_ref()?;
             let capacity = loaded
@@ -665,6 +677,12 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
         Screen::Bots => state.bots.form.is_none() && state.bots.confirm_delete.is_none(),
+        Screen::BotTasks => !state.bot_tasks.confirm_cancel,
+        Screen::BotWorkers => {
+            !state.bot_workers.confirm_cancel
+                && !state.bot_workers.confirm_cleanup
+                && state.bot_workers.continue_prompt.is_none()
+        }
         Screen::Settings => !state.settings.detail_open && !state.settings.filter_focus,
         Screen::Help => state.help.detail.is_none(),
         Screen::Clean => !state.clean.details,
@@ -1146,6 +1164,21 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                 "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回".to_owned()
             } else {
                 "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back".to_owned()
+            }
+        }
+        Screen::BotTasks => {
+            if state.locale == crate::i18n::Locale::Zh {
+                "s 开始 · c 取消 · u 重新打开 · w Workers · r 刷新 · Esc 返回".to_owned()
+            } else {
+                "s start · c cancel · u reopen · w Workers · r refresh · Esc back".to_owned()
+            }
+        }
+        Screen::BotWorkers => {
+            if state.locale == crate::i18n::Locale::Zh {
+                "Enter 打开会话 · m 继续 · c 取消 · t 接管 · x 释放工作空间 · r 刷新 · Esc 返回"
+                    .to_owned()
+            } else {
+                "Enter open session · m continue · c cancel · t takeover · x release workspace · r refresh · Esc back".to_owned()
             }
         }
         Screen::Output => t.output_screen_hint.to_string(),

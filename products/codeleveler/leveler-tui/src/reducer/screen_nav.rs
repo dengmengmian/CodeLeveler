@@ -783,6 +783,8 @@ pub(super) fn handle_screen_key(state: &mut AppState, key: KeyEvent) -> Vec<Effe
         }
         Screen::Schedules => return crate::schedules::handle_key(state, &key),
         Screen::Bots => return crate::bots::handle_key(state, &key),
+        Screen::BotTasks => return crate::bot_work::handle_tasks_key(state, &key),
+        Screen::BotWorkers => return crate::bot_work::handle_workers_key(state, &key),
         Screen::PendingSteer => return crate::pending_steer::key(state, key).unwrap_or_default(),
         Screen::Memory => return crate::memory::handle_key(state, &key),
         Screen::Clean => match key.code {
