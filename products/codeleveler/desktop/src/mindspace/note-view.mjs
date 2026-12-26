@@ -3,30 +3,16 @@
 // revisions, CAS and conflict state; this module projects them and keeps the
 // raw Markdown document as the single truth for every surface.
 import { el, iconNode, confirmDialog } from '../ui.mjs';
+import { locateExcerpt } from './search.mjs';
 import { renderMarkdown, scrollToHeading } from '../markdown.mjs';
 import { createMarkdownEditorAdapter } from './editor-adapter.mjs';
 import {
   displayValue, getTitle, managedMetadataSignature, parseFrontmatter, readingParts, updateFrontmatterField, updateFrontmatterList, updateTitle, withoutManagedMetadataLines,
 } from './frontmatter.mjs';
+import { noteWikilink } from './links.mjs';
 import { formatTime, parseWikilinkInner } from './store.mjs';
 import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
-
-function noteState(ws, nodeId) {
-  let note = ws.state.notes[nodeId];
-  if (!note) {
-    note = {
-      detail: null, loading: false, error: null, query: null,
-      mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
-      dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
-      saveError: null, saveUnknown: false, saveTimer: null, pendingSave: false,
-      frontmatterView: 'body', propertiesOpen: false, scrollPositions: {}, pendingReveal: null,
-      revision: { id: null, detail: null, loading: false, error: null, query: null },
-    };
-    ws.state.notes[nodeId] = note;
-  }
-  return note;
-}
 
 function documentFor(note) {
   return note.dirty ? (note.draft ?? '') : (note.draft || note.detail?.content || '');
@@ -84,7 +70,7 @@ function lineDiffChunks(localText, serverText) {
 }
 
 export function renderNoteView(ws, host, nodeId) {
-  const note = noteState(ws, nodeId);
+  const note = ws.ensureNote(nodeId);
   const scroller = host.closest?.('.ms-content') ?? host;
   const previousScroll = Number(scroller?.scrollTop) || 0;
   const article = el('article', 'ms-document ms-note-view');
@@ -92,6 +78,7 @@ export function renderNoteView(ws, host, nodeId) {
   let adapter = null;
   let destroyed = false;
   let selectionBar = null;
+  let removeSuggestions = null;
   let currentTitle = '';
   let lightbox = null;
   let findState = null;
@@ -170,6 +157,50 @@ export function renderNoteView(ws, host, nodeId) {
 
   function clearFindHighlights() {
     try { CSS.highlights?.delete?.('ms-find'); CSS.highlights?.delete?.('ms-find-current'); } catch { /* unsupported */ }
+  }
+
+  function revealSearch({ query, snippet }) {
+    // Wait for the view's own scroll restoration before revealing the hit.
+    requestAnimationFrame(() => {
+      if (destroyed || !note.detail) return;
+      clearFindHighlights();
+      if (adapter) {
+        const doc = adapter.getDocument();
+        const start = readingParts(doc).bodyStart;
+        const match = locateExcerpt(doc.slice(start), query, snippet);
+        if (match) {
+          adapter.selectOffset(start + match.from, start + match.to);
+          return;
+        }
+      }
+      for (const root of [article.querySelector('.ms-doc-body'), article.querySelector('.ms-doc-title')]) {
+        if (!root) continue;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+          acceptNode: node => node.parentElement?.closest('.md-copy-btn, .md-anchor-btn') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+        });
+        const runs = [];
+        let text = '';
+        let node;
+        while ((node = walker.nextNode())) {
+          runs.push({ node, start: text.length });
+          text += node.nodeValue;
+        }
+        const match = locateExcerpt(text, query, snippet);
+        if (!match) continue;
+        const first = runs.findLast(run => run.start <= match.from);
+        const last = runs.findLast(run => run.start < match.to);
+        const range = document.createRange();
+        range.setStart(first.node, match.from - first.start);
+        range.setEnd(last.node, match.to - last.start);
+        if (globalThis.CSS?.highlights && typeof Highlight !== 'undefined') {
+          CSS.highlights.set('ms-find-current', new Highlight(range));
+        }
+        const bounds = range.getBoundingClientRect();
+        scroller.scrollTop += bounds.top - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
+        return;
+      }
+      ws.toast?.(note.detail.content_truncated ? '仅显示笔记开头，未能在预览部分定位。' : '当前正文中未找到相同文字，可能匹配了路径或其他属性。', { tone: 'info' });
+    });
   }
 
   function createFindBar(body) {
@@ -288,9 +319,10 @@ export function renderNoteView(ws, host, nodeId) {
       warning.setAttribute('role', 'alert');
       warning.append(
         iconNode('alert', { size: 14 }),
-        el('span', undefined, `文档 Frontmatter 无法解析：${fm.errorMessage || '格式无效'}。原始内容已保留，没有被当作正文覆盖。`),
+        el('span', undefined, `文档 Frontmatter 无法解析：${(fm.errorMessage || '格式无效').replace(/。$/, '')}。原始内容已保留，没有被当作正文覆盖。`),
       );
-      const source = el('button', 'button secondary small', '查看可修复区域');
+      const source = el('button', 'button secondary small', note.detail?.content_out_of_sync ? '查看只读源码' : '查看可修复区域');
+      source.disabled = ws.statusBrowsing() || Boolean(note.detail?.content_truncated);
       source.type = 'button';
       source.addEventListener('click', () => ws.setNoteMode(nodeId, 'source'));
       warning.append(source);
@@ -311,7 +343,7 @@ export function renderNoteView(ws, host, nodeId) {
     tocHost.hidden = true;
     const body = el('div', 'ms-doc-body markdown');
     const result = renderMarkdown(body, reading.body, {
-      resolveWikilink: target => ws.resolveWikilinkTarget?.(target) ?? null,
+      resolveWikilink: target => ws.resolveWikilinkTarget?.(target, nodeId) ?? null,
       onWikilink: link => ws.openWikilink(nodeId, link),
       resolveRelative: href => ws.resolveRelativeTarget?.(notePath, href) ?? null,
       onOpenNote: (target, info) => {
@@ -379,11 +411,20 @@ export function renderNoteView(ws, host, nodeId) {
       ws.setNoteMode(nodeId, 'edit');
     });
     article.append(body);
-    if (note.pendingAnchor) {
-      const anchor = note.pendingAnchor;
-      note.pendingAnchor = null;
-      setTimeout(() => { if (!destroyed) scrollToHeading(body, anchor); }, 80);
+  }
+
+  function revealAnchor() {
+    if (!note.pendingAnchor || destroyed || !note.detail || note.loading) return;
+    const anchor = note.pendingAnchor;
+    note.pendingAnchor = null;
+    const body = article.querySelector('.ms-doc-body');
+    if (body && scrollToHeading(body, anchor)) return;
+    if (adapter) {
+      const match = [...adapter.getDocument().matchAll(/^#{1,6}\s+(.+)$/gm)]
+        .find(hit => hit[1].trim().toLowerCase() === anchor.toLowerCase());
+      if (match) { adapter.selectOffset(match.index); return; }
     }
+    ws.toast?.('这篇笔记中未找到目标标题。', { tone: 'info', holdMs: 2600 });
   }
 
   function buildProperties(article, contentText, { readOnly = false } = {}) {
@@ -631,7 +672,7 @@ export function renderNoteView(ws, host, nodeId) {
     box.setAttribute('role', 'alert');
     box.append(el('h3', undefined, '保存冲突：未覆盖任何一方内容'));
     box.append(el('p', undefined, conflict.message || '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。'));
-    const localRaw = state.draft || conflict.localDraft || '';
+    const localRaw = state.draft ?? conflict.localDraft ?? '';
     const localView = withoutManagedMetadataLines(localRaw);
     const serverRaw = conflict.serverContent;
     const serverView = serverRaw != null ? withoutManagedMetadataLines(serverRaw) : null;
@@ -661,7 +702,7 @@ export function renderNoteView(ws, host, nodeId) {
     const copy = el('button', 'button secondary small', '复制本地草稿');
     copy.type = 'button';
     copy.addEventListener('click', async () => {
-      const ok = await ws.copyToClipboard?.(state.draft || conflict.localDraft || '');
+      const ok = await ws.copyToClipboard?.(state.draft ?? conflict.localDraft ?? '');
       ws.toast?.(ok ? '已复制本地草稿' : '复制失败', { tone: ok ? 'success' : 'error', holdMs: 2000 });
     });
     actions.append(copy);
@@ -676,10 +717,10 @@ export function renderNoteView(ws, host, nodeId) {
       }).then(ok => { if (ok) ws.reloadServerNote(nodeId); });
     });
     actions.append(reload);
-    if (conflict.actualHash && conflict.actualRevisionId) {
+    if (ws.statusActive() && conflict.actualHash && conflict.actualRevisionId && conflict.serverContent != null) {
       const adopt = el('button', 'button primary small', '以服务器版本为基线保存草稿');
       adopt.type = 'button';
-      adopt.disabled = busy;
+      adopt.disabled = busy || Boolean(state.detail?.content_out_of_sync);
       adopt.addEventListener('click', () => ws.adoptConflictBase(nodeId));
       actions.append(adopt);
     }
@@ -693,6 +734,7 @@ export function renderNoteView(ws, host, nodeId) {
 
   function paint() {
     if (destroyed) return;
+    removeSuggestions?.();
     if (selectionBar) { selectionBar.hidden = true; }
     if (lightbox) closeLightbox();
     if (findState) closeFind();
@@ -713,13 +755,31 @@ export function renderNoteView(ws, host, nodeId) {
       retry.type = 'button';
       retry.addEventListener('click', () => ws.reloadNote(nodeId));
       article.lastChild.append(retry);
+      if (note.dirty || note.conflict || note.saveUnknown) {
+        const draft = el('textarea', 'ms-raw ms-recovered-draft');
+        draft.setAttribute('aria-label', '本地未保存草稿');
+        draft.readOnly = true;
+        draft.rows = 10;
+        draft.style.width = '100%';
+        draft.style.resize = 'vertical';
+        draft.value = withoutManagedMetadataLines(note.draft ?? '');
+        const select = el('button', 'button secondary small', '全选草稿');
+        select.type = 'button';
+        select.addEventListener('click', () => { draft.focus(); draft.select(); });
+        const actions = el('div', 'ms-row');
+        actions.append(el('strong', undefined, '本地未保存草稿'), select);
+        article.append(actions, el('p', 'ms-muted ms-small', '原笔记暂时无法读取。可先复制下方的正文和自定义属性，系统字段已隐藏。'), draft);
+      }
       return;
     }
     if (!detail) return;
 
     const content = documentFor(note);
     const fm = parseFrontmatter(content);
-    const mode = fm.hasFrontmatter && !fm.valid && note.mode !== 'read' ? 'source' : note.mode;
+    const preview = ws.statusBrowsing() || detail.content_truncated;
+    const readOnly = preview || Boolean(detail.content_out_of_sync);
+    const mode = preview || note.mode === 'read' || (readOnly && note.mode !== 'source') ? 'read'
+      : fm.hasFrontmatter && !fm.valid ? 'source' : note.mode;
     const title = getTitle(content, summary.title || summary.path || '未命名笔记');
     currentTitle = title;
     article.dataset.nodeId = nodeId;
@@ -737,14 +797,14 @@ export function renderNoteView(ws, host, nodeId) {
     if (note.externalChanged && note.dirty) {
       const warning = el('div', 'ms-banner ms-banner-warning');
       warning.setAttribute('role', 'status');
-      warning.append(iconNode('alert', { size: 14 }), el('span', undefined, '笔记已在外部修改；当前草稿保留，保存时会做 CAS 校验，不会直接覆盖。'));
+      warning.append(iconNode('alert', { size: 14 }), el('span', undefined, '文件已在别处修改，保存前请核对差异。当前草稿已保留。'));
       article.append(warning);
     }
     if (note.saveError && !note.conflict) {
       const banner = el('div', `ms-banner ms-banner-${note.saveUnknown ? 'warning' : 'error'}`);
       banner.setAttribute('role', 'alert');
       banner.append(el('span', 'ms-banner-text', note.saveError));
-      if (!note.saving) {
+      if (!note.saving && (!readOnly || note.saveUnknown)) {
         const retry = el('button', 'button secondary small', note.saveUnknown ? '确认保存状态' : '重试保存');
         retry.type = 'button';
         retry.addEventListener('click', () => {
@@ -754,6 +814,19 @@ export function renderNoteView(ws, host, nodeId) {
         banner.append(retry);
       }
       article.append(banner);
+    }
+    if (detail.content_out_of_sync) {
+      const warning = el('div', 'ms-banner ms-banner-warning');
+      warning.setAttribute('role', 'status');
+      const reload = el('button', 'button secondary small', '重新读取');
+      reload.type = 'button';
+      reload.addEventListener('click', () => ws.reloadNote(nodeId));
+      warning.append(el('span', 'ms-banner-text', note.dirty
+        ? '文件已在别处修改。草稿已保留，请在同步后核对差异。'
+        : fm.hasFrontmatter && !fm.valid
+          ? '文件属性有误，无法同步。请在原文件中修复格式后重新读取。'
+          : '文件已在别处修改，正在等待版本同步。当前仅供预览。'), reload);
+      article.append(warning);
     }
     if (note.conflict) article.append(renderConflict(note));
 
@@ -771,12 +844,10 @@ export function renderNoteView(ws, host, nodeId) {
     }
 
     const editingSource = mode === 'source';
-    if (detail.content_truncated) {
-      article.append(el('div', 'ms-state ms-error', '这篇笔记超过编辑上限，当前为只读；原文件不会被覆盖。'));
-      return;
-    }
-
-    const titleInput = el('h1', 'ms-doc-title ms-inline-title');
+    if (readOnly) {
+      article.append(el('h1', 'ms-doc-title', title));
+    } else {
+      const titleInput = el('h1', 'ms-doc-title ms-inline-title');
       titleInput.contentEditable = 'true';
       titleInput.spellcheck = false;
       titleInput.setAttribute('role', 'textbox');
@@ -826,6 +897,7 @@ export function renderNoteView(ws, host, nodeId) {
       });
       titleInput.addEventListener('blur', commitTitle);
       article.append(titleInput);
+    }
     if (!editingSource) {
       buildProperties(article, content);
     }
@@ -893,20 +965,23 @@ export function renderNoteView(ws, host, nodeId) {
     let suggestItems = [];
     let suggestIndex = 0;
     let suggestRange = null;
+    let searchTimer;
     const closeWikilinkSuggest = () => {
+      clearTimeout(searchTimer);
       suggestPop.hidden = true;
       suggestItems = [];
       suggestRange = null;
     };
     const pickWikilink = item => {
       if (!adapter || !suggestRange || !item) return;
-      const target = (item.title || item.path || '').replace(/\.md$/i, '');
-      adapter.replaceRange(suggestRange.from, suggestRange.to, `[[${target}]]`);
+      const text = noteWikilink(item);
+      if (!text) { ws.toast?.('此路径无法表示为双链。', { tone: 'info' }); return; }
+      adapter.replaceRange(suggestRange.from, suggestRange.to, text);
       closeWikilinkSuggest();
     };
     const renderWikilinkSuggest = () => {
       suggestPop.replaceChildren();
-      if (!suggestItems.length) { closeWikilinkSuggest(); return; }
+      if (!suggestItems.length) { suggestPop.hidden = true; return; }
       for (let i = 0; i < suggestItems.length; i += 1) {
         const item = suggestItems[i];
         const row = el('button', `ms-wikilink-option${i === suggestIndex ? ' active' : ''}`);
@@ -930,7 +1005,7 @@ export function renderNoteView(ws, host, nodeId) {
       suggestPop.hidden = false;
     };
     const updateWikilinkSuggest = () => {
-      if (destroyed || editingSource || !adapter) { closeWikilinkSuggest(); return; }
+      if (destroyed || !suggestPop.isConnected || editingSource || !adapter || readOnly) { closeWikilinkSuggest(); return; }
       const sel = adapter.getSelection?.();
       if (!sel || sel.from !== sel.to) { closeWikilinkSuggest(); return; }
       const doc = adapter.getDocument?.() ?? '';
@@ -938,16 +1013,31 @@ export function renderNoteView(ws, host, nodeId) {
       const match = /\[\[([^\[\]\n\r]*)$/.exec(before);
       if (!match) { closeWikilinkSuggest(); return; }
       const query = match[1].trim().toLowerCase();
-      suggestRange = { from: sel.head - match[0].length, to: sel.head };
-      const all = (ws.listKnownNotes?.() ?? []).filter(n => n.node_id !== nodeId);
-      const scored = all
-        .filter(n => !query || `${n.title || ''} ${n.path || ''}`.toLowerCase().includes(query))
-        .slice(0, 8);
-      suggestItems = scored;
+      clearTimeout(searchTimer);
+      const range = { from: sel.head - match[0].length, to: sel.head + (doc.startsWith(']]', sel.head) ? 2 : 0) };
+      suggestRange = range;
+      const visible = n => n.node_id !== nodeId && n.status !== 'deleted'
+        && (!query || [n.title, n.path].some(value => value?.toLowerCase().includes(query)));
+      suggestItems = (ws.listKnownNotes?.() ?? []).filter(visible).slice(0, 8);
       suggestIndex = 0;
       renderWikilinkSuggest();
+      if (query && ws.searchGraphNodes && suggestItems.length < 8) {
+        searchTimer = setTimeout(async () => {
+          const result = await ws.searchGraphNodes(query, 30);
+          if (destroyed || suggestRange !== range || !suggestPop.isConnected || result.error) return;
+          const known = new Map(suggestItems.map(item => [item.node_id, item]));
+          for (const item of result.items) if (visible(item)) known.set(item.node_id, item);
+          suggestItems = [...known.values()].slice(0, 8);
+          renderWikilinkSuggest();
+        }, 180);
+      }
     };
+    removeSuggestions = () => { closeWikilinkSuggest(); suggestPop.remove(); };
+    editorWrap.addEventListener('focusout', e => {
+      if (!editorWrap.contains(e.relatedTarget)) closeWikilinkSuggest();
+    });
     editorWrap.addEventListener('keydown', event => {
+      if (event.isComposing) return;
       if (suggestPop.hidden || !suggestItems.length) return;
       if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); suggestIndex = (suggestIndex + 1) % suggestItems.length; renderWikilinkSuggest(); }
       else if (event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); suggestIndex = (suggestIndex - 1 + suggestItems.length) % suggestItems.length; renderWikilinkSuggest(); }
@@ -967,7 +1057,7 @@ export function renderNoteView(ws, host, nodeId) {
       editorWrap.dataset.frontmatterState = fmState;
     };
 
-    const initialDoc = note.draft || note.detail.content || '';
+    const initialDoc = content;
     const updateEmptyHint = text => {
       if (!emptyHint) return;
       emptyHint.hidden = readingParts(text).body.trim().length > 0;
@@ -991,7 +1081,7 @@ export function renderNoteView(ws, host, nodeId) {
     adapter.mount(editorHost, {
       doc: initialDoc,
       selection: note.selection,
-      readOnly: false,
+      readOnly,
       theme: ws.currentTheme(),
       frontmatterView: editingSource ? 'source' : 'body',
     });
@@ -1005,6 +1095,13 @@ export function renderNoteView(ws, host, nodeId) {
       note.focusEditor = false;
       requestAnimationFrame(() => { if (!destroyed) adapter?.focus(); });
     }
+    // Moving the CodeMirror selection reveals raw Markdown and removes the
+    // link before click. Keep the target mounted unless editing with Alt.
+    editorHost.addEventListener('mousedown', event => {
+      if (event.button !== 0 || event.altKey || !event.target.closest?.('.cm-lp-link, .cm-lp-wikilink')) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
     editorHost.addEventListener('click', event => {
       if (event.altKey) return;
       const wikilink = event.target.closest?.('.cm-lp-wikilink');
@@ -1020,7 +1117,7 @@ export function renderNoteView(ws, host, nodeId) {
         if (/^https?:\/\//i.test(href)) ws.openExternal(href);
         else {
           const resolved = ws.resolveRelativeTarget?.(notePath, href);
-          if (resolved?.type === 'note') ws.openNote(resolved.note.node_id, { title: resolved.note.title || resolved.note.path, mode: 'edit' });
+          if (resolved?.type === 'note') ws.openNote(resolved.note.node_id, { title: resolved.note.title || resolved.note.path });
           else if (resolved?.type === 'asset') ws.openAsset(resolved.asset.asset_id);
           else ws.toast?.(`链接目标不在当前空间或不可访问：${href}`, { tone: 'info', holdMs: 2600 });
         }
@@ -1043,6 +1140,7 @@ export function renderNoteView(ws, host, nodeId) {
     if (destroyed) return;
     const target = note.scrollPositions?.[note.mode] ?? previousScroll;
     if (scroller) scroller.scrollTop = Number(target) || 0;
+    revealAnchor();
   });
 
   return {
@@ -1054,6 +1152,7 @@ export function renderNoteView(ws, host, nodeId) {
       if (findState) closeFind();
       clearFindHighlights();
       if (lightbox) closeLightbox();
+      removeSuggestions?.();
       if (selectionBar) { selectionBar.remove(); selectionBar = null; }
       if (adapter) {
         const state = adapter.unmount();
@@ -1066,6 +1165,8 @@ export function renderNoteView(ws, host, nodeId) {
         adapter = null;
       }
     },
+    revealSearch,
+    revealAnchor,
     focusEditor() {
       if (destroyed) return;
       adapter?.focus();

@@ -166,7 +166,7 @@ async function waitSetup(page) {
 async function waitWorkspaceReady(page) {
   await page.waitForFunction(() => {
     const tree = document.querySelector('.ms-explorer-scroll');
-    return tree && [...tree.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('03-Knowledge'));
+    return tree && [...tree.querySelectorAll('.ms-tree-row')].some(row => row.title.includes('03-Knowledge'));
   }, null, { timeout: 60000 });
 }
 async function readStoragePaths(page) {
@@ -208,6 +208,7 @@ try {
     await page.getByRole('button', { name: '创建知识空间' }).click();
     const dialog = page.locator('.ms-setup-dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ms-advanced-summary').click();
     const defaults = {
       name: await dialog.getByRole('textbox', { name: '空间名称' }).inputValue(),
       vault: await dialog.getByRole('textbox', { name: '笔记与资料目录' }).inputValue(),
@@ -323,6 +324,10 @@ auto_dream = false
     const statusAfterBrowse = cli(disabled, ['mindspace', 'status', '--json']);
     record('disabled_space_can_be_browsed_read_only',
       browseText.includes('已初始化但未启用')
+        && await page.locator('.ms-note-view[data-mode="read"]').isVisible()
+        && await page.locator('.ms-mode-btn[data-note-mode="edit"]').isDisabled()
+        && await page.locator('.ms-mode-btn[data-note-mode="source"]').isDisabled()
+        && !(await page.locator('.cm-editor').count())
         && sha256(configAfterBrowse) === configHash
         && statusAfterBrowse.initialized === true
         && statusAfterBrowse.enabled === false,
@@ -331,6 +336,7 @@ auto_dream = false
 
     // Open settings -> maintenance and enable via the existing controlled cutover UI.
     await page.locator('.ms-rail-btn[aria-label="设置与维护"]').click();
+    await page.getByRole('tab', { name: '备份与切换', exact: true }).click();
     await page.waitForFunction(() => document.body.innerText.includes('记忆后端切换'), null, { timeout: 30000 });
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent?.trim() === '启用 MindSpace' && !button.disabled), null, { timeout: 30000 });
     await shot(page, 'b-cutover-preflight');
@@ -384,6 +390,7 @@ auto_dream = false
     await page.getByRole('button', { name: '创建知识空间' }).click();
     const dialog = page.locator('.ms-setup-dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ms-advanced-summary').click();
     const vaultInput = dialog.getByRole('textbox', { name: '笔记与资料目录' });
     const stateInput = dialog.getByRole('textbox', { name: '状态目录' });
     await vaultInput.fill(occupiedVault);
@@ -477,6 +484,7 @@ state_path = "${state}"
       await page.getByRole('button', { name: '创建知识空间' }).click();
       const dialog = page.locator('.ms-setup-dialog');
       await dialog.waitFor({ state: 'visible' });
+      await dialog.locator('.ms-advanced-summary').click();
       await dialog.getByRole('textbox', { name: '笔记与资料目录' }).fill(path.join(lockedParent, 'vault'));
       await dialog.getByRole('textbox', { name: '状态目录' }).fill(path.join(permission.levelerHome, 'state-permission'));
       await dialog.getByRole('button', { name: '创建并启用' }).click();
@@ -534,6 +542,7 @@ space_id = "${init.space_id}"
     await page.getByRole('button', { name: '创建知识空间' }).click();
     const dialog = page.locator('.ms-setup-dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ms-advanced-summary').click();
     await dialog.getByRole('textbox', { name: '笔记与资料目录' }).fill(vault);
     await dialog.getByRole('textbox', { name: '状态目录' }).fill(state);
     // Fault injection at the Electron main -> renderer delivery boundary:

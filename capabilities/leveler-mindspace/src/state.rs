@@ -1281,6 +1281,26 @@ impl StateStore {
             .optional()?)
     }
 
+    /// Read only the authoritative fields needed to validate a batch of index hits.
+    pub(crate) fn search_node_versions(
+        &self,
+        space_id: &str,
+        ids: &[&str],
+    ) -> MindSpaceResult<std::collections::HashMap<String, (String, String)>> {
+        // Keep the small batch outermost. Otherwise SQLite can choose the
+        // space/status index and scan the whole Space for each batch.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT n.node_id, n.path, n.content_hash FROM json_each(?2) AS batch \
+             CROSS JOIN nodes n ON n.node_id = batch.value \
+             WHERE n.space_id = ?1 AND n.status != 'deleted'",
+        )?;
+        Ok(stmt
+            .query_map(params![space_id, to_json(ids)?], |row| {
+                Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn get_node_by_path(&self, space_id: &str, path: &str) -> MindSpaceResult<Option<Node>> {
         Ok(self
             .conn
@@ -1343,6 +1363,22 @@ impl StateStore {
         ))?;
         let rows = stmt
             .query_map(params![space_id], relation_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn live_relations_for_node(
+        &self,
+        space_id: &str,
+        node_id: &str,
+        limit: u32,
+    ) -> MindSpaceResult<Vec<Relation>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{RELATION_SELECT} WHERE space_id = ?1 AND status != 'deleted'
+             AND (from_node_id = ?2 OR to_node_id = ?2) ORDER BY relation_id LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![space_id, node_id, limit], relation_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -3588,6 +3624,37 @@ impl StateStore {
             |row| row.get(0),
         )?;
         Ok(count as usize)
+    }
+
+    pub fn count_live_relations(&self, space_id: &str) -> MindSpaceResult<u64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM relations WHERE space_id = ?1 AND status != 'deleted'",
+            params![space_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Keep the periodic status projection independent of full node metadata.
+    pub fn live_node_paths(&self, space_id: &str) -> MindSpaceResult<Vec<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT path FROM nodes WHERE space_id = ?1 AND status != 'deleted'")?;
+        Ok(statement
+            .query_map(params![space_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn recently_modified_nodes(
+        &self,
+        space_id: &str,
+        limit: u16,
+    ) -> MindSpaceResult<Vec<Node>> {
+        let mut statement = self.conn.prepare(&format!(
+            "{NODE_SELECT} WHERE space_id = ?1 AND status != 'deleted' ORDER BY updated_at DESC, path, node_id LIMIT ?2"
+        ))?;
+        Ok(statement
+            .query_map(params![space_id, limit], node_from_row)?
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn count_revisions(&self, space_id: &str) -> MindSpaceResult<usize> {

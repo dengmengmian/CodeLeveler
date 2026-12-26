@@ -17026,8 +17026,30 @@
             "$ref": "#/definitions/UiMindSpaceGraphNode"
           }
         },
+        "returned_components": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sampled": {
+          "description": "True when the bounded projection selected a representative subgraph or capped edges instead of returning the complete active graph.",
+          "default": false,
+          "type": "boolean"
+        },
+        "sampling_strategy": {
+          "description": "`full`, `representative_bfs` or `edge_capped`.",
+          "default": "",
+          "type": "string"
+        },
         "space_id": {
           "type": "string"
+        },
+        "total_components": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
         },
         "total_edges": {
           "type": "integer",
@@ -17639,8 +17661,23 @@
           "format": "uint64",
           "minimum": 0.0
         },
+        "content_out_of_sync": {
+          "description": "The file has changed since the recorded revision. Its content is a preview only.",
+          "type": "boolean"
+        },
         "content_truncated": {
           "type": "boolean"
+        },
+        "links": {
+          "description": "A missing page means the index could not vouch for this revision.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceNoteLinks"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "node": {
           "$ref": "#/definitions/UiMindSpaceNodeSummary"
@@ -17776,6 +17813,45 @@
         }
       }
     },
+    "UiMindSpaceNoteLinks": {
+      "type": "object",
+      "required": [
+        "incoming",
+        "incoming_total",
+        "offset",
+        "outgoing",
+        "outgoing_total"
+      ],
+      "properties": {
+        "incoming": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceNodeSummary"
+          }
+        },
+        "incoming_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "outgoing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiMindSpaceOutgoingLink"
+          }
+        },
+        "outgoing_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "UiMindSpaceObservation": {
       "type": "object",
       "required": [
@@ -17850,6 +17926,28 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "UiMindSpaceOutgoingLink": {
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "node": {
+          "description": "A missing target includes ambiguous and dangling links.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiMindSpaceNodeSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "type": "string"
         }
       }
     },

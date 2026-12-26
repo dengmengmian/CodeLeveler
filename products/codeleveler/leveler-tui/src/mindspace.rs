@@ -944,6 +944,7 @@ fn request_preview(state: &mut AppState) -> Option<Effect> {
         query_id: Some(query_id),
         space_id: None,
         node_id,
+        links_offset: None,
         max_content_bytes: Some(256 * 1024),
     }))
 }

@@ -556,8 +556,7 @@ impl WalkCollector {
                 // that vanish during the snapshot are recorded as excluded;
                 // state files stay fail-closed.
                 Err(source)
-                    if self.area == "vault"
-                        && source.kind() == std::io::ErrorKind::NotFound =>
+                    if self.area == "vault" && source.kind() == std::io::ErrorKind::NotFound =>
                 {
                     self.excluded.push(BackupExcludedEntry {
                         area: self.area.to_owned(),

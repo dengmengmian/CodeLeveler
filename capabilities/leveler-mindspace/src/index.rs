@@ -248,6 +248,14 @@ pub struct UnresolvedWikilink {
     pub embed: bool,
 }
 
+/// Distinct links for one note, independent of any graph sample.
+pub struct NoteLinks {
+    pub outgoing: Vec<(String, Option<String>)>,
+    pub incoming: Vec<String>,
+    pub incoming_total: u64,
+    pub outgoing_total: u64,
+}
+
 pub struct SearchIndex {
     conn: Connection,
     path: PathBuf,
@@ -573,6 +581,27 @@ impl SearchIndex {
         include_archived: bool,
         statuses: Option<&[NodeStatus]>,
     ) -> MindSpaceResult<SearchResponse> {
+        self.search_filtered(
+            space_id,
+            query,
+            (limit, offset),
+            include_archived,
+            statuses,
+            |_| Ok(()),
+        )
+    }
+
+    /// Validate distinct candidates in bounded batches before counting offsets.
+    /// A truncated page must have at least one more visible, current note.
+    pub(crate) fn search_filtered(
+        &self,
+        space_id: &str,
+        query: &str,
+        (limit, offset): (usize, usize),
+        include_archived: bool,
+        statuses: Option<&[NodeStatus]>,
+        mut filter: impl FnMut(&mut Vec<SearchHit>) -> MindSpaceResult<()>,
+    ) -> MindSpaceResult<SearchResponse> {
         let Some(match_query) = build_fts_match_query(query) else {
             return Ok(SearchResponse {
                 space_id: space_id.to_owned(),
@@ -590,72 +619,82 @@ impl SearchIndex {
             });
         }
         let limit = limit.min(500);
-        let offset = offset.min(10_000);
-        let raw_limit = ((offset + limit) * 4 + 32).min(2000) as i64;
+        // Page distinct notes after filtering. One note can own thousands of
+        // matching chunks, so a candidate cutoff silently loses later notes.
         let mut stmt = self.conn.prepare(
             "SELECT f.rowid, f.rank, c.id, c.node_id, c.path, c.chunk_index, c.text, \
              n.title, n.status, n.content_hash \
              FROM chunks_fts f JOIN chunks c ON f.rowid = c.rowid \
              JOIN nodes_index n ON n.node_id = c.node_id AND n.space_id = c.space_id \
              WHERE chunks_fts MATCH ?1 AND c.space_id = ?2 \
-             ORDER BY f.rank LIMIT ?3",
+             ORDER BY f.rank, f.rowid",
         )?;
-        let mut rows = stmt.query(params![match_query, space_id, raw_limit])?;
+        let mut rows = stmt.query(params![match_query, space_id])?;
         let mut seen: HashSet<String> = HashSet::new();
         let mut hits: Vec<SearchHit> = Vec::new();
         let mut skipped_first = 0usize;
-        let mut truncated = false;
-        while let Some(row) = rows.next()? {
-            let node_id: String = row.get(3)?;
-            if !seen.insert(node_id.clone()) {
-                continue;
-            }
-            let status: String = row.get(8)?;
-            if let Some(allowed) = statuses {
-                if !allowed
-                    .iter()
-                    .any(|status_allowed| status_allowed.as_str() == status)
-                {
+        const BATCH_SIZE: usize = 64;
+        let mut batch = Vec::with_capacity(BATCH_SIZE);
+        let truncated = 'pages: loop {
+            while batch.len() < BATCH_SIZE
+                && let Some(row) = rows.next()?
+            {
+                let node_id: String = row.get(3)?;
+                if !seen.insert(node_id.clone()) {
                     continue;
                 }
-            } else {
-                if status == NodeStatus::Deleted.as_str() {
-                    continue;
+                let status: String = row.get(8)?;
+                if let Some(allowed) = statuses {
+                    if !allowed
+                        .iter()
+                        .any(|status_allowed| status_allowed.as_str() == status)
+                    {
+                        continue;
+                    }
+                } else {
+                    if status == NodeStatus::Deleted.as_str() {
+                        continue;
+                    }
+                    if !include_archived && status == NodeStatus::Archived.as_str() {
+                        continue;
+                    }
                 }
-                if !include_archived && status == NodeStatus::Archived.as_str() {
-                    continue;
+                let text: String = row.get(6)?;
+                let chunk_index: i64 = row.get(5)?;
+                let rank: f64 = row.get(1)?;
+                let snippet = if chunk_index < 0 {
+                    format!(
+                        "{} ({})",
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(3)?
+                    )
+                } else {
+                    make_snippet(&text, 240)
+                };
+                batch.push(SearchHit {
+                    node_id,
+                    path: row.get(4)?,
+                    title: row.get(7)?,
+                    chunk_id: row.get(2)?,
+                    snippet,
+                    score: -rank,
+                    content_hash: row.get(9)?,
+                });
+            }
+            if batch.is_empty() {
+                break false;
+            }
+            filter(&mut batch)?;
+            for hit in batch.drain(..) {
+                if skipped_first < offset {
+                    skipped_first += 1;
+                } else if hits.len() == limit {
+                    break 'pages true;
+                } else {
+                    hits.push(hit);
                 }
             }
-            if skipped_first < offset {
-                skipped_first += 1;
-                continue;
-            }
-            if hits.len() >= limit {
-                truncated = true;
-                break;
-            }
-            let text: String = row.get(6)?;
-            let chunk_index: i64 = row.get(5)?;
-            let rank: f64 = row.get(1)?;
-            let snippet = if chunk_index < 0 {
-                format!(
-                    "{} ({})",
-                    row.get::<_, String>(7)?,
-                    row.get::<_, String>(3)?
-                )
-            } else {
-                make_snippet(&text, 240)
-            };
-            hits.push(SearchHit {
-                node_id,
-                path: row.get(4)?,
-                title: row.get(7)?,
-                chunk_id: row.get(2)?,
-                snippet,
-                score: -rank,
-                content_hash: row.get(9)?,
-            });
-        }
+        };
         Ok(SearchResponse {
             space_id: space_id.to_owned(),
             query: query.to_owned(),
@@ -839,6 +878,49 @@ impl SearchIndex {
             edges: selected_edges,
             truncated,
         })
+    }
+
+    /// Read both directions in a single index snapshot. Unknown targets remain
+    /// unresolved even if a similarly named node happens to be visible.
+    pub fn note_links(
+        &self,
+        space: &str,
+        id: &str,
+        content_hash: &str,
+        offset: u32,
+    ) -> MindSpaceResult<Option<NoteLinks>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let current = tx.query_row(
+            "SELECT 1 FROM nodes_index WHERE space_id = ?1 AND node_id = ?2 AND content_hash = ?3",
+            params![space, id, content_hash], |_| Ok(()),
+        ).optional()?.is_some();
+        if !current {
+            return Ok(None);
+        }
+        let (outgoing_total, incoming_total) = tx.query_row(
+            "SELECT (SELECT count(DISTINCT target_text) FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2),
+                    (SELECT count(DISTINCT from_node_id) FROM wikilinks WHERE space_id = ?1 AND resolved_node_id = ?2 AND resolved = 1)",
+            params![space,id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let outgoing = tx
+            .prepare(
+                "SELECT DISTINCT target_text, resolved_node_id FROM wikilinks
+             WHERE space_id = ?1 AND from_node_id = ?2 ORDER BY target_text LIMIT 100 OFFSET ?3",
+            )?
+            .query_map(params![space, id, offset], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let incoming = tx.prepare(
+            "SELECT DISTINCT from_node_id FROM wikilinks
+             WHERE space_id = ?1 AND resolved_node_id = ?2 AND resolved = 1 ORDER BY from_node_id LIMIT 100 OFFSET ?3"
+        )?.query_map(params![space,id,offset], |row| row.get(0))?.collect::<Result<Vec<_>,_>>()?;
+        tx.commit()?;
+        Ok(Some(NoteLinks {
+            incoming,
+            outgoing,
+            incoming_total,
+            outgoing_total,
+        }))
     }
 
     /// Bounded unique resolved Wikilink `(from_node_id, to_node_id)` pairs.
@@ -1557,6 +1639,96 @@ mod tests {
         assert_eq!(graph.edges.len(), 1);
         assert_eq!(graph.edges[0].kind, "wikilink");
         assert_eq!(graph.edges[0].to_node_id, note.node_id);
+    }
+
+    #[test]
+    fn search_pages_count_only_current_readable_notes() {
+        use crate::{MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind, init_space};
+        let dir = tempfile::tempdir().unwrap();
+        let config = MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+        let space = init_space(&config, "Search", SpaceKind::Personal).unwrap();
+        let id = &space.space_id;
+        let service = MindSpaceService::open_existing(&config, Some(id)).unwrap();
+        let index = SearchIndex::open_or_create(&config.index_db_path()).unwrap();
+        let items: Vec<_> = (0..70)
+            .map(|i| IndexNodeInput {
+                node: node(id, "Title", &format!("notes/n{i}.md"), &"a".repeat(64)),
+                content: Some("sharedterm".to_owned()),
+                wikilinks: vec![],
+            })
+            .collect();
+        index.sync_space(id, &items, &[]).unwrap();
+        // Equal ranks tie on rowid. The leading candidates and one in the
+        // middle are stale, and the final candidate no longer exists.
+        for (i, item) in items[..69].iter().enumerate() {
+            let mut current = item.node.clone();
+            if ![65, 67, 68].contains(&i) {
+                current.content_hash = "b".repeat(64);
+            }
+            service.state().insert_node(&current).unwrap();
+        }
+        let page = |reader: &MindSpaceService, offset| {
+            let options = SearchOptions {
+                limit: 2,
+                offset,
+                ..SearchOptions::default()
+            };
+            let response = reader.search("sharedterm", &options).unwrap();
+            (
+                response
+                    .results
+                    .into_iter()
+                    .map(|hit| hit.path)
+                    .collect::<Vec<_>>(),
+                response.truncated,
+            )
+        };
+        assert_eq!(
+            page(&service, 0),
+            (
+                vec![items[65].node.path.clone(), items[67].node.path.clone()],
+                true
+            )
+        );
+        assert_eq!(
+            page(&service, 2),
+            (vec![items[68].node.path.clone()], false)
+        );
+        assert_eq!(page(&service, 3), (vec![], false));
+        let denied =
+            MindSpaceService::open_existing_as(&config, Some(id), Some("usr_other")).unwrap();
+        assert_eq!(page(&denied, 0), (vec![], false));
+    }
+
+    #[test]
+    fn search_pages_do_not_stop_at_a_fixed_chunk_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = SearchIndex::open_or_create(&dir.path().join("index.sqlite")).unwrap();
+        let space = new_id("sp").unwrap();
+        let items: Vec<_> = (0..2002)
+            .map(|i| IndexNodeInput {
+                node: node(
+                    &space,
+                    &format!("n{i}"),
+                    &format!("notes/n{i}.md"),
+                    &"a".repeat(64),
+                ),
+                content: Some("sharedterm".to_owned()),
+                wikilinks: vec![],
+            })
+            .collect();
+        index.sync_space(&space, &items, &[]).unwrap();
+        let page = index
+            .search(&space, "sharedterm", 2, 1999, true, None)
+            .unwrap();
+        assert_eq!(page.results.len(), 2);
+        assert!(page.truncated);
+        let last = index
+            .search(&space, "sharedterm", 2, 2001, true, None)
+            .unwrap();
+        assert_eq!(last.results.len(), 1);
+        assert!(!last.truncated);
+        assert_ne!(page.results[1].node_id, last.results[0].node_id);
     }
 
     #[test]

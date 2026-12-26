@@ -5,8 +5,12 @@
 // Vault directly.
 import { brandLogo } from '../icons.mjs';
 import { el, iconButton, iconNode, toast, confirmDialog } from '../ui.mjs';
+import { createSearch, loadSearchPage } from './search.mjs';
+import { buildQuestion } from './question.mjs';
 import { renderNoteView } from './note-view.mjs';
 import { renderAssetView } from './reader-view.mjs';
+import { emptyGraphState, graphQueries, localFocus } from './graph-state.mjs';
+import { appendLinksPage, assetCandidate, explicitPath, linksOffset, normalizeRelativePath, noteCandidates } from './links.mjs';
 import { renderGraphView } from './graph-view.mjs';
 import { getTitle, parseFrontmatter, sameManagedMetadata, withoutManagedMetadataLines } from './frontmatter.mjs';
 import { renderReviewView } from './review-view.mjs';
@@ -24,9 +28,8 @@ import {
   createTab, tabKeyFor, loadPersisted, savePersisted,
   buildDirectoryTree, sortDirectories, canonicalDirectoryLabel, formatCount, formatTime,
   formatBytes, shortId, toneForStatus, proposalStateLabel, proposalKindLabel, proposalRiskLabel, relationTypeLabel,
-  nodeTypeLabel, visualKindLabel, visualPageLabel, visualStatusLabel, assetLocationLabel, buildLocalGraph,
-  filterGraph, parseWikilinkInner, mindSpaceInactiveView, EXPLORER_PAGE_LIMIT,
-  GRAPH_NODE_LIMIT, GRAPH_EDGE_LIMIT,
+  nodeTypeLabel, visualKindLabel, visualPageLabel, visualStatusLabel, assetLocationLabel,
+  parseWikilinkInner, mindSpaceInactiveView, EXPLORER_PAGE_LIMIT,
 } from './store.mjs';
 
 const POLL_MS = 5000;
@@ -45,32 +48,10 @@ function emptyExplorer() {
     assetsError: null,
     assetsQuery: null,
     assetsLoaded: false,
-    viewTab: 'dirs', searchText: '',
-    searchSeq: 0,
-    noteSearch: { query: '', loading: false, error: null, hits: [] },
-    assetSearch: { query: '', loading: false, error: null, hits: [] },
+    viewTab: 'dirs', search: null,
     searchTimer: null,
     searchInput: null,
     spaceSig: '',
-  };
-}
-
-function emptyGraphState() {
-  return {
-    graph: null, loading: false, error: null, query: null,
-    scope: 'global',
-    filters: { category: 'all', relationType: 'all', nodeType: 'all' },
-    focusId: null,
-    details: new Map(),
-    detailQueries: new Map(),
-    detailErrors: new Map(),
-    neighborSummaries: new Map(),
-    neighborQueries: new Set(),
-    localExtraEdges: new Map(),
-    wikilinkResolved: new Map(),
-    selectedNodeId: null,
-    selectedEdgeId: null,
-    view: { x: 0, y: 0, zoom: 1 },
   };
 }
 
@@ -89,7 +70,7 @@ function emptyReviewState() {
 function emptyNoteState() {
   return {
     detail: null, loading: false, error: null, query: null,
-    mode: 'edit', savedContent: '', draft: '', baseHash: null, baseRevision: null,
+    mode: 'read', savedContent: '', draft: '', baseHash: null, baseRevision: null,
     dirty: false, selection: null, conflict: null, externalChanged: false, saving: false,
     saveError: null, saveErrorDetail: null, saveUnknown: false, saveTimer: null, pendingSave: false,
     recovering: false,
@@ -120,6 +101,7 @@ export function createMindspaceWorkspace(ctx) {
     browsingExisting: false,
     spaceId: null,
     tabs: [createTab('home')], activeKey: 'home', history: ['home'], historyIndex: 0, viewTokens: {},
+    focusedReading: false,
     explorerOpen: true, inspectorOpen: true, narrowInspectorShown: false, inspectorTab: 'related',
     inspectorRelatedSelection: null, inspectorSourceFocus: null,
     expanded: new Set(),
@@ -133,7 +115,7 @@ export function createMindspaceWorkspace(ctx) {
     banner: null, connection: 'connected', connected: true,
     lastNoteId: null, lastWorkspaceKey: null,
     mounted: null, editorAdapter: null,
-    paintTimer: null, pollTimer: null,
+    paintTimer: null, pollTimer: null, lastTypedAt: 0,
     theme: 'light',
     lastDeleted: null, treeSelectedPath: null,
     imageCache: new Map(), imageRequests: new Map(),
@@ -207,14 +189,15 @@ export function createMindspaceWorkspace(ctx) {
       inspectorOpen: state.inspectorOpen,
       inspectorTab: state.inspectorTab,
       graphScope: state.graph.scope,
+      graphFocusId: state.graph.focusId,
       graphRelationType: state.graph.filters.relationType,
       drafts: Object.entries(state.notes)
-        .filter(([nodeId, note]) => (note.dirty || note.conflict) && findTab(tabKeyFor('note', nodeId)))
-        .slice(0, 16)
+        .filter(([, note]) => hasPendingDraft(note))
         .map(([nodeId, note]) => ({
           nodeId,
           draft: note.draft,
           savedContent: note.savedContent,
+          saveUnknown: note.saveUnknown || note.saving,
           baseHash: note.baseHash,
           baseRevision: note.baseRevision,
           conflict: note.conflict ? {
@@ -235,7 +218,20 @@ export function createMindspaceWorkspace(ctx) {
     }, 220);
   }
   function persist() {
-    if (state.spaceId) savePersisted(ctx.storage, 'space:' + state.spaceId, snapshotPersisted());
+    if (!state.spaceId) return !Object.values(state.notes).some(hasPendingDraft);
+    const snapshot = snapshotPersisted();
+    const saved = savePersisted(ctx.storage, 'space:' + state.spaceId, snapshot);
+    const unsafe = !saved && snapshot.drafts.length > 0;
+    if (unsafe || state.draftWarning) {
+      const titles = snapshot.drafts.slice(0, 3).map(({ nodeId }) =>
+        findTab(tabKeyFor('note', nodeId))?.title || '未命名笔记');
+      state.draftWarning = unsafe
+        ? '无法完整保留本地草稿（' + titles.join('、') + (snapshot.drafts.length > titles.length ? '等' : '') +
+          '）。请先保存或复制未保存的内容，再关闭窗口。'
+        : null;
+      paintBanner();
+    }
+    return !unsafe;
   }
   function clearAllNoteSaveTimers() {
     for (const note of Object.values(state.notes)) {
@@ -313,6 +309,8 @@ export function createMindspaceWorkspace(ctx) {
         baseHash: entry.baseHash,
         baseRevision: entry.baseRevision,
         conflict,
+        saveUnknown: entry.saveUnknown,
+        saveError: entry.saveUnknown ? '上次保存结果未知，请先确认保存状态。' : null,
         recovering: !conflict,
         dirty: true, focusEditor: true,
       };
@@ -321,6 +319,7 @@ export function createMindspaceWorkspace(ctx) {
     state.explorer = { ...emptyExplorer(), searchInput };
     state.graph = emptyGraphState();
     state.graph.scope = saved.graphScope;
+    state.graph.focusId = saved.graphFocusId;
     state.graph.filters.relationType = saved.graphRelationType || 'all';
     state.reviews = emptyReviewState();
     state.proposalsAll = { items: [], total: 0, loading: false, error: null, query: null, loaded: false };
@@ -332,6 +331,7 @@ export function createMindspaceWorkspace(ctx) {
     state.banner = null;
     state.lastNoteId = null;
     state.lastWorkspaceKey = null;
+    state.focusedReading = false;
     state.viewTokens = {};
     state.maintenanceTab = 'storage';
   }
@@ -413,7 +413,11 @@ export function createMindspaceWorkspace(ctx) {
     refreshSuggestions();
     if (['create_note', 'update_note', 'restore_revision', 'create_directory', 'rename_node', 'move_node', 'rename_directory', 'move_directory', 'delete_node', 'delete_directory', 'restore_trash', 'proposal_decision', 'proposal_commit', 'issue_action', 'issue_reassess', 'migrate_layout'].includes(result.action)) {
       refreshExplorerNodes();
-      if (state.graph.graph) refreshGraph();
+      graphDataChanged();
+      if (succeeded && ['rename_node', 'move_node', 'rename_directory', 'move_directory', 'restore_trash', 'proposal_commit'].includes(result.action)) {
+        const current = activeTab();
+        if (current?.type === 'note') reloadNote(current.id);
+      }
       if (state.activeKey === 'reviews') {
         const review = state.reviews;
         if (review.mode === 'proposals') refreshProposals();
@@ -457,7 +461,8 @@ export function createMindspaceWorkspace(ctx) {
       default:
         break;
     }
-    schedulePaint();
+    // The status callback already paints changes and leaves idle polls alone.
+    if (type !== 'mind_space_loaded') schedulePaint();
     return true;
   }
 
@@ -565,7 +570,7 @@ export function createMindspaceWorkspace(ctx) {
     ]);
   }
 
-  function refreshStatus(requestedSpace = state.spaceId) {
+  function refreshStatus(requestedSpace = state.spaceId, { background = false } = {}) {
     if (state.statusQuery) return;
     state.statusLoading = !state.status;
     state.statusQuery = sendQuery({ type: 'query_mind_space', space_id: requestedSpace || undefined }, data => {
@@ -600,6 +605,7 @@ export function createMindspaceWorkspace(ctx) {
         }
         loadSpaceState(selected);
       }
+      const recovered = state.statusError && !status.error;
       state.statusError = status.error || null;
       const previousSig = state.statusSig;
       const wasActive = statusActive();
@@ -619,16 +625,16 @@ export function createMindspaceWorkspace(ctx) {
         activateTabInternal(state.activeKey);
       }
       const readableNow = statusReadable();
-      if (readableNow && (changedSpace || !wasActive)) {
+      if (readableNow && (changedSpace || firstLoad || (!wasActive && enabledNow))) {
         refreshExplorerData();
         refreshSuggestions();
       }
-      if (previousSig !== signature || firstLoad) {
+      if (previousSig !== signature || firstLoad || recovered || changedSpace) {
         if (state.activeKey === 'home') bumpView('home');
         if (state.activeKey === 'maintenance') bumpView('maintenance');
         if (readableNow && !state.proposalsAll.loaded && !state.proposalsAll.loading) refreshSuggestions();
         paintAll();
-      } else {
+      } else if (!background) {
         paintExplorerFoot();
         paintRail();
         paintStatusbar();
@@ -639,7 +645,8 @@ export function createMindspaceWorkspace(ctx) {
       state.statusError = error || '未收到知识空间状态（结果未知）';
       paintAll();
     });
-    paintAll();
+    // Periodic checks must not destroy focus, selection or a menu while waiting.
+    if (!background || state.statusLoading) paintAll();
   }
 
   function reloadStatus(force = false) {
@@ -738,50 +745,34 @@ export function createMindspaceWorkspace(ctx) {
     }
   }
 
-  function performSearch(rawQuery) {
-    const query = rawQuery.trim();
-    if (!query) return;
-    const seq = ++state.explorer.searchSeq;
-    state.explorer.noteSearch = { query, loading: true, error: null, hits: [] };
-    state.explorer.assetSearch = { query, loading: true, error: null, hits: [] };
-    paintExplorerTree();
-    sendQuery(withSpace({ type: 'search_mind_space', query, limit: 30, offset: 0 }), data => {
-      if (seq !== state.explorer.searchSeq || state.explorer.searchText.trim() !== query) return;
-      const target = state.explorer.noteSearch;
-      if (data.error || !data.page) {
-        state.explorer.noteSearch = { ...target, loading: false, error: data.error || '搜索不可用', hits: [] };
-      } else {
-        state.explorer.noteSearch = { query, loading: false, error: null, hits: data.page.items ?? [] };
-      }
-      paintExplorerTree();
-    }, error => {
-      if (seq !== state.explorer.searchSeq) return;
-      state.explorer.noteSearch = { query, loading: false, error: error || '搜索失败（结果未知）', hits: [] };
-      paintExplorerTree();
-    });
-    sendQuery(withSpace({ type: 'search_mind_space_assets', query, limit: 30, offset: 0 }), data => {
-      if (seq !== state.explorer.searchSeq || state.explorer.searchText.trim() !== query) return;
-      if (data.error || !data.page) {
-        state.explorer.assetSearch = { query, loading: false, error: data.error || '资料搜索不可用', hits: [] };
-      } else {
-        state.explorer.assetSearch = { query, loading: false, error: null, hits: data.page.items ?? [] };
-      }
-      paintExplorerTree();
-    }, error => {
-      if (seq !== state.explorer.searchSeq) return;
-      state.explorer.assetSearch = { query, loading: false, error: error || '资料搜索失败（结果未知）', hits: [] };
-      paintExplorerTree();
+  function requestSearchPage(search, kind) {
+    if (state.explorer.search !== search) return;
+    loadSearchPage(search, kind, sendQuery, () => {
+      if (state.explorer.search === search) paintExplorerTree();
     });
   }
 
+  function performSearch(rawQuery, debounce = false) {
+    const explorer = state.explorer;
+    if (explorer.searchTimer) clearTimeout(explorer.searchTimer);
+    const search = createSearch(rawQuery);
+    explorer.search = search.query ? search : null;
+    if (state.refs.explorerScroll) state.refs.explorerScroll.scrollTop = 0;
+    if (!search.query) { paintExplorerTree(); return; }
+    const run = () => {
+      explorer.searchTimer = null;
+      requestSearchPage(search, 'notes');
+      requestSearchPage(search, 'assets');
+    };
+    if (debounce) {
+      explorer.searchTimer = setTimeout(run, 260);
+      paintExplorerTree();
+    } else run();
+  }
+
   function clearSearch() {
-    if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
-    state.explorer.searchText = '';
-    state.explorer.searchSeq += 1;
-    state.explorer.noteSearch = { query: '', loading: false, error: null, hits: [] };
-    state.explorer.assetSearch = { query: '', loading: false, error: null, hits: [] };
     if (state.explorer.searchInput) state.explorer.searchInput.value = '';
-    paintExplorerTree();
+    performSearch('');
   }
 
   function toggleExpand(key) {
@@ -819,30 +810,48 @@ export function createMindspaceWorkspace(ctx) {
     persist();
   }
 
-  function loadNode(nodeId) {
+  function cancelNoteRead(note) {
+    if (!note?.query) return;
+    clearTimeout(state.queries.get(note.query)?.timer);
+    state.queries.delete(note.query);
+    note.query = null;
+    note.loading = false;
+  }
+
+  function loadNode(nodeId, { committed = null } = {}) {
     if (!nodeId) return;
     const note = ensureNoteState(nodeId);
-    if (note.query) return;
+    if (note.query || note.recovering === 'save') return;
     note.loading = !note.detail;
     note.error = null;
-    note.query = sendQuery(withSpace({
-      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
-    }), data => {
-      note.query = null;
-      note.loading = false;
-      if (data.error || !data.node) {
-        note.error = data.error || '笔记不可用';
-        if (!note.detail) note.detail = null;
-        paintAll();
-        return;
-      }
-      applyNodeDetail(nodeId, data.node);
-    }, error => {
+    const failed = error => {
       note.query = null;
       note.loading = false;
       note.error = error || '未收到笔记内容（结果未知）';
+      // Replace an initial loading view without remounting a live editor.
+      if (!note.detail) bumpView(tabKeyFor('note', nodeId));
       paintAll();
-    });
+    };
+    note.query = sendQuery(withSpace({
+      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
+    }), data => {
+      if (data.error || !data.node) return failed(data.error || '笔记不可用');
+      note.query = null;
+      note.loading = false;
+      if (committed !== null) {
+        // Refresh metadata for exactly the acknowledged content. A later
+        // keystroke, replacement tab or external revision wins this race.
+        const current = data.node;
+        if (state.notes[nodeId] !== note || hasPendingDraft(note) || current.content_out_of_sync
+          || note.draft !== committed || current.content !== committed
+          || current.node.content_hash !== note.baseHash
+          || current.node.current_revision_id !== note.baseRevision) return;
+        note.detail = current;
+        if (state.activeKey === tabKeyFor('note', nodeId)) paintInspector();
+        return;
+      }
+      applyNodeDetail(nodeId, data.node);
+    }, failed);
   }
 
   function reloadNote(nodeId) {
@@ -852,6 +861,12 @@ export function createMindspaceWorkspace(ctx) {
     loadNode(nodeId);
   }
 
+  // Reading is a presentation choice. It never grants a disk response
+  // permission to replace a newer draft or an unresolved save.
+  function hasPendingDraft(note) {
+    return Boolean(note && (note.dirty || note.conflict || note.saving || note.saveUnknown));
+  }
+
   function applyNodeDetail(nodeId, node) {
     const note = ensureNoteState(nodeId);
     const previous = note.detail;
@@ -859,12 +874,14 @@ export function createMindspaceWorkspace(ctx) {
     note.loading = false;
     note.error = null;
     const key = tabKeyFor('note', nodeId);
-    updateTabTitle(key, node.node.title || node.node.path || '笔记');
+    if (!hasPendingDraft(note)) updateTabTitle(key, node.node.title || node.node.path || '笔记');
+    if (statusBrowsing() || node.content_truncated || (node.content_out_of_sync && note.mode !== 'source')) note.mode = 'read';
     const changed = !previous
+      || previous.content_out_of_sync !== node.content_out_of_sync
       || previous.content !== node.content
       || previous.node.content_hash !== node.node.content_hash
       || previous.node.current_revision_id !== node.node.current_revision_id;
-    if ((note.mode !== 'edit' && note.mode !== 'source') || !note.dirty) {
+    if (!hasPendingDraft(note)) {
       note.savedContent = node.content ?? '';
       note.draft = note.savedContent;
       note.baseHash = node.node.content_hash;
@@ -880,13 +897,13 @@ export function createMindspaceWorkspace(ctx) {
       if (changed) note.discardAdapterOnUnmount = true;
       if (changed || (note.mode !== 'edit' && note.mode !== 'source')) bumpView(key);
     } else {
-      note.externalChanged = Boolean(note.baseHash && note.baseHash !== node.node.content_hash);
-      if (note.conflict && !note.conflict.serverContent && node.content != null) {
+      note.externalChanged = Boolean(node.content_out_of_sync || (note.baseHash && note.baseHash !== node.node.content_hash));
+      if (note.conflict && note.conflict.serverContent == null && node.content != null && !node.content_truncated && !node.content_out_of_sync) {
         note.conflict = {
           ...note.conflict,
           serverContent: node.content,
-          actualHash: note.conflict.actualHash || node.node.content_hash,
-          actualRevisionId: note.conflict.actualRevisionId || node.node.current_revision_id,
+          actualHash: node.node.content_hash,
+          actualRevisionId: node.node.current_revision_id,
         };
       }
       if (note.recovering && note.recovering !== 'save') note.recovering = false;
@@ -909,13 +926,16 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function noteSaveStatus(note) {
+    if (statusBrowsing()) return { state: 'read_only', key: 'readonly', label: '只读', tone: 'muted', persistent: true };
     if (!note) return { state: 'saved', key: 'saved', label: '', tone: 'muted', persistent: false };
     return noteSaveUiState(note);
   }
 
   function noteDraftChanged(nodeId, text) {
     const note = ensureNoteState(nodeId);
+    if (statusBrowsing()) return false;
     const wasDirty = note.dirty;
+    state.lastTypedAt = Date.now();
     note.draft = text;
     note.dirty = text !== note.savedContent;
     if (!note.dirty && !note.saveUnknown && !note.conflict) {
@@ -931,19 +951,10 @@ export function createMindspaceWorkspace(ctx) {
         paintTabs();
       }
     }
-    if (note.dirty) {
-      if (!note.conflict && !note.saveUnknown) scheduleNoteSave(nodeId);
-    } else {
-      clearNoteSaveTimer(note);
-    }
-    if (note.dirty !== wasDirty) {
-      updateDirtyChrome();
-      if (note.dirty) { if (!note.conflict && !note.saveUnknown) scheduleNoteSave(nodeId); }
-      else persist();
-    } else {
-      if (note.dirty) scheduleDraftPersist();
-      else persist();
-    }
+    scheduleNoteSave(nodeId);
+    if (note.dirty !== wasDirty) updateDirtyChrome();
+    if (hasPendingDraft(note)) scheduleDraftPersist();
+    else persist();
     return note.dirty;
   }
 
@@ -951,8 +962,8 @@ export function createMindspaceWorkspace(ctx) {
     const note = state.notes[nodeId];
     if (!note) return;
     clearNoteSaveTimer(note);
-    if (!note.dirty || note.conflict || note.saving || note.saveUnknown || note.recovering) return;
-    if (note.detail?.content_truncated) return;
+    if (!statusActive() || !note.dirty || note.conflict || note.saving || note.saveUnknown || note.recovering) return;
+    if (note.detail?.content_truncated || note.detail?.content_out_of_sync) return;
     if (!note.baseHash || !note.baseRevision) return;
     note.saveTimer = setTimeout(() => {
       note.saveTimer = null;
@@ -978,12 +989,16 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (next !== 'read') {
       if (!note.detail) return;
+      if (next === 'edit' && note.detail.content_out_of_sync) {
+        toast('文件在别处有改动，请先重新读取并确认同步状态。', { tone: 'warning' });
+        return;
+      }
       if (note.detail.content_truncated) {
         toast('笔记内容超过当前显示上限，为避免覆盖完整文件，当前仅支持只读查看。', { tone: 'warning', holdMs: 3600 });
         return;
       }
       if (note.mode !== next) {
-        if (!note.dirty) {
+        if (!hasPendingDraft(note)) {
           note.savedContent = note.detail.content ?? '';
           note.draft = note.savedContent;
           note.baseHash = note.detail.node.content_hash;
@@ -1014,7 +1029,11 @@ export function createMindspaceWorkspace(ctx) {
     const note = ensureNoteState(nodeId);
     clearNoteSaveTimer(note);
     const detail = note.detail;
-    if (!detail) return false;
+    if (!detail || !statusActive()) return false;
+    if (detail.content_out_of_sync) {
+      if (!automatic) toast('请先重新读取笔记，当前草稿已保留。', { tone: 'warning' });
+      return false;
+    }
     if (note.conflict) {
       if (!automatic) toast('保存冲突未解决；自动保存已暂停，草稿已保留。', { tone: 'warning', holdMs: 3000 });
       return false;
@@ -1072,6 +1091,7 @@ export function createMindspaceWorkspace(ctx) {
     note.saveUnknown = false;
     note.pendingSave = false;
     updateDirtyChrome();
+    persist();
     const sent = content;
     const bannerSource = `note-save:${nodeId}`;
     const ok = sendAction(withSpace({
@@ -1082,6 +1102,7 @@ export function createMindspaceWorkspace(ctx) {
       expected_revision_id: note.baseRevision,
     }), '保存笔记', result => {
       note.saving = false;
+      cancelNoteRead(note);
       if (result.status === 'applied' || result.status === 'unchanged') {
         note.savedContent = sent;
         note.dirty = note.draft !== sent;
@@ -1100,7 +1121,10 @@ export function createMindspaceWorkspace(ctx) {
         if (note.detail) {
           note.detail = {
             ...note.detail,
-            content: note.dirty ? note.detail.content : sent,
+            // The acknowledgement has no link data. Never attach a previous
+            // revision's relationships to the newly confirmed content.
+            links: null, wikilinks: [], relations: [],
+            content: sent,
             node: {
               ...note.detail.node,
               content_hash: nextHash,
@@ -1121,11 +1145,14 @@ export function createMindspaceWorkspace(ctx) {
           closeTabForce(closeKey);
           return;
         }
+        note.afterSaveClose = null;
         if (note.dirty) scheduleNoteSave(nodeId);
-        if (!automatic) {
+        else loadNode(nodeId, { committed: sent });
+        if (!automatic && !note.dirty) {
           toast(result.status === 'unchanged' ? '内容未变化' : '已保存', { tone: 'success', holdMs: 2600 });
         }
       } else if (result.status === 'conflicted' || result.conflict_kind) {
+        note.afterSaveClose = null;
         note.conflict = {
           message: '文件在其他位置被修改。你的编辑内容仍然保留，请查看差异后处理。',
           detail: [result.reason, result.message].filter(Boolean).join(' · ') || null,
@@ -1145,6 +1172,7 @@ export function createMindspaceWorkspace(ctx) {
         clearNoteBanner(bannerSource);
         bumpView(tabKeyFor('note', nodeId));
       } else {
+        note.afterSaveClose = null;
         const failure = describeSaveFailure({
           error_code: result.error_code,
           message: result.message,
@@ -1163,6 +1191,7 @@ export function createMindspaceWorkspace(ctx) {
       }
     }, info => {
       note.saving = false;
+      note.afterSaveClose = null;
       const kind = info?.kind;
       const outcome = info?.outcome;
       let unknown = true;
@@ -1196,6 +1225,7 @@ export function createMindspaceWorkspace(ctx) {
     const note = ensureNoteState(nodeId);
     if (!note.detail || note.saving || note.recovering) return;
     clearNoteSaveTimer(note);
+    cancelNoteRead(note);
     note.recovering = 'save';
     updateDirtyChrome();
     if (state.activeKey === tabKeyFor('note', nodeId)) paintAll();
@@ -1203,8 +1233,9 @@ export function createMindspaceWorkspace(ctx) {
       type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
     }), data => {
       note.recovering = false;
-      if (data.error || !data.node) {
-        recordDiagnostic('note-save-confirm', data.error || 'missing node');
+      if (state.notes[nodeId] !== note) return;
+      if (data.error || !data.node || data.node.content_truncated || data.node.content_out_of_sync) {
+        recordDiagnostic('note-save-confirm', data.error || 'missing, incomplete or unsynchronized revision');
         note.saveError = '保存结果仍未确认。当前修改仍保留，请稍后再次确认保存状态。';
         note.saveUnknown = true;
         updateDirtyChrome();
@@ -1267,6 +1298,7 @@ export function createMindspaceWorkspace(ctx) {
       paintAll();
     }, error => {
       note.recovering = false;
+      if (state.notes[nodeId] !== note) return;
       const failure = describeTransportFailure('确认保存状态', error);
       recordDiagnostic('note-save-confirm', failure.detail);
       note.saveError = failure.unknown ? '保存结果尚未确认：连接中断或超时。当前修改仍保留，系统不会自动重试覆盖；请确认保存状态。' : failure.message;
@@ -1280,10 +1312,12 @@ export function createMindspaceWorkspace(ctx) {
     const note = ensureNoteState(nodeId);
     const conflict = note.conflict;
     if (!conflict) return;
+    cancelNoteRead(note);
     clearNoteSaveTimer(note);
     if (note.detail && conflict.actualHash) {
       note.detail = {
         ...note.detail,
+        links: null, wikilinks: [], relations: [],
         node: {
           ...note.detail.node,
           content_hash: conflict.actualHash,
@@ -1303,9 +1337,9 @@ export function createMindspaceWorkspace(ctx) {
     note.draft = note.savedContent;
     note.baseHash = conflict.actualHash || note.baseHash;
     note.baseRevision = conflict.actualRevisionId || note.baseRevision;
-    note.mode = 'edit';
+    note.mode = statusBrowsing() ? 'read' : 'edit';
     note.frontmatterView = 'body';
-    note.focusEditor = true;
+    note.focusEditor = note.mode === 'edit';
     note.discardAdapterOnUnmount = true;
     persist();
     bumpView(tabKeyFor('note', nodeId));
@@ -1316,7 +1350,8 @@ export function createMindspaceWorkspace(ctx) {
   function adoptConflictBase(nodeId) {
     const note = ensureNoteState(nodeId);
     const conflict = note.conflict;
-    if (!conflict?.actualHash || !conflict.actualRevisionId) return;
+    if (!statusActive() || note.detail?.content_out_of_sync || !conflict?.actualHash || !conflict.actualRevisionId || conflict.serverContent == null) return;
+    cancelNoteRead(note);
     clearNoteSaveTimer(note);
     note.baseHash = conflict.actualHash;
     note.baseRevision = conflict.actualRevisionId;
@@ -1351,8 +1386,8 @@ export function createMindspaceWorkspace(ctx) {
 
   function openFieldSource(nodeId, key) {
     const note = ensureNoteState(nodeId);
-    if (!note.detail) return;
-    const fm = parseFrontmatter(note.draft || note.detail.content || '');
+    if (!statusActive() || !note.detail || note.detail.content_truncated || note.detail.content_out_of_sync) return;
+    const fm = parseFrontmatter(note.draft ?? note.detail.content ?? '');
     const field = fm.fields.find(item => item.key === key);
     note.mode = 'source';
     note.frontmatterView = 'source';
@@ -1406,8 +1441,8 @@ export function createMindspaceWorkspace(ctx) {
   function restoreRevision(nodeId, revisionId) {
     const note = ensureNoteState(nodeId);
     const node = note.detail?.node;
-    if (!node) return;
-    if (note.dirty) {
+    if (!node || !statusActive() || note.detail.content_out_of_sync) return;
+    if (hasPendingDraft(note)) {
       toast('当前有未保存草稿；请先保存或放弃草稿，再恢复历史版本。', { tone: 'warning', holdMs: 3200 });
       return;
     }
@@ -1417,15 +1452,20 @@ export function createMindspaceWorkspace(ctx) {
       confirm: '恢复', cancel: '取消',
     }).then(ok => {
       if (!ok) return;
+      if (state.notes[nodeId] !== note || !statusActive() || note.detail?.content_out_of_sync
+        || hasPendingDraft(note) || note.detail?.node?.content_hash !== node.content_hash
+        || note.detail.node.current_revision_id !== node.current_revision_id) {
+        toast('笔记已发生变化，未恢复历史版本。请重新核对。', { tone: 'warning' });
+        return;
+      }
       sendAction(withSpace({
         type: 'restore_mind_space_revision',
         node_id: node.node_id, revision_id: revisionId,
         expected_content_hash: node.content_hash, expected_revision_id: node.current_revision_id,
       }), '恢复历史版本', result => {
         if (result.status === 'applied' || result.status === 'unchanged') {
-          note.conflict = null;
-          note.mode = 'read';
-          note.dirty = false;
+          cancelNoteRead(note);
+          if (!hasPendingDraft(note)) note.mode = 'read';
           persist();
           reloadNote(nodeId);
           refreshExplorerNodes();
@@ -1460,87 +1500,43 @@ export function createMindspaceWorkspace(ctx) {
     return map;
   }
 
-  function slugTitle(value) {
-    return String(value ?? '').trim().toLowerCase().replace(/\.md$/i, '').replace(/\s+/g, ' ');
+  function knownAssets() {
+    const assets = new Map();
+    for (const item of state.explorer.assets ?? []) assets.set(item.asset_id, item);
+    for (const body of Object.values(state.assets)) {
+      const item = body.detail?.asset;
+      if (item) assets.set(item.asset_id, item);
+    }
+    return [...assets.values()];
   }
 
-  function findNodeByTarget(target) {
-    const needle = slugTitle(target);
-    if (!needle) return null;
-    const known = collectKnownNodes();
-    for (const node of known.values()) {
-      const title = slugTitle(node.title);
-      const path = slugTitle(node.path);
-      const base = path.split('/').pop();
-      if (title === needle || base === needle) return node;
+  function resolveWikilinkTarget(target, nodeId) {
+    const detail = state.activeKey === 'graph' ? state.graph.details.get(nodeId) : state.notes[nodeId]?.detail;
+    const indexed = detail?.links?.outgoing.find(row => row.target === target);
+    if (indexed?.node) return { type: 'note', note: indexed.node };
+    if (!indexed && target.includes('/')) {
+      const note = explicitPath(target, collectKnownNodes().values());
+      if (note) return { type: 'note', note };
     }
-    for (const node of known.values()) {
-      const title = slugTitle(node.title);
-      if (title.includes(needle) || slugTitle(node.path).includes(needle)) return node;
-    }
-    return null;
-  }
-
-  function findAssetByTarget(target) {
-    const needle = slugTitle(target);
-    for (const asset of state.explorer.assets ?? []) {
-      if (slugTitle(asset.original_filename) === needle || slugTitle(asset.display_name) === needle) return asset;
-    }
-    for (const asset of Object.values(state.assets)) {
-      const info = asset.detail?.asset;
-      if (!info) continue;
-      if (slugTitle(info.original_filename) === needle || slugTitle(info.display_name) === needle) return info;
-    }
-    return null;
-  }
-
-  function resolveWikilinkTarget(target) {
-    const asset = findAssetByTarget(target);
+    const asset = assetCandidate(target, knownAssets());
     if (asset) return { type: 'asset', asset };
-    const note = findNodeByTarget(target);
-    if (note) return { type: 'note', note };
     return null;
-  }
-
-  function normalizeRelativePath(basePath, href) {
-    let decoded = String(href ?? '');
-    try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
-    const withoutFragment = decoded.split('#')[0];
-    if (!withoutFragment || withoutFragment.startsWith('/') || withoutFragment.includes('\\')) return null;
-    const baseDir = String(basePath ?? '').includes('/') ? String(basePath).slice(0, String(basePath).lastIndexOf('/')) : '';
-    const parts = [];
-    for (const part of `${baseDir}/${withoutFragment}`.split('/')) {
-      if (!part || part === '.') continue;
-      if (part === '..') { if (!parts.length) return null; parts.pop(); continue; }
-      parts.push(part);
-    }
-    return parts.join('/');
   }
 
   function resolveRelativeTarget(notePath, href) {
     const raw = String(href ?? '');
-    const hashIndex = raw.indexOf('#');
-    const anchorPart = hashIndex >= 0 ? raw.slice(hashIndex + 1) : '';
-    let decoded = raw.slice(0, hashIndex >= 0 ? hashIndex : raw.length);
-    try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
+    const [path, anchor] = raw.split('#', 2);
+    let decoded;
+    try { decoded = decodeURIComponent(path); } catch { return null; }
     const targetPath = normalizeRelativePath(notePath, decoded);
-    const known = collectKnownNodes();
-    const nodes = [...known.values()];
-    let node = targetPath ? nodes.find(item => item.path === targetPath) : null;
-    if (!node && targetPath && !decoded.includes('/')) node = nodes.find(item => item.path.split('/').pop() === targetPath);
-    if (!node && targetPath) {
-      const byPath = nodes.find(item => item.path === decoded || item.path.endsWith(`/${decoded}`));
-      if (byPath) node = byPath;
-    }
-    if (node) return { type: 'note', note: node, path: node.path, anchor: anchorPart || null };
-    const assets = [...(state.explorer.assets ?? []), ...Object.values(state.assets).map(item => item.detail?.asset).filter(Boolean)];
-    const assetBasename = targetPath?.split('/').pop();
-    const asset = assets.find(item => {
-      const names = [item.original_filename, item.display_name, item.metadata?.relative_path, item.metadata?.vault_path].filter(Boolean);
-      return names.some(name => name === targetPath || name === decoded || name === assetBasename || name.split('/').pop() === (assetBasename || decoded));
-    });
-    if (asset) return { type: 'asset', asset, path: targetPath || asset.original_filename, anchor: anchorPart || null };
-    return null;
+    if (!targetPath) return null;
+    const nodes = collectKnownNodes();
+    const note = [...nodes.values()].find(item => item.path === targetPath);
+    if (note) return { type: 'note', note, path: note.path, anchor };
+    const assets = knownAssets();
+    const exact = assets.filter(item => [item.metadata?.relative_path, item.metadata?.vault_path].includes(targetPath));
+    const asset = exact.length === 1 ? exact[0] : !exact.length && assetCandidate(targetPath.split('/').pop(), assets);
+    return asset ? { type: 'asset', asset, path: targetPath, anchor } : null;
   }
 
   function loadNoteImage(notePath, href) {
@@ -1605,49 +1601,70 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function queueAnchorScroll(anchor) {
-    if (!anchor) return;
-    setTimeout(() => {
-      if (!state.open || !state.refs.content) return;
-      const headings = [...state.refs.content.querySelectorAll('.ms-doc-body h1, .ms-doc-body h2, .ms-doc-body h3, .ms-doc-body h4, .ms-doc-body h5, .ms-doc-body h6')];
-      const hit = headings.find(node => node.textContent.trim().toLowerCase() === String(anchor).trim().toLowerCase());
-      hit?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    }, 90);
+    const active = activeTab();
+    if (!anchor || active?.type !== 'note') return;
+    const note = ensureNoteState(active.id);
+    note.pendingAnchor = anchor;
+    state.mounted?.controller?.revealAnchor?.();
   }
 
-  function openWikilink(nodeId, link) {
+  function chooseLinkedNote(candidates, visit) {
+    const dialog = el('dialog', 'modal ms-note-dialog');
+    const card = el('div', 'ms-modal-card');
+    const heading = '选择要打开的笔记';
+    dialog.setAttribute('aria-label', heading);
+    card.append(el('h2', undefined, heading), el('p', 'ms-muted ms-small', '链接无法唯一确定目标，请按路径选择。'));
+    const select = el('select', 'ms-select');
+    select.setAttribute('aria-label', '笔记路径');
+    for (const item of candidates) select.append(el('option', undefined, item.path));
+    const actions = el('div', 'ms-modal-actions');
+    const cancel = el('button', 'button secondary small', '取消');
+    cancel.addEventListener('click', () => dialog.close());
+    const open = el('button', 'button primary small', '打开笔记');
+    open.addEventListener('click', () => {
+      const selected = candidates[select.selectedIndex];
+      dialog.close();
+      if (selected) visit(selected);
+    });
+    actions.append(cancel, open);
+    card.append(select, actions);
+    dialog.append(card);
+    state.dialogs.add(dialog);
+    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  let navigationSequence = 0;
+  async function openWikilink(nodeId, link) {
     const target = link?.target;
     if (!target) return;
-    const targetMode = state.notes[nodeId]?.mode === 'read' ? 'read' : 'edit';
-    const asset = findAssetByTarget(target);
-    const node = findNodeByTarget(target);
-    if (asset) {
-      openAsset(asset.asset_id);
-      return;
-    }
-    if (node && node.node_id !== nodeId) {
-      openNote(node.node_id, { title: node.title || node.path, mode: targetMode });
-      queueAnchorScroll(link.anchor);
-      return;
-    }
-    if (node && node.node_id === nodeId) {
-      queueAnchorScroll(link.anchor);
-      return;
-    }
-    sendQuery(withSpace({ type: 'search_mind_space', query: target, limit: 6, offset: 0 }), data => {
-      const hits = data.page?.items ?? [];
-      const needle = slugTitle(target);
-      const best = hits.find(hit => slugTitle(hit.title) === needle || slugTitle(hit.path).split('/').pop() === needle)
-        ?? hits.find(hit => slugTitle(hit.title).includes(needle) || slugTitle(hit.path).includes(needle));
-      if (best) {
-        openNote(best.node_id, { title: best.title || best.path, mode: targetMode });
-        queueAnchorScroll(link.anchor);
-      } else {
-        toast(`未找到 Wikilink 目标“${target}”（当前索引中没有匹配笔记）。`, { tone: 'info', holdMs: 4200 });
+    const seq = ++navigationSequence;
+    const origin = state.activeKey;
+    const space = state.spaceId;
+    const mode = link.anchor ? 'read' : null;
+    const visit = node => {
+      if (state.activeKey !== tabKeyFor('note', node.node_id)) {
+        openNote(node.node_id, { title: node.title || node.path, mode });
       }
-    }, error => {
-      if (error) recordDiagnostic('wikilink-search', error);
-      toast('Wikilink 跳转失败：搜索暂不可用，请稍后重试。', { tone: 'error', holdMs: 3600 });
-    });
+      queueAnchorScroll(link.anchor);
+    };
+    const resolved = resolveWikilinkTarget(target, nodeId);
+    if (resolved?.type === 'asset') { openAsset(resolved.asset.asset_id); return; }
+    if (resolved?.type === 'note') { visit(resolved.note); return; }
+    const known = collectKnownNodes();
+    const result = await searchGraphNodes(target, 100);
+    if (!state.open || seq !== navigationSequence || state.activeKey !== origin || state.spaceId !== space) return;
+    for (const item of result.items) known.set(item.node_id, item);
+    const candidates = noteCandidates(target, known.values());
+    if (candidates.length) {
+      chooseLinkedNote(candidates, visit);
+    } else if (result.error) {
+      recordDiagnostic('wikilink-search', result.error);
+      toast('链接目标暂时无法查询，请稍后重试。', { tone: 'error', holdMs: 3600 });
+    } else {
+      toast('未找到明确匹配的笔记，请检查链接标题或路径。', { tone: 'info', holdMs: 4200 });
+    }
   }
 
   // ---------------------------------------------------------------- assets
@@ -1992,249 +2009,59 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   // ----------------------------------------------------------------- graph
-  function ensureGraphLoaded() {
-    if (state.status && !statusReadable()) return;
-    if (state.graph.query || state.graph.graph || state.graph.error) return;
-    refreshGraph();
-  }
-
-  function refreshGraph() {
-    if (state.graph.query) return;
-    if (state.status && !statusReadable()) {
-      state.graph.graph = { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
-      state.graph.loading = false;
-      state.graph.error = null;
-      bumpView('graph');
-      paintAll();
-      return;
-    }
-    state.graph.loading = !state.graph.graph;
-    state.graph.error = null;
-    state.graph.query = sendQuery(withSpace({
-      type: 'query_mind_space_graph', max_nodes: GRAPH_NODE_LIMIT, max_edges: GRAPH_EDGE_LIMIT,
-    }), data => {
-      state.graph.query = null;
-      state.graph.loading = false;
-      if (data.error || !data.graph) {
-        state.graph.error = data.error || '知识图谱不可用';
-        if (!state.graph.graph) state.graph.graph = null;
-        paintAll();
-        return;
-      }
-      state.graph.graph = data.graph;
-      state.graph.error = null;
-      if (state.graph.scope === 'local') {
-        const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-        if (focusId) ensureGraphDetail(focusId);
-      }
-      bumpView('graph');
-      paintAll();
-    }, error => {
-      state.graph.query = null;
-      state.graph.loading = false;
-      state.graph.error = error || '未收到知识图谱（结果未知）';
-      paintAll();
-    });
-  }
-
-  function reloadGraph() {
-    if (state.graph.query) return;
-    state.graph.graph = null;
-    state.graph.loading = true;
-    state.graph.error = null;
-    bumpView('graph');
-    refreshGraph();
-  }
-
-  function ensureGraphDetail(nodeId) {
-    if (!nodeId) return;
-    if (state.graph.details.has(nodeId) || state.graph.detailQueries.has(nodeId)) {
-      if (state.graph.details.has(nodeId)) prefetchLocalGraphNeighbors(nodeId);
-      return;
-    }
-    if (nodeId.startsWith('source:')) return;
-    state.graph.detailErrors.delete(nodeId);
-    const query = sendQuery(withSpace({
-      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: NOTE_CONTENT_BYTES,
-    }), data => {
-      state.graph.detailQueries.delete(nodeId);
-      if (data.error || !data.node) {
-        state.graph.detailErrors.set(nodeId, data.error || '节点详情不可用');
-      } else {
-        state.graph.details.set(nodeId, data.node);
-        state.graph.detailErrors.delete(nodeId);
-        prefetchLocalGraphNeighbors(nodeId);
-      }
-      // Global node detail only feeds the Inspector; only the local graph's
-      // focus node changes the canvas. Rebuilding the view on every detail
-      // would interrupt an in-progress pan/zoom.
-      const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-      if (state.activeKey === 'graph' && state.graph.scope === 'local' && nodeId === focusId) bumpView('graph');
-      paintAll();
-    }, error => {
-      state.graph.detailQueries.delete(nodeId);
-      state.graph.detailErrors.set(nodeId, error || '未收到节点详情（结果未知）');
-      paintAll();
-    });
-    if (query) state.graph.detailQueries.set(nodeId, query);
-  }
-
-  function localGraphBase(focusId, base = state.graph.graph) {
-    const source = base ?? { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
-    const summaries = state.graph.neighborSummaries;
-    const extra = focusId ? state.graph.localExtraEdges.get(focusId) : null;
-    if (!summaries?.size && !extra?.size) return source;
-    const nodes = [...(source.nodes ?? [])];
-    const known = new Set(nodes.map(node => node.node_id));
-    for (const node of summaries.values()) {
-      if (!known.has(node.node_id)) { known.add(node.node_id); nodes.push(node); }
-    }
-    const edges = [...(source.edges ?? [])];
-    if (extra?.size) {
-      const edgeIds = new Set(edges.map(edge => edge.edge_id));
-      for (const edge of extra.values()) {
-        if (!edgeIds.has(edge.edge_id)) { edgeIds.add(edge.edge_id); edges.push(edge); }
-      }
-    }
-    return { ...source, nodes, edges };
-  }
-
-  function refreshLocalGraphIfActive(focusId) {
-    const activeFocus = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-    if (state.activeKey === 'graph' && state.graph.scope === 'local' && focusId === activeFocus) {
-      bumpView('graph');
-      paintAll();
-    }
-  }
-
-  function fetchGraphNeighborSummary(focusId, nodeId) {
-    if (!nodeId || nodeId.startsWith('source:')) return;
-    const baseIds = new Set((state.graph.graph?.nodes ?? []).map(node => node.node_id));
-    if (baseIds.has(nodeId) || state.graph.neighborSummaries.has(nodeId) || state.graph.neighborQueries.has(nodeId)) return;
-    state.graph.neighborQueries.add(nodeId);
-    sendQuery(withSpace({
-      type: 'read_mind_space_node', node_id: nodeId, max_content_bytes: 1,
-    }), data => {
-      state.graph.neighborQueries.delete(nodeId);
-      if (!data.error && data.node?.node) {
-        state.graph.neighborSummaries.set(nodeId, data.node.node);
-        refreshLocalGraphIfActive(focusId);
-      }
-    }, () => {
-      state.graph.neighborQueries.delete(nodeId);
-    }, 12000);
-  }
-
-  function addLocalWikilinkEdge(focusId, targetNode) {
-    if (!focusId || !targetNode?.node_id || targetNode.node_id === focusId) return;
-    let edges = state.graph.localExtraEdges.get(focusId);
-    if (!edges) { edges = new Map(); state.graph.localExtraEdges.set(focusId, edges); }
-    const edgeId = `wl:${focusId}:${targetNode.node_id}`;
-    if (edges.has(edgeId)) return;
-    edges.set(edgeId, {
-      edge_id: edgeId, kind: 'wikilink', relation_id: null,
-      from_node_id: focusId, to_node_id: targetNode.node_id,
-      relation_type: null, status: null, dangling: false, sources: [],
-    });
-  }
-
-  function prefetchLocalGraphNeighbors(focusId) {
-    if (!focusId) return;
-    const detail = state.graph.details.get(focusId);
-    if (!detail) return;
-    const baseNodes = state.graph.graph?.nodes ?? [];
-    const known = new Map(baseNodes.map(node => [node.node_id, node]));
-    for (const node of state.graph.neighborSummaries.values()) known.set(node.node_id, node);
-    const inBase = id => baseNodes.some(node => node.node_id === id);
-    for (const relation of detail.relations ?? []) {
-      const otherId = relation.from_node_id === focusId ? relation.to_node_id : relation.from_node_id;
-      if (!otherId || otherId === focusId || inBase(otherId)) continue;
-      fetchGraphNeighborSummary(focusId, otherId);
-    }
-    const titleMatch = target => {
-      const clean = String(target ?? '').trim();
-      if (!clean) return null;
-      for (const node of baseNodes) {
-        const stem = String(node.path ?? '').replace(/\.md$/i, '');
-        if (node.title === clean || stem === clean || stem.endsWith(`/${clean}`) || stem.split('/').pop() === clean) return node;
-      }
-      for (const node of state.graph.neighborSummaries.values()) {
-        const stem = String(node.path ?? '').replace(/\.md$/i, '');
-        if (node.title === clean || stem === clean || stem.endsWith(`/${clean}`) || stem.split('/').pop() === clean) return node;
-      }
-      return null;
-    };
-    for (const rawTarget of [...new Set(detail.wikilinks ?? [])].slice(0, 24)) {
-      const target = String(rawTarget ?? '').trim();
-      if (!target) continue;
-      const existing = titleMatch(target);
-      if (existing) { addLocalWikilinkEdge(focusId, existing); continue; }
-      if (state.graph.wikilinkResolved.has(target)) {
-        const resolvedId = state.graph.wikilinkResolved.get(target);
-        if (resolvedId) {
-          addLocalWikilinkEdge(focusId, known.get(resolvedId) ?? state.graph.neighborSummaries.get(resolvedId) ?? { node_id: resolvedId });
-          if (!inBase(resolvedId)) fetchGraphNeighborSummary(focusId, resolvedId);
-        }
-        continue;
-      }
-      state.graph.wikilinkResolved.set(target, null);
-      searchGraphNodes(target, 5).then(result => {
-        const match = (result?.items ?? []).find(hit => {
-          const stem = String(hit.path ?? '').replace(/\.md$/i, '');
-          return hit.title === target || stem === target || stem.endsWith(`/${target}`) || stem.split('/').pop() === target;
-        }) ?? null;
-        state.graph.wikilinkResolved.set(target, match?.node_id ?? null);
-        if (!match?.node_id || match.node_id === focusId) return;
-        addLocalWikilinkEdge(focusId, known.get(match.node_id) ?? state.graph.neighborSummaries.get(match.node_id) ?? { node_id: match.node_id });
-        if (!inBase(match.node_id)) fetchGraphNeighborSummary(focusId, match.node_id);
-        refreshLocalGraphIfActive(focusId);
-      }).catch(() => {});
-    }
-    if (detail.wikilinks?.length) refreshLocalGraphIfActive(focusId);
-  }
-
-  function graphDetailInfo(nodeId) {
-    return {
-      detail: state.graph.details.get(nodeId) ?? null,
-      error: state.graph.detailErrors.get(nodeId) ?? null,
-      loading: state.graph.detailQueries.has(nodeId),
-    };
-  }
-
-  function reloadGraphDetail(nodeId) {
-    state.graph.details.delete(nodeId);
-    state.graph.detailErrors.delete(nodeId);
-    ensureGraphDetail(nodeId);
-    paintAll();
-  }
+  const {
+    ensureGraphLoaded, refreshGraph, graphDataChanged, reloadGraph, ensureGraphDetail, reloadGraphDetail, graphDetailInfo,
+  } = graphQueries({ state, sendQuery, statusReadable, bumpView, paintAll, noteBytes: NOTE_CONTENT_BYTES });
 
   function graphCurrentData() {
-    const base = state.graph.graph ?? { nodes: [], edges: [], total_nodes: 0, total_edges: 0, truncated: false };
-    if (state.graph.scope !== 'local') {
-      const view = filterGraph(base, {
-        category: state.graph.filters.category,
-        relationType: state.graph.filters.relationType,
-        nodeType: state.graph.filters.nodeType,
-        local: false,
-      });
-      return { base, nodes: view.nodes, edges: view.edges, focusId: null };
+    return state.mounted?.controller?.currentGraphData?.() ?? { nodes: [], edges: [] };
+  }
+
+  function loadMoreLinks(detail, done) {
+    const nodeId = detail.node.node_id;
+    const links = detail.links;
+    const offset = linksOffset(links);
+    if (offset == null || pendingLinks.has(detail)) return;
+    pendingLinks.add(detail);
+    const finish = data => {
+      pendingLinks.delete(detail);
+      if (detail.links !== links) return;
+      const isGraph = state.graph.details.get(nodeId) === detail;
+      if (!isGraph && state.notes[nodeId]?.detail !== detail) return;
+      const merged = !data?.error && appendLinksPage(detail, data?.node);
+      if (!merged) {
+        done?.(false);
+        toast(data?.node ? '关联已变化，请刷新后重试。' : '暂时无法读取更多关联，请重试。', { tone: 'error' });
+        return;
+      }
+      detail.links = merged;
+      done?.(true);
+      if (isGraph && state.graph.scope === 'local' && state.graph.focusId === nodeId) bumpView('graph');
+      paintAll();
+    };
+    sendQuery({ type: 'read_mind_space_node', node_id: nodeId, links_offset: offset, max_content_bytes: 1 },
+      finish, () => finish(null));
+  }
+  const pendingLinks = new WeakSet();
+
+  function appendLinkStatus(scroll, detail) {
+    const links = detail.links;
+    if (!links) {
+      scroll.append(el('div', 'ms-muted ms-small', '链接索引暂不可用，关联可能不完整。'));
+      return;
     }
-    const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-    if (!focusId) return { base, nodes: [], edges: [], focusId: null };
-    const detail = state.graph.details.get(focusId) ?? null;
-    const local = buildLocalGraph(localGraphBase(focusId, base), focusId, detail, assetId => {
-      for (const asset of state.explorer.assets ?? []) if (asset.asset_id === assetId) return asset;
-      for (const asset of Object.values(state.assets)) if (asset.detail?.asset?.asset_id === assetId) return asset.detail.asset;
-      return null;
+    const counts = (rows, total) => rows.length < total ? formatCount(rows.length) + ' / ' + formatCount(total) : formatCount(total);
+    const text = '引用 ' + counts(links.outgoing, links.outgoing_total) + ' · 反向引用 ' + counts(links.incoming, links.incoming_total);
+    scroll.append(el('div', 'ms-muted ms-small', text));
+    if (linksOffset(links) == null) return;
+    const more = el('button', 'button secondary small', '加载更多关联');
+    more.type = 'button';
+    more.disabled = pendingLinks.has(detail);
+    more.addEventListener('click', () => {
+      more.disabled = true;
+      loadMoreLinks(detail, () => { more.disabled = false; });
     });
-    const view = filterGraph(local, {
-      category: state.graph.filters.category,
-      relationType: state.graph.filters.relationType,
-      nodeType: state.graph.filters.nodeType,
-      focusId,
-      local: true,
-    });
-    return { base, nodes: view.nodes, edges: view.edges, focusId };
+    scroll.append(more);
   }
 
   function selectGraphNode(nodeId) {
@@ -2261,7 +2088,7 @@ export function createMindspaceWorkspace(ctx) {
       sendQuery(withSpace({
         type: 'search_mind_space', query: text, limit: Math.max(1, Math.min(100, Number(limit) || 30)), offset: 0,
       }), data => {
-        resolve({ items: data.page?.items ?? [], error: data.error || (!data.page ? '搜索不可用' : null) });
+        resolve({ items: data.page?.items ?? [], truncated: Boolean(data.page?.truncated), error: data.error || (!data.page ? '搜索不可用' : null) });
       }, error => {
         resolve({ items: [], error: error || '搜索失败（结果未知）' });
       });
@@ -2300,12 +2127,10 @@ export function createMindspaceWorkspace(ctx) {
     state.graph.scope = scope;
     state.graph.selectedEdgeId = null;
     if (scope === 'local') {
-      const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-      if (focusId) {
-        state.graph.focusId = focusId;
-        state.graph.selectedNodeId = focusId;
-        ensureGraphDetail(focusId);
-      }
+      const id = localFocus(state);
+      state.graph.focusId = id;
+      state.graph.selectedNodeId = id;
+      if (id) ensureGraphDetail(id);
     }
     ensureGraphLoaded();
     bumpView('graph');
@@ -2323,7 +2148,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function openLocalGraph(nodeId) {
-    if (!nodeId) return;
+    if (!nodeId || nodeId.startsWith('source:')) return;
     state.graph.scope = 'local';
     state.graph.focusId = nodeId;
     state.graph.selectedNodeId = nodeId;
@@ -2353,7 +2178,7 @@ export function createMindspaceWorkspace(ctx) {
       ensureGraphDetail(focusId);
     }
     if (state.graph.scope === 'local' && !state.graph.focusId) {
-      state.graph.focusId = state.graph.selectedNodeId || state.lastNoteId || null;
+      state.graph.focusId = localFocus(state);
       if (state.graph.focusId) ensureGraphDetail(state.graph.focusId);
     }
     ensureGraphLoaded();
@@ -2634,7 +2459,7 @@ export function createMindspaceWorkspace(ctx) {
       if (result.ok && ['applied', 'already_applied'].includes(result.status)) {
         refreshExplorerNodes();
         refreshAssets();
-        if (state.graph.graph) refreshGraph();
+        graphDataChanged();
         for (const [nodeId, note] of Object.entries(state.notes)) {
           if (!note.dirty && note.mode !== 'edit' && note.mode !== 'source') reloadNote(nodeId);
         }
@@ -2745,14 +2570,17 @@ export function createMindspaceWorkspace(ctx) {
     if (!tab) return;
     const switchedTab = state.activeKey !== key;
     state.activeKey = key;
+    if (!['note', 'graph'].includes(tab.type)) state.focusedReading = false;
     // Workspace-level banners describe the surface where the action happened;
     // navigating away resolves the context instead of leaving stale errors.
     if (switchedTab) state.banner = null;
+    if (tab.type === 'home') bumpView('home');
     if (push) pushHistory(key);
     if (tab.type === 'note') {
       state.lastNoteId = tab.id;
       state.lastWorkspaceKey = key;
       const note = ensureNoteState(tab.id);
+      if (statusBrowsing()) note.mode = 'read';
       if (!note.query) {
         if (!note.detail) loadNode(tab.id);
         else reloadNote(tab.id);
@@ -2769,8 +2597,8 @@ export function createMindspaceWorkspace(ctx) {
     } else if (tab.type === 'graph') {
       ensureGraphLoaded();
       if (state.graph.scope === 'local') {
-        const focusId = state.graph.focusId || state.graph.selectedNodeId || state.lastNoteId;
-        if (focusId) ensureGraphDetail(focusId);
+        state.graph.focusId ||= localFocus(state);
+        if (state.graph.focusId) ensureGraphDetail(state.graph.focusId);
       }
     } else if (tab.type === 'reviews') {
       refreshStatus();
@@ -2795,7 +2623,7 @@ export function createMindspaceWorkspace(ctx) {
     navigateTo(tab.key);
   }
 
-  function openNote(nodeId, { title = null, mode = 'edit' } = {}) {
+  function openNote(nodeId, { title = null, mode = null } = {}) {
     if (!nodeId) return;
     const key = tabKeyFor('note', nodeId);
     let tab = findTab(key);
@@ -2804,13 +2632,12 @@ export function createMindspaceWorkspace(ctx) {
       state.tabs.push(tab);
     }
     const note = ensureNoteState(nodeId);
-    const nextMode = mode === 'read' ? 'read' : (mode === 'source' ? 'source' : 'edit');
-    if (!note.dirty && !note.saving && !note.conflict) {
-      note.mode = nextMode;
-      note.frontmatterView = nextMode === 'source' ? 'source' : 'body';
+    if (statusBrowsing() || note.detail?.content_truncated || note.detail?.content_out_of_sync) note.mode = 'read';
+    else if (mode && !hasPendingDraft(note)) {
+      note.mode = mode === 'edit' || mode === 'source' ? mode : 'read';
+      note.frontmatterView = note.mode === 'source' ? 'source' : 'body';
     }
     if (!note.detail && !note.loading) loadNode(nodeId);
-    ensureGraphLoaded();
     state.lastNoteId = nodeId;
     if (state.activeKey === key) {
       activateTabInternal(key);
@@ -2831,10 +2658,18 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function inspectorVisible() {
+    if (state.focusedReading) return false;
+    // A graph starts with the canvas available. Keep its panel independent of the editor.
+    if (activeTab()?.type === 'graph') return Boolean(state.graph.inspectorOpen);
     return state.inspectorOpen && hasInspectorContext() && (innerWidth > 1100 || state.narrowInspectorShown);
   }
 
   function toggleInspector() {
+    if (activeTab()?.type === 'graph') {
+      state.graph.inspectorOpen = !state.graph.inspectorOpen;
+      paintAll();
+      return;
+    }
     if (innerWidth <= 1100) {
       if (state.narrowInspectorShown) state.narrowInspectorShown = false;
       else { state.narrowInspectorShown = true; state.inspectorOpen = true; }
@@ -2846,6 +2681,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function focusExplorer() {
+    if (state.focusedReading) toggleFocusMode();
     if (!state.explorerOpen) {
       state.explorerOpen = true;
       persist();
@@ -2876,7 +2712,8 @@ export function createMindspaceWorkspace(ctx) {
     const [tab] = state.tabs.splice(index, 1);
     if (state.mounted?.key === key) cleanupMounted();
     if (tab.type === 'note') {
-      if (state.notes[tab.id]?.saveTimer) clearTimeout(state.notes[tab.id].saveTimer);
+      cancelNoteRead(state.notes[tab.id]);
+      clearNoteSaveTimer(state.notes[tab.id]);
       delete state.notes[tab.id];
     }
     if (tab.type === 'asset') delete state.assets[tab.id];
@@ -2917,7 +2754,10 @@ export function createMindspaceWorkspace(ctx) {
         }).then(ok => { if (ok) closeTabForce(key); });
         return;
       }
-      if (note?.dirty) {
+      if (hasPendingDraft(note)) {
+        // Discard is a real choice only while no write has left the renderer.
+        const resumeAutosave = Boolean(note.saveTimer);
+        clearNoteSaveTimer(note);
         const dialog = el('dialog', 'modal confirm-modal ms-close-dialog');
         const card = el('div', 'confirm-card');
         card.append(el('h3', undefined, '关闭未保存的笔记？'));
@@ -2929,21 +2769,33 @@ export function createMindspaceWorkspace(ctx) {
         discard.type = 'button';
         const save = el('button', 'button primary small', '保存并关闭');
         save.type = 'button';
-        const cleanup = () => { state.dialogs.delete(dialog); try { dialog.close(); dialog.remove(); } catch { /* removed */ } };
-        cancel.addEventListener('click', cleanup);
-        discard.addEventListener('click', () => { cleanup(); closeTabForce(key); });
+        save.disabled = !statusActive() || note.recovering === 'save';
+        const finish = (resume = false) => {
+          if (!state.dialogs.delete(dialog)) return;
+          dialog.close();
+          dialog.remove();
+          if (resume && resumeAutosave && state.notes[noteId] === note) scheduleNoteSave(noteId);
+        };
+        cancel.addEventListener('click', () => finish(true));
+        discard.addEventListener('click', () => {
+          finish();
+          if (state.notes[noteId] !== note) return;
+          if (note.saving) { closeTab(key); return; }
+          closeTabForce(key);
+        });
         save.addEventListener('click', () => {
-          if (!note.dirty) { cleanup(); closeTabForce(key); return; }
+          if (state.notes[noteId] !== note) { finish(); return; }
+          if (!hasPendingDraft(note)) { finish(); closeTabForce(key); return; }
           note.afterSaveClose = key;
           const started = saveNote(noteId);
           if (!started) note.afterSaveClose = null;
-          cleanup();
+          finish(!started && Boolean(state.action));
         });
         actions.append(cancel, discard, save);
         card.append(actions);
         dialog.append(card);
-        dialog.addEventListener('cancel', event => { event.preventDefault(); cleanup(); });
-        dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
+        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(true); });
+        dialog.addEventListener('close', () => finish(true));
         document.body.append(dialog);
         state.dialogs.add(dialog);
         dialog.showModal();
@@ -2956,7 +2808,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function spaceSwitchBlocked() {
     return state.action || ctx.knowledge?.hasPendingOperation?.()
-      || Object.values(state.notes).some(note => note.dirty || note.saving || note.saveUnknown || note.conflict);
+      || Object.values(state.notes).some(hasPendingDraft);
   }
 
   function switchSpace(spaceId) {
@@ -3710,6 +3562,7 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function directoryMenuItems(directory) {
+    if (!statusActive()) return [{ label: '复制路径', onSelect: () => copyTreePath(directory) }];
     return [
       { label: '在此新建笔记', onSelect: () => createNewNote({ directory }) },
       { label: '新建子文件夹', onSelect: () => newFolderDialog(directory) },
@@ -3723,8 +3576,10 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function noteMenuItems(node) {
+    const open = { label: '打开', onSelect: () => openNote(node.node_id, { title: node.title || node.path }) };
+    if (!statusActive()) return [open, { label: '复制路径', onSelect: () => copyTreePath(node.path) }];
     return [
-      { label: '打开', onSelect: () => openNote(node.node_id, { title: node.title || node.path }) },
+      open,
       { label: '重命名…', onSelect: () => renameNodeDialog(node) },
       { label: '移动到…', onSelect: () => moveNodeDialog(node) },
       { label: '复制路径', onSelect: () => copyTreePath(node.path) },
@@ -4146,32 +4001,15 @@ export function createMindspaceWorkspace(ctx) {
     searchInput.placeholder = '搜索笔记与资料';
     searchInput.setAttribute('aria-label', '搜索笔记与资料');
     searchInput.autocomplete = 'off';
-    searchInput.addEventListener('input', () => {
-      const text = searchInput.value;
-      state.explorer.searchText = text;
-      if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
-      const trimmed = text.trim();
-      if (!trimmed) {
-        state.explorer.searchSeq += 1;
-        state.explorer.noteSearch = { query: '', loading: false, error: null, hits: [] };
-        state.explorer.assetSearch = { query: '', loading: false, error: null, hits: [] };
-        paintExplorerTree();
-        return;
-      }
-      state.explorer.noteSearch = { query: trimmed, loading: true, error: null, hits: [] };
-      state.explorer.assetSearch = { query: trimmed, loading: true, error: null, hits: [] };
-      paintExplorerTree();
-      state.explorer.searchTimer = setTimeout(() => performSearch(trimmed), 260);
-    });
+    searchInput.addEventListener('input', () => performSearch(searchInput.value, true));
     searchInput.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         clearSearch();
         searchInput.blur();
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' && !event.isComposing) {
         event.preventDefault();
-        if (state.explorer.searchTimer) clearTimeout(state.explorer.searchTimer);
         if (searchInput.value.trim()) performSearch(searchInput.value);
       }
     });
@@ -4275,6 +4113,8 @@ export function createMindspaceWorkspace(ctx) {
 
   function applyShellClasses() {
     if (!state.shell) return;
+    state.shell.classList.toggle('ms-focused', state.focusedReading);
+    state.shell.dataset.page = activeTab()?.type ?? 'home';
     state.shell.classList.toggle('ms-explorer-closed', !state.explorerOpen);
     state.refs.explorerToggle.title = state.explorerOpen ? '收起文件目录' : '展开文件目录';
     state.refs.explorerToggle.setAttribute('aria-expanded', String(state.explorerOpen));
@@ -4285,7 +4125,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function spaceLabel() {
     const status = state.status;
-    const space = status?.active_space ?? status?.spaces?.find(item => item.space_id === state.spaceId);
+    const space = status?.spaces?.find(item => item.space_id === state.spaceId) ?? status?.active_space;
     return space?.name || '知识空间';
   }
 
@@ -4459,9 +4299,9 @@ export function createMindspaceWorkspace(ctx) {
     const keepScroll = scroll.scrollTop;
     scroll.replaceChildren();
     const status = state.status;
-    const query = state.explorer.searchText.trim();
-    if (query) {
-      renderSearchResults(scroll, query);
+    if (state.explorer.search) {
+      renderSearchResults(scroll, state.explorer.search);
+      scroll.scrollTop = keepScroll;
       paintExplorerFoot();
       return;
     }
@@ -4713,7 +4553,7 @@ export function createMindspaceWorkspace(ctx) {
 
     const recent = status.recent_nodes ?? [];
     if (recent.length && active?.type !== 'home') {
-      scroll.append(sectionTitle('最近使用'));
+      scroll.append(sectionTitle('最近修改'));
       for (const node of recent.slice(0, 5)) {
         const recentRow = treeRow({
           iconName: 'fileText', label: node.title || node.path, title: node.path,
@@ -4785,63 +4625,65 @@ export function createMindspaceWorkspace(ctx) {
     if (suffix) target.append(document.createTextNode(suffix));
   }
 
-  function renderSearchResults(scroll, query) {
-    const noteSearch = state.explorer.noteSearch;
-    const assetSearch = state.explorer.assetSearch;
-    scroll.append(el('div', 'ms-section-title', `搜索“${query}”`));
-    const noteSection = el('div', 'ms-search-section');
-    noteSection.append(el('div', 'ms-panel-label', '笔记'));
-    if (noteSearch.loading || noteSearch.query !== query) noteSection.append(el('div', 'ms-tree-note', '正在搜索笔记…'));
-    else if (noteSearch.error) noteSection.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(noteSearch.error, { context: 'explorer' }).message));
-    else if (!noteSearch.hits.length) noteSection.append(el('div', 'ms-tree-note', '没有匹配的笔记。'));
-    else {
-      for (const hit of noteSearch.hits) {
+  function renderSearchResults(scroll, search) {
+    const { query } = search;
+    const activeKey = activeTab()?.key;
+    scroll.append(el('div', 'ms-section-title', '搜索“' + query + '”'));
+    for (const [kind, label] of [['notes', '笔记'], ['assets', '资料']]) {
+      const page = search[kind];
+      const notes = kind === 'notes';
+      const section = el('div', 'ms-search-section');
+      const pending = page.loading || Boolean(state.explorer.searchTimer);
+      const count = page.hits.length;
+      const suffix = count ? ' · ' + count + (page.truncated || page.capped ? '+' : '') : '';
+      section.append(el('div', 'ms-panel-label', label + suffix));
+      for (const hit of page.hits) {
         const row = el('button', 'ms-search-row');
         row.type = 'button';
-        row.dataset.nodeId = hit.node_id;
-        row.append(iconNode('fileText', { size: 14 }));
-        const copy = el('div', 'ms-search-copy');
-        copy.append(el('div', 'ms-item-title', hit.title || hit.path));
-        copy.append(el('div', 'ms-item-desc', hit.path));
-        if (hit.snippet) {
-          const snipEl = el('div', 'ms-search-snippet');
-          appendSearchSnippet(snipEl, hit.snippet, query);
-          copy.append(snipEl);
-        }
-        row.append(copy);
-        row.addEventListener('click', () => openNote(hit.node_id, { title: hit.title || hit.path }));
-        noteSection.append(row);
-      }
-    }
-    scroll.append(noteSection);
-    const assetSection = el('div', 'ms-search-section');
-    assetSection.append(el('div', 'ms-panel-label', '资料'));
-    if (assetSearch.loading || assetSearch.query !== query) assetSection.append(el('div', 'ms-tree-note', '正在搜索资料…'));
-    else if (assetSearch.error) assetSection.append(el('div', 'ms-tree-note ms-error-line', localizeRuntimeError(assetSearch.error, { context: 'asset' }).message));
-    else if (!assetSearch.hits.length) assetSection.append(el('div', 'ms-tree-note', '没有匹配的资料。'));
-    else {
-      for (const hit of assetSearch.hits) {
-        const row = el('button', 'ms-search-row');
-        row.type = 'button';
-        row.dataset.assetId = hit.asset_id;
+        const id = notes ? hit.node_id : hit.asset_id;
+        row.dataset[notes ? 'nodeId' : 'assetId'] = id;
+        if (activeKey === tabKeyFor(notes ? 'note' : 'asset', id)) row.setAttribute('aria-current', 'true');
         row.append(iconNode(hit.asset_kind === 'image' ? 'image' : 'fileText', { size: 14 }));
         const copy = el('div', 'ms-search-copy');
-        copy.append(el('div', 'ms-item-title', hit.display_name || hit.original_filename));
-        const loc = assetLocationLabel({ page_number: hit.page_number, paragraph_index: hit.paragraph_index, locator: hit.locator });
-        copy.append(el('div', 'ms-item-desc', `${hit.original_filename}${loc ? ` · ${loc}` : ''}`));
+        const loc = notes ? '' : assetLocationLabel(hit);
+        copy.append(el('div', 'ms-item-title', notes ? hit.title || hit.path : hit.display_name || hit.original_filename));
+        copy.append(el('div', 'ms-item-desc', notes ? hit.path : hit.original_filename + (loc ? ' · ' + loc : '')));
         if (hit.snippet) {
-          const snipEl = el('div', 'ms-search-snippet');
-          appendSearchSnippet(snipEl, hit.snippet, query);
-          copy.append(snipEl);
+          const snippet = el('div', 'ms-search-snippet');
+          appendSearchSnippet(snippet, hit.snippet, query);
+          copy.append(snippet);
         }
         row.append(copy);
-        row.addEventListener('click', () => openAsset(hit.asset_id, {
-          page_number: hit.page_number, paragraph_index: hit.paragraph_index, chunk_id: hit.chunk_id,
-        }));
-        assetSection.append(row);
+        row.addEventListener('click', () => {
+          if (!notes) {
+            openAsset(id, { page_number: hit.page_number, paragraph_index: hit.paragraph_index, chunk_id: hit.chunk_id });
+            return;
+          }
+          search.reveal = { id, query, snippet: hit.snippet };
+          const note = ensureNoteState(id);
+          if (note.mode !== 'read' && !hasPendingDraft(note)) bumpView(tabKeyFor('note', id));
+          openNote(id, { title: hit.title || hit.path, mode: 'read' });
+        });
+        section.append(row);
       }
+      const status = el('div', 'ms-tree-note ms-search-status');
+      status.setAttribute('role', 'status');
+      if (page.error) {
+        status.classList.add('ms-error-line');
+        status.textContent = localizeRuntimeError(page.error, { context: notes ? 'explorer' : 'asset' }).message;
+      } else if (pending) status.textContent = count ? '正在加载更多…' : '正在搜索' + label + '…';
+      else if (page.capped) status.textContent = '已达检索上限，请细化关键词。';
+      else if (!count) status.textContent = '没有匹配的' + label + '。';
+      if (status.textContent) section.append(status);
+      if (!pending && (page.error || page.truncated)) {
+        const more = el('button', 'button ghost small ms-search-more', (page.error ? '重试' : '加载更多') + label);
+        more.type = 'button';
+        more.dataset.kind = kind;
+        more.addEventListener('click', () => requestSearchPage(search, kind));
+        section.append(more);
+      }
+      scroll.append(section);
     }
-    scroll.append(assetSection);
   }
 
   function paintTabs() {
@@ -4858,7 +4700,7 @@ export function createMindspaceWorkspace(ctx) {
       button.dataset.key = tab.key;
       button.title = tab.title;
       const note = tab.type === 'note' ? state.notes[tab.id] : null;
-      const dirty = Boolean(note?.dirty);
+      const dirty = hasPendingDraft(note);
       const iconName = tab.type === 'note' ? 'fileText' : tab.type === 'asset' ? 'fileText' : tab.type === 'graph' ? 'network' : tab.type === 'reviews' ? 'inbox' : tab.type === 'maintenance' ? 'settings' : 'home';
       button.append(iconNode(iconName, { size: 13 }));
       button.append(el('span', 'ms-tab-name', tab.title + (dirty ? ' ●' : '')));
@@ -4870,6 +4712,13 @@ export function createMindspaceWorkspace(ctx) {
       button.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); closeTab(tab.key); } });
       host.append(button);
     }
+  }
+
+  function toggleFocusMode(restoreFocus = false) {
+    state.focusedReading = !state.focusedReading;
+    applyShellClasses();
+    paintToolbar();
+    if (restoreFocus) state.refs.toolbar?.querySelector('.ms-focus-mode')?.focus({ preventScroll: true });
   }
 
   function paintToolbar() {
@@ -4909,24 +4758,30 @@ export function createMindspaceWorkspace(ctx) {
         const askAiWrap = el('div', 'ms-ai-menu-wrap');
         const askAiBtn = el('button', 'button secondary small ms-ask-ai-btn');
         askAiBtn.type = 'button';
-        askAiBtn.title = '带着当前笔记上下文切换到 CodeLeveler 主窗口向 AI 提问';
+        askAiBtn.title = '将当前笔记的来源、版本和正文填入主窗口草稿，确认后再发送';
         askAiBtn.append(iconNode('message', { size: 13 }), el('span', undefined, '问 AI'), iconNode('chevronDown', { size: 11 }));
         askAiBtn.addEventListener('click', event => {
           event.stopPropagation();
           const rect = askAiBtn.getBoundingClientRect();
-          const title = note.detail?.node?.title || active.title || '当前笔记';
-          const relPath = note.detail?.node?.path || '';
-          const handoff = promptPrefix => {
-            const fullPrompt = `${promptPrefix}知识空间笔记《${title}》${relPath ? `（${relPath}）` : ''}`;
-            copyToClipboard(fullPrompt, '已复制提问指令并切换到主窗口，粘贴即可发送给 AI');
-            setTimeout(() => ctx.closePage?.(), 160);
+          const handoff = async intent => {
+            if (!state.connected || state.statusError || !statusReadable() || !ctx.askQuestion || state.notes[active.id] !== note) {
+              toast('笔记当前不可用，请恢复连接后再试。', { tone: 'warning' });
+              return;
+            }
+            try {
+              const request = buildQuestion({ intent, spaceId: state.spaceId, spaceName: spaceLabel(), note });
+              const result = await ctx.askQuestion(request);
+              if (!result?.ok) throw new Error('请在主窗口确认草稿状态。');
+            } catch (error) {
+              toast(error.message, { tone: 'error', holdMs: 4600 });
+            }
           };
           openContextMenuAt(rect.left, rect.bottom + 6, [
-            { label: '让 AI 总结这篇笔记', onSelect: () => handoff('请帮我总结') },
-            { label: '提炼关键要点与待办', onSelect: () => handoff('请提炼核心要点与可执行待办：') },
-            { label: '分析与空间内其他笔记的关联', onSelect: () => handoff('请分析这篇笔记与知识空间里其他笔记的关联并提出整理建议：') },
+            { label: '让 AI 总结这篇笔记', onSelect: () => handoff('summary') },
+            { label: '提炼关键要点与待办', onSelect: () => handoff('actions') },
+            { label: '分析与空间内其他笔记的关联', onSelect: () => handoff('related') },
             { separator: true },
-            { label: '带引用去主窗口自由提问', onSelect: () => handoff('请结合这篇') },
+            { label: '带引用去主窗口自由提问', onSelect: () => handoff('ask') },
           ]);
         });
         askAiWrap.append(askAiBtn);
@@ -4945,6 +4800,8 @@ export function createMindspaceWorkspace(ctx) {
           const button = el('button', `ms-mode-btn${currentMode === mode ? ' active' : ''}`, label);
           button.type = 'button';
           button.dataset.noteMode = mode;
+          button.disabled = (mode !== 'read' && (statusBrowsing() || Boolean(note.detail?.content_truncated)))
+            || (mode === 'edit' && Boolean(note.detail?.content_out_of_sync));
           button.setAttribute('aria-pressed', String(currentMode === mode));
           button.title = title;
           button.addEventListener('click', () => setNoteMode(active.id, mode));
@@ -4952,7 +4809,7 @@ export function createMindspaceWorkspace(ctx) {
         }
         right.append(modeSwitch);
         const saveStatus = noteSaveStatus(note);
-        if (currentMode !== 'read' || saveStatus.state === 'read_only' || saveStatus.state === 'conflict') {
+        if ((currentMode !== 'read' && !note.detail?.content_out_of_sync) || saveStatus.state !== 'saved') {
           const pill = el('span', `ms-save-label ms-pill ms-pill-${saveStatus.tone} ms-save-${saveStatus.key}`, `● ${saveStatus.label}`);
           pill.dataset.saveStatus = saveStatus.key;
           pill.setAttribute('role', 'status');
@@ -4963,7 +4820,18 @@ export function createMindspaceWorkspace(ctx) {
         }
       }
     }
-    if (hasInspectorContext(active)) {
+    if (active?.type === 'note' || active?.type === 'graph') {
+      const label = state.focusedReading ? '退出专注模式' : '进入专注模式';
+      const focus = el('button', 'ms-tool-btn ms-focus-mode');
+      focus.type = 'button';
+      focus.title = label + ' (⇧⌘F)';
+      focus.setAttribute('aria-label', label);
+      focus.setAttribute('aria-pressed', String(state.focusedReading));
+      focus.append(iconNode(state.focusedReading ? 'restore' : 'expand', { size: 16 }));
+      focus.addEventListener('click', () => toggleFocusMode(true));
+      right.append(focus);
+    }
+    if (hasInspectorContext(active) && !state.focusedReading) {
       const inspectorBtn = el('button', 'ms-tool-btn');
       inspectorBtn.type = 'button';
       inspectorBtn.title = inspectorVisible() ? '收起关联上下文' : '展开关联上下文';
@@ -4981,6 +4849,7 @@ export function createMindspaceWorkspace(ctx) {
     if (!host) return;
     host.replaceChildren();
     const items = [];
+    if (state.draftWarning) items.push({ tone: 'error', text: state.draftWarning });
     if (state.banner) items.push({ tone: state.banner.tone, text: state.banner.text, detail: state.banner.detail || null, close: true });
     if (!state.connected) items.push({ tone: 'warning', text: 'Runtime 连接已断开。当前显示的是最近一次权威状态；重新连接后会自动刷新，不会自动重放未知结果的操作。', action: () => ctx.reconnect?.() });
     if (!items.length) { host.hidden = true; return; }
@@ -5066,7 +4935,6 @@ export function createMindspaceWorkspace(ctx) {
     const body = active?.type === 'note' ? state.notes[active.id] : null;
     const assetBody = active?.type === 'asset' ? state.assets[active.id] : null;
     const detail = body?.detail ?? assetBody?.detail ?? null;
-    if (state.inspectorTab === 'related' && active?.type === 'note' && detail) ensureGraphLoaded();
     const host = el('div', 'ms-inspector-shell');
     const top = el('div', 'ms-inspector-top');
     top.append(el('span', 'ms-inspector-title', '关联上下文'));
@@ -5169,31 +5037,18 @@ export function createMindspaceWorkspace(ctx) {
     }
 
     const knownNodes = collectKnownNodes();
-    const knownAssets = [];
-    const addAsset = info => {
-      if (!info?.asset_id || knownAssets.some(asset => asset.asset_id === info.asset_id)) return;
-      knownAssets.push(info);
-    };
-    for (const asset of state.explorer.assets ?? []) addAsset(asset);
-    for (const body of Object.values(state.assets)) addAsset(body.detail?.asset);
     const spaceId = state.spaceId || state.status?.active_space?.space_id || state.status?.selected_space_id || null;
     const entities = buildRelatedEntities({
       nodeId,
       spaceId,
       detail,
-      graph: state.graph.graph,
+      graph: detail.content_out_of_sync || detail.links === null ? null : state.graph.graph,
       knownNodes,
-      knownAssets,
-      resolveWikilink: parsed => {
-        const asset = findAssetByTarget(parsed.target);
-        if (asset) return { type: 'asset', asset };
-        const targetNode = findNodeByTarget(parsed.target);
-        if (targetNode) return { type: 'node', node: targetNode };
-        return null;
-      },
+      knownAssets: knownAssets(),
     });
     scroll.append(panelLabel(`关联知识${entities.length ? `（${entities.length}）` : ''}`));
-    if (!entities.length) scroll.append(el('div', 'ms-muted ms-small', '暂无关联知识'));
+    appendLinkStatus(scroll, detail);
+    if (!entities.length && detail.links) scroll.append(el('div', 'ms-muted ms-small', '暂无关联知识'));
     for (const entity of entities) {
       const selected = state.inspectorRelatedSelection?.nodeId === nodeId
         && state.inspectorRelatedSelection?.entityKey === entity.key;
@@ -5207,7 +5062,7 @@ export function createMindspaceWorkspace(ctx) {
       if (entity.available) {
         const row = el('button', 'ms-panel-item ms-related-open');
         row.type = 'button';
-        row.title = `${entity.type === 'asset' ? '打开资料' : '打开笔记'} ${entity.title}`;
+        row.title = [entity.title, entity.path].filter(Boolean).join(' · ');
         row.setAttribute('aria-label', `${entity.type === 'asset' ? '打开资料' : '打开笔记'}：${entity.title}`);
         row.append(iconNode('fileText', { size: 15 }));
         const copy = el('div', 'ms-panel-item-copy');
@@ -5251,7 +5106,7 @@ export function createMindspaceWorkspace(ctx) {
         seenChips.set(chipKey, entry);
         uniqueRelations.push(entry);
       }
-      const relationChips = el('div', 'ms-related-relations');
+      const relationChips = el('span', 'ms-related-relations');
       for (const { relation, count } of uniqueRelations) {
         const chip = el('span', `ms-related-rel ms-related-rel-${relation.kind === 'relation' ? 'semantic' : 'wikilink'} ms-related-rel-${relation.direction}${relation.status === 'unresolved' ? ' ms-related-rel-unresolved' : ''}`);
         chip.dataset.relationKind = relation.kind;
@@ -5262,18 +5117,20 @@ export function createMindspaceWorkspace(ctx) {
           chip.textContent = `${relation.direction === 'outgoing' ? '→' : '←'} ${relation.directionLabel}${count > 1 ? ` ×${count}` : ''}`;
           chip.title = `${relation.direction === 'outgoing' ? '当前笔记 → 该笔记' : '该笔记 → 当前笔记'} · ${relation.relationType}${relation.status ? ` · ${relation.status}` : ''}`;
         } else if (relation.direction === 'outgoing') {
-          chip.textContent = `Wikilink${count > 1 ? ` ×${count}` : ''}`;
-          chip.title = '当前笔记通过正文 Wikilink 引用该笔记';
+          chip.textContent = `引用${count > 1 ? ` ×${count}` : ''}`;
+          chip.title = '当前笔记的正文引用了这篇笔记';
         } else {
           chip.textContent = `反向引用${count > 1 ? ` ×${count}` : ''}`;
-          chip.title = '该笔记通过正文 Wikilink 引用当前笔记';
+          chip.title = '这篇笔记的正文引用了当前笔记';
         }
         relationChips.append(chip);
       }
-      card.append(relationChips);
-
       const relationDetails = el('details', 'ms-related-details');
-      relationDetails.append(el('summary', undefined, `关系详情（${entity.relations.length}）`));
+      const summary = el('summary');
+      summary.title = `关系详情（${entity.relations.length}）`;
+      summary.setAttribute('aria-label', `${summary.title} · ${relationChips.textContent}`);
+      summary.append(relationChips, iconNode('chevronRight', { size: 12 }));
+      relationDetails.append(summary);
       const detailBody = el('div', 'ms-related-detail-body');
       for (const relation of entity.relations) {
         const row = el('div', 'ms-related-detail-row');
@@ -5406,7 +5263,7 @@ export function createMindspaceWorkspace(ctx) {
         el('span', 'ms-revision-reason', reasonText),
         el('span', 'ms-muted ms-small', `${actorText} · ${formatTime(revision.created_at)}`),
       );
-      if (current) row.append(badge('当前', 'ok'));
+      if (current) row.append(detail.content_out_of_sync ? badge('上次同步') : badge('当前', 'ok'));
       row.addEventListener('click', () => selectRevision(nodeId, revision.revision_id));
       scroll.append(row);
     }
@@ -5423,8 +5280,9 @@ export function createMindspaceWorkspace(ctx) {
       if (rev.revision.revision_id !== summary.current_revision_id) {
         const restore = el('button', 'button secondary small', '恢复此版本');
         restore.type = 'button';
-        restore.disabled = Boolean(state.action) || note.dirty;
-        restore.title = note.dirty ? '请先保存或放弃当前草稿，再恢复历史版本' : '以当前哈希与修订为基线，把此版本恢复为新的恢复修订';
+        restore.disabled = !statusActive() || Boolean(state.action) || hasPendingDraft(note) || Boolean(detail.content_out_of_sync);
+        restore.title = detail.content_out_of_sync ? '请先同步文件，再恢复历史版本'
+          : hasPendingDraft(note) ? '请先处理当前草稿，再恢复历史版本' : '将此版本恢复为新的修订';
         restore.addEventListener('click', () => restoreRevision(nodeId, rev.revision.revision_id));
         box.append(restore);
       }
@@ -5553,8 +5411,7 @@ export function createMindspaceWorkspace(ctx) {
     const selectedNodeId = state.graph.selectedNodeId;
     if (selectedEdgeId) {
       const { nodes, edges } = graphCurrentData();
-      const edge = edges.find(item => item.edge_id === selectedEdgeId)
-        ?? (state.graph.graph?.edges ?? []).find(item => item.edge_id === selectedEdgeId);
+      const edge = edges.find(item => item.edge_id === selectedEdgeId);
       if (!edge) {
         scroll.append(el('div', 'ms-muted ms-small', '选中的关系已不在当前筛选中。'));
         return;
@@ -5578,8 +5435,7 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (selectedNodeId) {
       const { nodes, edges } = graphCurrentData();
-      const node = nodes.find(item => item.node_id === selectedNodeId)
-        ?? (state.graph.graph?.nodes ?? []).find(item => item.node_id === selectedNodeId);
+      const node = nodes.find(item => item.node_id === selectedNodeId);
       if (!node) {
         scroll.append(el('div', 'ms-muted ms-small', '选中的节点已不在当前视图中。'));
         return;
@@ -5637,13 +5493,24 @@ export function createMindspaceWorkspace(ctx) {
         } else {
           scroll.append(el('div', 'ms-muted ms-small', '暂无语义关系'));
         }
-        if (detail.wikilinks?.length) {
+        appendLinkStatus(scroll, detail);
+        const outgoing = detail.links?.outgoing ?? (detail.wikilinks ?? []).map(target => ({ target }));
+        if (outgoing.length) {
           scroll.append(panelLabel('双向链接'));
-          for (const target of detail.wikilinks.slice(0, 16)) {
+          for (const { target, node: destination } of outgoing) {
             const parsed = parseWikilinkInner(target) ?? { target, anchor: '', alias: target };
             scroll.append(panelButton({
-              iconName: 'link', title: parsed.alias || target,
+              iconName: 'link', title: destination?.title || parsed.alias || target, desc: destination?.path,
               onClick: () => openWikilink(node.node_id, parsed),
+            }));
+          }
+        }
+        if (detail.links?.incoming.length) {
+          scroll.append(panelLabel('反向引用'));
+          for (const origin of detail.links.incoming) {
+            scroll.append(panelButton({
+              iconName: 'link', title: origin.title || origin.path, desc: origin.path,
+              onClick: () => openNote(origin.node_id, { title: origin.title || origin.path }),
             }));
           }
         }
@@ -5723,6 +5590,13 @@ export function createMindspaceWorkspace(ctx) {
     paintToolbar();
     paintBanner();
     paintContent();
+    const search = state.explorer.search;
+    const hit = search?.reveal;
+    if (hit && activeTab()?.key !== tabKeyFor('note', hit.id)) search.reveal = null;
+    else if (hit && !state.notes[hit.id]?.query) {
+      search.reveal = null;
+      state.mounted?.controller?.revealSearch?.(hit);
+    }
     paintInspector();
     paintStatusbar();
   }
@@ -5750,8 +5624,8 @@ export function createMindspaceWorkspace(ctx) {
     const activeElement = document.activeElement;
     const typing = activeElement && state.host?.contains(activeElement)
       && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName);
-    if (typing) return;
-    refreshStatus();
+    if (typing || (activeElement?.isContentEditable && Date.now() - state.lastTypedAt < POLL_MS)) return;
+    refreshStatus(state.spaceId, { background: true });
     const active = activeTab();
     if (active?.type === 'reviews' && !state.action) {
       if (state.reviews.mode === 'proposals') refreshProposals();
@@ -5830,7 +5704,12 @@ export function createMindspaceWorkspace(ctx) {
     if (document.querySelector('dialog[open]')) return false;
     const mod = event.metaKey || event.ctrlKey;
     const key = String(event.key ?? '').toLowerCase();
-    if (statusActive() && mod && !event.altKey && !event.shiftKey && key === 'k') {
+    if (mod && event.shiftKey && !event.altKey && key === 'f' && ['note', 'graph'].includes(activeTab()?.type)) {
+      event.preventDefault();
+      toggleFocusMode();
+      return true;
+    }
+    if (statusReadable() && mod && !event.altKey && !event.shiftKey && key === 'k') {
       event.preventDefault();
       focusExplorer();
       return true;
@@ -5884,6 +5763,11 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (event.key === 'Escape') {
       if (event.target?.closest?.('.ms-explorer-search, .ms-graph-search, .ms-input')) return false;
+      if (state.focusedReading && !event.defaultPrevented) {
+        event.preventDefault();
+        toggleFocusMode(true);
+        return true;
+      }
       if (inspectorVisible()) {
         event.preventDefault();
         toggleInspector();
@@ -5970,6 +5854,7 @@ export function createMindspaceWorkspace(ctx) {
     reloadGraphDetail,
     searchGraphNodes,
     graphDetailInfo,
+    loadMoreLinks,
     setReviewMode,
     setProposalFilter,
     setIssueFilter,
@@ -6012,7 +5897,7 @@ export function createMindspaceWorkspace(ctx) {
   return {
     render, open, close, consumeEvent, onConnection, openStorageSettings, onThemeChange, handleKeydown,
     focused: () => state.open,
-    unsavedDraftCount: () => Object.values(state.notes).filter(note => note.dirty).length,
+    unsavedDraftCount: () => Object.values(state.notes).filter(hasPendingDraft).length,
     flushPersisted: () => persist(),
   };
 }

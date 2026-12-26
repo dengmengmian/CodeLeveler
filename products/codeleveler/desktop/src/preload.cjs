@@ -96,6 +96,15 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   browserCommand:command=>invoke('desktop:browser-command',command),
   browserSurface:surface=>invoke('desktop:browser-surface',surface),
   onBrowserState:callback=>{const listener=(_event,state)=>callback(state);ipcRenderer.on('desktop:browser-event',listener);return ()=>ipcRenderer.removeListener('desktop:browser-event',listener);},
+  onMindspaceQuestion:callback=>{
+    const listener=(_event,{id,request})=>{
+      let ok=false;
+      try{ok=callback(request)===true;}
+      finally{void invoke('desktop:mindspace-question-applied',id,ok);}
+    };
+    ipcRenderer.on('desktop:mindspace-question',listener);
+    return invoke('desktop:mindspace-question-ready');
+  },
   onOpenSettings:callback=>{const listener=()=>callback();ipcRenderer.on('desktop:open-settings',listener);return ()=>ipcRenderer.removeListener('desktop:open-settings',listener);},
   onEvent:callback=>{const listener=(_event,frame)=>callback(frame);ipcRenderer.on('desktop:event',listener);return ()=>ipcRenderer.removeListener('desktop:event',listener);}
 }));

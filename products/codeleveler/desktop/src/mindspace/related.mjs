@@ -2,6 +2,7 @@
 // stable identity (node/asset id scoped by Space), never by title, and keeps
 // every distinct relationship (formal relation type + direction, Wikilink,
 // backlink and source references) instead of deleting underlying facts.
+import { assetCandidate, explicitPath } from './links.mjs';
 import { parseWikilinkInner, relationTypeLabel } from './store.mjs';
 
 function slug(value) {
@@ -75,6 +76,9 @@ export function buildRelatedEntities({
     if (node?.node_id && !nodeLookup.has(node.node_id)) nodeLookup.set(node.node_id, node);
   }
 
+  const links = detail?.links;
+  for (const node of links?.incoming ?? []) nodeLookup.set(node.node_id, node);
+  for (const { node } of links?.outgoing ?? []) if (node) nodeLookup.set(node.node_id, node);
   const entities = new Map();
   const nodeKey = (id, space = scopeSpace) => `node:${space}:${id}`;
   const assetKey = (id, space = scopeSpace) => `asset:${space}:${id}`;
@@ -220,27 +224,21 @@ export function buildRelatedEntities({
 
   // Outgoing Wikilinks from the inspected note's body; resolution goes through
   // the same identity lookup as normal Wikilink navigation.
-  function defaultResolve(parsed) {
-    const needle = slug(parsed.target);
-    if (!needle) return null;
-    for (const node of nodeLookup.values()) {
-      if (slug(node.title) === needle || slug(node.path) === needle || slug(String(node.path ?? '').split('/').pop()) === needle) {
-        return { type: 'node', node };
-      }
-    }
-    for (const asset of assetLookup.values()) {
-      if (slug(asset.original_filename) === needle || slug(asset.display_name) === needle) return { type: 'asset', asset };
-    }
-    return null;
-  }
-  for (const raw of detail?.wikilinks ?? []) {
+  const outgoing = links?.outgoing ?? (detail?.wikilinks ?? []).map(target => ({ target }));
+  for (const { target: raw, node } of outgoing) {
     const parsed = parseWikilinkInner(raw) ?? { target: String(raw ?? '').trim(), anchor: '', alias: String(raw ?? '').trim() };
     if (!parsed.target) continue;
-    let resolved = null;
-    try {
-      resolved = resolveWikilink ? resolveWikilink(parsed, raw) : defaultResolve(parsed);
-    } catch {
-      resolved = null;
+    let resolved = node ? { type: 'node', node } : null;
+    if (!links) {
+      if (resolveWikilink) resolved = resolveWikilink(parsed, raw);
+      else {
+        const match = explicitPath(parsed.target, nodeLookup.values());
+        if (match) resolved = { type: 'node', node: match };
+      }
+    }
+    if (!resolved) {
+      const asset = assetCandidate(parsed.target, assetLookup.values());
+      if (asset) resolved = { type: 'asset', asset };
     }
     if (resolved?.type === 'node' && resolved.node?.node_id) {
       if (resolved.node.node_id === nodeId) continue;
@@ -309,8 +307,11 @@ export function buildRelatedEntities({
     });
   }
 
-  // Incoming Wikilink edges are backlinks in the same Space-scoped graph.
-  for (const edge of graphData?.edges ?? []) {
+  // Older hosts expose backlinks only inside the bounded graph.
+  const backlinks = links?.incoming.map(node => ({
+    kind: 'wikilink', from_node_id: node.node_id, to_node_id: nodeId,
+  })) ?? graphData?.edges ?? [];
+  for (const edge of backlinks) {
     if (edge?.kind !== 'wikilink' || edge.to_node_id !== nodeId || !edge.from_node_id || edge.from_node_id === nodeId) continue;
     const entity = ensureNodeEntity(edge.from_node_id);
     addRelation(entity, {

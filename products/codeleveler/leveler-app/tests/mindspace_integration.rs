@@ -1606,6 +1606,7 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
             query_id: Some(query_id.clone()),
             space_id: None,
             node_id: node_id.clone(),
+            links_offset: None,
             max_content_bytes: None,
         })
         .await

@@ -2523,6 +2523,15 @@
         "type"
       ],
       "properties": {
+        "links_offset": {
+          "description": "Zero-based offset into both ordered lists of distinct note links.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
         "max_content_bytes": {
           "type": [
             "integer",

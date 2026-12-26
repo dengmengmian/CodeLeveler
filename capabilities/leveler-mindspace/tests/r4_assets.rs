@@ -1757,8 +1757,14 @@ fn external_reference_permission_denied_is_distinct_from_missing() {
     std::fs::set_permissions(&external_path, locked).unwrap();
     let (state_code, available, _detail) = service.inspect_asset(&asset);
     std::fs::set_permissions(&external_path, original).unwrap();
-    assert!(!available, "permission-denied external file must be unavailable");
-    assert_eq!(state_code, "external_permission_denied", "permission error must not collapse into missing");
+    assert!(
+        !available,
+        "permission-denied external file must be unavailable"
+    );
+    assert_eq!(
+        state_code, "external_permission_denied",
+        "permission error must not collapse into missing"
+    );
     std::fs::remove_file(&external_path).unwrap();
     let (missing_code, missing_available, _detail) = service.inspect_asset(&asset);
     assert!(!missing_available);

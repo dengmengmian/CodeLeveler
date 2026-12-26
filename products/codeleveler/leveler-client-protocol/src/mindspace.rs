@@ -28,9 +28,9 @@ pub const MINDSPACE_FILENAME_MAX_CHARS: u32 = 80;
 pub const MINDSPACE_NOTE_MAX_BYTES: u32 = 256 * 1024;
 pub const MINDSPACE_REASON_MAX_CHARS: u32 = 2000;
 pub const MINDSPACE_GRAPH_NODE_DEFAULT: u16 = 120;
-pub const MINDSPACE_GRAPH_NODE_MAX: u16 = 300;
+pub const MINDSPACE_GRAPH_NODE_MAX: u16 = 2000;
 pub const MINDSPACE_GRAPH_EDGE_DEFAULT: u16 = 240;
-pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 600;
+pub const MINDSPACE_GRAPH_EDGE_MAX: u16 = 6000;
 pub const MINDSPACE_CONTENT_MAX_BYTES: u32 = 256 * 1024;
 pub const MINDSPACE_HEALTH_FINDINGS_MAX: u16 = 200;
 pub const MINDSPACE_VISUAL_PAGES_HARD_MAX: u16 = 200;
@@ -657,7 +657,31 @@ pub struct UiMindSpaceRevision {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceOutgoingLink {
+    pub target: String,
+    /// A missing target includes ambiguous and dangling links.
+    pub node: Option<UiMindSpaceNodeSummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceNoteLinks {
+    pub outgoing: Vec<UiMindSpaceOutgoingLink>,
+    pub incoming: Vec<UiMindSpaceNodeSummary>,
+    pub outgoing_total: u64,
+    pub incoming_total: u64,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UiMindSpaceNodeDetail {
+    /// A missing page means the index could not vouch for this revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<UiMindSpaceNoteLinks>,
+    /// The file has changed since the recorded revision. Its content is a preview only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_out_of_sync: bool,
     pub node: UiMindSpaceNodeSummary,
     pub content: String,
     pub content_bytes: u64,
@@ -1001,6 +1025,17 @@ pub struct UiMindSpaceGraph {
     pub total_nodes: u64,
     pub total_edges: u64,
     pub truncated: bool,
+    /// True when the bounded projection selected a representative subgraph
+    /// or capped edges instead of returning the complete active graph.
+    #[serde(default)]
+    pub sampled: bool,
+    /// `full`, `representative_bfs` or `edge_capped`.
+    #[serde(default)]
+    pub sampling_strategy: String,
+    #[serde(default)]
+    pub total_components: u32,
+    #[serde(default)]
+    pub returned_components: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

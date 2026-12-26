@@ -846,8 +846,7 @@ impl SourceFileError {
             message: format!("{context}: {error}"),
         }
     }
-
-    }
+}
 
 fn open_source_for_streaming_classified(path: &Path) -> Result<std::fs::File, SourceFileError> {
     let metadata = std::fs::symlink_metadata(path)

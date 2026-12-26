@@ -1,9 +1,10 @@
 mod common;
 
+use leveler_mindspace::ids::new_id;
 use leveler_mindspace::model::{
-    BaseTarget, Change, EvidenceLevel, NodeStatus, Observation, ObservationKind,
-    ObservationStatus, ProposalKind, ProposalOrigin, ProposalRisk, ProposalState, RevisionReason,
-    Source, SourceKind, SourceStatus, now_utc_rfc3339,
+    BaseTarget, Change, EvidenceLevel, NodeStatus, Observation, ObservationKind, ObservationStatus,
+    ProposalKind, ProposalOrigin, ProposalRisk, ProposalState, RevisionReason, Source, SourceKind,
+    SourceStatus, now_utc_rfc3339,
 };
 use leveler_mindspace::proposal::{ProposalDraft, create_proposal};
 use leveler_mindspace::state::IssueUserAction;
@@ -11,17 +12,12 @@ use leveler_mindspace::user::{
     UserNoteDraft, create_user_note, restore_user_revision, update_user_note,
 };
 use leveler_mindspace::{IssueKind, IssueStatus, StateStore};
-use leveler_mindspace::ids::new_id;
 
 fn now() -> String {
     now_utc_rfc3339()
 }
 
-fn insert_evidence(
-    state: &StateStore,
-    space_id: &str,
-    statement: &str,
-) -> (String, String) {
+fn insert_evidence(state: &StateStore, space_id: &str, statement: &str) -> (String, String) {
     let source_id = new_id("src").unwrap();
     state
         .insert_source(&Source {
@@ -104,7 +100,13 @@ fn defer_and_conflict_issues_persist_dedup_and_survive_reopen() {
     assert!(!created);
     assert_eq!(same.issue_id, defer.issue_id);
     assert_eq!(same.reason.as_deref(), Some("still insufficient evidence"));
-    assert_eq!(state.list_knowledge_issues(space_id, None, None).unwrap().len(), 1);
+    assert_eq!(
+        state
+            .list_knowledge_issues(space_id, None, None)
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(state.list_issue_events(&defer.issue_id).unwrap().len(), 2);
 
     // A conflict targets the existing node and keeps its own kind/row.
@@ -128,7 +130,13 @@ fn defer_and_conflict_issues_persist_dedup_and_survive_reopen() {
     // Reopen state from disk (process restart stand-in): both issues remain.
     drop(state);
     let reopened = StateStore::open_existing(&fx.config.state_db_path()).unwrap();
-    assert_eq!(reopened.list_knowledge_issues(space_id, None, None).unwrap().len(), 2);
+    assert_eq!(
+        reopened
+            .list_knowledge_issues(space_id, None, None)
+            .unwrap()
+            .len(),
+        2
+    );
     let fetched = reopened
         .get_knowledge_issue(space_id, &defer.issue_id)
         .unwrap()
@@ -162,7 +170,13 @@ fn defer_and_conflict_issues_persist_dedup_and_survive_reopen() {
         .unwrap();
     assert_eq!(repeated.revision, stale.revision);
     let events = reopened.list_issue_events(&defer.issue_id).unwrap();
-    assert_eq!(events.iter().filter(|event| event.action == "resolved").count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.action == "resolved")
+            .count(),
+        1
+    );
 
     let conflict_resolved = reopened
         .decide_knowledge_issue(
@@ -210,7 +224,10 @@ fn reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart() {
         )
         .unwrap();
     assert_eq!(started.status, IssueStatus::Reassessing);
-    assert_eq!(started.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+    assert_eq!(
+        started.reassessment_operation_id.as_deref(),
+        Some("op_reassess_a")
+    );
     // Repeated request while in flight returns the same attempt.
     let repeated = state
         .begin_issue_reassessment(
@@ -222,25 +239,35 @@ fn reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart() {
             &now(),
         )
         .unwrap();
-    assert_eq!(repeated.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+    assert_eq!(
+        repeated.reassessment_operation_id.as_deref(),
+        Some("op_reassess_a")
+    );
     // User status decisions are refused while reassessment runs.
-    assert!(state
-        .decide_knowledge_issue(
-            space_id,
-            &issue.issue_id,
-            repeated.revision,
-            IssueUserAction::Resolve,
-            "usr_local",
-            None,
-            &now(),
-        )
-        .is_err());
+    assert!(
+        state
+            .decide_knowledge_issue(
+                space_id,
+                &issue.issue_id,
+                repeated.revision,
+                IssueUserAction::Resolve,
+                "usr_local",
+                None,
+                &now(),
+            )
+            .is_err()
+    );
 
     // Simulate a process restart mid-reassessment.
-    let recovered = state.recover_interrupted_reassessments(space_id, &now()).unwrap();
+    let recovered = state
+        .recover_interrupted_reassessments(space_id, &now())
+        .unwrap();
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].status, IssueStatus::Open);
-    assert_eq!(recovered[0].reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+    assert_eq!(
+        recovered[0].reassessment_operation_id.as_deref(),
+        Some("op_reassess_a")
+    );
 
     // Retry reuses the persisted operation id for deterministic proposal ids.
     let retry = state
@@ -253,7 +280,10 @@ fn reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart() {
             &now(),
         )
         .unwrap();
-    assert_eq!(retry.reassessment_operation_id.as_deref(), Some("op_reassess_a"));
+    assert_eq!(
+        retry.reassessment_operation_id.as_deref(),
+        Some("op_reassess_a")
+    );
     let finished = state
         .finish_issue_reassessment(
             space_id,
@@ -273,7 +303,11 @@ fn reassessment_attempt_is_persisted_idempotent_and_recovered_after_restart() {
     );
     let events = state.list_issue_events(&issue.issue_id).unwrap();
     assert!(events.iter().any(|event| event.action == "reassessed"));
-    assert!(events.iter().any(|event| event.action == "reassessment_interrupted"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.action == "reassessment_interrupted")
+    );
 }
 
 #[test]
@@ -304,7 +338,10 @@ fn user_can_create_edit_and_restore_markdown_through_the_commit_authority() {
     assert!(first_content.contains("mkp_node:"));
     let node = service.get_node(&node_id).unwrap();
     assert_eq!(node.status, NodeStatus::Active);
-    assert_eq!(node.current_revision_id, created.revision_id.clone().unwrap());
+    assert_eq!(
+        node.current_revision_id,
+        created.revision_id.clone().unwrap()
+    );
     let revisions = service
         .state()
         .list_revisions_for_node(&fx.space.space_id, &node_id)
@@ -360,7 +397,10 @@ fn user_can_create_edit_and_restore_markdown_through_the_commit_authority() {
         .list_revisions_for_node(&fx.space.space_id, &node_id)
         .unwrap();
     assert_eq!(revisions.len(), 2);
-    assert_eq!(revisions[1].parent_revision_id.as_deref(), Some(node.current_revision_id.as_str()));
+    assert_eq!(
+        revisions[1].parent_revision_id.as_deref(),
+        Some(node.current_revision_id.as_str())
+    );
     assert_eq!(revisions[1].reason, RevisionReason::Edit);
     assert_eq!(
         std::fs::read_to_string(fx.config.vault_path.join(&path)).unwrap(),
@@ -392,14 +432,21 @@ fn user_can_create_edit_and_restore_markdown_through_the_commit_authority() {
     assert_eq!(revisions.len(), 3);
     assert_eq!(revisions[2].reason, RevisionReason::Revert);
     assert_eq!(revisions[2].content_hash, node.content_hash);
-    assert_eq!(restored_node.current_revision_id, restored.revision_id.unwrap());
+    assert_eq!(
+        restored_node.current_revision_id,
+        restored.revision_id.unwrap()
+    );
 
     // Edit history is audited for the user principal.
     let audits = service
         .state()
         .list_audit_entries(
             &fx.space.space_id,
-            &["user_note_created", "user_note_updated", "revision_restored"],
+            &[
+                "user_note_created",
+                "user_note_updated",
+                "revision_restored",
+            ],
             20,
         )
         .unwrap();
@@ -412,7 +459,13 @@ fn user_note_gates_reject_traversal_secrets_and_duplicate_paths() {
     let service = common::service(&fx);
     let principal = service.space().principal_id.clone();
 
-    for directory in ["../outside", "/abs", "03-Knowledge/../evil", ".obsidian", "a\\b"] {
+    for directory in [
+        "../outside",
+        "/abs",
+        "03-Knowledge/../evil",
+        ".obsidian",
+        "a\\b",
+    ] {
         let outcome = create_user_note(
             &service,
             UserNoteDraft {
@@ -578,14 +631,8 @@ fn low_auto_auto_commit_is_opt_in_bounded_and_only_for_inbox_inbox_creates() {
             source_ids: vec![source_id.clone()],
             supersedes: None,
         };
-        let created = create_proposal(
-            service.state(),
-            &fx.space.space_id,
-            draft,
-            &now(),
-            false,
-        )
-        .unwrap();
+        let created =
+            create_proposal(service.state(), &fx.space.space_id, draft, &now(), false).unwrap();
         leveler_mindspace::proposal::decide_proposal(
             service.state(),
             &fx.space.space_id,
@@ -635,7 +682,12 @@ fn low_auto_auto_commit_is_opt_in_bounded_and_only_for_inbox_inbox_creates() {
         ProposalState::Applied
     );
     // High-risk / manual-only proposal was not touched.
-    assert!(!fx.config.vault_path.join("00-Inbox/manual-only.md").exists());
+    assert!(
+        !fx.config
+            .vault_path
+            .join("00-Inbox/manual-only.md")
+            .exists()
+    );
     assert_eq!(
         service
             .state()
