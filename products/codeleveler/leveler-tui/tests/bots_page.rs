@@ -659,6 +659,8 @@ fn mixed_group(state: &mut AppState) -> leveler_client_protocol::bot::BotGroup {
         dissolved: false,
         messages: vec![],
         handoffs: vec![],
+        budget: Default::default(),
+        task_usage: vec![],
         created_at: "2026-12-26T00:00:00Z".into(),
     };
     let mut first = bot_view(
@@ -800,4 +802,177 @@ fn group_edits_and_dissolution_bind_the_observed_version() {
     assert!(press(&mut state, KeyCode::Enter).is_empty());
     let request = press(&mut state, KeyCode::Char('y'));
     assert!(request.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..}) if matches!(request.as_ref(),BotRequest::GroupDissolve{expected_version:4,group_id} if group_id=="g1"))));
+}
+
+#[test]
+fn group_handoffs_link_to_the_senders_exact_task_and_worker() {
+    use leveler_client_protocol::bot::BotGroupHandoff;
+    use leveler_client_protocol::bot_work::BotWorkerState;
+    for key in ['t', 'w'] {
+        let mut state = fresh_state();
+        let mut group = mixed_group(&mut state);
+        let effects = press(&mut state, KeyCode::Char('w'));
+        let id = effects.iter().find_map(|e| match e {
+            Effect::Send(ClientCommand::ManageBots {query_id, request, ..})
+                if matches!(request.as_ref(), BotRequest::GroupGet { group_id } if group_id == "g1") =>
+                Some(query_id.clone()),
+            _=>None,
+        }).expect("request host handoffs");
+        group.handoffs = ["first", "second"]
+            .into_iter()
+            .map(|id| BotGroupHandoff {
+                request_id: Some(format!("request_{id}")),
+                group_version: Some(3),
+                sender: BotId::new("alpha"),
+                recipient: BotId::new("beta"),
+                task_id: format!("task_{id}").into(),
+                worker_id: format!("worker_{id}").into(),
+                state: BotWorkerState::Running,
+                base_commit: Some("abc123".into()),
+            })
+            .collect();
+        group
+            .task_usage
+            .push(leveler_client_protocol::bot::BotGroupTaskUsage {
+                task_id: "task_second".into(),
+                budget: leveler_client_protocol::bot_automation::BotAutomationBudget {
+                    max_model_requests: 7,
+                    ..Default::default()
+                },
+                usage: leveler_client_protocol::bot_automation::BotAutomationUsage {
+                    requests: 8,
+                    input_tokens: 440,
+                    cached_input_tokens: 120,
+                    output_tokens: 26,
+                    ..Default::default()
+                },
+                workers: 2,
+                active_workers: 1,
+                handoffs: 1,
+                elapsed_secs: 16,
+                exhausted: true,
+            });
+        apply_response(&mut state, id, BotResponse::Group { group });
+        press(&mut state, KeyCode::Down);
+        let text = render_text(&mut state, 74, 24);
+        for label in [
+            "Alpha",
+            "Beta",
+            "运行中",
+            "task_second",
+            "worker_second",
+            "abc123",
+            "8/7",
+            "预算耗尽",
+            "440",
+            "120",
+        ] {
+            assert!(text.contains(label), "{text}");
+        }
+        let effects = press(&mut state, KeyCode::Char(key));
+        let [Effect::Send(ClientCommand::ManageBots { request, .. })] = effects.as_slice() else {
+            panic!("one typed lookup")
+        };
+        match key {
+            't' => assert!(
+                matches!(request.as_ref(), BotRequest::TaskGet {bot_ref,task_id} if bot_ref=="alpha" && task_id.as_str()=="task_second")
+            ),
+            _ => assert!(
+                matches!(request.as_ref(), BotRequest::WorkerGet {bot_ref,worker_id} if bot_ref=="alpha" && worker_id.as_str()=="worker_second")
+            ),
+        }
+    }
+}
+
+#[test]
+fn group_pause_requires_confirmation_and_keeps_roles_and_members() {
+    use leveler_client_protocol::bot::BotGroupMode;
+    let mut state = fresh_state();
+    let mut group = mixed_group(&mut state);
+    let refresh = press(&mut state, KeyCode::Char('r'));
+    let id = refresh
+        .iter()
+        .find_map(|e| match e {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) if matches!(request.as_ref(), BotRequest::GroupList) => Some(query_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    group.mode = BotGroupMode::Leader;
+    group.leader = Some(group.members[1].clone());
+    group.roles.insert(group.members[0].clone(), "QA".into());
+    group
+        .sessions
+        .insert(group.members[0].clone(), SessionId::new("bot-session-1"));
+    apply_response(
+        &mut state,
+        id,
+        BotResponse::Groups {
+            groups: vec![group.clone()],
+        },
+    );
+    let detail = render_text(&mut state, 100, 24);
+    assert!(
+        detail.contains("需要处理") && detail.contains("QA"),
+        "{detail}"
+    );
+    assert!(press(&mut state, KeyCode::Char('p')).is_empty());
+    assert!(render_text(&mut state, 80, 20).contains("手动"));
+    assert!(press(&mut state, KeyCode::Esc).is_empty());
+    assert!(press(&mut state, KeyCode::Char('p')).is_empty());
+    let effects = press(&mut state, KeyCode::Char('y'));
+    assert!(effects.iter().any(|e| matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::GroupUpdate{group_id, expected_version:4, mode:BotGroupMode::Manual, leader:None, budget:None, members, roles, ..}
+        if group_id=="g1" && members==&group.members && roles==&group.roles))));
+}
+
+#[test]
+fn entering_a_leader_group_selects_the_leader_but_allows_explicit_override() {
+    use leveler_client_protocol::bot::BotGroupMode;
+    let mut state = fresh_state();
+    let mut group = mixed_group(&mut state);
+    let refresh = press(&mut state, KeyCode::Char('r'));
+    let id = refresh
+        .iter()
+        .find_map(|e| match e {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) if matches!(request.as_ref(), BotRequest::GroupList) => Some(query_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    group.mode = BotGroupMode::Leader;
+    group.leader = Some(group.members[1].clone());
+    apply_response(
+        &mut state,
+        id,
+        BotResponse::Groups {
+            groups: vec![group],
+        },
+    );
+    press(&mut state, KeyCode::Up);
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.bots.session_selected, 1);
+    press(&mut state, KeyCode::Left);
+    let effects = press(&mut state, KeyCode::Enter);
+    assert!(effects.iter().any(
+        |e| matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::GroupOpen{member,..} if member.as_str()=="alpha"))
+    ));
+}
+
+#[test]
+fn narrow_group_view_distinguishes_same_name_recipients() {
+    let mut state = fresh_state();
+    mixed_group(&mut state);
+    for b in &mut state.bots.list {
+        b.name = "Review".into();
+        b.description = "A long default responsibility that does not fit the row".into();
+    }
+    let first = render_text(&mut state, 76, 20);
+    assert!(first.contains("ID  alpha"), "{first}");
+    press(&mut state, KeyCode::Right);
+    let next = render_text(&mut state, 76, 20);
+    assert!(next.contains("ID  beta"), "{next}");
 }

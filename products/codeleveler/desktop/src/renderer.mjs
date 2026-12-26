@@ -2642,9 +2642,6 @@ function renderComposerMeta() {
     ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}${modelState?.waiting ? ' · 将在下一次模型请求时切换' : ''}${modelState?.rejected ? ` · 上一次切换未生效：${modelRejectionLabel(modelState.rejected.rejection)}` : ''}`
     : '选择模型';
   $('model-picker').setAttribute('aria-label', current ? `选择模型，当前：${modelText}` : `选择新会话模型，当前：${modelText}`);
-  $('send').replaceChildren(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
-  // The running button shows a solid stop block, not an outlined icon glyph.
-  $('stop').replaceChildren(el('span', 'stop-glyph'));
   const running = ['running', 'waiting_user'].includes(current?.status);
   const action = running ? (settings.busySend === 'steer' ? '插入当前回合' : '排队发送') : '发送消息';
   $('send').dataset.tooltip = action;
@@ -7406,6 +7403,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
       }, { onError: composerError, clearGlobal: false });
       return;
     }
+    if (botNav.needsRecipient()) { botNav.pickRecipient(); return; }
     action(async () => {
       // A goal may open with pictures; they belong to its opening message.
       if (uploadPending()) { composerError('请先等待图片上传完成'); return; }
@@ -7425,6 +7423,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
     }, { onError: composerError, clearGlobal: false });
     return;
   }
+  if (id === 'btw' && botNav.needsRecipient()) { botNav.pickRecipient(); return; }
   if (!preserveDraft) {
     $('message').value = '';
     clearDraft();
@@ -17997,6 +17996,10 @@ function boot() {
   $('find-next').append(iconNode('chevronDown', { size: 14 }));
   $('find-close').append(iconNode('close', { size: 14 }));
   $('attachment-add').append(iconNode('plus', { size: 16 }));
+  // Refreshing model metadata between pointerdown and pointerup must not
+  // replace the target and discard a click on either button.
+  $('send').append(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
+  $('stop').append(el('span', 'stop-glyph'));
   installPasteImages();
   installDropImages();
   $('review-entry').append(iconNode('review', { size: 16 }));
@@ -18389,6 +18392,7 @@ async function submitComposer(complement = false) {
   if (intent.kind === 'action') { executeCommand(intent.id, intent.argument ?? ''); return; }
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }
   if (intent.kind === 'blocked') { composerError(intent.reason); return; }
+  if (botNav.needsRecipient()) { botNav.pickRecipient(); return; }
   const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
   if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，消息未发送；请重试连接'); return; }
   if ((!content && !refs.length) || loading || uncertain || uploadPending()) return;
@@ -18404,11 +18408,11 @@ async function submitComposer(complement = false) {
   try {
     if (!current) await ensureProviderState();
     if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
-    if (!sameDraftOwner()) return;
+    if (!sameDraftOwner() || botNav.needsRecipient()) return;
     // Review before anything leaves the client. A scan that has not finished
     // is awaited for the exact text taken from the composer.
     const secretScan = content ? await scanForSubmit(content) : null;
-    if (!sameDraftOwner()) return;
+    if (!sameDraftOwner() || botNav.needsRecipient()) return;
     if (secretScan?.findings?.length) {
       const running = ['running', 'waiting_user'].includes(current?.status);
       const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');

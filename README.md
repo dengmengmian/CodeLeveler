@@ -65,12 +65,21 @@ On Desktop, use **+** under Bots to group 2–12 active Bots in the same project
 
 Groups start in manual mode. Open group settings to assign responsibilities or use Bot descriptions. Collaborative mode lets members delegate tasks. Leader mode limits delegation to one chosen member. Routing uses persistent member IDs and stays in the group. The originating task owns the isolated Worker, which uses the selected member’s role and model and the intersection of both Bots’ permissions. Supply a committed revision for code review. Local edits do not automatically reach the Worker. Verify task evidence after the Worker finishes.
 
-Set `DEV` and `QA` to two IDs from `leveler bot list --json` in the project. After creating the group, set `GROUP` to the returned group ID to open a member session.
+In `/bots`, select a group and press `w` to inspect handoffs. Use ↑/↓ to select one, `r` to refresh, `t` to inspect its task or `w` to inspect its Worker. Press `c` in either detail view to request cancellation after confirmation. From the group row, `p` then `y` switches to manual mode and clears the leader. Changes to the mode, membership, roles or leader trigger cancellation requests for active handoffs, except Workers under user control.
+
+In a group session the model can use `group_inspect` to see the roster, responsibilities and permission limits. An optional `member_id` selects one member and `history=true` includes recent public messages from this group.
+
+Set `DEV` and `QA` to two IDs from `leveler bot list --json`. After creating the group, set `GROUP` and `VERSION` to the returned `id` and `version`. This example makes the developer the leader and sets a request threshold for new tasks.
 
 ```sh
 leveler bot group create Release --member "$DEV" --member "$QA" --json
-leveler bot group chat "$GROUP" --member "$QA"
+leveler bot group update "$GROUP" --expected-version "$VERSION" --mode leader --leader "$DEV" --role "$QA=Review" --max-model-requests 20
+leveler bot group chat "$GROUP" --member "$DEV"
+leveler bot group handoffs "$GROUP" --json
+leveler bot group show "$GROUP" --json
 ```
+
+`group show` reports usage by root task in `task_usage`. Use `--max-model-tokens` and `--max-duration-secs` on `group update` to adjust token and time thresholds. Existing tasks retain their budgets. Limits use observed usage, so in-flight calls can exceed a threshold.
 
 Workers can only access knowledge allowed by both their original grants and the Bot's current grants. Expanding a Bot's knowledge access does not expand existing Workers' access. Read-only Workers cannot write to the knowledge base.
 

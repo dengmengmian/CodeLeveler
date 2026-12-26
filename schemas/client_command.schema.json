@@ -5424,6 +5424,16 @@
             "type"
           ],
           "properties": {
+            "budget": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BotAutomationBudget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "expected_version": {
               "type": "integer",
               "format": "uint64",

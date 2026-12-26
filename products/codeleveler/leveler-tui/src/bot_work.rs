@@ -99,7 +99,7 @@ pub fn open_tasks_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         });
         return Vec::new();
     };
-    open_tasks(state, bot_ref)
+    open_tasks(state, bot_ref, None)
 }
 
 pub fn open_workers_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
@@ -115,18 +115,22 @@ pub fn open_workers_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         });
         return Vec::new();
     };
-    open_workers(state, bot_ref)
+    open_workers(state, bot_ref, None)
 }
 
 pub fn open_tasks_for_bot(state: &mut AppState, bot_ref: &str) -> Vec<Effect> {
-    open_tasks(state, bot_ref.to_owned())
+    open_tasks(state, bot_ref.to_owned(), None)
 }
 
 pub fn open_workers_for_bot(state: &mut AppState, bot_ref: &str) -> Vec<Effect> {
-    open_workers(state, bot_ref.to_owned())
+    open_workers(state, bot_ref.to_owned(), None)
 }
 
-fn open_tasks(state: &mut AppState, bot_ref: String) -> Vec<Effect> {
+pub(crate) fn open_tasks(
+    state: &mut AppState,
+    bot_ref: String,
+    task: Option<BotTaskId>,
+) -> Vec<Effect> {
     state.bot_tasks = BotTasksState {
         bot_ref,
         ..BotTasksState::default()
@@ -134,10 +138,22 @@ fn open_tasks(state: &mut AppState, bot_ref: String) -> Vec<Effect> {
     state.active_screen = Screen::BotTasks;
     state.screen_scroll = 0;
     state.bot_tasks.last_refresh = Some(Instant::now());
-    vec![tasks_list_effect(state)]
+    if let Some(task_id) = task {
+        let bot_ref = state.bot_tasks.bot_ref.clone();
+        vec![tasks_action_effect(
+            state,
+            BotRequest::TaskGet { bot_ref, task_id },
+        )]
+    } else {
+        vec![tasks_list_effect(state)]
+    }
 }
 
-fn open_workers(state: &mut AppState, bot_ref: String) -> Vec<Effect> {
+pub(crate) fn open_workers(
+    state: &mut AppState,
+    bot_ref: String,
+    worker: Option<BotWorkerId>,
+) -> Vec<Effect> {
     state.bot_workers = BotWorkersState {
         bot_ref,
         ..BotWorkersState::default()
@@ -145,7 +161,15 @@ fn open_workers(state: &mut AppState, bot_ref: String) -> Vec<Effect> {
     state.active_screen = Screen::BotWorkers;
     state.screen_scroll = 0;
     state.bot_workers.last_refresh = Some(Instant::now());
-    vec![workers_list_effect(state)]
+    if let Some(worker_id) = worker {
+        let bot_ref = state.bot_workers.bot_ref.clone();
+        vec![workers_action_effect(
+            state,
+            BotRequest::WorkerGet { bot_ref, worker_id },
+        )]
+    } else {
+        vec![workers_list_effect(state)]
+    }
 }
 
 fn tasks_list_effect(state: &mut AppState) -> Effect {
@@ -694,7 +718,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Char('w') => {
             let bot_ref = state.bot_tasks.bot_ref.clone();
-            open_workers(state, bot_ref)
+            open_workers(state, bot_ref, None)
         }
         KeyCode::Char('s') => {
             let Some(task) = selected_task(state) else {
@@ -747,6 +771,8 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     ));
                     return Vec::new();
                 }
+                // A delayed refresh must not change the target being confirmed.
+                state.bot_tasks.list_query = None;
                 state.bot_tasks.confirm_cancel = true;
             }
             Vec::new()
@@ -939,6 +965,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     ));
                     return Vec::new();
                 }
+                state.bot_workers.list_query = None;
                 state.bot_workers.confirm_cancel = true;
             }
             Vec::new()
@@ -1006,6 +1033,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     );
                     return Vec::new();
                 }
+                state.bot_workers.list_query = None;
                 state.bot_workers.confirm_cleanup = true;
             }
             Vec::new()
@@ -1125,11 +1153,13 @@ pub fn apply_response(
             }
             BotResponse::Tasks { tasks } => {
                 if state.bot_tasks.list_query.as_ref() == Some(query_id) {
-                    state.bot_tasks.tasks = tasks.clone();
-                    state.bot_tasks.selected = state
-                        .bot_tasks
-                        .selected
-                        .min(state.bot_tasks.tasks.len().saturating_sub(1));
+                    let page = &mut state.bot_tasks;
+                    page.selected = page
+                        .tasks
+                        .get(page.selected)
+                        .and_then(|old| tasks.iter().position(|t| t.id == old.id))
+                        .unwrap_or_default();
+                    page.tasks = tasks.clone();
                     state.bot_tasks.list_query = None;
                     state.bot_tasks.last_refresh = Some(Instant::now());
                     state.bot_tasks.error = None;
@@ -1197,11 +1227,13 @@ pub fn apply_response(
         match response {
             BotResponse::Workers { workers } => {
                 if state.bot_workers.list_query.as_ref() == Some(query_id) {
-                    state.bot_workers.workers = workers.clone();
-                    state.bot_workers.selected = state
-                        .bot_workers
-                        .selected
-                        .min(state.bot_workers.workers.len().saturating_sub(1));
+                    let page = &mut state.bot_workers;
+                    page.selected = page
+                        .workers
+                        .get(page.selected)
+                        .and_then(|old| workers.iter().position(|w| w.id == old.id))
+                        .unwrap_or_default();
+                    page.workers = workers.clone();
                     state.bot_workers.list_query = None;
                     state.bot_workers.last_refresh = Some(Instant::now());
                     state.bot_workers.error = None;

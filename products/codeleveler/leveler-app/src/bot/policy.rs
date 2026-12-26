@@ -76,10 +76,12 @@ pub(crate) struct WorkerRuntimeContext {
 /// durable session identity and Bot store; never from model output.
 #[derive(Debug, Clone)]
 pub(crate) struct BotRuntimeContext {
+    /// Durable session and task owner, including for delegated work.
     pub(crate) record: BotRecord,
+    /// A delegation changes the performing identity, never the session owner.
+    pub(crate) specialist: Option<BotRecord>,
     pub(crate) soul: String,
-    pub(crate) group_context: Option<String>,
-    pub(crate) group_route: Option<super::groups::GroupRoute>,
+    pub(crate) group: Option<leveler_client_protocol::bot::BotGroup>,
     /// The directory file/command tools actually execute in. Equal to
     /// `workspace` for an ordinary Bot chat; a Worker's isolated workspace for
     /// a Worker session.
@@ -92,6 +94,10 @@ pub(crate) struct BotRuntimeContext {
 }
 
 impl BotRuntimeContext {
+    pub(crate) fn performer(&self) -> &BotRecord {
+        self.specialist.as_ref().unwrap_or(&self.record)
+    }
+
     pub(crate) fn principal_id(record: &BotRecord) -> String {
         format!("bot:{}", record.id.as_str())
     }

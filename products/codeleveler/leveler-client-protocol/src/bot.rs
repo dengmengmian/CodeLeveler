@@ -386,6 +386,11 @@ pub enum BotGroupMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotGroup {
     pub version: u64,
+    /// Defaults for future tasks. Existing tasks keep their original limits.
+    #[serde(default)]
+    pub budget: crate::bot_automation::BotAutomationBudget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_usage: Vec<BotGroupTaskUsage>,
     pub mode: BotGroupMode,
     pub leader: Option<BotId>,
     pub roles: std::collections::BTreeMap<BotId, String>,
@@ -402,10 +407,28 @@ pub struct BotGroup {
     pub handoffs: Vec<BotGroupHandoff>,
 }
 
+/// One aggregate per root task, independent of the number of handoffs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotGroupTaskUsage {
+    pub task_id: BotTaskId,
+    pub budget: crate::bot_automation::BotAutomationBudget,
+    pub usage: crate::bot_automation::BotAutomationUsage,
+    pub workers: u32,
+    pub active_workers: u32,
+    pub handoffs: u32,
+    pub elapsed_secs: u64,
+    pub exhausted: bool,
+}
+
 /// A projection of a group-scoped Worker. Worker state remains authoritative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotGroupHandoff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_version: Option<u64>,
     pub sender: BotId,
     pub recipient: BotId,
     pub task_id: BotTaskId,
@@ -436,6 +459,8 @@ pub enum BotRequest {
     },
     GroupUpdate {
         group_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<crate::bot_automation::BotAutomationBudget>,
         expected_version: u64,
         name: String,
         members: Vec<BotId>,

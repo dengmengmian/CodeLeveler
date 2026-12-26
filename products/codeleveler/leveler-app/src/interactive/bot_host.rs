@@ -57,6 +57,83 @@ fn validate_configured_tools(tools: &[String]) -> Result<(), BotError> {
 }
 
 impl InProcessRuntimeClient {
+    pub(crate) async fn bot_tool_turn(&self, session: &SessionId) -> Result<String, BotError> {
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|e| BotError::internal(e.to_string()))?;
+        let turns = leveler_storage::TurnRepository::new(&db)
+            .list_running(Some(session))
+            .await
+            .map_err(|e| BotError::internal(e.to_string()))?;
+        match turns.as_slice() {
+            [turn] => Ok(turn.id.clone()),
+            _ => Err(BotError::blocked("missing or ambiguous active Bot turn")),
+        }
+    }
+
+    pub(crate) async fn inspect_group(
+        &self,
+        session: &SessionId,
+        scope: &crate::bot::tools::GroupInspectTool,
+        member: Option<&str>,
+        history: bool,
+    ) -> Result<serde_json::Value, BotError> {
+        let sender = self
+            .app
+            .session_bot_record(session)
+            .await
+            .map_err(|_| BotError::blocked("group session unavailable"))?
+            .filter(|s| s.id == scope.bot_id && s.lifecycle == BotLifecycle::Active)
+            .ok_or_else(|| BotError::blocked("group identity unavailable"))?;
+        let store = self.bot_store()?;
+        let group = self.app.local_group(&scope.group_id)?;
+        if group.version != scope.version
+            || group.sessions.get(&sender.id) != Some(session)
+            || store.group_for_session(session)?.as_ref() != Some(&group.id)
+        {
+            return Err(BotError::blocked("group session changed"));
+        }
+        let (mut value, _) =
+            store.group_roster(&group, &sender, |n| scope.registered.iter().any(|t| t == n))?;
+        if let Some(id) = member {
+            let members = value["members"].as_array_mut().expect("roster array");
+            members.retain(|m| m["id"] == id);
+            if members.is_empty() {
+                return Err(BotError::not_found("member unavailable"));
+            }
+            value["eligible_targets"]
+                .as_array_mut()
+                .expect("target array")
+                .retain(|m| m == id);
+        }
+        if history {
+            let mut rows = Vec::new();
+            let mut remaining = 12_000;
+            for msg in self
+                .app
+                .group_messages(&group)
+                .await?
+                .into_iter()
+                .rev()
+                .filter(|m| member.is_none_or(|id| id == m.member.as_str()))
+                .take(16)
+            {
+                let row = serde_json::json!(msg);
+                let size = row.to_string().len();
+                if size > remaining {
+                    break;
+                }
+                remaining -= size;
+                rows.push(row);
+            }
+            rows.reverse();
+            value["history"] = rows.into();
+        }
+        Ok(value)
+    }
+
     pub(super) fn notify_bot_projection(&self) {
         // The driver and the initiating command may observe the same commit.
         // Coalesce on this host, without suppressing events on other hosts.
@@ -196,6 +273,7 @@ impl InProcessRuntimeClient {
             }
             BotRequest::GroupUpdate {
                 group_id,
+                budget,
                 expected_version,
                 name,
                 members,
@@ -205,6 +283,9 @@ impl InProcessRuntimeClient {
             } => {
                 let mut group = self.app.local_group(&group_id)?;
                 group.version = expected_version;
+                if let Some(budget) = budget {
+                    group.budget = super::bot_automation_host::validate_budget(&budget)?;
+                }
                 group.name = name;
                 group.members = members;
                 group.roles = roles;
@@ -235,8 +316,7 @@ impl InProcessRuntimeClient {
             }
             BotRequest::GroupGet { group_id } => {
                 let mut group = self.app.local_group(&group_id)?;
-                group.messages = self.app.group_messages(&group).await?;
-                group.handoffs = self.bot_store()?.handoffs(&group.id)?;
+                self.app.project_group(&mut group).await?;
                 Ok(BotResponse::Group { group })
             }
             BotRequest::GroupOpen { group_id, member } => {
@@ -265,8 +345,7 @@ impl InProcessRuntimeClient {
                         .await?;
                     group = self.app.local_group(&group_id)?;
                 }
-                group.messages = self.app.group_messages(&group).await?;
-                group.handoffs = self.bot_store()?.handoffs(&group.id)?;
+                self.app.project_group(&mut group).await?;
                 Ok(BotResponse::Group { group })
             }
             BotRequest::List => {

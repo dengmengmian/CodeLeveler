@@ -27,6 +27,7 @@ const scripted = process.argv.includes('--git') ? 'git' : process.argv.includes(
 const probe = scripted ? createWorkProbe(evidence, scripted) : null;
 const groupTest = process.argv.includes('--groups');
 const groupCalls = [];
+let nonStreamingCalls = 0;
 let delegation;
 const groupStreams = [];
 
@@ -36,6 +37,7 @@ const guard = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     const request = JSON.parse(body);
     if (!request.stream) {
+      nonStreamingCalls++;
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '{"candidates":[]}' }, finish_reason: 'stop' }] }));
     }
@@ -68,7 +70,10 @@ const guard = createServer(async (req, res) => {
       }
     }
     const delta = tool ? { tool_calls: [tool] } : { content: 'Group response ' + groupCalls.length };
-    const frame = { choices: [{ index: 0, delta, finish_reason: tool ? 'tool_calls' : 'stop' }] };
+    const frame = {
+      choices: [{ index: 0, delta, finish_reason: tool ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, prompt_tokens_details: { cached_tokens: 20 } },
+    };
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     return res.end('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n');
   }
@@ -175,6 +180,15 @@ context_window=131072
     await dialog.getByText(second.name).click();
     await dialog.getByRole('button', { name: '创建', exact: true }).click();
     await quick.getByText('研发组').waitFor();
+    const recipient = page.locator('#group-recipient');
+    await recipient.waitFor();
+    const initialRecipient = await recipient.innerText();
+    await page.locator('#message').fill('Held for an explicit recipient.');
+    await page.locator('#message').press('Enter');
+    await page.getByRole('menuitem', { name: second.name }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#message').inputValue(), 'Held for an explicit recipient.');
+    await page.locator('#message').fill('');
     await page.locator('#group-recipient').click();
     await page.getByRole('menuitem', { name: second.name }).click();
     await page.locator('#group-recipient').filter({ hasText: second.name }).waitFor();
@@ -189,6 +203,24 @@ context_window=131072
     await screenshot('group-chat');
     const group = (await query({ type: 'group_list' })).groups[0];
     assert.ok(group.sessions[second.id]);
+    // Watch intermediate DOM states too. A final snapshot misses a sidebar
+    // that collapses for one frame while the bridge reattaches.
+    await quick.evaluate(list => {
+      const rows = [...list.querySelectorAll('.bot-quick-row')];
+      const below = document.querySelector('#nav-automation');
+      const top = below.getBoundingClientRect().top;
+      const changes = new Set();
+      const observer = new MutationObserver(() => {
+        if (below.getBoundingClientRect().top !== top) changes.add('layout shift');
+        if (rows.some(row => !row.isConnected)) changes.add('detached shortcut');
+        if (rows.some((row, i) => row !== list.children[i])) changes.add('reordered shortcuts');
+        if (list.querySelectorAll('[aria-current="true"]').length !== 1) changes.add('missing selection');
+        if (document.querySelector('#workspace-list').textContent.includes('GROUP_DELIVERY')) changes.add('group in session list');
+      });
+      observer.observe(list, { childList: true, subtree: true, attributeFilter: ['aria-current'] });
+      observer.observe(document.querySelector('#workspace-list'), { childList: true, subtree: true });
+      window.finishShortcutCheck = () => { observer.disconnect(); return [...changes]; };
+    });
     await quick.getByText(second.name).click();
     await page.locator('#group-recipient').waitFor({ state: 'hidden' });
     const personal = (await query({ type: 'open_chat', bot_ref: second.id })).session_id;
@@ -197,11 +229,16 @@ context_window=131072
     assert.ok(!JSON.stringify(groupCalls[1].messages).includes('GROUP_DELIVERY'));
     await quick.getByText('研发组').click();
     await page.locator('#group-recipient').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.finishShortcutCheck()), []);
+    await quick.locator('[aria-current="true"] .bot-quick-name').filter({ hasText: '研发组' }).waitFor();
+    record('Switching from a group to a Bot and back keeps the mixed sidebar and sessions in place.');
+    const sendGlyph = await page.locator('#send svg').elementHandle();
     await page.locator('#message').fill('@');
     await page.getByRole('menuitem', { name: bot.name }).click();
     await page.locator('#group-recipient').filter({ hasText: bot.name }).waitFor();
     await page.locator('.group-text').filter({ hasText: 'GROUP_DELIVERY' }).first().waitFor();
     await send('Review context.', 3);
+    assert.ok(await sendGlyph.evaluate(node => node.isConnected), 'A metadata refresh can lose a click by replacing the send target.');
     const messages = JSON.stringify(groupCalls[2].messages);
     assert.ok(messages.includes('GROUP_DELIVERY'));
     assert.ok(!messages.includes('PRIVATE_INPUT'));
@@ -230,7 +267,16 @@ context_window=131072
     await page.locator('.bot-return').click();
     await dialog.getByRole('textbox', { name: /Sky/ }).fill('CHECK_RELEASE');
     await dialog.getByRole('combobox', { name: '协作模式' }).selectOption('leader');
+    const leaderPending = await dialog.getByRole('button', { name: '保存' }).isDisabled();
     await dialog.getByRole('combobox', { name: '负责人' }).selectOption(bot.id);
+    const budgetRequests = dialog.getByRole('spinbutton', { name: '请求阈值' });
+    await dialog.locator('.group-budget summary').click();
+    assert.equal(await budgetRequests.inputValue(), '40');
+    await budgetRequests.fill('401');
+    assert.equal(await dialog.getByRole('button', { name: '保存' }).isDisabled(), true);
+    await budgetRequests.fill('22');
+    await dialog.getByRole('spinbutton', { name: 'Token 阈值' }).fill('500000');
+    await dialog.getByRole('spinbutton', { name: '时长（秒）' }).fill('450');
     await screenshot('settings');
     await dialog.getByRole('button', { name: '保存' }).click();
     await dialog.waitFor({ state: 'hidden' });
@@ -238,6 +284,7 @@ context_window=131072
     assert.equal(update.group.leader, bot.id);
     assert.equal(update.group.roles[second.id], 'CHECK_RELEASE');
     assert.equal(update.type, 'group');
+    assert.deepEqual(update.group.budget, { max_model_requests: 22, max_model_tokens: 500000, max_duration_secs: 450 });
     const task = await query({ type: 'task_create', bot_ref: bot.id, request_id: randomUUID(),
       create: { title: 'Delegate QA in this group', session_id: update.group.sessions[bot.id] } });
     assert.ok(update.group.sessions[bot.id]);
@@ -267,14 +314,43 @@ context_window=131072
     assert.equal(current.handoffs[0].recipient, second.id);
     assert.equal(current.handoffs[0].sender, bot.id);
     assert.equal(current.handoffs[0].task_id, task.task.id);
+    assert.equal(current.handoffs[0].group_version, update.group.version);
+    assert.ok(current.handoffs[0].request_id);
+    const aggregate = current.task_usage.find(t => t.task_id === task.task.id);
+    assert.deepEqual(aggregate.budget, update.group.budget);
+    assert.equal(aggregate.workers, 1);
+    assert.equal(aggregate.handoffs, 1);
+    assert.ok(aggregate.usage.requests > 0);
     assert.ok(groupStreams.some(s => !s.parent), 'specialist did not run');
     const worker = groupCalls.slice(3).find(c => !c.tools.some(t => t.function.name === 'worker_create'));
     assert.ok(JSON.stringify(worker.messages).includes('CHECK_RELEASE'));
     assert.ok(!JSON.stringify(worker.messages).includes('PRIVATE_INPUT'));
     assert.ok(!worker.tools.some(t => ['write', 'command', 'worker_create'].includes(t.function.name)));
     await page.locator('.group-handoff').filter({ hasText: '已执行' }).waitFor();
+    await page.locator('.group-handoff small').filter({ hasText: '/22 次请求' }).waitFor();
     record('Leader scoped dispatch denied another group and executed one specialist via the Worker runtime.');
+    await page.locator('#stop').waitFor({ state: 'hidden' });
     await screenshot('delegation');
+    await page.locator('.group-handoff').click();
+    await page.locator('.bot-modal-head').filter({ hasText: 'Acceptance' }).waitFor();
+    assert.equal(await action('worker-continue').getAttribute('data-id'), current.handoffs[0].worker_id);
+    assert.equal(await page.locator('.bot-task-row.active').getAttribute('data-id'), task.task.id);
+    await screenshot('handoff-result');
+    const resultDetails = await page.locator('.bot-modal').innerText();
+    assert.ok(resultDetails.includes('Sky') && resultDetails.includes(second.id.slice(-6)), 'missing handoff recipient');
+    assert.ok(resultDetails.includes(task.task.title), 'missing root task');
+    await action('close-modal').click();
+    await action('close-bots').click();
+    const internalMessages = () => page.locator('.message.user').filter({ hasText: '[BOT INTERNAL EVENT]' }).count();
+    const observed = { initialRecipient, leaderPending, liveNotices: await internalMessages() };
+    const countBeforeReads = groupCalls.length + nonStreamingCalls;
+    await quick.getByText('Sky', { exact: true }).click();
+    await recipient.waitFor({ state: 'hidden' });
+    await quick.getByText('研发组', { exact: true }).click();
+    await recipient.filter({ hasText: bot.name }).waitFor();
+    await page.locator('.group-handoff').filter({ hasText: '已执行' }).waitFor();
+    observed.reopenedNotices = await internalMessages();
+    record('Opening the handoff selected its original task and Worker. Reopening the group restored the handoff.');
     await quick.getByText('研发组', { exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '置顶', exact: true }).click();
     for (const name of ['Docs', 'Infra', 'Research']) {
@@ -293,6 +369,80 @@ context_window=131072
     await page.locator('#bot-fold').click();
     await quick.waitFor();
     record('Mixed shortcuts fold, pin and search eight real entries by role.');
+    const sameName = (await query({ type: 'create', request_id: randomUUID(), create: { name: 'Sky', workspace } })).bot;
+    assert.ok(sameName && sameName.id !== second.id);
+    await quick.locator('.bot-show-all').filter({ hasText: '9' }).waitFor();
+    await page.locator('.bot-return').click();
+    const duplicate = dialog.getByRole('checkbox', { name: new RegExp(sameName.id.slice(-6)) });
+    await duplicate.check();
+    const role = 'QA'.repeat(125);
+    await dialog.getByRole('textbox', { name: new RegExp(sameName.id.slice(-6)) }).fill(role);
+    await dialog.getByRole('combobox', { name: '协作模式' }).selectOption('collaborative');
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 680));
+    await page.waitForFunction(() => window.innerWidth === 860);
+    await recipient.click();
+    const longRole = page.getByRole('menuitem', { name: new RegExp(sameName.id.slice(-6)) });
+    await longRole.waitFor();
+    const menu = page.getByRole('menu');
+    observed.menuFits = await menu.evaluate(node => node.getBoundingClientRect().right <= window.innerWidth && node.scrollWidth <= node.clientWidth + 1);
+    await screenshot('long-role');
+    await page.keyboard.press('Escape');
+    await page.locator('.bot-return').click();
+    await duplicate.uncheck();
+    await dialog.getByRole('combobox', { name: '协作模式' }).selectOption('manual');
+    await dialog.getByText(/停止新协作/).waitFor();
+    assert.match(await dialog.innerText(), /请求取消.*已接管/);
+    await dialog.locator('.group-budget summary').click();
+    assert.equal(await budgetRequests.inputValue(), '22');
+    await budgetRequests.fill('28');
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const stopped = (await query({ type: 'group_get', group_id: group.id })).group;
+    assert.equal(stopped.mode, 'manual');
+    assert.deepEqual(stopped.members, group.members);
+    assert.equal(stopped.handoffs[0].worker_id, current.handoffs[0].worker_id);
+    assert.equal(stopped.roles[second.id], 'CHECK_RELEASE');
+    assert.equal(stopped.budget.max_model_requests, 28);
+    assert.deepEqual(stopped.task_usage.find(t => t.task_id === task.task.id).budget, update.group.budget);
+    assert.ok((await page.locator('.group-handoff small').innerText()).includes('/22 次请求'));
+    record('Task usage stayed on the original budget after a group edit. Browsing caused no new model requests.');
+    assert.equal((await query({ type: 'get', bot_ref: sameName.id })).bot.id, sameName.id);
+    await recipient.filter({ hasText: '选择回复成员' }).waitFor();
+    const groupCli = async (command, ...args) => {
+      const { stdout } = await promisify(execFile)(binary,
+        ['--repo', workspace, 'bot', 'group', command, group.id, ...args, '--json'],
+        { cwd: workspace, env, timeout: 9000 });
+      return JSON.parse(stdout);
+    };
+    const cli = await groupCli('show');
+    assert.equal(cli.version, stopped.version);
+    assert.deepEqual(cli.handoffs, stopped.handoffs);
+    const usage = cli.task_usage.find(t => t.task_id === task.task.id).usage;
+    assert.deepEqual(usage, stopped.task_usage.find(t => t.task_id === task.task.id).usage);
+    assert.equal(usage.requests, groupStreams.length);
+    assert.equal(usage.input_tokens, 100 * groupStreams.length);
+    assert.equal(usage.cached_input_tokens, 20 * groupStreams.length);
+    assert.equal(usage.output_tokens, 30 * groupStreams.length);
+    await page.locator('.group-handoff small').filter({ hasText: (130 * groupStreams.length) + '/500000 tokens' }).waitFor();
+    evidence.groupUsage = usage;
+    await page.locator('.bot-return').click();
+    const draft = dialog.getByRole('textbox', { name: '群组名称' });
+    await draft.fill('Local draft');
+    const external = await groupCli('update', '--expected-version', String(cli.version), '--name', 'External group');
+    assert.deepEqual(external.budget, stopped.budget);
+    await dialog.getByRole('button', { name: '保存' }).click();
+    await dialog.locator('.bot-error:visible').waitFor();
+    assert.equal(await draft.inputValue(), 'Local draft');
+    await page.keyboard.press('Escape');
+    await page.locator('.bot-return').filter({ hasText: 'External group' }).waitFor();
+    assert.equal((await groupCli('show')).name, 'External group');
+    record('CLI and Desktop saw identical handoffs and usage. A stale edit preserved its draft and could not overwrite a CLI rename.');
+    assert.equal(groupCalls.length + nonStreamingCalls, countBeforeReads);
+    console.log('Group interaction checks', observed);
+    assert.deepEqual(observed, { initialRecipient: '@选择回复成员', leaderPending: true, liveNotices: 0, reopenedNotices: 0, menuFits: true });
+    record('Manual selection and leader choice are explicit. Same-name roles fit 860px. Internal events stay out of user messages.');
     return;
   }
   if (probe) return probe.exercise({
@@ -435,6 +585,7 @@ context_window=131072
   await screenshot('tasks');
   await view('automations');
   await action('new-rule').click();
+  assert.match(await page.locator('.bot-modal').innerText(), /在途请求/);
   await field('ruleName').fill('Release reminder');
   await field('rulePrompt').fill('Prepare a reminder.');
   await field('ruleKind').selectOption('once');
@@ -529,7 +680,7 @@ try {
   }
   throw error;
 } finally {
-  if (groupTest) evidence.scriptedGroup = { requests: groupCalls.length, groupStreams };
+  if (groupTest) evidence.scriptedGroup = { requests: groupCalls.length, nonStreamingCalls, groupStreams };
   await closeFixture();
   if (fixtureServer && !fixtureServer.killed && fixtureServer.exitCode == null) fixtureServer.kill();
   guard.closeAllConnections();

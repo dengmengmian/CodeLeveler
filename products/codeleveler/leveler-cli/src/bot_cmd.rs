@@ -40,6 +40,7 @@ pub async fn cmd_bot(
             | BotGroupCommand::Show { json, .. }
             | BotGroupCommand::Members { json, .. }
             | BotGroupCommand::History { json, .. }
+            | BotGroupCommand::Handoffs { json, .. }
             | BotGroupCommand::Chat { json, .. }
             | BotGroupCommand::Update { json, .. }
             | BotGroupCommand::Dissolve { json, .. } => *json,
@@ -662,6 +663,20 @@ mod imp {
         }
     }
 
+    fn print_handoffs(group: &BotGroup) {
+        for handoff in &group.handoffs {
+            println!(
+                "  {} → {}  {}  task={}  worker={}  base={}",
+                handoff.sender,
+                handoff.recipient,
+                handoff.state.as_str(),
+                handoff.task_id,
+                handoff.worker_id,
+                handoff.base_commit.as_deref().unwrap_or("-")
+            );
+        }
+    }
+
     async fn run_group(
         layout: &Layout,
         command: BotGroupCommand,
@@ -707,6 +722,18 @@ mod imp {
                 json,
             ),
             Show { group, json } => (BotRequest::GroupGet { group_id: group }, json),
+            Handoffs { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.handoffs)?
+                } else if group.handoffs.is_empty() {
+                    println!("No handoffs yet.");
+                } else {
+                    print_handoffs(&group);
+                }
+                return Ok(success);
+            }
             Members { group, json } => {
                 let group =
                     group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
@@ -778,10 +805,17 @@ mod imp {
                 roles,
                 mode,
                 leader,
+                max_duration_secs,
+                max_model_requests,
+                max_model_tokens,
                 json,
             } => {
+                let budget_changed = max_duration_secs.is_some()
+                    || max_model_requests.is_some()
+                    || max_model_tokens.is_some();
                 anyhow::ensure!(
-                    name.is_some()
+                    budget_changed
+                        || name.is_some()
                         || !members.is_empty()
                         || !roles.is_empty()
                         || mode.is_some()
@@ -833,6 +867,14 @@ mod imp {
                 } else {
                     None
                 };
+                let budget = budget_changed.then(|| {
+                    build_budget(
+                        current.budget,
+                        max_duration_secs,
+                        max_model_requests,
+                        max_model_tokens,
+                    )
+                });
                 (
                     BotRequest::GroupUpdate {
                         group_id: group,
@@ -842,6 +884,7 @@ mod imp {
                         roles: assignments,
                         mode,
                         leader,
+                        budget,
                     },
                     json,
                 )
@@ -866,23 +909,47 @@ mod imp {
                 "{}  {}  v{}  {:?}  dissolved={}",
                 group.id, group.name, group.version, group.mode, group.dissolved
             );
-            for member in group.members {
-                let leader = if group.leader.as_ref() == Some(&member) {
+            println!(
+                "  per-task thresholds: {} requests  {} tokens  {}s (observed usage, in-flight calls may exceed limits)",
+                group.budget.max_model_requests,
+                group.budget.max_model_tokens,
+                group.budget.max_duration_secs
+            );
+            for member in &group.members {
+                let leader = if group.leader.as_ref() == Some(member) {
                     " [leader]"
                 } else {
                     ""
                 };
                 let role = group
                     .roles
-                    .get(&member)
+                    .get(member)
                     .map(|s| s.replace(char::is_control, " "))
                     .unwrap_or_default();
                 let session = group
                     .sessions
-                    .get(&member)
+                    .get(member)
                     .map(ToString::to_string)
                     .unwrap_or_default();
                 println!("  {member}{leader}  {role}  {session}");
+            }
+            print_handoffs(&group);
+            for task in &group.task_usage {
+                let usage = &task.usage;
+                println!(
+                    "  task={}  requests={}/{}  input={}  cached={}  output={}  elapsed={}s  workers={}  active={}  handoffs={}  exhausted={}",
+                    task.task_id,
+                    usage.requests,
+                    task.budget.max_model_requests,
+                    usage.input_tokens,
+                    usage.cached_input_tokens,
+                    usage.output_tokens,
+                    task.elapsed_secs,
+                    task.workers,
+                    task.active_workers,
+                    task.handoffs,
+                    task.exhausted
+                );
             }
         }
         Ok(success)

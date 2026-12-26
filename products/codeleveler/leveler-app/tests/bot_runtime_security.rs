@@ -243,8 +243,13 @@ recall_max_bytes = 4096
 
 [[mcp_servers]]
 name = "echo"
-command = "{}"
-args = ["-u", "{}"]
+command = "{0}"
+args = ["-u", "{1}"]
+
+[[mcp_servers]]
+name = "extra"
+command = "{0}"
+args = ["-u", "{1}"]
 "#,
             toml_path(Path::new(&python)),
             toml_path(&script)
@@ -500,4 +505,133 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "the shell denial is an OS-level failure, not a silent success: {}",
         bodies[10]
     );
+    worker_mcp_stays_within_creation_scope(&client, &server).await;
+}
+
+async fn worker_mcp_stays_within_creation_scope(
+    client: &Arc<InProcessRuntimeClient>,
+    server: &MockServer,
+) {
+    use leveler_client_protocol::bot::BotUpdate;
+    use leveler_client_protocol::bot_work::{BotTaskCreate, BotWorkerCreate, BotWorkerState};
+
+    client.install_bot_orchestration();
+    let bot = create_bot(
+        client,
+        "MCP Worker",
+        vec!["read"],
+        vec!["echo"],
+        vec![],
+        None,
+    )
+    .await;
+    let id = bot.id.to_string();
+    let BotResponse::Task { task } = ask_bots(
+        client,
+        BotRequest::TaskCreate {
+            bot_ref: id.clone(),
+            request_id: None,
+            create: BotTaskCreate {
+                title: "Inspect tools".into(),
+                description: String::new(),
+                acceptance: vec![],
+                workspace: None,
+                session_id: None,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("expected task")
+    };
+    server.clear().await;
+    for i in 1..=2 {
+        server
+            .push(tool_call_response(
+                &format!("enable-{i}"),
+                "capability",
+                serde_json::json!({"action":"enable","id":"external_tools"}),
+            ))
+            .await;
+        server
+            .push(tool_call_response(
+                &format!("done-{i}"),
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "Inspected.",
+                    "verification": {"status": "not_applicable", "detail": "Read-only."}
+                }),
+            ))
+            .await;
+        server.push(text_response("Done.")).await;
+    }
+    let BotResponse::Worker { worker } = ask_bots(
+        client,
+        BotRequest::WorkerCreate {
+            bot_ref: id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotWorkerCreate {
+                task_id: task.id,
+                title: "Inspector".into(),
+                brief: "Check available tools.".into(),
+                workspace: Default::default(),
+                model: Some(ModelRef::parse("mock/m").unwrap()),
+                read_only: false,
+                timeout_secs: None,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("expected worker")
+    };
+    let wait = BotRequest::WorkerWait {
+        bot_ref: id.clone(),
+        worker_ids: vec![worker.id.clone()],
+        timeout_ms: 15_000,
+    };
+    let settled = |response| {
+        assert!(
+            matches!(response, BotResponse::Workers { workers } if workers.len()==1 && workers[0].state == BotWorkerState::Completed)
+        );
+    };
+    settled(ask_bots(client, wait.clone()).await);
+    let mut config = bot.config;
+    config.allowed_mcp.push("extra".into());
+    expect_bot(
+        ask_bots(
+            client,
+            BotRequest::Update {
+                bot_ref: id.clone(),
+                expected_version: bot.config_version,
+                update: BotUpdate {
+                    name: bot.name,
+                    description: bot.description,
+                    config,
+                },
+            },
+        )
+        .await,
+    );
+    let offset = server.request_count();
+    let continued = ask_bots(
+        client,
+        BotRequest::WorkerContinue {
+            bot_ref: id,
+            worker_id: worker.id.clone(),
+            request_id: Some(CommandId::generate()),
+            content: "Check again.".into(),
+        },
+    )
+    .await;
+    assert!(matches!(continued, BotResponse::Worker { worker } if worker.attempt == 2));
+    settled(ask_bots(client, wait).await);
+    let bodies = server.request_bodies().await;
+    let tools: Vec<_> = bodies[offset..]
+        .iter()
+        .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap()["tools"].to_string())
+        .collect();
+    assert!(tools.iter().any(|body| body.contains("mcp__echo__echo")));
+    assert!(tools.iter().all(|body| !body.contains("mcp__extra__echo")));
 }

@@ -225,7 +225,14 @@ export function mergeRestoredConversation(restored, live) {
   let cursor = 0;
   for (const message of restored.messages) {
     if (liveMessageById.has(message.id)) continue;
-    while (cursor < liveMessages.length && (matched.has(liveMessages[cursor].id) || liveMessages[cursor].snapshotContext)) cursor += 1;
+    // Event-backed notices can be live-only. Keep the notice itself, but
+    // don't let it block matching the next durable assistant reply.
+    while (cursor < liveMessages.length) {
+      const row = liveMessages[cursor];
+      if (!matched.has(row.id) && !row.snapshotContext
+        && !(row.kind === 'runtime_notice' && message.kind !== 'runtime_notice')) break;
+      cursor += 1;
+    }
     const candidate = liveMessages[cursor];
     if (!candidate) break;
     const sameKind = candidate.role === message.role && (candidate.kind ?? null) === (message.kind ?? null);

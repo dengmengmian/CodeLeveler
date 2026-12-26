@@ -88,6 +88,10 @@ const eventOptions = () => [
   ['interaction_resolved', ui('交互已处理', 'Interaction resolved')],
   ['automation_run_terminal', ui('自动化运行结束', 'Automation finished')],
 ];
+const budgetNote = () => '<p class="bot-muted">' + esc(ui(
+  '按主会话与所属 Worker 的已记录用量判断是否停止。在途请求可能使实际用量超过阈值。',
+  'Stopping is based on recorded usage for the main session and its Workers. Requests in flight can exceed these thresholds.',
+)) + '</p>';
 const budgetStop = r => r.stop === 'budget_exhausted' || r.outcome === 'budget_exhausted';
 const workerBadge = s => badge(WORKER_STATE[s] || WORKER_STATE.unknown);
 const runBadge = r => budgetStop(r) ? `<span class="bot-badge danger">${esc(ui('预算耗尽', 'Budget exhausted'))}</span>` : badge(RUN_STATE[r.state] || RUN_STATE.unknown);
@@ -428,7 +432,7 @@ function ruleDetailHtml(bot, rule, runs) {
     <p class="bot-prose">${esc(rule.prompt)}</p>
     ${isSchedule && rule.state === 'needs_grant' ? `<div class="bot-error warn">${esc(ui('规则或 Bot 范围变化后旧授权失效；重新授权前不会按计划触发。', 'The old grant was invalidated; scheduled triggers stay blocked until re-granted.'))}</div>` : ''}
     <section><h4>${esc(ui('执行范围', 'Execution scope'))}</h4><div class="bot-kv"><span>${esc(ui('权限', 'Permission'))}</span><b>${esc(permLabel(bot.config.permission_mode))}</b><span>${esc(ui('共享知识', 'Knowledge'))}</span><b>${esc((bot.config.knowledge_read || []).join('、') || ui('无', 'none'))}</b><span>${esc(ui('工具', 'Tools'))}</span><b>${esc((bot.config.allowed_tools || []).join('、'))}</b></div></section>
-    <section><h4>${esc(ui('预算', 'Budget'))}</h4><div class="bot-kv"><span>${esc(ui('时长', 'Duration'))}</span><b>${rule.budget.max_duration_secs}s</b><span>${esc(ui('请求', 'Requests'))}</span><b>${rule.budget.max_model_requests}</b><span>Token</span><b>${Number(rule.budget.max_model_tokens).toLocaleString()}</b></div>${rule.last_run?.usage ? `<p class="bot-muted">${esc(ui('最近用量', 'Last usage'))}: ${rule.last_run.usage.requests} req · ${Number(rule.last_run.usage.input_tokens + rule.last_run.usage.output_tokens).toLocaleString()} tokens</p>` : ''}</section>
+    <section><h4>${esc(ui('预算', 'Budget'))}</h4><div class="bot-kv"><span>${esc(ui('时长', 'Duration'))}</span><b>${rule.budget.max_duration_secs}s</b><span>${esc(ui('请求', 'Requests'))}</span><b>${rule.budget.max_model_requests}</b><span>Token</span><b>${Number(rule.budget.max_model_tokens).toLocaleString()}</b></div>${rule.last_run?.usage ? `<p class="bot-muted">${esc(ui('最近用量', 'Last usage'))}: ${rule.last_run.usage.requests} req · ${Number(rule.last_run.usage.input_tokens + rule.last_run.usage.output_tokens).toLocaleString()} tokens</p>` : ''}${budgetNote()}</section>
     <section><h4>${esc(ui('运行历史', 'Run history'))} (${runs.length})</h4>${runs.length ? runs.map(r => `<button class="bot-row" data-bot-act="open-run" data-id="${esc(r.id)}"><span class="bot-row-body"><strong>${runBadge(r)} ${esc(fmtTime(r.created_at))}</strong><small>${esc(ui('触发', 'Source'))}: ${esc(sourceLabel(r.source?.kind))} · ${r.usage ? `${r.usage.requests} req` : ''}${r.stop === 'budget_exhausted' ? ` · ${esc(ui('预算耗尽', 'budget exhausted'))}` : ''}</small></span></button>`).join('') : `<p class="bot-muted">${esc(ui('还没有运行记录。', 'No runs yet.'))}</p>`}</section>
   `;
 }
@@ -549,9 +553,10 @@ function ruleFields(m) {
   return `<div class="bot-field-row">${select('ruleKind', ui('触发方式', 'Trigger'), options, m.kind)}${value}</div>
     ${m.kind === 'weekly' ? field('ruleWeekdays', ui('星期（如 mon,fri）', 'Weekdays (e.g. mon,fri)'), t.weekdays || 'mon-fri') : ''}
     ${['daily', 'weekly', 'cron'].includes(m.kind) ? field('ruleZone', ui('时区（留空使用本地时区）', 'Time zone (blank for local)'), t.timezone) : ''}
-    <div class="bot-field-row">${field('ruleRequests', ui('请求上限', 'Request limit'), m.rule?.budget.max_model_requests ?? 40, 'number')}
+    <div class="bot-field-row">${field('ruleRequests', ui('请求阈值', 'Request threshold'), m.rule?.budget.max_model_requests ?? 40, 'number')}
     ${field('ruleDuration', ui('时长上限（秒）', 'Duration limit (s)'), m.rule?.budget.max_duration_secs ?? 900, 'number')}</div>
-    ${field('ruleTokens', ui('Token 上限', 'Token limit'), m.rule?.budget.max_model_tokens ?? 1500000, 'number')}`;
+    ${field('ruleTokens', ui('Token 阈值', 'Token threshold'), m.rule?.budget.max_model_tokens ?? 1500000, 'number')}
+    ${budgetNote()}`;
 }
 
 function positive(name) {
@@ -581,6 +586,25 @@ function readTrigger(m) {
     if (kind === 'weekly') trigger.weekdays = input('ruleWeekdays').trim();
   }
   return { kind: 'schedule', trigger };
+}
+
+function workerContext(worker) {
+  const task = state.tasks?.find(t => t.id === worker.task_id);
+  const handoff = state.handoff;
+  const rows = [];
+  if (task) rows.push([ui('所属任务', 'Task'), task.title]);
+  if (handoff?.worker_id === worker.id && handoff.task_id === worker.task_id && handoff.sender === worker.bot_id) {
+    const member = id => {
+      const bot = state.bots.find(b => b.id === id);
+      return bot ? bot.name + ' · ' + id.slice(-6) : id;
+    };
+    rows.push([ui('群内协作', 'Group handoff'), member(handoff.sender) + ' → ' + member(handoff.recipient)]);
+  }
+  const base = worker.result?.base_commit || worker.workspace?.base_commit;
+  if (base) rows.push([ui('起始提交', 'Base commit'), base]);
+  if (worker.result?.head_commit) rows.push([ui('结束时的提交', 'Final HEAD'), worker.result.head_commit]);
+  if (worker.result?.workspace_dirty) rows.push([ui('工作区状态', 'Workspace state'), ui('结束时有未提交变更', 'Uncommitted changes at finish')]);
+  return rows.map(([key, value]) => `<span>${esc(key)}</span><b>${esc(value)}</b>`).join('');
 }
 
 function modalHtml() {
@@ -618,7 +642,7 @@ function modalHtml() {
   if (m.type === 'run') { const run = m.run; if (!run) return ''; return `<div class="bot-modal-backdrop"><div class="bot-modal"><div class="bot-modal-head"><h3>${esc(ui('运行详情', 'Run details'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('关闭', 'Close'))}</button></div>
     <div class="bot-inline">${runBadge(run)}<span>${esc(sourceLabel(run.source?.kind))}</span><span>${esc(fmtTime(run.created_at))}</span></div>
     <div class="bot-kv"><span>${esc(ui('任务', 'Task'))}</span><b>${run.task_id ? `<button class="button secondary small" data-bot-act="open-task" data-id="${esc(run.task_id)}">${esc(state.tasks.find(t => t.id === run.task_id)?.title || ui('查看任务', 'View task'))}</button>` : esc(ui('未创建任务', 'No task'))}</b>${run.usage ? `<span>${esc(ui('已观测用量', 'Observed usage'))}</span><b>${run.usage.requests} req · ${Number(run.usage.input_tokens + run.usage.output_tokens).toLocaleString()} tokens</b>` : ''}</div>
-    ${run.budget ? `<p class="bot-muted">${esc(ui('本次预算', 'Run budget'))} · ${run.budget.max_model_requests} req · ${run.budget.max_model_tokens} tokens · ${run.budget.max_duration_secs}s</p>` : ''}
+    ${run.budget ? `<p class="bot-muted">${esc(ui('本次预算', 'Run budget'))} · ${run.budget.max_model_requests} req · ${run.budget.max_model_tokens} tokens · ${run.budget.max_duration_secs}s</p>${budgetNote()}` : ''}
     <p class="bot-prose">${esc(run.error || (budgetStop(run) ? ui('运行已停止，请检查预算和用量。', 'Run stopped. Review the budget and usage.') : run.reason || run.summary || ''))}</p>
     ${run.cancel_requested && !run.finished_at ? `<p class="bot-muted">${esc(ui('已请求取消，等待结算。', 'Cancellation requested. Waiting for settlement.'))}</p>` : ''}
     <div class="bot-actions">${!run.cancel_requested && ['queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'].includes(run.state) ? `<button class="button danger" data-bot-act="run-cancel" data-id="${esc(run.id)}">${esc(ui('取消运行', 'Cancel run'))}</button>` : ''}${run.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(run.session_id)}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}</div></div></div>`; }
@@ -632,7 +656,7 @@ function modalHtml() {
     <div class="bot-actions"><button class="button primary" data-bot-act="create-worker">${esc(ui('确认派发', 'Dispatch'))}</button></div>
   </div></div>`;
   if (m.type === 'worker') { const w = m.worker; return `<div class="bot-modal-backdrop"><div class="bot-modal"><div class="bot-modal-head"><h3>${esc(w.title)} ${workerBadge(w.state)}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('关闭', 'Close'))}</button></div>
-    <p class="bot-prose">${esc(w.brief || '')}</p><div class="bot-kv"><span>${esc(ui('工作区', 'Workspace'))}</span><b>${esc(w.workspace?.path || '')}</b>${w.workspace?.branch ? `<span>${esc(ui('分支', 'Branch'))}</span><b>${esc(w.workspace.branch)}</b>` : ''}<span>${esc(ui('控制者', 'Controlled by'))}</span><b>${esc(w.controlled_by && w.controlled_by !== 'bot' ? ui('你', 'You') : 'Bot')}</b>${w.result ? `<span>${esc(ui('结果', 'Result'))}</span><b>${esc(w.result.summary || ui(...(WORKER_STATE[w.state] || WORKER_STATE.unknown)))}</b>` : ''}</div>
+    <p class="bot-prose">${esc(w.brief || '')}</p><div class="bot-kv">${workerContext(w)}<span>${esc(ui('工作区', 'Workspace'))}</span><b>${esc(w.workspace?.path || '')}</b>${w.workspace?.branch ? `<span>${esc(ui('分支', 'Branch'))}</span><b>${esc(w.workspace.branch)}</b>` : ''}<span>${esc(ui('控制者', 'Controlled by'))}</span><b>${esc(w.controlled_by && w.controlled_by !== 'bot' ? ui('你', 'You') : 'Bot')}</b>${w.result ? `<span>${esc(ui('执行结果', 'Execution result'))}</span><b>${esc(w.result.summary || ui(...(WORKER_STATE[w.state] || WORKER_STATE.unknown)))}</b>` : ''}</div>
     ${w.usage ? `<p class="bot-muted">${esc(ui('已用', 'Used'))} · ${w.usage.requests} req · ${w.usage.input_tokens + w.usage.output_tokens} tokens</p>` : ''}
     ${w.attributed_usage ? `<p class="bot-muted">${esc(ui('计入自动化', 'Charged to run'))} · ${w.attributed_usage.requests} req · ${w.attributed_usage.input_tokens + w.attributed_usage.output_tokens} tokens</p>` : ''}
     <p class="bot-muted">${esc(workspaceKind(w.workspace.kind))} · ${esc(workspaceState(w.workspace.state))} · ${esc(permLabel(w.permission_mode))} ${esc(w.read_only ? ui('只读', 'Read only') : '')}</p>

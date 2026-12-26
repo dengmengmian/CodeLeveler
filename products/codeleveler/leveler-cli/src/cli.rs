@@ -3789,7 +3789,7 @@ pub enum BotGroupCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Show a group, including mode, roles and member session IDs.
+    /// Show a group, including mode, roles, member session IDs and recent handoffs.
     Show {
         group: String,
         #[arg(long)]
@@ -3803,6 +3803,13 @@ pub enum BotGroupCommand {
     },
     /// Display recent visible group messages.
     History {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent handoffs. Use `bot worker result SENDER WORKER` for the result
+    /// or `bot worker cancel SENDER WORKER` to request cancellation.
+    Handoffs {
         group: String,
         #[arg(long)]
         json: bool,
@@ -3828,10 +3835,20 @@ pub enum BotGroupCommand {
         /// Set a role, or use BOT_ID= to clear it.
         #[arg(long = "role", value_name = "BOT_ID=TEXT")]
         roles: Vec<String>,
+        /// Manual stops new handoffs and requests cancellation of active handoffs except user takeovers.
         #[arg(long, value_enum)]
         mode: Option<BotGroupModeArg>,
         #[arg(long, value_name = "BOT_ID")]
         leader: Option<String>,
+        /// Elapsed time threshold for a group task.
+        #[arg(long)]
+        max_duration_secs: Option<u64>,
+        /// Observed requests per group task. In-flight calls can exceed this threshold.
+        #[arg(long)]
+        max_model_requests: Option<u32>,
+        /// Observed model token threshold per group task.
+        #[arg(long)]
+        max_model_tokens: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -4179,6 +4196,18 @@ mod bot_group_command_tests {
                 "update",
                 "g",
                 "--expected-version",
+                "2",
+                "--max-model-requests",
+                "8",
+                "--max-model-tokens",
+                "120000",
+                "--max-duration-secs",
+                "160",
+            ],
+            vec![
+                "update",
+                "g",
+                "--expected-version",
                 "1",
                 "--mode",
                 "leader",
@@ -4191,6 +4220,7 @@ mod bot_group_command_tests {
             vec!["list"],
             vec!["members", "g"],
             vec!["history", "g"],
+            vec!["handoffs", "g"],
             vec!["show", "g"],
         ] {
             let parsed = super::Cli::try_parse_from(
@@ -4203,6 +4233,7 @@ mod bot_group_command_tests {
         }
         for args in [
             vec!["chat", "g"],
+            vec!["update", "g", "--max-model-requests", "8"],
             vec!["update", "g", "--name", "new"],
             vec!["dissolve", "g"],
             vec!["create", "Review"],

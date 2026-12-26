@@ -33,6 +33,11 @@ pub(super) enum Dialog {
         version: u64,
         name: String,
     },
+    Pause(Box<BotGroup>),
+    Handoffs {
+        group: Box<BotGroup>,
+        selected: usize,
+    },
     History {
         group: Box<BotGroup>,
         offset: usize,
@@ -60,6 +65,16 @@ impl BotsState {
             Row::Group(i) => self.groups.list.get(i),
             Row::Bot(_) => None,
         }
+    }
+    pub(super) fn select_default_recipient(&mut self) {
+        self.session_selected = self
+            .selected_group()
+            .and_then(|g| {
+                g.members
+                    .iter()
+                    .position(|id| Some(id) == g.leader.as_ref())
+            })
+            .unwrap_or_default();
     }
     pub(super) fn session_count(&self) -> usize {
         self.selected_group()
@@ -104,10 +119,15 @@ impl BotsState {
                 "↑↓ 移动 · 空格选成员 · Enter 保存 · Esc 取消",
             ),
             Some(Dialog::Dissolve { .. }) => ("y dissolve · Esc cancel", "y 解散 · Esc 取消"),
+            Some(Dialog::Pause(_)) => ("y switch to manual · Esc cancel", "y 改为手动 · Esc 取消"),
+            Some(Dialog::Handoffs { .. }) => (
+                "↑↓ select · t task · w Worker · r refresh · Esc back",
+                "↑↓ 选择 · t 任务 · w Worker · r 刷新 · Esc 返回",
+            ),
             Some(Dialog::History { .. }) => ("↑↓ scroll · Esc back", "↑↓ 滚动 · Esc 返回"),
             None if self.selected_group().is_some() => (
-                "←→ member · Enter chat · h history · g new group · e edit · d dissolve · Esc back",
-                "←→ 选成员 · Enter 对话 · h 群记录 · g 建群 · e 编辑 · d 解散 · Esc 返回",
+                "←→ member · Enter chat · h history · w handoffs · p stop handoffs · g new group · e edit · d dissolve · Esc back",
+                "←→ 选成员 · Enter 对话 · h 群记录 · w 协作 · p 停止派遣 · g 建群 · e 编辑 · d 解散 · Esc 返回",
             ),
             _ => return None,
         };
@@ -128,12 +148,16 @@ pub(super) fn apply_list(state: &mut AppState, groups: Vec<BotGroup>) {
     if let Some(id) = id {
         select_by_id(state, &id)
     }
-    if let Some(id) = member {
-        state.bots.session_selected = state
-            .bots
-            .selected_group()
-            .and_then(|g| g.members.iter().position(|m| *m == id))
-            .unwrap_or_default();
+    if let Some(group) = state.bots.selected_group() {
+        if let Some(i) = group
+            .members
+            .iter()
+            .position(|m| Some(m) == member.as_ref())
+        {
+            state.bots.session_selected = i;
+        } else {
+            state.bots.select_default_recipient();
+        }
     }
     clamp_selection(state);
 }
@@ -158,11 +182,31 @@ pub(super) fn apply(state: &mut AppState, id: &CommandId, group: BotGroup) {
         state.screen_scroll = 0;
     } else if state.bots.action_query.as_ref() == Some(id) {
         state.bots.action_query = None;
-        if state.bots.groups.dialog.is_none() && !group.dissolved {
-            state.bots.groups.dialog = Some(Dialog::History {
-                group: Box::new(group),
-                offset: 0,
-            });
+        let target = match &mut state.bots.groups.dialog {
+            Some(Dialog::History { group, .. }) => Some(group),
+            Some(Dialog::Handoffs {
+                group: current,
+                selected,
+            }) => {
+                if let Some(previous) = current.handoffs.get(*selected) {
+                    *selected = group
+                        .handoffs
+                        .iter()
+                        .position(|h| h.worker_id == previous.worker_id)
+                        .unwrap_or_default();
+                }
+                Some(current)
+            }
+            _ => None,
+        };
+        if let Some(current) = target {
+            if group.id != current.id || group.dissolved {
+                state.bots.groups.dialog = None;
+                state.bots.error = Some(tr(state, "Group unavailable", "群组不可用").into());
+                return;
+            }
+            **current = group;
+            state.bots.error = None;
             return;
         }
         state.bots.groups.dialog = None;
@@ -235,8 +279,24 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
             });
             None
         }
-        KeyCode::Char('h') => {
-            let group_id = group?.id.clone();
+        KeyCode::Char('p') => {
+            let g = group?;
+            if g.mode == BotGroupMode::Manual {
+                state.bots.notice =
+                    Some(tr(state, "Already in manual mode", "当前已是手动模式").into());
+            } else {
+                state.bots.groups.dialog = Some(Dialog::Pause(Box::new(g.clone())));
+            }
+            None
+        }
+        KeyCode::Char('h' | 'w') => {
+            let group = Box::new(group?.clone());
+            let group_id = group.id.clone();
+            state.bots.groups.dialog = Some(if key.code == KeyCode::Char('w') {
+                Dialog::Handoffs { group, selected: 0 }
+            } else {
+                Dialog::History { group, offset: 0 }
+            });
             Some(action_effect(state, BotRequest::GroupGet { group_id }))
         }
         KeyCode::Enter => {
@@ -271,6 +331,51 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
     };
     let mut request = None;
     match dialog {
+        Dialog::Pause(group) => match key.code {
+            KeyCode::Char('y' | 'Y') => {
+                request = Some(BotRequest::GroupUpdate {
+                    group_id: group.id.clone(),
+                    expected_version: group.version,
+                    name: group.name.clone(),
+                    members: group.members.clone(),
+                    roles: group.roles.clone(),
+                    mode: BotGroupMode::Manual,
+                    leader: None,
+                    budget: None,
+                });
+            }
+            KeyCode::Char('n' | 'N') => back(state),
+            _ => {}
+        },
+        Dialog::Handoffs { group, selected } => match key.code {
+            KeyCode::Up => *selected = selected.saturating_sub(1),
+            KeyCode::Down => {
+                *selected = (*selected + 1).min(group.handoffs.len().saturating_sub(1))
+            }
+            KeyCode::Char('r') => {
+                state.bots.error = None;
+                request = Some(BotRequest::GroupGet {
+                    group_id: group.id.clone(),
+                });
+            }
+            KeyCode::Char('t' | 'w') if state.bots.error.is_none() => {
+                let Some(item) = group.handoffs.get(*selected).cloned() else {
+                    return vec![];
+                };
+                // The sender owns the root task and the delegated Worker.
+                state.bots.groups.dialog = None;
+                return if key.code == KeyCode::Char('t') {
+                    crate::bot_work::open_tasks(state, item.sender.to_string(), Some(item.task_id))
+                } else {
+                    crate::bot_work::open_workers(
+                        state,
+                        item.sender.to_string(),
+                        Some(item.worker_id),
+                    )
+                };
+            }
+            _ => {}
+        },
         Dialog::History { offset, .. } => match key.code {
             KeyCode::Up => *offset = offset.saturating_add(1),
             KeyCode::Down => *offset = offset.saturating_sub(1),
@@ -335,6 +440,7 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                         roles,
                         mode: g.mode,
                         leader: g.leader.clone(),
+                        budget: None,
                     }
                 } else {
                     BotRequest::GroupCreate {
@@ -376,6 +482,14 @@ pub(super) fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, g: 
             "← → 选择接收者 · Enter 对话 · h 群记录",
         )),
     ];
+    // Keep the selected ID visible even when the role or a duplicate name fills the row.
+    if let Some(id) = g.members.get(state.bots.session_selected) {
+        lines.extend(
+            crate::render::wrap(&format!("ID  {id}"), area.width.max(1) as usize)
+                .into_iter()
+                .map(Line::from),
+        );
+    }
     let visible = (area.height as usize).saturating_sub(lines.len());
     let first = (state.bots.session_selected + 1).saturating_sub(visible);
     for (i, id) in g.members.iter().enumerate().skip(first) {
@@ -389,9 +503,31 @@ pub(super) fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, g: 
         } else {
             ""
         };
-        let role = g.roles.get(id).map(String::as_str).unwrap_or_default();
+        let bot = state.bots.list.iter().find(|b| &b.id == id);
+        let role = g
+            .roles
+            .get(id)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::as_str)
+            .or_else(|| bot.map(|b| b.description.as_str()))
+            .unwrap_or_default();
+        let status = match bot {
+            Some(b) if b.lifecycle != BotLifecycle::Active => lifecycle_label(state, b.lifecycle),
+            Some(b) => match g.sessions.get(id) {
+                None => tr(state, "No chat", "尚未对话"),
+                Some(sid) => runtime_state_label(
+                    state,
+                    b.sessions
+                        .iter()
+                        .find(|s| s.session_id == *sid)
+                        .map(|s| s.runtime_state)
+                        .unwrap_or(BotRuntimeState::Unknown),
+                ),
+            },
+            None => tr(state, "Unavailable", "不可用"),
+        };
         lines.push(Line::from(format!(
-            "{mark} {lead}@{}  {role}  {id}",
+            "{mark} {lead}@{}  [{status}]  {role}",
             state.bots.member_name(id)
         )));
     }
@@ -403,7 +539,108 @@ pub(super) fn render_dialog(frame: &mut Frame, area: Rect, state: &mut AppState)
         return;
     };
     let mut lines = vec![];
+    if state.bots.action_query.is_some()
+        && matches!(dialog, Dialog::Handoffs { .. } | Dialog::History { .. })
+    {
+        frame.render_widget(Paragraph::new(tr(state, "Loading…", "读取中…")), area);
+        return;
+    }
     match dialog {
+        Dialog::Pause(group) => {
+            lines.push(Line::from(format!("{} · v{}", group.name, group.version)));
+            lines.push(Line::from(tr(
+                state,
+                "Switch to manual mode and clear the leader?",
+                "切换到手动模式并清除负责人？",
+            )));
+            lines.push(Line::from(tr(
+                state,
+                "Request cancellation of active handoffs except takeovers.",
+                "将请求取消进行中的协作，已接管的 Worker 除外。",
+            )));
+        }
+        Dialog::Handoffs { group, selected } => {
+            lines.push(Line::from(format!(
+                "{} · {}",
+                tr(state, "Recent handoffs", "最近协作"),
+                group.name
+            )));
+            if let Some(item) = group.handoffs.get(*selected) {
+                lines.push(Line::from(format!(
+                    "{} / {} · {}",
+                    selected + 1,
+                    group.handoffs.len(),
+                    crate::bot_work::worker_label(state, item.state)
+                )));
+                lines.push(Line::from(format!(
+                    "{} @{}  {}",
+                    tr(state, "From", "发起"),
+                    state.bots.member_name(&item.sender),
+                    item.sender
+                )));
+                lines.push(Line::from(format!(
+                    "{} @{}  {}",
+                    tr(state, "To", "接收"),
+                    state.bots.member_name(&item.recipient),
+                    item.recipient
+                )));
+                lines.push(Line::from(format!(
+                    "t  {}  {}",
+                    tr(state, "Task", "任务"),
+                    item.task_id
+                )));
+                lines.push(Line::from(format!("w  Worker  {}", item.worker_id)));
+                if let Some(base) = &item.base_commit {
+                    lines.push(Line::from(format!(
+                        "{}  {base}",
+                        tr(state, "Base commit", "起始提交")
+                    )));
+                }
+                if let Some(task) = group.task_usage.iter().find(|u| u.task_id == item.task_id) {
+                    let usage = &task.usage;
+                    let budget = &task.budget;
+                    let heading = if task.exhausted {
+                        tr(state, "Task budget exhausted", "任务预算耗尽")
+                    } else {
+                        tr(state, "Task usage", "任务用量")
+                    };
+                    lines.push(Line::from(format!(
+                        "{heading} · {} {}/{} · {}s/{}s",
+                        tr(state, "requests", "请求"),
+                        usage.requests,
+                        budget.max_model_requests,
+                        task.elapsed_secs,
+                        budget.max_duration_secs
+                    )));
+                    lines.push(Line::from(format!(
+                        "{} {} · {} {} · {} {} · {} {}",
+                        tr(state, "Input", "输入"),
+                        usage.input_tokens,
+                        tr(state, "cached", "缓存"),
+                        usage.cached_input_tokens,
+                        tr(state, "output", "输出"),
+                        usage.output_tokens,
+                        tr(state, "token limit", "Token 阈值"),
+                        budget.max_model_tokens
+                    )));
+                    lines.push(Line::from(format!(
+                        "Workers {} · {} {} · {} {}",
+                        task.workers,
+                        tr(state, "active", "活跃"),
+                        task.active_workers,
+                        tr(state, "handoffs", "协作"),
+                        task.handoffs
+                    )));
+                    lines.push(Line::from(tr(
+                        state,
+                        "Observed usage. In-flight calls may exceed thresholds.",
+                        "按已观测用量结算，在途请求可能超出阈值。",
+                    )));
+                }
+            } else if state.bots.error.is_none() {
+                lines.push(Line::from(tr(state, "No handoffs yet", "暂无协作")));
+            }
+        }
         Dialog::Dissolve { name, .. } => lines.push(Line::from(format!(
             "{} {name} · {}",
             tr(state, "Dissolve group", "解散群组"),

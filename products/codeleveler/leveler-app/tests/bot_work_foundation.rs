@@ -1926,6 +1926,7 @@ async fn worker_wakes_stay_in_the_origin_group_and_skip_retired_memberships() {
         ask_bots(
             &h.client,
             BotRequest::GroupUpdate {
+                budget: None,
                 group_id: removed.id.clone(),
                 expected_version: removed.version,
                 name: removed.name.clone(),
@@ -2360,6 +2361,79 @@ async fn worker_approval_is_human_only_and_task_waits_for_the_human() {
         );
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
+}
+
+#[tokio::test]
+async fn bot_task_cancel_respects_active_worker_takeover_but_user_can_cancel() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("late", release.clone())]).await;
+    let h = harness_with_server(MockServer::start(vec![]).await, &worker_server).await;
+    let bot_id = create_bot(&h, "Task takeover").await.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Review", "Check the report", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Review",
+            "Inspect the report.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Running).await;
+    let taken = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerTakeover {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                release: false,
+                expected_version: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(taken.controlled_by, "user:local");
+    let before = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Working).await;
+    h.main_server
+        .push(tool_call_response(
+            "cancel-task",
+            "task_manage",
+            serde_json::json!({"action":"cancel","task_id":task.id,"expected_version":before.version}),
+        ))
+        .await;
+    h.main_server.push(text_response("Checked.")).await;
+    submit_main_turn(&h.client, &chat, "Cancel the review.").await;
+    let after = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(after.version, before.version);
+    assert!(!after.cancel_requested);
+    let live = worker_get(&h, &bot_id, &worker.id).await;
+    assert_eq!(live.state, BotWorkerState::Running);
+    assert!(!live.cancel_requested);
+    assert!(h.main_server.request_bodies().await[1].contains("under user control"));
+
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCancel {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: before.version,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    wait_task_state(&h, &bot_id, &task.id, BotTaskState::Cancelled).await;
+    release.notify_waiters();
 }
 
 #[tokio::test]

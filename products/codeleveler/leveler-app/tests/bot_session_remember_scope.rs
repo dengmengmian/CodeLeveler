@@ -585,6 +585,7 @@ async fn delegated_read_rechecks_recipient(
     let changed = ask_bots(
         client,
         BotRequest::GroupUpdate {
+            budget: None,
             group_id: group.id.clone(),
             expected_version: group.version,
             name: group.name,
@@ -628,6 +629,21 @@ async fn delegated_read_rechecks_recipient(
     };
     // The main fixture holds its last response for retries until cleared.
     server.clear().await;
+    let offset = server.request_bodies().await.len();
+    server
+        .push(tool_call_response(
+            "foreign",
+            "group_inspect",
+            json!({"group_id":"unrelated"}),
+        ))
+        .await;
+    server
+        .push(tool_call_response(
+            "lookup",
+            "group_inspect",
+            json!({"member_id":member.id,"history":true}),
+        ))
+        .await;
     server
         .push(tool_call_response(
             "delegate",
@@ -691,12 +707,78 @@ async fn delegated_read_rechecks_recipient(
         .unwrap();
     wait_turn_end(&mut events).await;
     wait_for_request(worker, 2).await;
+    let BotResponse::Group { group: observed } = ask_bots(
+        client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group query failed")
+    };
+    let aggregate = observed
+        .task_usage
+        .iter()
+        .find(|u| u.task_id == task.id)
+        .expect("root usage");
+    assert_eq!(
+        (
+            aggregate.handoffs,
+            aggregate.workers,
+            aggregate.active_workers
+        ),
+        (1, 1, 1)
+    );
+    assert!(
+        aggregate.usage.requests >= 3,
+        "root and Worker calls must both count: {aggregate:?}"
+    );
+    assert_eq!(observed.handoffs[0].group_version, Some(group.version));
+    assert!(observed.handoffs[0].request_id.is_some());
     update.config.knowledge_read.clear();
     expect_bot(ask_bots(client, set(assigned.config_version, update)).await);
     gate.notify_one();
     wait_for_request(worker, 4).await;
     let bodies = worker.request_bodies().await;
     client.send(ClientCommand::Quit).await.unwrap();
+    assert!(
+        bodies[0].contains("# Member SOUL") && !bodies[0].contains("# Sender SOUL"),
+        "the specialist must execute with the recipient's SOUL, without the sender's private brief"
+    );
+    let requests = server.request_bodies().await;
+    let requests = &requests[offset..];
+    let source = &requests[0];
+    let reply = |i: usize| {
+        let body: serde_json::Value = serde_json::from_str(&requests[i]).unwrap();
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(reply(1).contains("group_id"));
+    let discovery: serde_json::Value = serde_json::from_str(&reply(2)).unwrap();
+    assert_eq!(discovery["group_id"], group.id);
+    assert_eq!(discovery["members"].as_array().unwrap().len(), 1);
+    assert_eq!(discovery["members"][0]["id"], member.id.as_str());
+    assert!(discovery["history"].is_array());
+    assert!(source.contains(&group.id), "missing group identity");
+    assert!(!source.contains("# Member SOUL"));
+    assert!(source.contains("permitted_mcp"));
+    assert!(
+        source.contains("group_inspect"),
+        "group discovery is missing"
+    );
+    assert!(
+        !bodies[0].contains("group_inspect"),
+        "Worker inherited group discovery"
+    );
     assert!(bodies[1].contains("VISIBLE_NOTE_428"));
     assert!(
         !bodies[2].contains("REVOKED_NOTE_822"),

@@ -750,12 +750,12 @@ fn user_text(payload: &str) -> Option<(String, usize, Vec<leveler_model::StoredI
     if message.is_protocol_repair() {
         return None;
     }
-    // A runtime notice is harness context, never the person's input. Origin
+    // Runtime and domain notices are context, never the person's input. Origin
     // says so for every row written with one; the header and prefix checks
     // below still cover legacy rows and compaction summaries.
     if matches!(
         message.origin.as_ref(),
-        Some(leveler_model::TranscriptOrigin::RuntimeNotice { .. })
+        Some(TranscriptOrigin::RuntimeNotice { .. } | TranscriptOrigin::DomainNotice { .. })
     ) {
         return None;
     }
@@ -1063,6 +1063,25 @@ mod tests {
         SessionRecord, SessionRepository, TurnRepository,
     };
     use sha2::Digest;
+
+    #[test]
+    fn domain_notices_never_replay_as_user_input() {
+        for text in ["[BOT INTERNAL EVENT] ready", "工作完成", "ordinary text"] {
+            let payload =
+                |origin| serde_json::to_string(&Message::user(text.to_owned(), origin)).unwrap();
+            let notice = TranscriptOrigin::DomainNotice {
+                tag: "codeleveler.bot_worker_event"
+                    .to_string()
+                    .try_into()
+                    .unwrap(),
+            };
+            assert!(user_text(&payload(notice)).is_none());
+            assert_eq!(
+                user_text(&payload(TranscriptOrigin::UserInput)).unwrap().0,
+                text
+            );
+        }
+    }
 
     #[test]
     fn replayed_steer_ends_an_empty_continuation_before_the_next_answer() {

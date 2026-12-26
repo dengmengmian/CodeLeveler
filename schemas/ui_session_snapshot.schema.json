@@ -1264,6 +1264,19 @@
         "version"
       ],
       "properties": {
+        "budget": {
+          "description": "Defaults for future tasks. Existing tasks keep their original limits.",
+          "default": {
+            "max_duration_secs": 900,
+            "max_model_requests": 40,
+            "max_model_tokens": 1500000
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotAutomationBudget"
+            }
+          ]
+        },
         "created_at": {
           "type": "string"
         },
@@ -1316,6 +1329,12 @@
             "$ref": "#/definitions/SessionId"
           }
         },
+        "task_usage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupTaskUsage"
+          }
+        },
         "version": {
           "type": "integer",
           "format": "uint64",
@@ -1340,8 +1359,22 @@
             "null"
           ]
         },
+        "group_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "recipient": {
           "type": "string"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sender": {
           "type": "string"
@@ -1393,6 +1426,54 @@
         "collaborative",
         "leader"
       ]
+    },
+    "BotGroupTaskUsage": {
+      "description": "One aggregate per root task, independent of the number of handoffs.",
+      "type": "object",
+      "required": [
+        "active_workers",
+        "budget",
+        "elapsed_secs",
+        "exhausted",
+        "handoffs",
+        "task_id",
+        "usage",
+        "workers"
+      ],
+      "properties": {
+        "active_workers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "budget": {
+          "$ref": "#/definitions/BotAutomationBudget"
+        },
+        "elapsed_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "exhausted": {
+          "type": "boolean"
+        },
+        "handoffs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/definitions/BotAutomationUsage"
+        },
+        "workers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
     },
     "BotInteractionKind": {
       "type": "string",
@@ -2553,6 +2634,13 @@
           "default": [],
           "type": "array",
           "items": {
+            "type": "string"
+          }
+        },
+        "delivery_sha256": {
+          "description": "Declared delivery paths observed in the specialist workspace at settlement. A missing digest cannot attest a later revision.",
+          "type": "object",
+          "additionalProperties": {
             "type": "string"
           }
         },

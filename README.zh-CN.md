@@ -65,12 +65,21 @@ leveler
 
 新群默认手动指定。点群名可编辑成员职责和协作模式，职责留空时沿用 Bot 说明。自主协作允许成员发起任务交接，负责人协调仅允许选定的负责人发起。改名不改变身份。交接只在本群生效，由原任务的隔离 Worker 按所选成员的职责、模型和双方权限交集执行。需要检查具体代码时指定已提交的版本，未提交的修改不会自动进入隔离工作区。Worker 执行结束后仍需核验任务证据。
 
-在当前项目里用 `leveler bot list --json` 查到两个 Bot ID，分别设置 `DEV` 和 `QA`，再创建群组。将返回的群 ID 赋给 `GROUP` 后可以直接打开成员会话。
+在 `/bots` 选群后按 `w` 查看协作，用 ↑/↓ 选择交接，`r` 刷新，`t` 查看关联任务，`w` 查看对应 Worker。在任务或 Worker 详情按 `c` 并确认可请求取消。回到群组行按 `p` 再按 `y` 会切换到手动模式并清除负责人。修改模式、成员、职责或负责人会请求取消仍在执行的交接任务，用户已接管的 Worker 除外。
+
+模型可以在群会话中用 `group_inspect` 查询本群成员、职责和权限上限。指定 `member_id` 可查看某位成员，设置 `history=true` 可附带本群近期公开消息。
+
+在当前项目里用 `leveler bot list --json` 查到两个 Bot ID，分别设置 `DEV` 和 `QA`。创建群组后将返回的 `id` 和 `version` 分别赋给 `GROUP` 和 `VERSION`。下面的示例指定开发成员为负责人，并为新任务设置请求数阈值。
 
 ```sh
 leveler bot group create Release --member "$DEV" --member "$QA" --json
-leveler bot group chat "$GROUP" --member "$QA"
+leveler bot group update "$GROUP" --expected-version "$VERSION" --mode leader --leader "$DEV" --role "$QA=Review" --max-model-requests 20
+leveler bot group chat "$GROUP" --member "$DEV"
+leveler bot group handoffs "$GROUP" --json
+leveler bot group show "$GROUP" --json
 ```
+
+`group show` 的 `task_usage` 按根任务汇总用量。`group update` 还可通过 `--max-model-tokens` 和 `--max-duration-secs` 设置 Token 和时长阈值。已有任务沿用原预算。预算按已观测用量结算，在途请求可能超出阈值。
 
 Worker 只能访问创建时和当前 Bot 授权范围的交集。扩大 Bot 的知识权限不会给已有 Worker 增加权限。只读 Worker 不能写入知识库。
 

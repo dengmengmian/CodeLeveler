@@ -148,3 +148,198 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
     other.close().unwrap();
     assert!(host.app.bot_workspace_key().is_none());
 }
+
+#[tokio::test]
+async fn group_worker_results_are_bound_to_delivery_and_assignment() {
+    use leveler_client_protocol::bot::BotGroupMode;
+    let home = tempfile::tempdir().unwrap();
+    let owner = tempfile::tempdir().unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    let root = owner.path().canonicalize().unwrap();
+    let copy = isolated.path().canonicalize().unwrap();
+    let layout = leveler_project::Layout::from_parts(
+        root.clone(),
+        home.path().join("config"),
+        home.path().join("state"),
+    );
+    let host = InProcessRuntimeClient::new(
+        Arc::new(crate::Application::assemble_for_home(layout).unwrap()),
+        leveler_model::ModelRef::parse("mock/m").unwrap(),
+        leveler_execution::PermissionProfile::RequestApproval,
+        false,
+    );
+    let store = host.bot_store().unwrap();
+    let workspace = root.to_str().unwrap();
+    let config = BotConfig {
+        workspace: workspace.into(),
+        model: None,
+        permission_mode: PermissionProfile::RequestApproval,
+        allowed_tools: vec!["read".into(), "worker_create".into()],
+        allowed_skills: vec![],
+        allowed_mcp: vec![],
+        knowledge_read: vec![],
+        knowledge_write: vec![],
+    };
+    let bot = store
+        .create_with_receipt("Creator", "", config.clone(), None, USER_ACTOR, None)
+        .unwrap()
+        .0;
+    let peer = store
+        .create_with_receipt("Reviewer", "", config.clone(), None, USER_ACTOR, None)
+        .unwrap()
+        .0;
+    let id = store
+        .create_group(
+            workspace,
+            &CommandId::generate(),
+            "Team",
+            &[bot.id.clone(), peer.id.clone()],
+        )
+        .unwrap();
+    let sid = SessionId::generate();
+    store.bind_group_session(&id, &bot.id, &sid).unwrap();
+    let mut group = host.app.local_group(&id).unwrap();
+    group.mode = BotGroupMode::Collaborative;
+    store.update_group(&mut group, workspace).unwrap();
+    let (delegation, _) = host
+        .app
+        .resolve_delegation(&id, &sid, &bot.id, &peer.id)
+        .unwrap();
+    let check = BotTaskAcceptance {
+        id: "deliver".into(),
+        description: "deliver".into(),
+        check: Some(BotTaskCheck::WorkspaceFile {
+            path: "file.py".into(),
+            min_bytes: 1,
+        }),
+    };
+    let task = store
+        .insert_task_with_receipt(
+            &bot.id,
+            "Deliver",
+            "",
+            &[check],
+            Some(workspace),
+            Some(&sid),
+            USER_ACTOR,
+            None,
+        )
+        .unwrap()
+        .0;
+    let make = |n: usize| NewBotWorker {
+        id: BotWorkerId::generate(),
+        bot_id: bot.id.clone(),
+        task_id: task.id.clone(),
+        title: "Review".into(),
+        brief: "Read file.py".into(),
+        session_request_id: format!("session-{n}"),
+        workspace_kind: BotWorkerWorkspaceKind::Directory,
+        workspace_path: copy.to_str().unwrap().into(),
+        workspace_managed: false,
+        workspace_branch: None,
+        workspace_base_ref: None,
+        workspace_base_commit: None,
+        workspace_repo: None,
+        model: None,
+        permission_mode: config.permission_mode,
+        config_snapshot: config.clone(),
+        read_only: true,
+        timeout_secs: None,
+        created_by: format!("bot:{}", bot.id),
+        create_request_id: Some(format!("dispatch-{n}")),
+        create_fingerprint: Some(format!("fingerprint-{n}")),
+    };
+    let new = make(0);
+    let receipt = Some(("dispatch-0", "fingerprint-0"));
+    let (worker, created) = store
+        .insert_worker_with_receipt(&new, Some(&delegation), receipt)
+        .unwrap();
+    assert!(created);
+    assert!(
+        store
+            .insert_worker_with_receipt(&make(1), Some(&delegation), None)
+            .is_err()
+    );
+    for path in [&root, &copy] {
+        std::fs::write(path.join("file.py"), "old").unwrap()
+    }
+    host.settle_worker_outcome(
+        &store,
+        &worker,
+        None,
+        BotWorkerState::Completed,
+        "completed".into(),
+        None,
+        None,
+        vec![],
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let proof = BotTaskEvidence::Worker {
+        worker_id: worker.id.clone(),
+    };
+    host.verify_task_evidence(&store, &bot, &task, &proof)
+        .await
+        .unwrap();
+    // Replacing both files after the test must not retroactively validate the new revision.
+    for path in [&root, &copy] {
+        std::fs::write(path.join("file.py"), "new").unwrap()
+    }
+    assert!(
+        host.verify_task_evidence(&store, &bot, &task, &proof)
+            .await
+            .is_err(),
+        "old Worker result accepted new content"
+    );
+    for n in 1..8 {
+        let (w, _) = store
+            .insert_worker_with_receipt(&make(n), Some(&delegation), None)
+            .unwrap();
+        host.settle_worker_outcome(
+            &store,
+            &w,
+            None,
+            BotWorkerState::Completed,
+            "completed".into(),
+            None,
+            None,
+            vec![],
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        host.verify_task_evidence(
+            &store,
+            &bot,
+            &task,
+            &BotTaskEvidence::Worker { worker_id: w.id },
+        )
+        .await
+        .unwrap();
+    }
+    assert!(
+        store
+            .insert_worker_with_receipt(&make(8), None, None)
+            .is_err()
+    );
+    let (replayed, created) = store
+        .insert_worker_with_receipt(&new, Some(&delegation), receipt)
+        .unwrap();
+    assert!(!created);
+    assert_eq!(replayed.id, worker.id);
+    group.name = "Renamed".into();
+    store.update_group(&mut group, workspace).unwrap();
+    assert!(store.delegated_worker(&worker.id).unwrap().is_some());
+    for mode in [BotGroupMode::Manual, BotGroupMode::Collaborative] {
+        group.mode = mode;
+        store.update_group(&mut group, workspace).unwrap();
+        assert!(store.delegated_worker(&worker.id).is_err());
+    }
+}

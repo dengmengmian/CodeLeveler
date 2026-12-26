@@ -143,7 +143,14 @@ async fn group_replay_and_home_isolation() {
     duplicate["members"] = json!([ids[0], ids[0]]);
     assert_eq!(query(&client, duplicate).await["code"], "invalid");
     let update = json!({"type":"group_update","group_id":group,"expected_version":1,"name":"Team 2","members":[ids[0],ids[2]],"mode":"leader","leader":ids[0],"roles":{(ids[2].as_str().unwrap()):"QA"}});
+    let mut invalid = update.clone();
+    invalid["budget"] = json!({"max_model_requests": 0});
+    assert_eq!(query(&client, invalid).await["code"], "invalid");
+    let mut update = update;
+    update["budget"] = json!({"max_model_requests": 7});
     let revised = query(&client, update.clone()).await;
+    assert_eq!(revised["group"]["budget"]["max_model_requests"], 7);
+    assert_eq!(revised["group"]["budget"]["max_duration_secs"], 900);
     assert_eq!(revised["group"]["version"], 2, "{revised}");
     assert_eq!(query(&other, update).await["code"], "conflict");
     assert_eq!(query(&client, open(&ids[1])).await["code"], "not_found");

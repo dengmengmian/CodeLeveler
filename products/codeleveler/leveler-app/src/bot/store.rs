@@ -885,6 +885,7 @@ impl BotStore {
         )?;
         ensure_bot_command_columns(&conn)?;
         ensure_automation_schema(&conn)?;
+        super::groups::ensure_group_columns(&conn)?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),

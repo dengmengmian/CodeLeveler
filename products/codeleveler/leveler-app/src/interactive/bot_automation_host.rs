@@ -116,7 +116,9 @@ fn validate_text(
     Ok(trimmed.to_owned())
 }
 
-fn validate_budget(budget: &BotAutomationBudget) -> Result<BotAutomationBudget, BotError> {
+pub(super) fn validate_budget(
+    budget: &BotAutomationBudget,
+) -> Result<BotAutomationBudget, BotError> {
     if budget.max_duration_secs == 0 || budget.max_duration_secs > BOT_AUTOMATION_MAX_DURATION_SECS
     {
         return Err(BotError::invalid(format!(

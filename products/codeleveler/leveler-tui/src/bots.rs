@@ -691,12 +691,12 @@ pub fn wheel(state: &mut AppState, notches: isize) {
     } else {
         state.bots.selected += notches as usize;
     }
-    state.bots.session_selected = 0;
+    state.bots.select_default_recipient();
 }
 
 pub fn select_row(state: &mut AppState, key: &str) {
     select_by_id(state, key);
-    state.bots.session_selected = 0;
+    state.bots.select_default_recipient();
 }
 
 pub fn back(state: &mut AppState) {
@@ -747,13 +747,13 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Up | KeyCode::Char('k') => {
             state.bots.selected = state.bots.selected.saturating_sub(1);
-            state.bots.session_selected = 0;
+            state.bots.select_default_recipient();
             Vec::new()
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if state.bots.selected + 1 < state.bots.len() {
                 state.bots.selected += 1;
-                state.bots.session_selected = 0;
+                state.bots.select_default_recipient();
             }
             Vec::new()
         }

@@ -345,6 +345,14 @@ impl BotStore {
             ],
         )?;
         if let Some(session) = execution_session_id {
+            tx.execute(
+                "UPDATE bot_tasks SET group_budget_json=(
+                  SELECT coalesce(s.budget_json,'{}') FROM bot_group_members m
+                  LEFT JOIN bot_group_settings s ON m.group_id=s.group_id
+                  WHERE m.session_id=?2 AND m.bot_id=?3 AND m.position>=0)
+                WHERE id=?1",
+                params![id.as_str(), session.as_str(), bot_id.as_str()],
+            )?;
             let (chain, depth, origin, automation) =
                 super::automation_store::session_chain(&tx, session)?;
             if let Some(run_id) = origin {
@@ -1051,37 +1059,30 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    pub fn active_worker_counts(
-        &self,
-        bot_id: &BotId,
-        task_id: &BotTaskId,
-    ) -> Result<(usize, usize, usize), BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = "state IN ('created', 'preparing', 'running', 'waiting_user')";
-        let for_bot: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE bot_id = ?1 AND {active}"),
-            params![bot_id.as_str()],
-            |row| row.get(0),
+    fn check_worker_concurrency(
+        conn: &rusqlite::Connection,
+        bot: &BotId,
+        task: &BotTaskId,
+    ) -> Result<(), BotError> {
+        use leveler_client_protocol::bot_work::{
+            BOT_WORKER_MAX_ACTIVE_GLOBAL, BOT_WORKER_MAX_ACTIVE_PER_BOT,
+            BOT_WORKER_MAX_ACTIVE_PER_TASK,
+        };
+        let (global, owner, root): (usize, usize, usize) = conn.query_row(
+            "SELECT count(*),count(*) FILTER(WHERE bot_id=?1),count(*) FILTER(WHERE task_id=?2)
+               FROM bot_workers WHERE state IN ('created','preparing','running','waiting_user')",
+            params![bot.as_str(), task.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let for_task: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE task_id = ?1 AND {active}"),
-            params![task_id.as_str()],
-            |row| row.get(0),
-        )?;
-        let global: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE {active}"),
-            [],
-            |row| row.get(0),
-        )?;
-        Ok((
-            for_bot.max(0) as usize,
-            for_task.max(0) as usize,
-            global.max(0) as usize,
-        ))
+        if global >= BOT_WORKER_MAX_ACTIVE_GLOBAL
+            || owner >= BOT_WORKER_MAX_ACTIVE_PER_BOT
+            || root >= BOT_WORKER_MAX_ACTIVE_PER_TASK
+        {
+            return Err(BotError::blocked(format!(
+                "Worker concurrency limit reached (Bot {owner}/{BOT_WORKER_MAX_ACTIVE_PER_BOT}, task {root}/{BOT_WORKER_MAX_ACTIVE_PER_TASK}, host {global}/{BOT_WORKER_MAX_ACTIVE_GLOBAL}); wait for a Worker to settle or cancel one first"
+            )));
+        }
+        Ok(())
     }
 
     pub fn has_active_shared_worker(&self, bot_id: &BotId) -> Result<bool, BotError> {
@@ -1226,6 +1227,8 @@ impl BotStore {
             }
         }
         Self::check_run_capacity(&tx, &new.task_id)?;
+        Self::check_group_capacity(&tx, &new.task_id, None)?;
+        Self::check_worker_concurrency(&tx, &new.bot_id, &new.task_id)?;
         tx.execute(
             "INSERT INTO bot_workers(id, bot_id, task_id, title, brief, session_id, \
              session_request_id, workspace_kind, workspace_path, workspace_branch, \
@@ -1410,6 +1413,14 @@ impl BotStore {
             ));
         }
         let next_state = patch.state.unwrap_or(old_state);
+        if old_state.is_settled() && next_state.is_active() {
+            let (bot, task): (String, String) = tx.query_row(
+                "SELECT bot_id,task_id FROM bot_workers WHERE id=?1",
+                [id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Self::check_worker_concurrency(&tx, &BotId::new(bot), &BotTaskId::new(task))?;
+        }
         let next_started = patch
             .started
             .then(|| started_at.clone().unwrap_or_else(|| now.clone()))
@@ -1484,6 +1495,10 @@ impl BotStore {
                 i64::from(patch.clear_cancel_reason),
             ],
         )?;
+        if patch.takeover.as_ref().is_some_and(Option::is_some) && old_state.is_settled() {
+            tx.execute("UPDATE bot_workers SET group_usage_until=coalesce(group_usage_until,?2) WHERE id=?1
+             AND task_id IN (SELECT id FROM bot_tasks WHERE group_budget_json IS NOT NULL)",params![id.as_str(),now])?;
+        }
         if let Some((actor, action, detail)) = audit {
             tx.execute(
                 "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
@@ -1558,6 +1573,9 @@ impl BotStore {
         }
         tx.execute(
             "UPDATE bot_workers SET state = ?2, result_json = ?3, version = version + 1, \
+             group_usage_until = CASE WHEN takeover_by IS NOT NULL AND task_id IN
+                (SELECT id FROM bot_tasks WHERE group_budget_json IS NOT NULL) THEN coalesce(group_usage_until,?4)
+                ELSE group_usage_until END,
              updated_at = ?4, started_at = COALESCE(started_at, ?4), finished_at = ?4 \
              WHERE id = ?1 AND version = ?5",
             params![
@@ -1642,12 +1660,21 @@ impl BotStore {
         command_request_id: Option<&str>,
     ) -> Result<BotWorkerAttemptRecord, BotError> {
         let attempt_id = format!("{}-a{attempt}", worker_id.as_str());
-        let conn = self
+        let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if attempt > 1 {
+            let (task,controlled,existing):(String,bool,bool)=tx.query_row(
+                "SELECT task_id,takeover_by IS NOT NULL, EXISTS(SELECT 1 FROM bot_worker_attempts WHERE attempt_id=?2)
+                 FROM bot_workers WHERE id=?1",params![worker_id.as_str(),attempt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            if !controlled && !existing {
+                Self::check_group_capacity(&tx, &BotTaskId::new(task), Some(worker_id))?;
+            }
+        }
+        tx.execute(
             "INSERT INTO bot_worker_attempts(attempt_id, worker_id, attempt, request_id, state, \
              outcome, baseline_sequence, baseline_turn_ordinal, turn_ordinal, \
              baseline_message_count, instruction, submitted_at, settled_at, error, result_json, \
@@ -1665,6 +1692,7 @@ impl BotStore {
                 command_request_id
             ],
         )?;
+        tx.commit()?;
         drop(conn);
         self.worker_attempt(&attempt_id)?
             .ok_or_else(|| BotError::internal("attempt row disappeared after insert"))
@@ -1935,7 +1963,11 @@ impl BotStore {
         for id in ids {
             changed += tx.execute(
                 "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?2, \
-                 updated_at = ?3 WHERE id = ?1 AND state = 'pending'",
+                 updated_at = ?3 WHERE id = ?1 AND state = 'pending' AND NOT EXISTS (
+                  SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id=w.task_id
+                  JOIN bot_group_members m ON m.session_id=t.execution_session_id
+                  WHERE w.id=bot_events.worker_id AND (w.takeover_by IS NOT NULL
+                  OR t.cancel_requested=1 OR t.group_exhausted_at IS NOT NULL OR m.position<0))",
                 params![id, request_id, now],
             )?;
         }

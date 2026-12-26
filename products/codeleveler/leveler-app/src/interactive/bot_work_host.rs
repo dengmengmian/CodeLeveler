@@ -411,10 +411,18 @@ impl InProcessRuntimeClient {
             .strip_prefix("bot:")
             .map(BotId::new)
             .ok_or_else(|| BotError::blocked("missing Bot identity"))?;
-        if let Some(id) = store.group_for_session(session)?
-            && self.app.local_group(&id)?.sessions.get(&bot) != Some(session)
-        {
-            return Err(BotError::blocked("group membership has changed"));
+        if let Some(id) = store.group_for_session(session)? {
+            if self.app.local_group(&id)?.sessions.get(&bot) != Some(session) {
+                return Err(BotError::blocked("group membership has changed"));
+            }
+            if matches!(&request, BotRequest::TaskCreate { .. }) {
+                let db = self
+                    .app
+                    .open_database()
+                    .await
+                    .map_err(|e| BotError::internal(e.to_string()))?;
+                store.require_user_group_root(&db, session).await?;
+            }
         }
         let visible = store.visible_work(&bot, session, &request)?;
         if matches!(
@@ -727,7 +735,7 @@ impl InProcessRuntimeClient {
             self.validate_direct_task_session(&store, &record, session)
                 .await?;
         }
-        let (task, _created) = store.insert_task_with_receipt(
+        let (task, created) = store.insert_task_with_receipt(
             &record.id,
             &title,
             &description,
@@ -742,6 +750,18 @@ impl InProcessRuntimeClient {
                 .zip(fingerprint.as_deref())
                 .map(|(id, fingerprint)| (id.as_str(), fingerprint)),
         )?;
+        if created
+            && !is_human(actor)
+            && let Some(sid) = &task.execution_session_id
+            && store.group_for_session(sid)?.is_some()
+        {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|e| BotError::internal(e.to_string()))?;
+            store.bind_group_turn(&db, sid, &task.id).await?;
+        }
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
             task: Box::new(self.build_task_view(&store, &record, &task).await?),
@@ -1320,6 +1340,19 @@ impl InProcessRuntimeClient {
             .into_iter()
             .filter(|worker| worker.state.is_active())
             .collect();
+        // Reject the entire cascade before publishing cancellation. A later
+        // takeover changes the Worker version checked by request_worker_cancel.
+        if !is_human(actor)
+            && let Some(worker) = active.iter().find(|worker| worker.takeover_by.is_some())
+        {
+            return Err(BotError::conflict(
+                format!(
+                    "Worker {} is under user control; the Bot cannot cancel its task",
+                    worker.id
+                ),
+                Some(task.version),
+            ));
+        }
         let reason_text = reason.unwrap_or_else(|| "task cancelled".to_owned());
         let updated = if active.is_empty() {
             let updated = store.transition_task(
@@ -1442,6 +1475,43 @@ impl InProcessRuntimeClient {
                 .await?;
         }
         Ok(())
+    }
+
+    // A group conversation is shared across user requests. Charge its
+    // attributed turns only, and stop only work owned by this task.
+    async fn group_budget_exhausted(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        task: &BotTaskRecord,
+        bind: bool,
+    ) -> Result<bool, BotError> {
+        let Some(source) = task.execution_session_id.as_ref() else {
+            return Ok(false);
+        };
+        if task.origin_run_id.is_some() || store.group_for_session(source)?.is_none() {
+            return Ok(false);
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|e| BotError::internal(e.to_string()))?;
+        if bind {
+            store.bind_group_turn(&db, source, &task.id).await?;
+        }
+        if !store.group_usage(&db, &task.id).await?.exhausted {
+            return Ok(false);
+        }
+        store.mark_group_exhausted(&task.id)?;
+        store.ignore_events_for_task(&task.id)?;
+        for worker in store.workers_for_task(&task.id)? {
+            if worker.state.is_active() && worker.takeover_by.is_none() && !worker.cancel_requested
+            {
+                self.request_worker_cancel(store, &worker, "group_budget_exhausted", "host")
+                    .await?;
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) async fn delegate_worker(
@@ -1614,17 +1684,13 @@ impl InProcessRuntimeClient {
         if let Some(run) = task.origin_run_id.as_deref() {
             self.require_dispatchable_run(&store, run).await?;
         }
-        // Concurrency bounds apply only to a genuinely new Worker.
-        let (bot_active, task_active, global_active) =
-            store.active_worker_counts(&record.id, &create.task_id)?;
-        if bot_active >= leveler_client_protocol::bot_work::BOT_WORKER_MAX_ACTIVE_PER_BOT
-            || task_active >= leveler_client_protocol::bot_work::BOT_WORKER_MAX_ACTIVE_PER_TASK
-            || global_active >= leveler_client_protocol::bot_work::BOT_WORKER_MAX_ACTIVE_GLOBAL
+        if self
+            .group_budget_exhausted(&store, &task, !is_human(actor))
+            .await?
         {
-            return Err(BotError::blocked(format!(
-                "Worker concurrency limit reached (Bot {bot_active}/4, task {task_active}/4, host {global_active}/8); wait for a Worker to settle or cancel one first"
-            )));
+            return Err(BotError::blocked("group task budget exhausted"));
         }
+        // The store checks concurrency in the Worker insertion transaction.
         if matches!(create.workspace, BotWorkerWorkspaceRequest::Shared)
             && store.has_active_shared_worker(&record.id)?
         {
@@ -1638,11 +1704,18 @@ impl InProcessRuntimeClient {
             .resolve_worker_workspace(&record, &bot_workspace, &create, actor, &worker_id)
             .await?;
         let snapshot = match &delegation {
-            Some(d) => crate::bot::policy::effective_worker_config(
-                &record.config,
-                &d.recipient.config,
-                create.read_only,
-            ),
+            Some(d) => {
+                store.read_soul(&d.recipient)?;
+                let mut config = crate::bot::policy::effective_worker_config(
+                    &record.config,
+                    &d.recipient.config,
+                    create.read_only,
+                );
+                // An unset member model follows the host default, including
+                // when the task owner explicitly selected another provider.
+                config.model = d.recipient.config.model.clone();
+                config
+            }
             None => record.config.clone(),
         };
         let mode = snapshot.permission_mode;
@@ -1887,6 +1960,20 @@ impl InProcessRuntimeClient {
             return Ok(BotResponse::Worker {
                 worker: Box::new(self.build_worker_view(&store, &worker_now).await?),
             });
+        }
+        // Takeover changes cancellation and attribution, never membership.
+        if let Some((group, source, target)) = store.delegated_worker(&fresh.id)? {
+            self.app
+                .resolve_delegation(&group, &source, &record.id, &target)?;
+        }
+        if fresh.takeover_by.is_none() {
+            let task = require_task(&store, &record.id, &fresh.task_id)?;
+            if self
+                .group_budget_exhausted(&store, &task, !is_human(actor))
+                .await?
+            {
+                return Err(BotError::blocked("group task budget exhausted"));
+            }
         }
         // A Pending receipt with the worker already Preparing or Running is a
         // resumed command; advance the existing attempt instead of adding one.
@@ -2657,6 +2744,54 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
+    fn verify_group_delivery(
+        &self,
+        store: &crate::bot::BotStore,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+        worker: &BotWorkerRecord,
+    ) -> Result<(), BotError> {
+        if store.delegated_worker(&worker.id)?.is_none() {
+            return Ok(());
+        }
+        for item in &task.acceptance {
+            let (path, delivery) = match &item.check {
+                Some(BotTaskCheck::WorkspaceFile { path, .. }) => (
+                    path,
+                    verify_file_in_workspace(
+                        &self.direct_workspace_root(record, task)?,
+                        path,
+                        "the task main workspace",
+                    ),
+                ),
+                Some(BotTaskCheck::DeliverableFile {
+                    worker_id, path, ..
+                }) => {
+                    let source = store
+                        .worker(worker_id)?
+                        .filter(|w| w.task_id == task.id && !w.dismissed)
+                        .ok_or_else(|| BotError::blocked("delivery Worker unavailable"))?;
+                    (path, verify_workspace_file(&source, path))
+                }
+                _ => continue,
+            };
+            let delivery = delivery.map_err(BotError::blocked)?;
+            let tested = worker
+                .result
+                .as_ref()
+                .and_then(|r| r.get("delivery_sha256"))
+                .and_then(|files| files.get(path))
+                .and_then(serde_json::Value::as_str);
+            if tested != Some(&delivery.sha256) {
+                return Err(BotError::blocked(format!(
+                    "Worker {} has no matching settled version for {path}; verify the current delivery in a new attempt",
+                    worker.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     async fn verify_task_evidence(
         &self,
         store: &Arc<crate::bot::BotStore>,
@@ -2691,6 +2826,7 @@ impl InProcessRuntimeClient {
                         }
                     )));
                 }
+                self.verify_group_delivery(store, record, task, &worker)?;
                 Ok(BotTaskEvidenceView {
                     kind: "worker".into(),
                     worker_id: Some(worker_id.clone()),
@@ -2812,6 +2948,7 @@ impl InProcessRuntimeClient {
                     return Ok(fail(format!("Worker {worker_id} was dismissed")));
                 }
                 if worker.state == BotWorkerState::Completed && worker.result.is_some() {
+                    self.verify_group_delivery(store, record, task, &worker)?;
                     Ok(pass(format!(
                         "Worker {} reached a Runtime success terminal",
                         worker.id
@@ -4415,7 +4552,27 @@ impl InProcessRuntimeClient {
                 .await;
         }
         let inspection = self.inspect_workspace(worker).await;
+        let mut delivery_sha256 = std::collections::BTreeMap::new();
+        // Keep settlement possible even when an assignment was revoked or a
+        // declared file is missing. Missing proof fails closed at acceptance.
+        if state == BotWorkerState::Completed
+            && worker.takeover_by.is_none()
+            && matches!(store.delegated_worker(&worker.id), Ok(Some(_)))
+        {
+            let task = require_task(store, &worker.bot_id, &worker.task_id)?;
+            for item in &task.acceptance {
+                if let Some(
+                    BotTaskCheck::WorkspaceFile { path, .. }
+                    | BotTaskCheck::DeliverableFile { path, .. },
+                ) = &item.check
+                    && let Ok(file) = verify_workspace_file(worker, path)
+                {
+                    delivery_sha256.insert(path.clone(), file.sha256);
+                }
+            }
+        }
         let result = BotWorkerResultView {
+            delivery_sha256,
             worker_id: worker.id.clone(),
             task_id: worker.task_id.clone(),
             attempt: attempt.map_or(worker.attempt, |attempt| attempt.attempt),
@@ -4836,7 +4993,24 @@ impl InProcessRuntimeClient {
         };
         match store.active_workers(&workspace) {
             Ok(active) => {
+                let mut observed = HashSet::new();
                 for worker in active {
+                    if worker.takeover_by.is_none() && !worker.cancel_requested {
+                        if observed.insert(worker.task_id.clone())
+                            && let Ok(Some(task)) = store.task(&worker.task_id)
+                            && let Err(error) =
+                                self.group_budget_exhausted(&store, &task, false).await
+                        {
+                            tracing::warn!(%error,"could not reconcile group budget");
+                        }
+                        if let Err(BotError::Blocked(reason)) = store.delegated_worker(&worker.id)
+                            && let Err(error) = self
+                                .request_worker_cancel(&store, &worker, &reason, "host")
+                                .await
+                        {
+                            tracing::warn!(%error,"could not cancel expired group assignment");
+                        }
+                    }
                     match self.reconcile_worker(&store, &worker.id).await {
                         Ok(Some(updated)) => {
                             if updated.state.is_active()
@@ -5009,7 +5183,7 @@ impl InProcessRuntimeClient {
 
     async fn deliver_event_batch(
         self: &Arc<Self>,
-        store: &crate::bot::BotStore,
+        store: &Arc<crate::bot::BotStore>,
         bot: &BotRecord,
         main_session: SessionId,
         events: Vec<BotEventRecord>,
@@ -5035,7 +5209,22 @@ impl InProcessRuntimeClient {
                 .first()
                 .map(|id| format!("[bot-event:{id}]"))
                 .unwrap_or_default();
-            let delivered = self.session_has_marker(&main_session, &marker).await?;
+            let delivered = if store.group_for_session(&main_session)?.is_some() {
+                let first = events
+                    .iter()
+                    .find(|e| request_id == format!("bot-event-{}", e.id))
+                    .ok_or_else(|| BotError::blocked("missing group notification identity"))?;
+                let db = self
+                    .app
+                    .open_database()
+                    .await
+                    .map_err(|e| BotError::internal(e.to_string()))?;
+                store
+                    .recover_group_wake(&db, &main_session, &first.id, &first.task_id)
+                    .await?
+            } else {
+                self.session_has_marker(&main_session, &marker).await?
+            };
             if delivered {
                 store.mark_events_delivered(&request_id)?;
             } else {
@@ -5071,6 +5260,26 @@ impl InProcessRuntimeClient {
         for event in events {
             match store.task(&event.task_id)? {
                 Some(task) if !task.state.is_terminal() && !task.cancel_requested => {
+                    if matches!(&origin, TranscriptOrigin::DomainNotice { .. }) {
+                        let expired = if let Some(worker) = &event.worker_id {
+                            match store.delegated_worker(worker) {
+                                Ok(_) => store
+                                    .worker(worker)?
+                                    .is_none_or(|w| w.takeover_by.is_some()),
+                                Err(BotError::Blocked(_)) => true,
+                                Err(error) => return Err(error),
+                            }
+                        } else {
+                            false
+                        };
+                        if expired {
+                            store.ignore_group_event(&event.id)?;
+                            continue;
+                        }
+                        if self.group_budget_exhausted(store, &task, false).await? {
+                            continue;
+                        }
+                    }
                     if event.state == "pending" || retry.contains(&event.id) {
                         deliverable.push(event);
                     }
@@ -5091,6 +5300,11 @@ impl InProcessRuntimeClient {
         {
             self.ensure_session_watcher(&main_session);
             return Ok(());
+        }
+        let grouped = matches!(&origin, TranscriptOrigin::DomainNotice { .. });
+        if grouped {
+            let root = deliverable[0].task_id.clone();
+            deliverable.retain(|event| event.task_id == root);
         }
         let ids: Vec<String> = deliverable.iter().map(|event| event.id.clone()).collect();
         let request_id = format!("bot-event-{}", ids[0]);
@@ -5157,6 +5371,16 @@ impl InProcessRuntimeClient {
                     "LEVELER_TEST_AFTER_BOT_WAKE_ADMITTED_BARRIER",
                     b"after_bot_wake\n",
                 );
+                if grouped {
+                    let db = self
+                        .app
+                        .open_database()
+                        .await
+                        .map_err(|e| BotError::internal(e.to_string()))?;
+                    store
+                        .bind_group_turn(&db, &main_session, &deliverable[0].task_id)
+                        .await?;
+                }
                 store.mark_events_delivered(&request_id)?;
                 self.ensure_session_watcher(&main_session);
             }

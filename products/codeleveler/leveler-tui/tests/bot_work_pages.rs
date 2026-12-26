@@ -165,6 +165,7 @@ fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
         pending_count: 0,
         runtime_state: BotRuntimeState::Running,
         result: Some(Box::new(BotWorkerResultView {
+            delivery_sha256: Default::default(),
             worker_id: BotWorkerId::new("bworker_1"),
             task_id: BotTaskId::new("btask_1"),
             attempt: 2,
@@ -593,5 +594,35 @@ fn worker_scope_rejects_invalid_directory_and_requires_confirmation() {
     assert!(!create.read_only);
     assert!(
         matches!(create.workspace,leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Directory{path} if path=="/tmp/selected")
+    );
+}
+
+#[test]
+fn refresh_cannot_retarget_a_pending_worker_cancellation() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-workers bot_alpha");
+    let (query, _) = manage_request(&effects).unwrap();
+    let first = worker(BotWorkerState::Running, "bot");
+    let mut second = first.clone();
+    second.id = "bworker_2".into();
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Workers {
+            workers: vec![first.clone(), second.clone()],
+        },
+    );
+    let (refresh, _) = manage_request(&press(&mut state, KeyCode::Char('r'))).unwrap();
+    press(&mut state, KeyCode::Char('c'));
+    apply_response(
+        &mut state,
+        refresh,
+        BotResponse::Workers {
+            workers: vec![second, first],
+        },
+    );
+    let (_, request) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    assert!(
+        matches!(request,BotRequest::WorkerCancel {worker_id,..} if worker_id.as_str()=="bworker_1")
     );
 }

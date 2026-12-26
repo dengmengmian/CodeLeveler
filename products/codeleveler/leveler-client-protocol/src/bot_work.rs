@@ -489,6 +489,10 @@ pub struct BotWorkerWorkspaceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotWorkerResultView {
+    /// Declared delivery paths observed in the specialist workspace at
+    /// settlement. A missing digest cannot attest a later revision.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub delivery_sha256: std::collections::BTreeMap<String, String>,
     pub worker_id: BotWorkerId,
     pub task_id: BotTaskId,
     pub attempt: u32,
