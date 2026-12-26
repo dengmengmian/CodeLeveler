@@ -5256,8 +5256,882 @@
               ]
             }
           }
+        },
+        {
+          "description": "Create a persistent business task owned by this Bot.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "create",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "create": {
+              "$ref": "#/definitions/BotTaskCreate"
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_create"
+              ]
+            }
+          }
+        },
+        {
+          "description": "List a Bot's business tasks.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "include_closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_list"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Show one task with its linked Workers and pending interactions.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_get"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Replace title/description/acceptance under the observed version.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "task_id",
+            "type",
+            "update"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_update"
+              ]
+            },
+            "update": {
+              "$ref": "#/definitions/BotTaskUpdate"
+            }
+          }
+        },
+        {
+          "description": "Start a Planned task.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_start"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Apply a typed non-terminal business state transition.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "state",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/definitions/BotTaskState"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_set_state"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Verify structured evidence and close the task as Done.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "evidence": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotTaskEvidence"
+              }
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_complete"
+              ]
+            },
+            "user_acceptance": {
+              "description": "Trusted local user explicit acceptance of manual requirements.",
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "description": "Cancel the task and every active Worker it owns.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_cancel"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Reopen a Done or Failed task as Planned (workers stay historical).",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "expected_version",
+            "task_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_reopen"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Create an independent Worker for this task.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "create",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "create": {
+              "$ref": "#/definitions/BotWorkerCreate"
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_create"
+              ]
+            }
+          }
+        },
+        {
+          "description": "List this Bot's Workers, optionally filtered to one task.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "include_closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_list"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Show one Worker with its durable state and result projection.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_get"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Return the latest Worker result record.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_result"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Continue the same Worker in its existing root session as a new attempt.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "content",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string"
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_continue"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Request Runtime cancellation of the active Worker turn.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_cancel"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Bounded wait until any listed Worker reaches a terminal state or time out. Never starts a model turn.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_ids"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 0,
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_wait"
+              ]
+            },
+            "worker_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "description": "Trusted local user takes over or releases control of a Worker.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "release": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_takeover"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Exclude a settled Worker from this task's completion requirements.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "reason",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_dismiss"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Release a Worker's host-owned workspace after safety checks.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type",
+            "worker_id"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "discard_changes": {
+              "default": false,
+              "type": "boolean"
+            },
+            "expected_version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_cleanup"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
         }
       ]
+    },
+    "BotTaskAcceptance": {
+      "type": "object",
+      "required": [
+        "description",
+        "id"
+      ],
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotTaskCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "BotTaskCheck": {
+      "description": "Structured acceptance requirement of a BotTask.",
+      "oneOf": [
+        {
+          "description": "The referenced Worker settled with a Runtime success terminal.",
+          "type": "object",
+          "required": [
+            "kind",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "worker_completed"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A regular file exists inside the referenced Worker's workspace.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "deliverable_file"
+              ]
+            },
+            "min_bytes": {
+              "default": 1,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "path": {
+              "description": "Workspace-relative path; absolute paths and escapes are refused.",
+              "type": "string"
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.",
+          "type": "object",
+          "required": [
+            "description",
+            "kind"
+          ],
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "manual"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "BotTaskCreate": {
+      "type": "object",
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "acceptance": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotTaskAcceptance"
+          }
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Optional task workspace for non-git/directory work. Trusted local user input only; a Bot model tool cannot choose an arbitrary path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotTaskEvidence": {
+      "description": "Concrete evidence offered with a completion request. The host verifies every reference mechanically before it can move a task to Done.",
+      "oneOf": [
+        {
+          "description": "The referenced Worker settled successfully.",
+          "type": "object",
+          "required": [
+            "kind",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "worker"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A file exists in the referenced Worker's workspace.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "file"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "BotTaskState": {
+      "description": "Business lifecycle of a BotTask. This is a Bot-domain fact; it is never derived from a Worker terminal, a Runtime Task outcome or model prose.",
+      "oneOf": [
+        {
+          "description": "Created, no work started yet.",
+          "type": "string",
+          "enum": [
+            "planned"
+          ]
+        },
+        {
+          "description": "Work is in progress (a Worker is active or the Bot is executing the task).",
+          "type": "string",
+          "enum": [
+            "working"
+          ]
+        },
+        {
+          "description": "No Worker is active; results are ready for coordination/verification.",
+          "type": "string",
+          "enum": [
+            "waiting"
+          ]
+        },
+        {
+          "description": "A human decision or pending approval/clarification is required.",
+          "type": "string",
+          "enum": [
+            "needs_user"
+          ]
+        },
+        {
+          "description": "Waiting on an external condition or an explicit block.",
+          "type": "string",
+          "enum": [
+            "blocked"
+          ]
+        },
+        {
+          "description": "Business completion was verified and accepted.",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "The task ended without delivery.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "Cancelled by control; no worker remains active.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        },
+        {
+          "description": "Cancellation requested; linked active Workers are settling.",
+          "type": "string",
+          "enum": [
+            "cancelling"
+          ]
+        }
+      ]
+    },
+    "BotTaskUpdate": {
+      "type": "object",
+      "properties": {
+        "acceptance": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/BotTaskAcceptance"
+          }
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "BotUpdate": {
       "description": "Complete configuration replacement under an expected config version.",
@@ -5278,6 +6152,136 @@
           "type": "string"
         }
       }
+    },
+    "BotWorkerCreate": {
+      "type": "object",
+      "required": [
+        "brief",
+        "task_id",
+        "title"
+      ],
+      "properties": {
+        "brief": {
+          "description": "Self-contained work instructions for this Worker. It is context, never a permission grant and never a second mutable SOUL.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Optional explicit model for the Worker; validated against configured models. Omitted inherits the Bot's configured model/default.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_only": {
+          "description": "Read-only Worker: write/command tools are removed from its surface.",
+          "default": false,
+          "type": "boolean"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "timeout_secs": {
+          "description": "Optional wall-clock deadline after which the host requests cancellation.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "default": {
+            "kind": "default"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotWorkerWorkspaceRequest"
+            }
+          ]
+        }
+      }
+    },
+    "BotWorkerWorkspaceRequest": {
+      "description": "Workspace selection for a new Worker.",
+      "oneOf": [
+        {
+          "description": "Host selects isolation: a git worktree when the Bot workspace is a git repository, otherwise a host-provisioned isolated directory.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "default"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A git worktree based at `base_ref` (default: HEAD of the Bot workspace).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "base_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "worktree"
+              ]
+            }
+          }
+        },
+        {
+          "description": "An existing directory. Only a trusted local user may select an arbitrary path; a Bot model tool cannot.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "directory"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Share the Bot's own workspace. Trusted local user only, serialized to a single active Worker per Bot.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "shared"
+              ]
+            }
+          }
+        }
+      ]
     },
     "CheckpointId": {
       "description": "Identifies a conversation checkpoint (restore point).",

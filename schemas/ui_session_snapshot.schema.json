@@ -803,6 +803,84 @@
         {
           "type": "object",
           "required": [
+            "task",
+            "type"
+          ],
+          "properties": {
+            "task": {
+              "$ref": "#/definitions/BotTaskView"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "tasks",
+            "type"
+          ],
+          "properties": {
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotTaskView"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "tasks"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "worker"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker"
+              ]
+            },
+            "worker": {
+              "$ref": "#/definitions/BotWorkerView"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "workers"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "workers"
+              ]
+            },
+            "workers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotWorkerView"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
             "code",
             "message",
             "type"
@@ -901,6 +979,390 @@
         },
         "updated_at": {
           "type": "string"
+        },
+        "worker_id": {
+          "description": "Present when this session is the execution carrier of a persistent Worker. Clients show the Worker identity instead of treating it as an ordinary Bot chat.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worker_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotTaskAcceptance": {
+      "type": "object",
+      "required": [
+        "description",
+        "id"
+      ],
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotTaskCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "BotTaskCheck": {
+      "description": "Structured acceptance requirement of a BotTask.",
+      "oneOf": [
+        {
+          "description": "The referenced Worker settled with a Runtime success terminal.",
+          "type": "object",
+          "required": [
+            "kind",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "worker_completed"
+              ]
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A regular file exists inside the referenced Worker's workspace.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path",
+            "worker_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "deliverable_file"
+              ]
+            },
+            "min_bytes": {
+              "default": 1,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "path": {
+              "description": "Workspace-relative path; absolute paths and escapes are refused.",
+              "type": "string"
+            },
+            "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.",
+          "type": "object",
+          "required": [
+            "description",
+            "kind"
+          ],
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "manual"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "BotTaskCheckResult": {
+      "type": "object",
+      "required": [
+        "description",
+        "detail",
+        "id",
+        "passed"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "BotTaskCompletionView": {
+      "type": "object",
+      "required": [
+        "completed_at",
+        "completed_by",
+        "user_acceptance"
+      ],
+      "properties": {
+        "checks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotTaskCheckResult"
+          }
+        },
+        "completed_at": {
+          "type": "string"
+        },
+        "completed_by": {
+          "type": "string"
+        },
+        "evidence": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotTaskEvidenceView"
+          }
+        },
+        "user_acceptance": {
+          "type": "boolean"
+        }
+      }
+    },
+    "BotTaskEvidenceView": {
+      "type": "object",
+      "required": [
+        "detail",
+        "kind",
+        "verified"
+      ],
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "worker_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotTaskState": {
+      "description": "Business lifecycle of a BotTask. This is a Bot-domain fact; it is never derived from a Worker terminal, a Runtime Task outcome or model prose.",
+      "oneOf": [
+        {
+          "description": "Created, no work started yet.",
+          "type": "string",
+          "enum": [
+            "planned"
+          ]
+        },
+        {
+          "description": "Work is in progress (a Worker is active or the Bot is executing the task).",
+          "type": "string",
+          "enum": [
+            "working"
+          ]
+        },
+        {
+          "description": "No Worker is active; results are ready for coordination/verification.",
+          "type": "string",
+          "enum": [
+            "waiting"
+          ]
+        },
+        {
+          "description": "A human decision or pending approval/clarification is required.",
+          "type": "string",
+          "enum": [
+            "needs_user"
+          ]
+        },
+        {
+          "description": "Waiting on an external condition or an explicit block.",
+          "type": "string",
+          "enum": [
+            "blocked"
+          ]
+        },
+        {
+          "description": "Business completion was verified and accepted.",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "The task ended without delivery.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "Cancelled by control; no worker remains active.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        },
+        {
+          "description": "Cancellation requested; linked active Workers are settling.",
+          "type": "string",
+          "enum": [
+            "cancelling"
+          ]
+        }
+      ]
+    },
+    "BotTaskView": {
+      "type": "object",
+      "required": [
+        "bot_id",
+        "cancel_requested",
+        "created_at",
+        "created_by",
+        "description",
+        "id",
+        "state",
+        "title",
+        "updated_at",
+        "version"
+      ],
+      "properties": {
+        "acceptance": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotTaskAcceptance"
+          }
+        },
+        "bot_id": {
+          "type": "string"
+        },
+        "cancel_requested": {
+          "type": "boolean"
+        },
+        "completed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completion": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotTaskCompletionView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "pending": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotInteractionView"
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/BotTaskState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "workers": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotWorkerView"
+          }
+        },
+        "workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -992,6 +1454,453 @@
           "minimum": 0.0
         },
         "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "BotWorkerResultView": {
+      "type": "object",
+      "required": [
+        "attempt",
+        "attempt_id",
+        "outcome",
+        "state",
+        "task_id",
+        "worker_id"
+      ],
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "attempt_id": {
+          "type": "string"
+        },
+        "base_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commits": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modified_files": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outcome": {
+          "description": "Raw Runtime terminal outcome (`completed`, `failed`, `cancelled`, …).",
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/BotWorkerState"
+        },
+        "stop": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "Bounded excerpt of the Worker's last assistant message. Model output is a reference for the Bot's review, never completion evidence.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "verification": {
+          "description": "Runtime completion-contract verification record, when the Runtime produced one. Never fabricated by the Bot domain."
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "worker_id": {
+          "type": "string"
+        },
+        "workspace_dirty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "workspace_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotWorkerWorkspaceKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workspace_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotWorkerState": {
+      "description": "Business state of a Worker, projected from durable Worker records plus real Runtime execution facts. `Running` is only reported while the Runtime actually owns a live turn for the Worker session.",
+      "oneOf": [
+        {
+          "description": "Creation intent persisted; workspace/session may not exist yet.",
+          "type": "string",
+          "enum": [
+            "created"
+          ]
+        },
+        {
+          "description": "Workspace and/or independent root session are being prepared.",
+          "type": "string",
+          "enum": [
+            "preparing"
+          ]
+        },
+        {
+          "description": "The Runtime owns a live Worker turn.",
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "description": "The Worker turn is waiting for a human approval/clarification.",
+          "type": "string",
+          "enum": [
+            "waiting_user"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded success.",
+          "type": "string",
+          "enum": [
+            "completed"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded failure/blocked/incomplete.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded explicit cancellation.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        },
+        {
+          "description": "Process/host interruption left the attempt interrupted.",
+          "type": "string",
+          "enum": [
+            "interrupted"
+          ]
+        },
+        {
+          "description": "The outcome cannot be established or attributed; never treated as success.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        }
+      ]
+    },
+    "BotWorkerView": {
+      "type": "object",
+      "required": [
+        "attempt",
+        "bot_id",
+        "brief",
+        "cancel_requested",
+        "controlled_by",
+        "created_at",
+        "created_by",
+        "dismissed",
+        "id",
+        "pending_count",
+        "permission_mode",
+        "read_only",
+        "runtime_state",
+        "state",
+        "task_id",
+        "title",
+        "updated_at",
+        "version",
+        "workspace"
+      ],
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "bot_id": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "cancel_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cancel_requested": {
+          "type": "boolean"
+        },
+        "controlled_by": {
+          "description": "`bot` or the trusted local user control identity while taken over.",
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "created_by": {
+          "type": "string"
+        },
+        "dismissed": {
+          "type": "boolean"
+        },
+        "dismissed_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "permission_mode": {
+          "$ref": "#/definitions/PermissionProfile"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotWorkerResultView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime_state": {
+          "$ref": "#/definitions/BotRuntimeState"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/BotWorkerState"
+        },
+        "taken_over_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "timeout_secs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "workspace": {
+          "$ref": "#/definitions/BotWorkerWorkspaceView"
+        }
+      }
+    },
+    "BotWorkerWorkspaceKind": {
+      "description": "Workspace kind a Worker executes in.",
+      "oneOf": [
+        {
+          "description": "The Bot's own workspace; requires explicit user choice and is serialized to one active Worker per Bot.",
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        },
+        {
+          "description": "An existing or host-provisioned isolated task directory (also used for non-git projects).",
+          "type": "string",
+          "enum": [
+            "directory"
+          ]
+        },
+        {
+          "description": "A dedicated git worktree on its own Worker branch based at a recorded commit.",
+          "type": "string",
+          "enum": [
+            "worktree"
+          ]
+        }
+      ]
+    },
+    "BotWorkerWorkspaceView": {
+      "type": "object",
+      "required": [
+        "kind",
+        "path",
+        "state"
+      ],
+      "properties": {
+        "base_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/BotWorkerWorkspaceKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "released_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`pending | ready | failed | released`.",
           "type": "string"
         }
       }
@@ -17011,6 +17920,19 @@
         "name": {
           "default": "",
           "type": "string"
+        },
+        "worker_id": {
+          "description": "Present when this Bot-owned session is a persistent Worker's execution carrier. Additive: absent on ordinary Bot chat sessions and old peers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worker_title": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
