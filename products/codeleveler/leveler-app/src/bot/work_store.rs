@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use leveler_client_protocol::PermissionProfile;
 use leveler_client_protocol::bot::{BotConfig, BotId};
+use leveler_client_protocol::bot_automation::BotAutomationUsage;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCompletionView, BotTaskId, BotTaskState, BotTaskUpdate, BotWorkerId,
     BotWorkerState, BotWorkerWorkspaceKind,
@@ -42,6 +43,8 @@ pub struct BotTaskRecord {
     /// the causal automation chain used for loop prevention.
     pub origin_run_id: Option<String>,
     pub origin_automation_id: Option<String>,
+    /// Bound Bot main session authorized to submit direct-workspace evidence.
+    pub execution_session_id: Option<SessionId>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,12 +206,14 @@ impl BotStore {
             completion,
             origin_run_id: row.get(16)?,
             origin_automation_id: row.get(17)?,
+            execution_session_id: row.get::<_, Option<String>>(18)?.map(SessionId::new),
         })
     }
 
     const TASK_COLUMNS: &'static str = "id, bot_id, title, description, acceptance_json, state, \
         version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
-        completed_at, workspace, completion_json, origin_run_id, origin_automation_id";
+        completed_at, workspace, completion_json, origin_run_id, origin_automation_id, \
+        execution_session_id";
 
     pub fn task(&self, id: &BotTaskId) -> Result<Option<BotTaskRecord>, BotError> {
         let conn = self
@@ -256,6 +261,7 @@ impl BotStore {
         description: &str,
         acceptance: &[BotTaskAcceptance],
         workspace: Option<&str>,
+        execution_session_id: Option<&SessionId>,
         actor: &str,
         receipt: Option<(&str, &str)>,
     ) -> Result<(BotTaskRecord, bool), BotError> {
@@ -324,8 +330,8 @@ impl BotStore {
         tx.execute(
             "INSERT INTO bot_tasks(id, bot_id, title, description, acceptance_json, state, \
              version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
-             completed_at, workspace, completion_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, ?6, ?7, ?7, NULL, NULL, ?8, NULL)",
+             completed_at, workspace, completion_json, execution_session_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, ?6, ?7, ?7, NULL, NULL, ?8, NULL, ?9)",
             params![
                 id.as_str(),
                 bot_id.as_str(),
@@ -334,7 +340,8 @@ impl BotStore {
                 acceptance_json,
                 actor,
                 now,
-                workspace
+                workspace,
+                execution_session_id.map(SessionId::as_str)
             ],
         )?;
         tx.execute(
@@ -368,6 +375,40 @@ impl BotStore {
             .task(&id)?
             .ok_or_else(|| BotError::internal("created task row disappeared"))?;
         Ok((record, true))
+    }
+
+    /// Bind the task's direct-execution session exactly once. The caller must
+    /// verify the session belongs to this Bot and is not a Worker session.
+    pub fn bind_task_execution_session(
+        &self,
+        id: &BotTaskId,
+        session_id: &SessionId,
+        actor: &str,
+    ) -> Result<BotTaskRecord, BotError> {
+        let now = now_rfc3339();
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.execute(
+            "UPDATE bot_tasks SET execution_session_id = ?2, updated_at = ?3 \
+             WHERE id = ?1 AND execution_session_id IS NULL",
+            params![id.as_str(), session_id.as_str(), now],
+        )?;
+        conn.execute(
+            "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
+             SELECT bot_id, ?2, 'task_execution_session_bound', ?3, ?4 FROM bot_tasks WHERE id = ?1",
+            params![
+                id.as_str(),
+                actor,
+                serde_json::json!({"task_id": id, "session_id": session_id.as_str()}).to_string(),
+                now
+            ],
+        )?;
+        drop(conn);
+        self.task(id)?
+            .ok_or_else(|| BotError::internal("bound task row disappeared"))
     }
 
     pub fn update_task(
@@ -800,6 +841,112 @@ impl BotStore {
             Self::worker_from_row,
         )?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
+    }
+
+    /// Workers whose task was originated by one automation run. These
+    /// sessions stay inside that run's budget until an explicit user takeover
+    /// freezes their observed usage snapshot.
+    pub fn automation_workers_for_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<BotWorkerRecord>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sql = format!(
+            "SELECT {} FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id \
+             WHERE t.origin_run_id = ?1 \
+             ORDER BY w.created_at ASC, w.id ASC",
+            Self::WORKER_COLUMNS
+                .split(", ")
+                .map(|column| format!("w.{column}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![run_id], Self::worker_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
+    }
+
+    /// Cumulative Worker creations linked to a run's originated task (human
+    /// or Bot created) for the per-run dispatch bound.
+    pub fn automation_worker_create_count(&self, run_id: &str) -> Result<usize, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id \
+             WHERE t.origin_run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn automation_worker_usage_snapshot(
+        &self,
+        worker_id: &BotWorkerId,
+    ) -> Result<Option<BotAutomationUsage>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.query_row(
+            "SELECT requests, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens \
+             FROM bot_automation_worker_usage WHERE worker_id = ?1",
+            params![worker_id.as_str()],
+            |row| {
+                Ok(BotAutomationUsage {
+                    requests: row.get::<_, i64>(0)?.max(0) as u64,
+                    input_tokens: row.get::<_, i64>(1)?.max(0) as u64,
+                    cached_input_tokens: row.get::<_, i64>(2)?.max(0) as u64,
+                    output_tokens: row.get::<_, i64>(3)?.max(0) as u64,
+                    reasoning_tokens: row.get::<_, i64>(4)?.max(0) as u64,
+                })
+            },
+        )
+        .optional()
+        .map_err(BotError::from)
+    }
+
+    /// Freeze the observed usage of a user-taken-over Worker at handoff. This
+    /// is an attribution snapshot derived once from Runtime usage, not a
+    /// second token ledger; earlier consumption stays attributed to the run
+    /// and later consumption belongs to the user.
+    pub fn record_automation_worker_usage_snapshot(
+        &self,
+        worker_id: &BotWorkerId,
+        run_id: &str,
+        usage: &BotAutomationUsage,
+    ) -> Result<(), BotError> {
+        let now = now_rfc3339();
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.execute(
+            "INSERT INTO bot_automation_worker_usage(worker_id, run_id, requests, \
+             input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, frozen_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT(worker_id) DO NOTHING",
+            params![
+                worker_id.as_str(),
+                run_id,
+                usage.requests.min(i64::MAX as u64) as i64,
+                usage.input_tokens.min(i64::MAX as u64) as i64,
+                usage.cached_input_tokens.min(i64::MAX as u64) as i64,
+                usage.output_tokens.min(i64::MAX as u64) as i64,
+                usage.reasoning_tokens.min(i64::MAX as u64) as i64,
+                now,
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn workers_for_task(&self, task_id: &BotTaskId) -> Result<Vec<BotWorkerRecord>, BotError> {

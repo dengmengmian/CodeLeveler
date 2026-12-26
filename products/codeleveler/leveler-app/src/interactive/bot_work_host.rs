@@ -16,6 +16,10 @@ use std::time::Duration;
 use leveler_client_protocol::InteractiveRuntimeClient;
 use leveler_client_protocol::UiTaskStatus;
 use leveler_client_protocol::bot::{BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState};
+use leveler_client_protocol::bot_automation::{
+    BOT_AUTOMATION_MAX_WORKERS_PER_RUN, BotAutomationRunId, BotAutomationRunState,
+    BotAutomationUsage,
+};
 use leveler_client_protocol::bot_work::{
     BOT_TASK_ACCEPTANCE_DESCRIPTION_MAX_CHARS, BOT_TASK_ACCEPTANCE_MAX_ITEMS,
     BOT_TASK_DESCRIPTION_MAX_CHARS, BOT_TASK_EVIDENCE_MAX_ITEMS, BOT_TASK_TITLE_MAX_CHARS,
@@ -31,7 +35,7 @@ use leveler_local_transport::{
     CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
 };
 use leveler_model::{Message, Role};
-use leveler_storage::{EventRepository, MessageRepository};
+use leveler_storage::{EventRepository, MessageRepository, ModelRequestRepository};
 use leveler_vcs::GitWorkflow;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -195,6 +199,16 @@ fn validate_acceptance(acceptance: &[BotTaskAcceptance]) -> Result<(), BotError>
                     ));
                 }
             }
+            Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
+                validate_relative_path(path).map_err(|message| {
+                    BotError::invalid(format!("acceptance workspace file: {message}"))
+                })?;
+                if *min_bytes > 1024 * 1024 * 1024 {
+                    return Err(BotError::invalid(
+                        "acceptance `min_bytes` is unreasonably large",
+                    ));
+                }
+            }
             Some(BotTaskCheck::Manual {
                 description: detail,
             }) => {
@@ -226,6 +240,11 @@ fn validate_evidence(evidence: &[BotTaskEvidence]) -> Result<(), BotError> {
                 validate_identifier(worker_id.as_str(), "evidence worker id", 128)?;
                 validate_relative_path(path)
                     .map_err(|message| BotError::invalid(format!("evidence file: {message}")))?;
+            }
+            BotTaskEvidence::WorkspaceFile { path } => {
+                validate_relative_path(path).map_err(|message| {
+                    BotError::invalid(format!("evidence workspace file: {message}"))
+                })?;
             }
         }
     }
@@ -467,6 +486,7 @@ impl InProcessRuntimeClient {
                 expected_version,
                 evidence,
                 user_acceptance,
+                session_id,
             } => {
                 self.work_task_complete(
                     actor,
@@ -475,6 +495,7 @@ impl InProcessRuntimeClient {
                     expected_version,
                     evidence,
                     user_acceptance,
+                    session_id.as_ref(),
                 )
                 .await
             }
@@ -642,16 +663,22 @@ impl InProcessRuntimeClient {
                 "description": description,
                 "acceptance": create.acceptance,
                 "workspace": workspace,
+                "session_id": create.session_id.as_ref().map(SessionId::as_str),
             }))?)
         } else {
             None
         };
+        if let Some(session) = &create.session_id {
+            self.validate_direct_task_session(&store, &record, session)
+                .await?;
+        }
         let (task, _created) = store.insert_task_with_receipt(
             &record.id,
             &title,
             &description,
             &create.acceptance,
             workspace.as_deref(),
+            create.session_id.as_ref(),
             actor,
             request_id
                 .as_ref()
@@ -885,6 +912,80 @@ impl InProcessRuntimeClient {
         })
     }
 
+    /// Validate that a session is a durable Bot main session for this Bot,
+    /// never a Worker session and never a session owned by another Bot.
+    async fn validate_direct_task_session(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        record: &BotRecord,
+        session: &SessionId,
+    ) -> Result<(), BotError> {
+        if store.worker_for_session(session)?.is_some() {
+            return Err(BotError::invalid(
+                "Worker sessions cannot bind direct workspace evidence; use Worker file evidence instead",
+            ));
+        }
+        let identity = self
+            .app
+            .session_identity_ref(session)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?
+            .ok_or_else(|| {
+                BotError::blocked(format!(
+                    "session {session} has no durable Bot identity and cannot own direct evidence"
+                ))
+            })?;
+        if identity.kind != "bot" || identity.id != record.id.as_str() {
+            return Err(BotError::blocked(format!(
+                "session {session} does not belong to Bot {}",
+                record.id
+            )));
+        }
+        self.app
+            .session_bot_record(session)
+            .await
+            .map_err(|error| BotError::blocked(error.to_string()))?
+            .ok_or_else(|| {
+                BotError::blocked(format!(
+                    "session {session} is not runnable as Bot {}",
+                    record.id
+                ))
+            })?;
+        Ok(())
+    }
+
+    /// Establish (or verify) the task's trusted direct-execution session.
+    async fn ensure_task_direct_session(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+        session_id: Option<&SessionId>,
+        actor: &str,
+    ) -> Result<BotTaskRecord, BotError> {
+        if let Some(existing) = &task.execution_session_id {
+            self.validate_direct_task_session(store, record, existing)
+                .await?;
+            if !is_human(actor) && session_id != Some(existing) {
+                return Err(BotError::blocked(
+                    "direct workspace evidence must be submitted from the task's bound Bot session",
+                ));
+            }
+            return Ok(task.clone());
+        }
+        if is_human(actor) {
+            return Err(BotError::blocked(
+                "task has no bound execution session; use explicit user acceptance or Worker evidence",
+            ));
+        }
+        let session = session_id.ok_or_else(|| {
+            BotError::blocked("direct workspace evidence requires the task's bound Bot session")
+        })?;
+        self.validate_direct_task_session(store, record, session)
+            .await?;
+        store.bind_task_execution_session(&task.id, session, actor)
+    }
+
     async fn work_task_complete(
         &self,
         actor: &str,
@@ -893,6 +994,7 @@ impl InProcessRuntimeClient {
         expected_version: u64,
         evidence: Vec<BotTaskEvidence>,
         user_acceptance: bool,
+        session_id: Option<&SessionId>,
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self.work_deps(bot_ref, actor, "complete a task").await?;
         if user_acceptance && !is_human(actor) {
@@ -922,8 +1024,22 @@ impl InProcessRuntimeClient {
                 task.state.as_str()
             )));
         }
+        let needs_direct = evidence
+            .iter()
+            .any(|item| matches!(item, BotTaskEvidence::WorkspaceFile { .. }))
+            || task
+                .acceptance
+                .iter()
+                .any(|item| matches!(item.check, Some(BotTaskCheck::WorkspaceFile { .. })));
+        let task = if needs_direct {
+            self.ensure_task_direct_session(&store, &record, &task, session_id, actor)
+                .await?
+        } else {
+            task
+        };
         self.refresh_task_active_workers(&store, &record, task_id)
             .await?;
+        let task = store.task(task_id)?.unwrap_or(task);
         let workers = store.workers_for_task(task_id)?;
         let mut blockers: Vec<String> = Vec::new();
         let active: Vec<&BotWorkerRecord> = workers
@@ -984,12 +1100,15 @@ impl InProcessRuntimeClient {
 
         let mut evidence_views = Vec::with_capacity(evidence.len());
         for item in &evidence {
-            evidence_views.push(self.verify_task_evidence(&store, task_id, item).await?);
+            evidence_views.push(
+                self.verify_task_evidence(&store, &record, &task, item)
+                    .await?,
+            );
         }
         let mut check_results = Vec::with_capacity(task.acceptance.len());
         for item in &task.acceptance {
             let result = self
-                .verify_acceptance_item(&store, task_id, item, actor, user_acceptance)
+                .verify_acceptance_item(&store, &record, &task, item, actor, user_acceptance)
                 .await?;
             check_results.push(result);
         }
@@ -1008,14 +1127,16 @@ impl InProcessRuntimeClient {
             .acceptance
             .iter()
             .any(|item| !matches!(item.check, Some(BotTaskCheck::Manual { .. }) | None));
-        let structured_file = task
-            .acceptance
-            .iter()
-            .any(|item| matches!(item.check, Some(BotTaskCheck::DeliverableFile { .. })))
-            && check_results.iter().all(|check| check.passed);
+        let structured_file = task.acceptance.iter().any(|item| {
+            matches!(
+                item.check,
+                Some(BotTaskCheck::DeliverableFile { .. })
+                    | Some(BotTaskCheck::WorkspaceFile { .. })
+            )
+        }) && check_results.iter().all(|check| check.passed);
         let has_file_evidence = evidence_views
             .iter()
-            .any(|item| item.kind == "file" && item.verified);
+            .any(|item| matches!(item.kind.as_str(), "file" | "workspace_file") && item.verified);
         // A Worker terminal (or its self-reported success) is execution fact,
         // not delivery proof. Unless a trusted person explicitly accepts the
         // task, completion needs a host-verified deliverable file — either
@@ -1046,7 +1167,7 @@ impl InProcessRuntimeClient {
         };
         let updated = store.transition_task(
             task_id,
-            expected_version,
+            task.version,
             BotTaskState::Done,
             None,
             Some(false),
@@ -1251,6 +1372,36 @@ impl InProcessRuntimeClient {
                 task.id,
                 task.state.as_str()
             )));
+        }
+        if !is_human(actor)
+            && let Some(origin_run_id) = task.origin_run_id.as_deref()
+        {
+            let run_id = BotAutomationRunId::new(origin_run_id.to_owned());
+            let Some(run) = store.automation_run(&run_id)? else {
+                return Err(BotError::blocked(format!(
+                    "the automation run that created task {} no longer exists; cannot create another Worker from it",
+                    task.id
+                )));
+            };
+            if run.state.is_terminal() {
+                return Err(BotError::blocked(format!(
+                    "automation run {run_id} is already terminal; the Bot cannot create another Worker for it"
+                )));
+            }
+            if matches!(
+                run.state,
+                BotAutomationRunState::WaitingWorkers
+                    | BotAutomationRunState::Running
+                    | BotAutomationRunState::WaitingApproval
+                    | BotAutomationRunState::WaitingClarification
+            ) {
+                let created = store.automation_worker_create_count(run_id.as_str())?;
+                if created >= BOT_AUTOMATION_MAX_WORKERS_PER_RUN {
+                    return Err(BotError::blocked(format!(
+                        "automation run {run_id} reached its cumulative Worker limit ({BOT_AUTOMATION_MAX_WORKERS_PER_RUN}); no further dispatch is allowed"
+                    )));
+                }
+            }
         }
         match &create.workspace {
             BotWorkerWorkspaceRequest::Directory { .. } | BotWorkerWorkspaceRequest::Shared
@@ -1475,6 +1626,20 @@ impl InProcessRuntimeClient {
             return Err(BotError::blocked(format!(
                 "Worker {worker_id} was dismissed; create a new Worker instead"
             )));
+        }
+        if !is_human(actor)
+            && worker.takeover_by.is_none()
+            && let Some(task) = store.task(&worker.task_id)?
+            && let Some(origin_run_id) = task.origin_run_id.as_deref()
+        {
+            let run_id = BotAutomationRunId::new(origin_run_id.to_owned());
+            if let Some(run) = store.automation_run(&run_id)?
+                && run.state.is_terminal()
+            {
+                return Err(BotError::blocked(format!(
+                    "automation run {run_id} is already terminal; the Bot cannot continue a Worker it dispatched"
+                )));
+            }
         }
         if !is_human(actor) && worker.takeover_by.is_some() {
             return Err(BotError::conflict(
@@ -1828,6 +1993,10 @@ impl InProcessRuntimeClient {
                 Some((actor, "worker_taken_over", "user control")),
             )?
         };
+        if !release {
+            self.freeze_automation_worker_usage(&store, &updated)
+                .await?;
+        }
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Worker {
             worker: Box::new(self.build_worker_view(&store, &updated).await?),
@@ -2134,6 +2303,7 @@ impl InProcessRuntimeClient {
             completion: task.completion.clone(),
             workers: worker_views,
             pending,
+            execution_session_id: task.execution_session_id.clone(),
             origin_run_id: task.origin_run_id.clone(),
             origin_automation_id: task.origin_automation_id.clone(),
         })
@@ -2303,7 +2473,8 @@ impl InProcessRuntimeClient {
     async fn verify_task_evidence(
         &self,
         store: &Arc<crate::bot::BotStore>,
-        task_id: &BotTaskId,
+        record: &BotRecord,
+        task: &BotTaskRecord,
         evidence: &BotTaskEvidence,
     ) -> Result<BotTaskEvidenceView, BotError> {
         match evidence {
@@ -2311,10 +2482,10 @@ impl InProcessRuntimeClient {
                 let worker = store.worker(worker_id)?.ok_or_else(|| {
                     BotError::invalid(format!("evidence names unknown Worker {worker_id}"))
                 })?;
-                if worker.task_id != *task_id {
+                if worker.task_id != task.id {
                     return Err(BotError::invalid(format!(
-                        "evidence Worker {worker_id} belongs to task {}, not {task_id}",
-                        worker.task_id
+                        "evidence Worker {worker_id} belongs to task {}, not {}",
+                        worker.task_id, task.id
                     )));
                 }
                 if worker.dismissed {
@@ -2350,10 +2521,10 @@ impl InProcessRuntimeClient {
                 let worker = store.worker(worker_id)?.ok_or_else(|| {
                     BotError::invalid(format!("evidence names unknown Worker {worker_id}"))
                 })?;
-                if worker.task_id != *task_id {
+                if worker.task_id != task.id {
                     return Err(BotError::invalid(format!(
-                        "evidence Worker {worker_id} belongs to task {}, not {task_id}",
-                        worker.task_id
+                        "evidence Worker {worker_id} belongs to task {}, not {}",
+                        worker.task_id, task.id
                     )));
                 }
                 if worker.dismissed {
@@ -2375,13 +2546,56 @@ impl InProcessRuntimeClient {
                     ),
                 })
             }
+            BotTaskEvidence::WorkspaceFile { path } => {
+                if task.execution_session_id.is_none() {
+                    return Err(BotError::blocked(
+                        "task has no bound direct-execution Bot session",
+                    ));
+                }
+                let root = self.direct_workspace_root(record, task)?;
+                let verified = verify_file_in_workspace(&root, path, "the task main workspace")
+                    .map_err(BotError::blocked)?;
+                Ok(BotTaskEvidenceView {
+                    kind: "workspace_file".into(),
+                    worker_id: None,
+                    path: Some(path.clone()),
+                    sha256: Some(verified.sha256.clone()),
+                    size_bytes: Some(verified.size),
+                    verified: true,
+                    detail: format!(
+                        "file {} exists in the task main workspace ({} bytes) and is bound to the task's Bot session",
+                        path, verified.size
+                    ),
+                })
+            }
         }
+    }
+
+    fn direct_workspace_root(
+        &self,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+    ) -> Result<PathBuf, BotError> {
+        let bot_workspace = self.worker_bot_workspace(record)?;
+        if let Some(task_workspace) = &task.workspace {
+            let task_workspace =
+                canonical_existing_dir(Path::new(task_workspace), "task workspace")?;
+            if task_workspace != bot_workspace {
+                return Err(BotError::blocked(format!(
+                    "task workspace {} differs from Bot workspace {}; direct workspace evidence is unavailable (use Worker evidence)",
+                    task_workspace.display(),
+                    bot_workspace.display()
+                )));
+            }
+        }
+        Ok(bot_workspace)
     }
 
     async fn verify_acceptance_item(
         &self,
         store: &Arc<crate::bot::BotStore>,
-        task_id: &BotTaskId,
+        record: &BotRecord,
+        task: &BotTaskRecord,
         item: &BotTaskAcceptance,
         actor: &str,
         user_acceptance: bool,
@@ -2403,7 +2617,7 @@ impl InProcessRuntimeClient {
                 let Some(worker) = store.worker(worker_id)? else {
                     return Ok(fail(format!("Worker {worker_id} does not exist")));
                 };
-                if worker.task_id != *task_id {
+                if worker.task_id != task.id {
                     return Ok(fail(format!("Worker {worker_id} belongs to another task")));
                 }
                 if worker.dismissed {
@@ -2430,7 +2644,7 @@ impl InProcessRuntimeClient {
                 let Some(worker) = store.worker(worker_id)? else {
                     return Ok(fail(format!("Worker {worker_id} does not exist")));
                 };
-                if worker.task_id != *task_id {
+                if worker.task_id != task.id {
                     return Ok(fail(format!("Worker {worker_id} belongs to another task")));
                 }
                 if worker.dismissed {
@@ -2443,6 +2657,28 @@ impl InProcessRuntimeClient {
                     ))),
                     Ok(verified) => Ok(pass(format!(
                         "file {path} exists in Worker {worker_id} workspace ({} bytes)",
+                        verified.size
+                    ))),
+                    Err(message) => Ok(fail(message)),
+                }
+            }
+            Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
+                if task.execution_session_id.is_none() {
+                    return Ok(fail(
+                        "task has no bound direct-execution Bot session".into(),
+                    ));
+                }
+                let root = match self.direct_workspace_root(record, task) {
+                    Ok(root) => root,
+                    Err(error) => return Ok(fail(error.to_string())),
+                };
+                match verify_file_in_workspace(&root, path, "the task main workspace") {
+                    Ok(verified) if verified.size < *min_bytes => Ok(fail(format!(
+                        "file {path} in the task main workspace is {} bytes (at least {min_bytes} required)",
+                        verified.size
+                    ))),
+                    Ok(verified) => Ok(pass(format!(
+                        "file {path} exists in the task main workspace ({} bytes)",
                         verified.size
                     ))),
                     Err(message) => Ok(fail(message)),
@@ -3474,7 +3710,11 @@ impl InProcessRuntimeClient {
         worker_id: &BotWorkerId,
     ) -> Result<Option<BotWorkerRecord>, BotError> {
         let _transition = self.bot_worker_transition.lock().await;
-        self.reconcile_worker_inner(store, worker_id).await
+        let updated = self.reconcile_worker_inner(store, worker_id).await?;
+        if let Some(worker) = &updated {
+            self.freeze_automation_worker_usage(store, worker).await?;
+        }
+        Ok(updated)
     }
 
     async fn reconcile_worker_inner(
@@ -4173,6 +4413,76 @@ impl InProcessRuntimeClient {
         inspection
     }
 
+    /// Freeze the observed usage of a user-taken-over automation Worker once
+    /// it is settled. While a takeover happens mid-turn, in-flight requests
+    /// remain attributed to the automation run until that Worker settles.
+    async fn freeze_automation_worker_usage(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        worker: &BotWorkerRecord,
+    ) -> Result<(), BotError> {
+        if worker.takeover_by.is_none() {
+            return Ok(());
+        }
+        if worker.state.is_active()
+            || store
+                .automation_worker_usage_snapshot(&worker.id)?
+                .is_some()
+        {
+            return Ok(());
+        }
+        let Some(task) = store.task(&worker.task_id)? else {
+            return Ok(());
+        };
+        let Some(run_id) = task.origin_run_id.as_deref() else {
+            return Ok(());
+        };
+        let Some(session) = worker.session_id.as_ref() else {
+            return Ok(());
+        };
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let totals = ModelRequestRepository::new(&db)
+            .reconcile_session(session)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?
+            .total;
+        let usage = BotAutomationUsage {
+            requests: totals.requests,
+            input_tokens: totals.input_tokens,
+            cached_input_tokens: totals.cached_input_tokens.min(totals.input_tokens),
+            output_tokens: totals.output_tokens,
+            reasoning_tokens: totals.reasoning_tokens.min(totals.output_tokens),
+        };
+        store.record_automation_worker_usage_snapshot(&worker.id, run_id, &usage)?;
+        Ok(())
+    }
+
+    /// Cancel one attributed, Bot-controlled automation Worker. User-owned
+    /// Workers are never cancelled by automation budget/cancel paths.
+    pub(super) async fn cancel_automation_worker(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        worker: &BotWorkerRecord,
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), BotError> {
+        if worker.takeover_by.is_some() || !worker.state.is_active() {
+            return Ok(());
+        }
+        let _ = self
+            .request_worker_cancel(store, worker, reason, actor)
+            .await?;
+        let _ = self.reconcile_worker(store, &worker.id).await;
+        let _ = self
+            .reconcile_task_from_workers(store, &worker.bot_id, &worker.task_id)
+            .await;
+        Ok(())
+    }
+
     async fn request_worker_cancel(
         &self,
         store: &Arc<crate::bot::BotStore>,
@@ -4375,6 +4685,13 @@ impl InProcessRuntimeClient {
                     event = receiver.recv() => event,
                 };
                 match outcome {
+                    Ok(RuntimeEvent::TokenUsage { .. })
+                    | Ok(RuntimeEvent::TurnUsage { .. })
+                    | Ok(RuntimeEvent::ToolCallStarted { .. })
+                    | Ok(RuntimeEvent::ToolCallCompleted { .. }) => {
+                        notify.notify_one();
+                        continue;
+                    }
                     Ok(RuntimeEvent::TurnCompleted)
                     | Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })
                     | Ok(RuntimeEvent::TurnCompletedPartiallyUnverified { .. })
@@ -4647,45 +4964,42 @@ struct VerifiedFile {
 }
 
 fn verify_workspace_file(worker: &BotWorkerRecord, relative: &str) -> Result<VerifiedFile, String> {
+    verify_file_in_workspace(
+        Path::new(&worker.workspace_path),
+        relative,
+        &format!("Worker {} workspace", worker.id),
+    )
+}
+
+fn verify_file_in_workspace(
+    workspace: &Path,
+    relative: &str,
+    label: &str,
+) -> Result<VerifiedFile, String> {
     validate_relative_path(relative)?;
-    let workspace = Path::new(&worker.workspace_path);
-    let canonical_workspace = dunce::canonicalize(workspace).map_err(|error| {
-        format!(
-            "Worker workspace {} is unavailable: {error}",
-            workspace.display()
-        )
-    })?;
+    let canonical_workspace = dunce::canonicalize(workspace)
+        .map_err(|error| format!("{label} {} is unavailable: {error}", workspace.display()))?;
     if !canonical_workspace.is_dir() {
         return Err(format!(
-            "Worker workspace {} is not a directory",
+            "{label} {} is not a directory",
             canonical_workspace.display()
         ));
     }
     let candidate = workspace.join(relative);
-    let metadata = std::fs::symlink_metadata(&candidate).map_err(|_| {
-        format!(
-            "file {relative} does not exist in Worker {} workspace",
-            worker.id
-        )
-    })?;
+    let metadata = std::fs::symlink_metadata(&candidate)
+        .map_err(|_| format!("file {relative} does not exist in {label}"))?;
     if metadata.file_type().is_symlink() {
         return Err(format!(
             "file {relative} is a symlink; redirecting file evidence is refused"
         ));
     }
     if !metadata.is_file() {
-        return Err(format!(
-            "path {relative} in Worker {} workspace is not a regular file",
-            worker.id
-        ));
+        return Err(format!("path {relative} in {label} is not a regular file"));
     }
     let canonical = dunce::canonicalize(&candidate)
         .map_err(|error| format!("file {relative} cannot be resolved: {error}"))?;
     if !canonical.starts_with(&canonical_workspace) {
-        return Err(format!(
-            "file {relative} resolves outside Worker {} workspace",
-            worker.id
-        ));
+        return Err(format!("file {relative} resolves outside {label}"));
     }
     let (size, sha256) = sha256_file(&canonical)?;
     Ok(VerifiedFile { size, sha256 })

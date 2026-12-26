@@ -430,6 +430,68 @@ async fn wait_for_events(
     }
 }
 
+fn gated_tool_response(
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+    release: Arc<tokio::sync::Notify>,
+) -> MockResponse {
+    let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
+    let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::GatedSse {
+        first: format!("data: {opening}\n\n"),
+        tail: format!("data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"),
+        release,
+    }
+}
+
+async fn harness_with_extra_models(
+    main_responses: Vec<MockResponse>,
+    extra_models: Vec<(&str, &str, &MockServer)>,
+) -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-automation-key");
+    }
+    write_home(home.path());
+    let main_server = MockServer::start(main_responses).await;
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    for (provider, model_id, server) in &extra_models {
+        write_provider_model(home.path(), provider, model_id, &server.base_url());
+    }
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app,
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        client,
+        main_model,
+        main_server,
+    }
+}
+
 #[tokio::test]
 async fn manual_trigger_runs_once_and_projects_task_without_false_done() {
     let _guard = ENV_LOCK.lock().await;
@@ -505,6 +567,7 @@ async fn manual_trigger_runs_once_and_projects_task_without_false_done() {
                 expected_version: task.version,
                 evidence: Vec::new(),
                 user_acceptance: true,
+                session_id: None,
             },
         )
         .await,
@@ -586,6 +649,7 @@ async fn event_trigger_matches_state_and_duplicate_delivery_stays_idempotent() {
                     description: "needs review".into(),
                     acceptance: Vec::new(),
                     workspace: None,
+                    session_id: None,
                 },
             },
         )
@@ -1502,6 +1566,7 @@ async fn pause_holds_events_and_queued_runs_while_active_run_finishes_and_resume
                     description: String::new(),
                     acceptance: Vec::new(),
                     workspace: None,
+                    session_id: None,
                 },
             },
         )
@@ -1749,6 +1814,7 @@ async fn create_task_waiting(h: &Harness, bot_id: &str, title: &str) -> BotTaskI
                     description: String::new(),
                     acceptance: Vec::new(),
                     workspace: None,
+                    session_id: None,
                 },
             },
         )
@@ -1925,6 +1991,7 @@ async fn worker_terminal_event_triggers_automation_after_real_worker_completion(
                     description: String::new(),
                     acceptance: Vec::new(),
                     workspace: None,
+                    session_id: None,
                 },
             },
         )
@@ -2390,4 +2457,150 @@ async fn automation_management_refuses_a_bot_from_another_workspace() {
     let (code, _) = expect_error(listed);
     assert_eq!(code, "wrong_workspace");
     assert_eq!(h.main_server.request_count(), 0);
+}
+
+#[tokio::test]
+async fn waiting_workers_budget_counts_worker_requests_and_stops_dispatch() {
+    let _guard = ENV_LOCK.lock().await;
+    let release_main = Arc::new(tokio::sync::Notify::new());
+    let release_worker = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![
+        gated_tool_response(
+            "worker-hold",
+            "read",
+            serde_json::json!({"path": "missing.txt"}),
+            release_worker.clone(),
+        ),
+        tool_call_response(
+            "worker-loop-2",
+            "read",
+            serde_json::json!({"path": "missing.txt"}),
+        ),
+        tool_call_response(
+            "worker-loop-3",
+            "read",
+            serde_json::json!({"path": "missing.txt"}),
+        ),
+        tool_call_response(
+            "worker-loop-4",
+            "read",
+            serde_json::json!({"path": "missing.txt"}),
+        ),
+        text_response("SHOULD_NOT_COMPLETE_UNDER_BUDGET"),
+    ])
+    .await;
+    let h = harness_with_extra_models(
+        vec![gated_plain_response("MAIN_TURN_DONE", release_main.clone())],
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Aggregate Budget").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Budget with Worker",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Coordinate a Worker within the run budget.",
+        true,
+        BotAutomationBudget {
+            max_model_requests: 4,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let task_id = loop {
+        let current = run_get(&h, &bot_id, &run.id).await;
+        if let Some(task_id) = current.task_id.clone() {
+            break task_id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "run task never created: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while h.main_server.request_count() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main run request never started"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let worker = match ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: leveler_client_protocol::bot_work::BotWorkerCreate {
+                task_id: task_id.clone(),
+                title: "Budgeted Worker".into(),
+                brief: "Loop read calls; do not complete.".into(),
+                workspace: leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Default,
+                model: Some(ModelRef::parse("mockw/m2").unwrap()),
+                read_only: true,
+                timeout_secs: None,
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Worker { worker } => *worker,
+        other => panic!("expected Worker, got {other:?}"),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while worker_server.request_count() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker never started"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    // The main turn ends successfully while the Worker is still active: the
+    // run must stay active as WaitingWorkers, not complete early.
+    release_main.notify_waiters();
+    let waiting = wait_run_state(&h, &bot_id, &run.id, BotAutomationRunState::WaitingWorkers).await;
+    assert!(waiting.usage.is_none() || waiting.usage.as_ref().unwrap().requests < 4);
+
+    // Release the Worker: its requests now aggregate into the run budget.
+    release_worker.notify_waiters();
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Failed, "{done:?}");
+    assert_eq!(
+        done.outcome.as_deref(),
+        Some("budget_exhausted"),
+        "{done:?}"
+    );
+    let usage = done.usage.expect("aggregate usage");
+    assert!(
+        usage.requests >= 4,
+        "worker requests are part of the run usage: {usage:?}"
+    );
+    assert!(
+        worker_server.request_count() <= 4,
+        "budget stopped further Worker requests: {}",
+        worker_server.request_count()
+    );
+    assert_eq!(h.main_server.request_count(), 1, "no new main run request");
+    let worker_after = match ask_bots(
+        &h.client,
+        BotRequest::WorkerGet {
+            bot_ref: bot_id.clone(),
+            worker_id: worker.id.clone(),
+        },
+    )
+    .await
+    {
+        BotResponse::Worker { worker } => *worker,
+        other => panic!("expected Worker, got {other:?}"),
+    };
+    assert!(
+        !worker_after.state.is_active(),
+        "Worker settled after budget cancel: {worker_after:?}"
+    );
 }

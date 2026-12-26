@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   reconnect:()=>invoke('desktop:reconnect'),
   runtimeInfo:()=>invoke('desktop:info'),
   deliver:envelope=>invoke('desktop:deliver',envelope),
+  bots:request=>invoke('desktop:bots',request),
   clipboardImage:()=>invoke('desktop:clipboard-image'),
   browserState:()=>invoke('desktop:browser-state'),
   browserCommand:command=>invoke('desktop:browser-command',command),

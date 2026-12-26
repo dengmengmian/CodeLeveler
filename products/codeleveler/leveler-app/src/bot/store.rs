@@ -321,13 +321,26 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             updated_at TEXT NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_bot_event_log_bot_state
-            ON bot_event_log(bot_id, state, created_at);",
+            ON bot_event_log(bot_id, state, created_at);
+         CREATE TABLE IF NOT EXISTS bot_automation_worker_usage (
+            worker_id TEXT PRIMARY KEY NOT NULL,
+            run_id TEXT NOT NULL,
+            requests INTEGER NOT NULL DEFAULT 0,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+            frozen_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_bot_automation_worker_usage_run
+            ON bot_automation_worker_usage(run_id);",
     )?;
     for (column, ddl) in [
         ("origin_run_id", "origin_run_id TEXT"),
         ("origin_automation_id", "origin_automation_id TEXT"),
         ("chain_json", "chain_json TEXT NOT NULL DEFAULT '[]'"),
         ("chain_depth", "chain_depth INTEGER NOT NULL DEFAULT 0"),
+        ("execution_session_id", "execution_session_id TEXT"),
     ] {
         ensure_store_column(conn, "bot_tasks", column, ddl)?;
     }

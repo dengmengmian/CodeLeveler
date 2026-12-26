@@ -6,6 +6,7 @@ import {
 import { DesktopTerminals } from './terminal.mjs';
 import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
+import { createBotsPage } from './bots.mjs';
 
 let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
@@ -208,6 +209,7 @@ let thinkingDraft = null;
 let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
+const botsPage = createBotsPage({ api, locale: () => browserSettingsState?.data?.language || 'zh', openSession: openBotSession, close: closePage });
 let browserDraft = null;
 let browserSaving = false;
 let browserNote = null;
@@ -14969,17 +14971,28 @@ function openPage(kind) {
   if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
   if (entryPage === kind) { closePage(); return; }
   if (entryPage === 'automation' && kind !== 'automation') stopSchedulePolling();
+  if (entryPage === 'bots' && kind !== 'bots') botsPage.close();
   entryPage = kind;
-  $('entry-page').hidden = false;
+  const host = $('entry-page');
+  host.hidden = false;
+  host.classList.toggle('bot-entry', kind === 'bots');
   if (kind === 'automation') openSchedulesPage();
-  renderEntryPage();
+  if (kind === 'bots') {
+    for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === 'bots' ? 'page' : 'false');
+    void botsPage.open(host);
+  } else {
+    renderEntryPage();
+  }
   renderHeader();
   renderConversationPlan();
   layout();
 }
 function closePage() {
+  if (entryPage === 'bots') botsPage.close();
   entryPage = null;
-  $('entry-page').hidden = true;
+  const host = $('entry-page');
+  host.hidden = true;
+  host.classList.remove('bot-entry');
   stopSchedulePolling();
   renderHeader();
   render();
@@ -14988,11 +15001,27 @@ function closePage() {
 function renderEntryPage() {
   const host = $('entry-page');
   if (!entryPage) { host.hidden = true; return; }
+  if (entryPage === 'bots') return;
   host.hidden = false;
+  host.classList.remove('bot-entry');
   for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === entryPage ? 'page' : 'false');
   const page = el('div', 'entry-inner');
   renderAutomationPage(page);
   host.replaceChildren(page);
+}
+async function openBotSession(sessionId, workspace) {
+  if (!sessionId) return;
+  try {
+    await refreshTasks();
+    let task = tasks.find(item => item.id === sessionId);
+    const fallbackWorkspace = workspace || null;
+    if (!task && fallbackWorkspace) task = { id: sessionId, title: 'Bot', source_id: fallbackWorkspace, primary_workspace: fallbackWorkspace };
+    if (!task && current) task = { id: sessionId, title: current.session.title || 'Bot', source_id: currentSource, primary_workspace: null };
+    if (!task) { toast('无法定位 Bot 会话的来源工作区', { tone: 'error', holdMs: 4000 }); return; }
+    await openTask(task);
+  } catch (error) {
+    toast(`无法打开 Bot 会话：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 });
+  }
 }
 
 /* ------------------------------------------------------- scheduled tasks */
@@ -17834,6 +17863,7 @@ function boot() {
   $('leading-new').append(iconNode('compose', { size: 16 }));
   $('new-session').querySelector('.new-session-content').append(iconNode('compose', { size: 16 }), el('span', undefined, '新会话'));
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
+  $('nav-bots').append(iconNode('bot', { size: 16 }), el('span', undefined, 'Bots'));
   const knowledgeCount = el('span', 'panel-count');
   knowledgeCount.id = 'nav-knowledge-count';
   knowledgeCount.hidden = true;
@@ -17915,6 +17945,7 @@ function boot() {
   $('sidebar-toggle').addEventListener('click', toggleSidebar);
   $('leading-toggle').addEventListener('click', toggleSidebar);
   $('nav-automation').addEventListener('click', () => openPage('automation'));
+  $('nav-bots').addEventListener('click', () => openPage('bots'));
   $('nav-knowledge').addEventListener('click', () => openPage('knowledge'));
   $('session-search').addEventListener('click', openSidebarSearch);
   $('view-options').addEventListener('click', event => openViewOptions(event.currentTarget));

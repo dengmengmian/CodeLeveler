@@ -296,6 +296,9 @@ mod imp {
                         path,
                         min_bytes,
                     }) => format!("deliverable_file({worker_id}, {path}, >= {min_bytes} bytes)"),
+                    Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
+                        format!("workspace_file({path}, >= {min_bytes} bytes)")
+                    }
                     Some(BotTaskCheck::Manual { .. }) | None => "manual (user acceptance)".into(),
                 };
                 println!("    [{}] {} — {}", item.id, item.description, check);
@@ -1653,6 +1656,7 @@ mod imp {
                                 acceptance,
                                 workspace: workspace
                                     .map(|path| path.to_string_lossy().into_owned()),
+                                session_id: None,
                             },
                         },
                     )
@@ -1811,6 +1815,7 @@ mod imp {
                             expected_version: version,
                             evidence,
                             user_acceptance,
+                            session_id: None,
                         },
                     )
                     .await?,

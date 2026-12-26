@@ -1120,7 +1120,7 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sql = format!(
             "SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE state IN \
-             ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification') \
+             ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers') \
              ORDER BY created_at ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1216,7 +1216,7 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let active: i64 = conn.query_row(
             "SELECT COUNT(*) FROM bot_automation_runs WHERE bot_id = ?1 \
-             AND state IN ('running', 'waiting_approval', 'waiting_clarification')",
+             AND state IN ('running', 'waiting_approval', 'waiting_clarification', 'waiting_workers')",
             params![bot_id.as_str()],
             |row| row.get(0),
         )?;
@@ -1325,7 +1325,7 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
             "UPDATE bot_automation_runs SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state IN ('running', 'waiting_approval', 'waiting_clarification')",
+             WHERE id = ?1 AND state IN ('running', 'waiting_approval', 'waiting_clarification', 'waiting_workers')",
             params![id.as_str(), state.as_str(), now],
         )?;
         Ok(changed > 0)
@@ -1546,7 +1546,7 @@ impl BotStore {
              cancel_reason = COALESCE(cancel_reason, ?2), \
              cancel_origin = COALESCE(cancel_origin, ?3), updated_at = ?4 \
              WHERE id = ?1 AND cancel_requested = 0 \
-             AND state IN ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification')",
+             AND state IN ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers')",
             params![id.as_str(), reason, origin, now],
         )?;
         drop(conn);

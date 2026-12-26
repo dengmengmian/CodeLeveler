@@ -1795,6 +1795,58 @@ impl Bridge {
         self.runtime_info = Some(info.clone());
         Ok(json!({"runtime_info": info, "source_id": layout.database_path().display().to_string()}))
     }
+    /// Forward one typed `ManageBots` request and wait for the matching
+    /// `BotManaged` answer on the trusted-local Bot stream. No Bot state is
+    /// cached or interpreted in the bridge; domain validation stays in Host.
+    async fn bot_manage(&mut self, params: Value) -> anyhow::Result<Value> {
+        let request: leveler_client_protocol::bot::BotRequest =
+            serde_json::from_value(params.get("request").cloned().unwrap_or(Value::Null))?;
+        let query_id = params
+            .get("query_id")
+            .and_then(Value::as_str)
+            .map(leveler_client_protocol::CommandId::new)
+            .unwrap_or_else(leveler_client_protocol::CommandId::generate);
+        let client = match self.client() {
+            Ok(client) => client,
+            Err(_) => self.knowledge_client().await?,
+        };
+        let requester = SessionId::new(leveler_client_protocol::bot::WORKSPACE_CHANNEL);
+        let mut events = client
+            .subscribe_bots()
+            .await
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        client
+            .send(ClientCommand::ManageBots {
+                requester_session_id: requester,
+                query_id: query_id.clone(),
+                request: Box::new(request),
+            })
+            .await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                anyhow::bail!("Bot request timed out; refresh before retrying");
+            }
+            match tokio::time::timeout(remaining, events.recv()).await {
+                Ok(Ok(leveler_client_protocol::RuntimeEvent::BotManaged {
+                    query_id: answered,
+                    response,
+                    ..
+                })) if answered == query_id => {
+                    return Ok(serde_json::to_value(*response)?);
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                    anyhow::bail!("Bot response stream closed");
+                }
+                Err(_) => anyhow::bail!("Bot request timed out; refresh before retrying"),
+            }
+        }
+    }
+
     fn client(&self) -> anyhow::Result<Arc<LocalSocketRuntimeClient>> {
         self.client
             .clone()
@@ -2054,6 +2106,10 @@ impl Bridge {
 
     async fn handle(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
         match method {
+            // Trusted-local Bot management for the Desktop Bots page. The
+            // bridge is a local socket peer of the Runtime; host-side handlers
+            // still enforce trusted-local, workspace and human-only gates.
+            "bots" => self.bot_manage(params).await,
             // Transport liveness only. Desktop uses it to prove a respawned
             // bridge answers before announcing a connection; it touches no
             // runtime, session or durable state.

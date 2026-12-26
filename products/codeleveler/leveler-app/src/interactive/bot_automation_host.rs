@@ -1574,7 +1574,15 @@ impl InProcessRuntimeClient {
             )? {
                 self.after_run_settled(&store, &settled).await;
             }
+        } else if run.state == BotAutomationRunState::WaitingWorkers {
+            self.cancel_attributed_workers(&store, &run, &reason, actor)
+                .await?;
+            if let Some(current) = store.automation_run(&run.id)? {
+                let _ = self.reconcile_waiting_workers_run(&store, &current).await;
+            }
         } else if let Some(session) = run.session_id.clone() {
+            self.cancel_attributed_workers(&store, &run, &reason, actor)
+                .await?;
             self.cancel_pending_inputs(&session, "Automation run cancelled")
                 .await;
             if !self.cancel_active(&session)
@@ -1608,6 +1616,14 @@ impl InProcessRuntimeClient {
                 "Bot paused: active automation run cancelled",
                 "user",
             )?;
+            let _ = self
+                .cancel_attributed_workers(
+                    store,
+                    &run,
+                    "Bot paused: active automation run cancelled",
+                    "host",
+                )
+                .await;
             if let Some(session) = run.session_id.clone() {
                 self.cancel_pending_inputs(&session, "Bot paused: automation run cancelled")
                     .await;
@@ -2515,6 +2531,9 @@ impl InProcessRuntimeClient {
         store: &Arc<BotStore>,
         run: &BotAutomationRunRecord,
     ) -> Result<(), BotError> {
+        if run.state == BotAutomationRunState::WaitingWorkers {
+            return self.reconcile_waiting_workers_run(store, run).await;
+        }
         let Some(session) = run.session_id.clone() else {
             // An active run without a session cannot own execution; this can
             // only happen if a persisted row was corrupted or partially
@@ -2642,7 +2661,7 @@ impl InProcessRuntimeClient {
                     .terminal_turn_ordinal
                     .is_none_or(|ordinal| current.turn_ordinal == Some(ordinal));
             if owns_terminal {
-                let usage = self.run_usage(&db, &session, &current).await.ok();
+                let usage = self.run_usage(store, &db, &session, &current).await.ok();
                 let cancel_succeeded = terminal.stop.as_deref() == Some("cancelled")
                     || status == UiTaskStatus::Cancelled
                     || status == UiTaskStatus::Interrupted;
@@ -2693,6 +2712,41 @@ impl InProcessRuntimeClient {
                         };
                         (state, Some(terminal.outcome.clone()), reason, error)
                     };
+                if state == BotAutomationRunState::Completed
+                    && !current.cancel_requested
+                    && self.automation_run_has_active_workers(store, &current.id)?
+                {
+                    let waiting = store
+                        .set_run_state(
+                            &current.id,
+                            &[
+                                BotAutomationRunState::Running,
+                                BotAutomationRunState::WaitingApproval,
+                                BotAutomationRunState::WaitingClarification,
+                            ],
+                            BotAutomationRunState::WaitingWorkers,
+                            Some("running"),
+                            None,
+                            None,
+                            None,
+                            false,
+                        )?
+                        .unwrap_or(current.clone());
+                    self.enforce_run_budget(store, &db, &session, &waiting)
+                        .await?;
+                    self.project_task_for_active_run(store, &waiting).await?;
+                    self.app.bot_work_notify().notify_one();
+                    return Ok(());
+                }
+                if state != BotAutomationRunState::Completed {
+                    self.cancel_attributed_workers(
+                        store,
+                        &current,
+                        "automation run ended without success",
+                        "host",
+                    )
+                    .await?;
+                }
                 self.finalize_run(
                     store,
                     &current,
@@ -2846,12 +2900,193 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
+    fn automation_run_has_active_workers(
+        &self,
+        store: &Arc<BotStore>,
+        run_id: &BotAutomationRunId,
+    ) -> Result<bool, BotError> {
+        Ok(store
+            .automation_workers_for_run(run_id.as_str())?
+            .iter()
+            .any(|worker| worker.state.is_active()))
+    }
+
+    async fn cancel_attributed_workers(
+        &self,
+        store: &Arc<BotStore>,
+        run: &BotAutomationRunRecord,
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), BotError> {
+        for worker in store.automation_workers_for_run(run.id.as_str())? {
+            if worker.takeover_by.is_some() || !worker.state.is_active() {
+                continue;
+            }
+            self.cancel_automation_worker(store, &worker, reason, actor)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Reconcile a run whose own turn succeeded but attributed Workers are
+    /// still active. The run remains non-terminal and its budget stays live;
+    /// terminal settlement requires all attributed Workers to settle (or be
+    /// explicitly detached by the human via takeover).
+    async fn reconcile_waiting_workers_run(
+        &self,
+        store: &Arc<BotStore>,
+        run: &BotAutomationRunRecord,
+    ) -> Result<(), BotError> {
+        let mut current = store
+            .automation_run(&run.id)?
+            .unwrap_or_else(|| run.clone());
+        if current.state != BotAutomationRunState::WaitingWorkers {
+            return Ok(());
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        if current.cancel_requested {
+            let reason = current
+                .cancel_reason
+                .clone()
+                .unwrap_or_else(|| "automation run cancelled".to_owned());
+            self.cancel_attributed_workers(store, &current, &reason, "host")
+                .await?;
+        }
+        let mut workers = store.automation_workers_for_run(current.id.as_str())?;
+        // A taken-over Worker with a live turn still owns pre-takeover
+        // in-flight requests, so the run waits for that turn to settle and
+        // freezes its attributed usage at handoff. New user-owned turns after
+        // settlement never re-enter this run's budget.
+        let active_attributed = workers.iter().any(|worker| worker.state.is_active());
+        if active_attributed {
+            if !current.cancel_requested
+                && let Some(session) = current.session_id.as_ref()
+            {
+                self.enforce_run_budget(store, &db, session, &current)
+                    .await?;
+                current = store.automation_run(&current.id)?.unwrap_or(current);
+                if current.cancel_requested {
+                    let reason = current
+                        .cancel_reason
+                        .clone()
+                        .unwrap_or_else(|| "automation run budget exceeded".to_owned());
+                    self.cancel_attributed_workers(store, &current, &reason, "host")
+                        .await?;
+                }
+            }
+            return Ok(());
+        }
+        // A cancel or budget stop triggers cancellation and may settle the
+        // Worker immediately (e.g. no live turn); re-read the durable rows so
+        // terminal settlement is based on the actual settled facts.
+        workers = store.automation_workers_for_run(current.id.as_str())?;
+        if workers.iter().any(|worker| worker.state.is_active()) {
+            return Ok(());
+        }
+        let Some(session) = current.session_id.clone() else {
+            self.finalize_run(
+                store,
+                &current,
+                BotAutomationRunState::Unknown,
+                Some("unknown"),
+                None,
+                Some("run has no Runtime session"),
+                Some("an automation run has no session to observe"),
+                None,
+            )
+            .await?;
+            return Ok(());
+        };
+        let usage = self.run_usage(store, &db, &session, &current).await.ok();
+        if current.cancel_requested {
+            if current
+                .cancel_origin
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("budget_"))
+            {
+                self.finalize_run(
+                    store,
+                    &current,
+                    BotAutomationRunState::Failed,
+                    Some("budget_exhausted"),
+                    Some("budget_exhausted"),
+                    current.cancel_reason.as_deref(),
+                    None,
+                    usage.as_ref(),
+                )
+                .await?;
+            } else {
+                let reason = current
+                    .cancel_reason
+                    .clone()
+                    .or_else(|| Some("automation run was cancelled".to_owned()));
+                self.finalize_run(
+                    store,
+                    &current,
+                    BotAutomationRunState::Cancelled,
+                    Some("cancelled"),
+                    Some("cancelled"),
+                    reason.as_deref(),
+                    None,
+                    usage.as_ref(),
+                )
+                .await?;
+            }
+            return Ok(());
+        }
+        let failed_worker = workers.iter().find(|worker| {
+            worker.takeover_by.is_none()
+                && !worker.dismissed
+                && worker.state != BotWorkerState::Completed
+        });
+        if let Some(worker) = failed_worker {
+            let reason = format!(
+                "an attributed Worker did not complete successfully: {} ({})",
+                worker.id,
+                worker.state.as_str()
+            );
+            // Settle the task/task projections for the failed Worker before
+            // closing the run.
+            let _ = self
+                .reconcile_task_from_workers(store, &worker.bot_id, &worker.task_id)
+                .await;
+            self.finalize_run(
+                store,
+                &current,
+                BotAutomationRunState::Failed,
+                Some("worker_failed"),
+                None,
+                Some(&reason),
+                Some(&reason),
+                usage.as_ref(),
+            )
+            .await?;
+            return Ok(());
+        }
+        self.finalize_run(
+            store,
+            &current,
+            BotAutomationRunState::Completed,
+            Some("completed"),
+            None,
+            None,
+            None,
+            usage.as_ref(),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Enforce the mechanical per-run budget. A reached limit requests
     /// cancellation exactly once; the real Runtime terminal settles the run
     /// as `Failed { outcome: budget_exhausted }` only when the cancel actually
     /// stopped the turn.
     async fn enforce_run_budget(
-        self: &Arc<Self>,
+        &self,
         store: &Arc<BotStore>,
         db: &leveler_storage::Database,
         session: &SessionId,
@@ -2880,21 +3115,11 @@ impl InProcessRuntimeClient {
                 return Ok(());
             }
         }
-        let Ok(totals) = ModelRequestRepository::new(db)
-            .reconcile_session(session)
-            .await
-            .map(|usage| usage.total)
-        else {
+        let Ok(usage) = self.run_usage(store, db, session, run).await else {
             return Ok(());
         };
-        let requests_used = totals.requests.saturating_sub(run.baseline_requests);
-        let input_used = totals
-            .input_tokens
-            .saturating_sub(run.baseline_input_tokens);
-        let output_used = totals
-            .output_tokens
-            .saturating_sub(run.baseline_output_tokens);
-        let tokens_used = input_used.saturating_add(output_used);
+        let requests_used = usage.requests;
+        let tokens_used = usage.input_tokens.saturating_add(usage.output_tokens);
         if requests_used >= u64::from(run.budget.max_model_requests) {
             let reason = format!(
                 "run budget exceeded: max_model_requests={} (used {requests_used})",
@@ -2914,7 +3139,7 @@ impl InProcessRuntimeClient {
     }
 
     async fn request_budget_cancel(
-        self: &Arc<Self>,
+        &self,
         store: &Arc<BotStore>,
         session: &SessionId,
         run: &BotAutomationRunRecord,
@@ -2924,6 +3149,8 @@ impl InProcessRuntimeClient {
         if let Some(updated) = store.request_run_cancel(&run.id, reason, origin)? {
             let _ = updated;
         }
+        self.cancel_attributed_workers(store, run, reason, "host")
+            .await?;
         self.cancel_pending_inputs(session, "Automation run budget exceeded")
             .await;
         if !self.cancel_active(session)
@@ -2937,11 +3164,13 @@ impl InProcessRuntimeClient {
 
     async fn run_usage(
         &self,
+        store: &Arc<BotStore>,
         db: &leveler_storage::Database,
         session: &SessionId,
         run: &BotAutomationRunRecord,
     ) -> Result<BotAutomationUsage, BotError> {
-        let totals = ModelRequestRepository::new(db)
+        let repo = ModelRequestRepository::new(db);
+        let totals = repo
             .reconcile_session(session)
             .await
             .map_err(|error| BotError::internal(error.to_string()))?
@@ -2952,13 +3181,53 @@ impl InProcessRuntimeClient {
         let output_delta = totals
             .output_tokens
             .saturating_sub(run.baseline_output_tokens);
-        Ok(BotAutomationUsage {
+        let mut usage = BotAutomationUsage {
             requests: totals.requests.saturating_sub(run.baseline_requests),
             input_tokens: input_delta,
             cached_input_tokens: totals.cached_input_tokens.min(input_delta),
             output_tokens: output_delta,
             reasoning_tokens: totals.reasoning_tokens.min(output_delta),
-        })
+        };
+        // Aggregate attributed Worker sessions into the same run usage. Past
+        // usage remains counted through the handoff snapshot after a user
+        // takeover; a Worker taken over mid-turn stays counted until settled.
+        for worker in store.automation_workers_for_run(run.id.as_str())? {
+            if let Some(snapshot) = store.automation_worker_usage_snapshot(&worker.id)? {
+                usage.requests = usage.requests.saturating_add(snapshot.requests);
+                usage.input_tokens = usage.input_tokens.saturating_add(snapshot.input_tokens);
+                usage.cached_input_tokens = usage
+                    .cached_input_tokens
+                    .saturating_add(snapshot.cached_input_tokens.min(snapshot.input_tokens));
+                usage.output_tokens = usage.output_tokens.saturating_add(snapshot.output_tokens);
+                usage.reasoning_tokens = usage
+                    .reasoning_tokens
+                    .saturating_add(snapshot.reasoning_tokens.min(snapshot.output_tokens));
+                continue;
+            }
+            let Some(worker_session) = worker.session_id.as_ref() else {
+                continue;
+            };
+            let Ok(totals) = repo.reconcile_session(worker_session).await else {
+                continue;
+            };
+            let worker_usage = totals.total;
+            usage.requests = usage.requests.saturating_add(worker_usage.requests);
+            usage.input_tokens = usage.input_tokens.saturating_add(worker_usage.input_tokens);
+            usage.cached_input_tokens = usage.cached_input_tokens.saturating_add(
+                worker_usage
+                    .cached_input_tokens
+                    .min(worker_usage.input_tokens),
+            );
+            usage.output_tokens = usage
+                .output_tokens
+                .saturating_add(worker_usage.output_tokens);
+            usage.reasoning_tokens = usage.reasoning_tokens.saturating_add(
+                worker_usage
+                    .reasoning_tokens
+                    .min(worker_usage.output_tokens),
+            );
+        }
+        Ok(usage)
     }
 
     // ---- Settlement and task projection ----

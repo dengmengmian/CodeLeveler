@@ -5830,6 +5830,17 @@
               "format": "uint64",
               "minimum": 0.0
             },
+            "session_id": {
+              "description": "Direct-execution Bot session stamped by the trusted tool runtime (never a model input). The host verifies identity and Worker status.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "task_id": {
               "type": "string"
             },
@@ -6667,6 +6678,31 @@
           }
         },
         {
+          "description": "A regular file exists inside the task's authorized main workspace and was produced by the task's bound direct-execution Bot session.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "workspace_file"
+              ]
+            },
+            "min_bytes": {
+              "default": 1,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
           "description": "Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.",
           "type": "object",
           "required": [
@@ -6703,6 +6739,17 @@
         "description": {
           "default": "",
           "type": "string"
+        },
+        "session_id": {
+          "description": "Bound Bot main session for direct-execution workspace evidence. The model-facing tool stamps the real ToolContext session; the host still verifies identity, Bot ownership and non-Worker status before using it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "title": {
           "type": "string"
@@ -6757,6 +6804,25 @@
               "type": "string"
             },
             "worker_id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A file exists in the task's authorized main workspace, bound to the task's direct-execution Bot session. Trusted local users may also use this evidence when verifying a task with an established session bind.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "workspace_file"
+              ]
+            },
+            "path": {
               "type": "string"
             }
           }

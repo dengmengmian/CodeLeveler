@@ -603,6 +603,13 @@
           ]
         },
         {
+          "description": "The run's own turn succeeded but attributed Workers are still running under this run's budget and ownership. Terminal only after they settle.",
+          "type": "string",
+          "enum": [
+            "waiting_workers"
+          ]
+        },
+        {
           "description": "The Runtime terminal recorded success.",
           "type": "string",
           "enum": [
@@ -1893,6 +1900,31 @@
           }
         },
         {
+          "description": "A regular file exists inside the task's authorized main workspace and was produced by the task's bound direct-execution Bot session.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "workspace_file"
+              ]
+            },
+            "min_bytes": {
+              "default": 1,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
           "description": "Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.",
           "type": "object",
           "required": [
@@ -2134,6 +2166,17 @@
         },
         "description": {
           "type": "string"
+        },
+        "execution_session_id": {
+          "description": "Bound direct-execution Bot session, once established by the host.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "id": {
           "type": "string"

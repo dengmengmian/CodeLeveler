@@ -476,6 +476,10 @@ pub enum BotRequest {
         /// Trusted local user explicit acceptance of manual requirements.
         #[serde(default)]
         user_acceptance: bool,
+        /// Direct-execution Bot session stamped by the trusted tool runtime
+        /// (never a model input). The host verifies identity and Worker status.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
     },
     /// Cancel the task and every active Worker it owns.
     TaskCancel {

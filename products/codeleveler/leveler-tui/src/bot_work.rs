@@ -831,6 +831,9 @@ fn task_detail_lines(
                     path,
                     min_bytes,
                 }) => format!("file {path} in {worker_id} >= {min_bytes}B"),
+                Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
+                    format!("workspace file {path} >= {min_bytes}B")
+                }
                 Some(BotTaskCheck::Manual { .. }) | None => "manual / user acceptance".into(),
             };
             lines.push(Line::from(format!(

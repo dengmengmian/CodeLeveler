@@ -335,6 +335,13 @@ pub enum BotTaskCheck {
         #[serde(default = "default_min_bytes")]
         min_bytes: u64,
     },
+    /// A regular file exists inside the task's authorized main workspace and
+    /// was produced by the task's bound direct-execution Bot session.
+    WorkspaceFile {
+        path: String,
+        #[serde(default = "default_min_bytes")]
+        min_bytes: u64,
+    },
     /// Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.
     Manual { description: String },
 }
@@ -365,6 +372,10 @@ pub enum BotTaskEvidence {
         worker_id: BotWorkerId,
         path: String,
     },
+    /// A file exists in the task's authorized main workspace, bound to the
+    /// task's direct-execution Bot session. Trusted local users may also use
+    /// this evidence when verifying a task with an established session bind.
+    WorkspaceFile { path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +390,11 @@ pub struct BotTaskCreate {
     /// input only; a Bot model tool cannot choose an arbitrary path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Bound Bot main session for direct-execution workspace evidence. The
+    /// model-facing tool stamps the real ToolContext session; the host still
+    /// verifies identity, Bot ownership and non-Worker status before using it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -592,6 +608,9 @@ pub struct BotTaskView {
     pub workers: Vec<BotWorkerView>,
     #[serde(default)]
     pub pending: Vec<BotInteractionView>,
+    /// Bound direct-execution Bot session, once established by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_session_id: Option<SessionId>,
     /// Present when an R3 automation rule created this task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_run_id: Option<String>,

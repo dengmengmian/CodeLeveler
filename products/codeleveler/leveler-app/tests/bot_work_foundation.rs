@@ -272,6 +272,7 @@ async fn create_task(
                     description: description.into(),
                     acceptance,
                     workspace: None,
+                    session_id: None,
                 },
             },
         )
@@ -408,6 +409,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
             }),
         }],
         workspace: None,
+        session_id: None,
     };
     let first = expect_task(
         ask_bots(
@@ -535,6 +537,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 expected_version: 2,
                 evidence: Vec::new(),
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -565,6 +568,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 expected_version: 3,
                 evidence: Vec::new(),
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -580,6 +584,7 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
                 expected_version: 3,
                 evidence: Vec::new(),
                 user_acceptance: true,
+                session_id: None,
             },
         )
         .await,
@@ -786,6 +791,7 @@ async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
                 expected_version: waiting.version,
                 evidence: Vec::new(),
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -803,6 +809,7 @@ async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
                     path: "../escape.txt".into(),
                 }],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -820,6 +827,7 @@ async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
                     path: "missing.txt".into(),
                 }],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -844,6 +852,7 @@ async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
                     },
                 ],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -1270,6 +1279,7 @@ async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
                     },
                 ],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -1476,6 +1486,7 @@ async fn worker_create_is_idempotent_and_cancel_dismiss_close_truthfully() {
                 expected_version: waiting.version,
                 evidence: Vec::new(),
                 user_acceptance: true,
+                session_id: None,
             },
         )
         .await,
@@ -1504,6 +1515,7 @@ async fn worker_create_is_idempotent_and_cancel_dismiss_close_truthfully() {
                 expected_version: waiting.version,
                 evidence: Vec::new(),
                 user_acceptance: true,
+                session_id: None,
             },
         )
         .await,
@@ -1779,6 +1791,7 @@ async fn read_only_worker_cannot_write_or_create_workers_and_fake_done_is_blocke
                     expected_version: waiting.version,
                     evidence,
                     user_acceptance: false,
+                    session_id: None,
                 },
             )
             .await,
@@ -2288,6 +2301,7 @@ async fn worker_cannot_write_outside_its_workspace_and_symlink_evidence_is_refus
                     path: "link.txt".into(),
                 }],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -2548,6 +2562,7 @@ async fn idle_and_completed_work_trigger_no_model_requests_or_wake_loops() {
                     },
                 ],
                 user_acceptance: false,
+                session_id: None,
             },
         )
         .await,
@@ -2941,4 +2956,217 @@ async fn takeover_is_human_only_and_blocks_bot_continue_until_release() {
         .await,
     );
     assert_eq!(released.controlled_by, "bot");
+}
+
+async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::bot::BotView {
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    soul: Some(format!("# {name} SOUL\n")),
+                    model: Some(h.main_model.clone()),
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
+                    allowed_tools: Some(vec![
+                        "write".into(),
+                        "task_inspect".into(),
+                        "task_manage".into(),
+                    ]),
+                    allowed_skills: Some(Vec::new()),
+                    allowed_mcp: Some(Vec::new()),
+                    knowledge_read: Some(Vec::new()),
+                    knowledge_write: Some(Vec::new()),
+                },
+            },
+        )
+        .await,
+    )
+}
+
+#[tokio::test]
+async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot = create_direct_bot(&h, "Direct Worker").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Direct report".into(),
+                    description: "Write the report directly in the main workspace".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "file-1".into(),
+                        description: "direct-report.md exists in the main workspace".into(),
+                        check: Some(BotTaskCheck::WorkspaceFile {
+                            path: "direct-report.md".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+            },
+        )
+        .await,
+    );
+    h.main_server
+        .push(tool_call_response(
+            "direct-write",
+            "write",
+            serde_json::json!({"path": "direct-report.md", "content": "direct evidence\n"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "direct-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": started.version,
+                "evidence": [{"kind": "workspace_file", "path": "direct-report.md"}]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response(
+            "Completed directly with verified workspace evidence.",
+        ))
+        .await;
+    submit_main_turn(&h.client, &chat, "Write and complete the direct report.").await;
+
+    let done = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Done).await;
+    assert!(
+        done.workers.is_empty(),
+        "direct completion must not create a Worker"
+    );
+    assert_eq!(done.execution_session_id, Some(chat.clone()));
+    let completion = done.completion.expect("completion record");
+    assert!(completion.user_acceptance == false);
+    assert_eq!(completion.evidence.len(), 1);
+    let evidence = &completion.evidence[0];
+    assert_eq!(evidence.kind, "workspace_file");
+    assert!(evidence.worker_id.is_none());
+    assert_eq!(evidence.path.as_deref(), Some("direct-report.md"));
+    assert!(evidence.verified);
+    assert_eq!(evidence.size_bytes, Some(16));
+    assert!(evidence.sha256.as_ref().is_some_and(|sha| sha.len() == 64));
+    assert!(h.workspace_path.join("direct-report.md").is_file());
+    assert!(
+        completion.checks.iter().all(|check| check.passed),
+        "workspace check passes: {:?}",
+        completion.checks
+    );
+}
+
+#[tokio::test]
+async fn direct_task_creation_rejects_an_unowned_session() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot = create_direct_bot(&h, "Session Guard").await;
+    let bot_id = bot.id.to_string();
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id,
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Forged session".into(),
+                    description: "Must be refused".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(SessionId::new("forged-session")),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(
+        message.contains("Bot identity") || message.contains("session"),
+        "{message}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_workspace_evidence_refuses_a_symlink_and_does_not_complete() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |workspace| {
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), workspace.join("link.md")).unwrap();
+    })
+    .await;
+    let bot = create_direct_bot(&h, "Symlink Guard").await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Symlink report".into(),
+                    description: "Try to pass a symlink as direct evidence".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+            },
+        )
+        .await,
+    );
+    h.main_server
+        .push(tool_call_response(
+            "symlink-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": started.version,
+                "evidence": [{"kind": "workspace_file", "path": "link.md"}]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("The host refused the symlink evidence."))
+        .await;
+    submit_main_turn(&h.client, &chat, "Try the symlink evidence.").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = task_get(&h, &bot_id, &task.id).await;
+    assert_ne!(after.state, BotTaskState::Done, "{after:?}");
+    assert!(after.completion.is_none());
 }

@@ -16,6 +16,7 @@ use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
     BotTaskUpdate, BotWorkerCreate, BotWorkerId, BotWorkerWorkspaceRequest,
 };
+use leveler_core::SessionId;
 use leveler_execution::RiskLevel;
 use leveler_model::ModelRef;
 use leveler_tools::{Tool, ToolContext, ToolError, ToolOutput};
@@ -149,6 +150,15 @@ async fn send(
         Ok(response) => render("bot_work", &response),
         Err(error) => Ok(ToolOutput::error(format!("{}: {error}", error.code()))),
     }
+}
+
+fn context_session(context: &ToolContext) -> Option<SessionId> {
+    context
+        .session_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(SessionId::new)
 }
 
 fn request_id(context: &ToolContext, action: &str) -> CommandId {
@@ -298,6 +308,11 @@ enum CheckInput {
         #[serde(default)]
         min_bytes: Option<u64>,
     },
+    WorkspaceFile {
+        path: String,
+        #[serde(default)]
+        min_bytes: Option<u64>,
+    },
     Manual,
 }
 
@@ -316,6 +331,7 @@ struct AcceptanceInput {
 enum EvidenceInput {
     Worker { worker_id: String },
     File { worker_id: String, path: String },
+    WorkspaceFile { path: String },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -343,7 +359,7 @@ struct TaskManageInput {
     /// `set_state`/`cancel`/`reopen`: reason recorded in the audit trail.
     #[serde(default)]
     reason: Option<String>,
-    /// `complete`: verifiable evidence references (worker ids and/or workspace files).
+    /// `complete`: verifiable evidence references (`worker`/`file` inside a Worker workspace, or `workspace_file` in the task's authorized main workspace; the host binds the real current Bot session).
     #[serde(default)]
     evidence: Option<Vec<EvidenceInput>>,
 }
@@ -383,6 +399,12 @@ fn convert_acceptance(
                 path,
                 min_bytes: min_bytes.unwrap_or(1),
             }),
+            Some(CheckInput::WorkspaceFile { path, min_bytes }) => {
+                Some(BotTaskCheck::WorkspaceFile {
+                    path,
+                    min_bytes: min_bytes.unwrap_or(1),
+                })
+            }
             Some(CheckInput::Manual) => Some(BotTaskCheck::Manual {
                 description: item.description.clone(),
             }),
@@ -415,6 +437,7 @@ fn convert_evidence(
                 worker_id: BotWorkerId::new(worker_id.trim()),
                 path,
             }),
+            EvidenceInput::WorkspaceFile { path } => Ok(BotTaskEvidence::WorkspaceFile { path }),
         })
         .collect()
 }
@@ -496,6 +519,7 @@ impl WorkTool for TaskManageTool {
                         description: input.description.unwrap_or_default(),
                         acceptance,
                         workspace: None,
+                        session_id: context_session(context),
                     },
                 }
             }
@@ -601,6 +625,7 @@ impl WorkTool for TaskManageTool {
                     evidence,
                     // A Bot model can never self-accept manual requirements.
                     user_acceptance: false,
+                    session_id: context_session(context),
                 }
             }
             TaskManageAction::Cancel => {

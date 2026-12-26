@@ -21,6 +21,10 @@ pub const BOT_AUTOMATION_PROMPT_MAX_CHARS: usize = 16_000;
 pub const BOT_AUTOMATION_TASK_TITLE_MAX_CHARS: usize = 160;
 /// Upper bound of automation rules one Bot may own.
 pub const BOT_AUTOMATION_MAX_PER_BOT: usize = 32;
+/// Cumulative Worker creation bound for one automation run (across its
+/// originated task). Prevents serial Worker dispatch from escaping the
+/// per-run request/token budget. Not a concurrency limit.
+pub const BOT_AUTOMATION_MAX_WORKERS_PER_RUN: usize = 8;
 
 pub const BOT_AUTOMATION_DEFAULT_MAX_DURATION_SECS: u64 = 15 * 60;
 pub const BOT_AUTOMATION_MAX_DURATION_SECS: u64 = 24 * 60 * 60;
@@ -362,6 +366,9 @@ pub enum BotAutomationRunState {
     WaitingApproval,
     /// The live turn is waiting on a human clarification.
     WaitingClarification,
+    /// The run's own turn succeeded but attributed Workers are still running
+    /// under this run's budget and ownership. Terminal only after they settle.
+    WaitingWorkers,
     /// The Runtime terminal recorded success.
     Completed,
     /// The Runtime terminal recorded failure/blocked/incomplete, or the host
@@ -383,6 +390,7 @@ impl BotAutomationRunState {
             Self::Running => "running",
             Self::WaitingApproval => "waiting_approval",
             Self::WaitingClarification => "waiting_clarification",
+            Self::WaitingWorkers => "waiting_workers",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -398,6 +406,7 @@ impl BotAutomationRunState {
             "running" => Some(Self::Running),
             "waiting_approval" => Some(Self::WaitingApproval),
             "waiting_clarification" => Some(Self::WaitingClarification),
+            "waiting_workers" => Some(Self::WaitingWorkers),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "cancelled" => Some(Self::Cancelled),
@@ -411,7 +420,10 @@ impl BotAutomationRunState {
     pub const fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Running | Self::WaitingApproval | Self::WaitingClarification
+            Self::Running
+                | Self::WaitingApproval
+                | Self::WaitingClarification
+                | Self::WaitingWorkers
         )
     }
 

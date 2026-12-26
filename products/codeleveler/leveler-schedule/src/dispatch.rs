@@ -2493,7 +2493,8 @@ fn bot_run_outcome(run: &BotAutomationRunView) -> Option<RunOutcome> {
         | BotAutomationRunState::Paused
         | BotAutomationRunState::Running
         | BotAutomationRunState::WaitingApproval
-        | BotAutomationRunState::WaitingClarification => None,
+        | BotAutomationRunState::WaitingClarification
+        | BotAutomationRunState::WaitingWorkers => None,
     }
 }
 
