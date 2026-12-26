@@ -1088,6 +1088,11 @@ fn describe(action: &ScheduleAction) -> String {
         ScheduleAction::Agent { goal } => goal.clone(),
         ScheduleAction::Notify { title, .. } => title.clone(),
         ScheduleAction::Email(email) => email.description(),
+        ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            ..
+        } => format!("Bot {bot_id} automation {automation_id}"),
     }
 }
 
@@ -1135,6 +1140,7 @@ fn run_view(run: &ScheduleRun) -> ScheduleRunView {
         finished_at: run.finished_at.map(render_time),
         session_id: run.session_id.as_ref().map(ToString::to_string),
         execution_id: run.execution_id.clone(),
+        bot_run_id: run.bot_run_id.clone(),
         exit_code: run.exit_code,
         error: run.error.clone(),
         provider: run.provider.clone(),
@@ -1457,6 +1463,15 @@ fn action_from_wire(action: ScheduleActionWire) -> Result<ScheduleAction, Schedu
             subject,
             body,
         })),
+        ScheduleActionWire::Bot {
+            bot_id,
+            automation_id,
+            automation_revision,
+        } => Ok(ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            automation_revision,
+        }),
     }
 }
 
@@ -1485,10 +1500,19 @@ fn action_wire(action: &ScheduleAction) -> Result<ScheduleActionWire, ScheduleEr
             subject: email.subject.clone(),
             body: email.body.clone(),
         }),
+        ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            automation_revision,
+        } => Ok(ScheduleActionWire::Bot {
+            bot_id: bot_id.clone(),
+            automation_id: automation_id.clone(),
+            automation_revision: automation_revision.clone(),
+        }),
     }
 }
 
-fn trigger_from_wire(trigger: ScheduleTriggerWire) -> Result<ScheduleTrigger, ScheduleError> {
+pub fn trigger_from_wire(trigger: ScheduleTriggerWire) -> Result<ScheduleTrigger, ScheduleError> {
     match trigger {
         ScheduleTriggerWire::Once { at } => Ok(ScheduleTrigger::Once {
             at: parse_time(&at)?,
@@ -1526,7 +1550,7 @@ fn trigger_from_wire(trigger: ScheduleTriggerWire) -> Result<ScheduleTrigger, Sc
     }
 }
 
-fn trigger_wire(trigger: &ScheduleTrigger) -> ScheduleTriggerWire {
+pub fn trigger_wire(trigger: &ScheduleTrigger) -> ScheduleTriggerWire {
     match trigger {
         ScheduleTrigger::Once { at } => ScheduleTriggerWire::Once {
             at: render_time(*at),

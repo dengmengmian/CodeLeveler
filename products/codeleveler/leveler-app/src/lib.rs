@@ -2011,11 +2011,24 @@ impl Application {
         if let Some(manager) = slot.as_ref() {
             return Ok(manager.clone());
         }
-        // Auto-register the OS wakeup only for the user's real home. Tests and
-        // alternate homes (`--home /tmp/...`) must never write a launchd job or
-        // a Task Scheduler record.
-        let default_home = leveler_core::LevelerHome::resolve_optional(self.environment.as_ref())
-            .is_some_and(|home| home.root() == self.layout.home().root());
+        // Auto-register the OS wakeup only for the user's real home
+        // (`$HOME/.leveler`). Tests and alternate homes (`--home /tmp/...` or
+        // a custom `LEVELER_HOME`) must never write a launchd job or a Task
+        // Scheduler record; an explicit `leveler schedule enable` still does.
+        let user_default_home = self
+            .environment
+            .var_os("HOME")
+            .or_else(|| self.environment.var_os("USERPROFILE"))
+            .filter(|home| !home.is_empty())
+            .map(|home| std::path::PathBuf::from(home).join(".leveler"));
+        let default_home = user_default_home.is_some_and(|root| {
+            let current = self.layout.home().root();
+            root == current
+                || std::fs::canonicalize(&root)
+                    .ok()
+                    .zip(std::fs::canonicalize(current).ok())
+                    .is_some_and(|(left, right)| left == right)
+        });
         let manager = Arc::new(
             leveler_schedule::ScheduleManager::open(
                 self.layout.home(),

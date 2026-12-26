@@ -46,7 +46,7 @@ const RUN_COLUMNS: &str = "r.id, r.occurrence_id, r.definition_id, o.scheduled_f
      r.capability_state, r.permission_state, r.usage_requests, \
      r.input_tokens, r.cached_input_tokens, r.output_tokens, r.reasoning_tokens, \
      r.cost_usd_micros, r.usage_rows_without_cost, r.handed_off_at, r.deadline_at, \
-     r.cancel_requested_at, r.cancel_issued_at, r.usage_baseline_requests, \
+     r.cancel_requested_at, r.cancel_issued_at, r.bot_run_id, r.usage_baseline_requests, \
      r.usage_baseline_input_tokens, r.usage_baseline_cached_input_tokens, \
      r.usage_baseline_output_tokens, r.usage_baseline_reasoning_tokens, \
      r.usage_baseline_cost_usd_micros, r.usage_baseline_rows_without_cost";
@@ -1383,6 +1383,46 @@ impl ScheduleStore {
         Ok(updated.rows_affected() == 1)
     }
 
+    /// Record that this dispatcher handed a Bot automation occurrence to the
+    /// Bot Host. From here the Bot run is the execution owner; the schedule
+    /// only observes the Bot run state until it settles.
+    pub async fn mark_bot_handed_off(
+        &self,
+        run_id: &RunId,
+        bot_run_id: &str,
+        deadline: DateTime<Utc>,
+    ) -> Result<bool, ScheduleError> {
+        let now = leveler_core::now();
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE schedule_runs SET state = 'running', \
+             delivered_at = COALESCE(delivered_at, ?), \
+             running_at = COALESCE(running_at, ?), handed_off_at = ?, deadline_at = ?, \
+             bot_run_id = ? \
+             WHERE id = ? AND state = 'dispatching'",
+        )
+        .bind(timestamp(now))
+        .bind(timestamp(now))
+        .bind(timestamp(now))
+        .bind(timestamp(deadline))
+        .bind(bot_run_id)
+        .bind(run_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 1 {
+            sqlx::query(
+                "UPDATE schedule_occurrences SET lease_expires_at = NULL \
+                 WHERE state = 'claimed' AND id = \
+                 (SELECT occurrence_id FROM schedule_runs WHERE id = ?)",
+            )
+            .bind(run_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(updated.rows_affected() == 1)
+    }
+
     /// Agent runs whose turn is owned by the runtime right now.
     pub async fn handed_off_runs(&self) -> Result<Vec<HandedOffRun>, ScheduleError> {
         let rows = sqlx::query(&format!(
@@ -1966,7 +2006,10 @@ fn validate_unattended_request(
     }
     let always_external = matches!(
         action,
-        ScheduleAction::Shell { .. } | ScheduleAction::Agent { .. } | ScheduleAction::Email(_)
+        ScheduleAction::Shell { .. }
+            | ScheduleAction::Agent { .. }
+            | ScheduleAction::Email(_)
+            | ScheduleAction::Bot { .. }
     );
     if always_external && !request.allow_external_side_effects {
         return Err(ScheduleError::Invalid(format!(
@@ -2006,6 +2049,28 @@ fn action_columns(action: &ScheduleAction) -> Result<ActionColumns, ScheduleErro
             Some(
                 serde_json::to_string(&email.native_input()).map_err(|error| {
                     ScheduleError::Invalid(format!("the email action is not serializable: {error}"))
+                })?,
+            ),
+            None,
+            None,
+        ),
+        // Bot handoff keeps its frozen identity in the native action slots;
+        // the Bot Host still owns the session, policy and run ledger.
+        ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            automation_revision,
+        } => (
+            None,
+            Some("bot.automation.trigger".to_string()),
+            Some(
+                serde_json::to_string(&serde_json::json!({
+                    "bot_id": bot_id,
+                    "automation_id": automation_id,
+                    "automation_revision": automation_revision,
+                }))
+                .map_err(|error| {
+                    ScheduleError::Invalid(format!("the bot action is not serializable: {error}"))
                 })?,
             ),
             None,
@@ -2133,6 +2198,28 @@ fn definition_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleDefiniti
             ScheduleAction::Email(
                 EmailAction::from_native_input(&input).map_err(ScheduleError::Invalid)?,
             )
+        }
+        "bot" => {
+            let input: String = row.try_get("native_input")?;
+            let input: serde_json::Value = serde_json::from_str(&input).map_err(|error| {
+                ScheduleError::Invalid(format!(
+                    "stored bot action input is not valid JSON: {error}"
+                ))
+            })?;
+            let field = |name: &str| -> Result<String, ScheduleError> {
+                input
+                    .get(name)
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        ScheduleError::Invalid(format!("stored bot action is missing `{name}`"))
+                    })
+            };
+            ScheduleAction::Bot {
+                bot_id: field("bot_id")?,
+                automation_id: field("automation_id")?,
+                automation_revision: field("automation_revision")?,
+            }
         }
         other => {
             return Err(ScheduleError::Invalid(format!(
@@ -2297,6 +2384,7 @@ fn run_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRun, ScheduleEr
         cost_usd_micros: optional_u64(row, "cost_usd_micros")?,
         usage_rows_without_cost: optional_u64(row, "usage_rows_without_cost")?,
         usage_baseline: usage_baseline_from_row(row)?,
+        bot_run_id: row.try_get("bot_run_id")?,
         handed_off_at: optional_timestamp(row, "handed_off_at")?,
         deadline_at: optional_timestamp(row, "deadline_at")?,
         cancel_requested_at: optional_timestamp(row, "cancel_requested_at")?,

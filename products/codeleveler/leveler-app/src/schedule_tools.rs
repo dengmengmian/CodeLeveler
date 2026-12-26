@@ -1476,6 +1476,11 @@ fn describe_action(action: &ScheduleActionWire) -> String {
         }
         ScheduleActionWire::Agent { goal } => format!("agent: {goal}"),
         ScheduleActionWire::Notify { title, body } => format!("notify `{title}` — {body}"),
+        ScheduleActionWire::Bot {
+            bot_id,
+            automation_id,
+            ..
+        } => format!("Bot automation {automation_id} (Bot {bot_id})"),
         ScheduleActionWire::Email {
             from, to, subject, ..
         } => format!(

@@ -1,0 +1,1287 @@
+//! `/bot-automations` — one Bot's R3 automation rules, runs and controls over
+//! `ManageBots`. The page is a projection over the host's durable state: it
+//! owns no rule or run data, never guesses execution status, and submits only
+//! typed `BotRequest` commands.
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+
+use leveler_client_protocol::bot::{BotRequest, BotResponse};
+use leveler_client_protocol::bot_automation::{
+    BotAutomationBudget, BotAutomationCreate, BotAutomationId, BotAutomationRunView,
+    BotAutomationSource, BotAutomationTrigger, BotAutomationTriggerInput, BotAutomationView,
+    BotEventKind, BotEventRule,
+};
+use leveler_client_protocol::schedule::ScheduleTriggerWire;
+use leveler_client_protocol::{ClientCommand, CommandId, SessionId};
+
+use crate::action::Effect;
+use crate::screen::Screen;
+use crate::state::{AppState, Notification};
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+pub struct AutomationFormField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub value: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AutomationForm {
+    pub fields: Vec<AutomationFormField>,
+    pub focus: usize,
+    pub submitting: bool,
+    pub error: Option<String>,
+}
+
+impl AutomationForm {
+    fn create() -> Self {
+        Self {
+            fields: vec![
+                AutomationFormField {
+                    key: "name",
+                    label: "Name",
+                    value: String::new(),
+                },
+                AutomationFormField {
+                    key: "prompt",
+                    label: "Prompt",
+                    value: String::new(),
+                },
+                AutomationFormField {
+                    key: "trigger",
+                    label: "Trigger (event:<kind,...> | every:<secs> | daily:HH:MM | weekly:<days>@HH:MM | cron:<expr> | once:<RFC3339>)",
+                    value: "event:task_state_changed".into(),
+                },
+                AutomationFormField {
+                    key: "grant",
+                    label: "Authorize unattended schedule execution (yes/no)",
+                    value: "no".into(),
+                },
+            ],
+            focus: 0,
+            submitting: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct BotAutomationsState {
+    pub bot_ref: String,
+    pub automations: Vec<BotAutomationView>,
+    pub runs: Vec<BotAutomationRunView>,
+    pub show_runs: bool,
+    pub runs_for: Option<BotAutomationId>,
+    pub runs_title: String,
+    pub selected: usize,
+    pub run_selected: usize,
+    pub list_query: Option<CommandId>,
+    pub runs_query: Option<CommandId>,
+    pub action_query: Option<CommandId>,
+    pub confirm_delete: bool,
+    pub confirm_cancel_run: bool,
+    pub form: Option<AutomationForm>,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub last_refresh: Option<Instant>,
+    pub last_runs_refresh: Option<Instant>,
+}
+
+fn tr<'a>(state: &AppState, en: &'a str, zh: &'a str) -> &'a str {
+    if state.locale == crate::i18n::Locale::Zh {
+        zh
+    } else {
+        en
+    }
+}
+
+fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
+    let argument = command
+        .split_once(char::is_whitespace)
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("");
+    if !argument.is_empty() {
+        return Some(argument.to_owned());
+    }
+    state
+        .session_identity
+        .as_ref()
+        .filter(|identity| identity.kind == "bot" && !identity.id.is_empty())
+        .map(|identity| identity.id.clone())
+}
+
+pub fn open_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
+    let Some(bot_ref) = bot_ref_from_command(state, command) else {
+        state.notification = Some(Notification {
+            level: leveler_client_protocol::NotificationLevel::Warning,
+            message: tr(
+                state,
+                "Usage: /bot-automations <bot name-or-id> (or open from /bots with A)",
+                "用法: /bot-automations <Bot 名称或 ID>（或在 /bots 页按 A 打开）",
+            )
+            .to_owned(),
+        });
+        return Vec::new();
+    };
+    open_for_bot(state, &bot_ref)
+}
+
+pub fn open_for_bot(state: &mut AppState, bot_ref: &str) -> Vec<Effect> {
+    state.bot_automations = BotAutomationsState {
+        bot_ref: bot_ref.to_owned(),
+        ..BotAutomationsState::default()
+    };
+    state.active_screen = Screen::BotAutomations;
+    state.screen_scroll = 0;
+    state.bot_automations.last_refresh = Some(Instant::now());
+    vec![list_effect(state)]
+}
+
+fn list_effect(state: &mut AppState) -> Effect {
+    let query_id = CommandId::generate();
+    state.bot_automations.list_query = Some(query_id.clone());
+    Effect::Send(ClientCommand::ManageBots {
+        requester_session_id: state.session_id.clone(),
+        query_id,
+        request: Box::new(BotRequest::AutomationList {
+            bot_ref: state.bot_automations.bot_ref.clone(),
+        }),
+    })
+}
+
+fn runs_effect(state: &mut AppState) -> Option<Effect> {
+    let automation_id = state.bot_automations.runs_for.clone()?;
+    let query_id = CommandId::generate();
+    state.bot_automations.runs_query = Some(query_id.clone());
+    Some(Effect::Send(ClientCommand::ManageBots {
+        requester_session_id: state.session_id.clone(),
+        query_id,
+        request: Box::new(BotRequest::AutomationRuns {
+            bot_ref: state.bot_automations.bot_ref.clone(),
+            automation_id: Some(automation_id),
+            limit: Some(50),
+        }),
+    }))
+}
+
+fn action_effect(state: &mut AppState, request: BotRequest) -> Effect {
+    let query_id = CommandId::generate();
+    state.bot_automations.action_query = Some(query_id.clone());
+    Effect::Send(ClientCommand::ManageBots {
+        requester_session_id: state.session_id.clone(),
+        query_id,
+        request: Box::new(request),
+    })
+}
+
+fn selected_automation(state: &AppState) -> Option<BotAutomationView> {
+    state
+        .bot_automations
+        .automations
+        .get(state.bot_automations.selected)
+        .cloned()
+}
+
+fn selected_run(state: &AppState) -> Option<BotAutomationRunView> {
+    state
+        .bot_automations
+        .runs
+        .get(state.bot_automations.run_selected)
+        .cloned()
+}
+
+fn open_runs(state: &mut AppState, automation: &BotAutomationView) -> Vec<Effect> {
+    state.bot_automations.show_runs = true;
+    state.bot_automations.runs_for = Some(automation.id.clone());
+    state.bot_automations.runs_title = automation.name.clone();
+    state.bot_automations.runs.clear();
+    state.bot_automations.run_selected = 0;
+    state.bot_automations.last_runs_refresh = Some(Instant::now());
+    runs_effect(state).into_iter().collect()
+}
+
+fn parse_trigger(text: &str) -> Result<BotAutomationTrigger, String> {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix("event:") {
+        let mut kinds = Vec::new();
+        for raw in rest.split(',') {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let kind =
+                BotEventKind::parse(raw).ok_or_else(|| format!("unknown event kind `{raw}`"))?;
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        if kinds.is_empty() {
+            return Err("event trigger needs at least one event kind".into());
+        }
+        return Ok(BotAutomationTrigger::Event {
+            rule: BotEventRule {
+                kinds,
+                ..BotEventRule::default()
+            },
+        });
+    }
+    let trigger = if let Some(rest) = text.strip_prefix("every:") {
+        let every_secs: u64 = rest
+            .trim()
+            .parse()
+            .map_err(|_| "every: needs a whole number of seconds".to_string())?;
+        ScheduleTriggerWire::Every {
+            every_secs,
+            anchor: None,
+        }
+    } else if let Some(rest) = text.strip_prefix("daily:") {
+        ScheduleTriggerWire::Daily {
+            time: rest.trim().to_owned(),
+            timezone: None,
+        }
+    } else if let Some(rest) = text.strip_prefix("weekly:") {
+        let (weekdays, time) = rest.split_once('@').ok_or_else(|| {
+            "weekly: needs weekdays@HH:MM (e.g. weekly:mon-fri@09:00)".to_string()
+        })?;
+        ScheduleTriggerWire::Weekly {
+            weekdays: weekdays.trim().to_owned(),
+            time: time.trim().to_owned(),
+            timezone: None,
+        }
+    } else if let Some(rest) = text.strip_prefix("cron:") {
+        ScheduleTriggerWire::Cron {
+            expression: rest.trim().to_owned(),
+            timezone: None,
+        }
+    } else if let Some(rest) = text.strip_prefix("once:") {
+        ScheduleTriggerWire::Once {
+            at: rest.trim().to_owned(),
+        }
+    } else {
+        return Err(
+            "trigger must be event:<kinds>, every:<secs>, daily:HH:MM, weekly:<days>@HH:MM, cron:<expr> or once:<RFC3339>"
+                .into(),
+        );
+    };
+    Ok(BotAutomationTrigger::Schedule { trigger })
+}
+
+fn form_error(state: &mut AppState, message: String) -> Option<Effect> {
+    if let Some(form) = state.bot_automations.form.as_mut() {
+        form.submitting = false;
+        form.error = Some(message);
+    }
+    None
+}
+
+fn submit_form(state: &mut AppState) -> Option<Effect> {
+    let (name, prompt, trigger_text, grant_text) = {
+        let form = state.bot_automations.form.as_ref()?;
+        let value = |key: &str| {
+            form.fields
+                .iter()
+                .find(|field| field.key == key)
+                .map(|field| field.value.trim().to_owned())
+                .unwrap_or_default()
+        };
+        (
+            value("name"),
+            value("prompt"),
+            value("trigger"),
+            value("grant").to_ascii_lowercase(),
+        )
+    };
+    if name.is_empty() {
+        return form_error(
+            state,
+            tr(state, "Name is required", "名称不能为空").to_owned(),
+        );
+    }
+    if prompt.is_empty() {
+        return form_error(
+            state,
+            tr(state, "Prompt is required", "Prompt 不能为空").to_owned(),
+        );
+    }
+    let trigger = match parse_trigger(&trigger_text) {
+        Ok(trigger) => trigger,
+        Err(message) => return form_error(state, message),
+    };
+    let grant = match grant_text.as_str() {
+        "" | "no" | "false" | "0" => false,
+        "yes" | "true" | "1" => true,
+        other => {
+            return form_error(
+                state,
+                format!("grant must be `yes` or `no` (got `{other}`)"),
+            );
+        }
+    };
+    let is_schedule = matches!(trigger, BotAutomationTrigger::Schedule { .. });
+    if grant && !is_schedule {
+        return form_error(
+            state,
+            tr(
+                state,
+                "A schedule grant only applies to schedule triggers",
+                "无人值守授权仅适用于定时触发规则",
+            )
+            .to_owned(),
+        );
+    }
+    if is_schedule && !grant {
+        return form_error(
+            state,
+            tr(
+                state,
+                "A schedule trigger needs `grant` = yes to authorize unattended execution",
+                "定时触发需要将 grant 设为 yes 以明确授权无人值守执行",
+            )
+            .to_owned(),
+        );
+    }
+    if let Some(form) = state.bot_automations.form.as_mut() {
+        form.submitting = true;
+        form.error = None;
+    }
+    Some(action_effect(
+        state,
+        BotRequest::AutomationCreate {
+            bot_ref: state.bot_automations.bot_ref.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotAutomationCreate {
+                name,
+                description: String::new(),
+                trigger,
+                prompt,
+                task_title: None,
+                create_task: true,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: grant,
+                allow_external_side_effects: grant,
+            },
+        },
+    ))
+}
+
+fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    let Some(form) = state.bot_automations.form.as_mut() else {
+        return Vec::new();
+    };
+    if form.submitting {
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.bot_automations.form = None;
+            Vec::new()
+        }
+        KeyCode::Tab | KeyCode::Down => {
+            form.focus = (form.focus + 1) % form.fields.len();
+            Vec::new()
+        }
+        KeyCode::BackTab | KeyCode::Up => {
+            form.focus = (form.focus + form.fields.len() - 1) % form.fields.len();
+            Vec::new()
+        }
+        KeyCode::Enter => submit_form(state).into_iter().collect(),
+        KeyCode::Backspace => {
+            form.fields[form.focus].value.pop();
+            Vec::new()
+        }
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
+            form.fields[form.focus].value.push(ch);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bot_automations.form.is_some() {
+        return handle_form_key(state, key);
+    }
+    if state.bot_automations.confirm_delete {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                state.bot_automations.confirm_delete = false;
+                let Some(automation) = selected_automation(state) else {
+                    return Vec::new();
+                };
+                if state.bot_automations.action_query.is_some() {
+                    return Vec::new();
+                }
+                return vec![action_effect(
+                    state,
+                    BotRequest::AutomationDelete {
+                        bot_ref: state.bot_automations.bot_ref.clone(),
+                        automation_id: automation.id,
+                        expected_version: automation.version,
+                    },
+                )];
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                state.bot_automations.confirm_delete = false;
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        }
+    }
+    if state.bot_automations.confirm_cancel_run {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                state.bot_automations.confirm_cancel_run = false;
+                let Some(run) = selected_run(state) else {
+                    return Vec::new();
+                };
+                if state.bot_automations.action_query.is_some() {
+                    return Vec::new();
+                }
+                return vec![action_effect(
+                    state,
+                    BotRequest::AutomationCancelRun {
+                        bot_ref: state.bot_automations.bot_ref.clone(),
+                        run_id: run.id,
+                        request_id: Some(CommandId::generate()),
+                        reason: Some("cancelled from TUI".into()),
+                    },
+                )];
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                state.bot_automations.confirm_cancel_run = false;
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        }
+    }
+    if state.bot_automations.show_runs {
+        return match key.code {
+            KeyCode::Esc => {
+                state.bot_automations.show_runs = false;
+                state.bot_automations.runs.clear();
+                state.bot_automations.runs_for = None;
+                state.bot_automations.runs_query = None;
+                state.bot_automations.run_selected = 0;
+                Vec::new()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.bot_automations.run_selected =
+                    state.bot_automations.run_selected.saturating_sub(1);
+                Vec::new()
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if state.bot_automations.run_selected + 1 < state.bot_automations.runs.len() {
+                    state.bot_automations.run_selected += 1;
+                }
+                Vec::new()
+            }
+            KeyCode::Char('c') => {
+                if let Some(run) = selected_run(state)
+                    && !run.state.is_terminal()
+                {
+                    state.bot_automations.confirm_cancel_run = true;
+                } else if let Some(run) = selected_run(state) {
+                    state.bot_automations.notice = Some(format!(
+                        "{} {}",
+                        tr(state, "Run is already settled:", "运行已结束:"),
+                        run.state.as_str()
+                    ));
+                }
+                Vec::new()
+            }
+            KeyCode::Char('r') => {
+                state.bot_automations.error = None;
+                if state.bot_automations.runs_query.is_none()
+                    && state.bot_automations.action_query.is_none()
+                {
+                    runs_effect(state).into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.active_screen = Screen::Conversation;
+            state.screen_scroll = 0;
+            Vec::new()
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.bot_automations.selected = state.bot_automations.selected.saturating_sub(1);
+            Vec::new()
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if state.bot_automations.selected + 1 < state.bot_automations.automations.len() {
+                state.bot_automations.selected += 1;
+            }
+            Vec::new()
+        }
+        KeyCode::Enter => selected_automation(state)
+            .map(|automation| open_runs(state, &automation))
+            .unwrap_or_default(),
+        KeyCode::Char('r') => {
+            state.bot_automations.error = None;
+            if state.bot_automations.list_query.is_none()
+                && state.bot_automations.action_query.is_none()
+            {
+                vec![list_effect(state)]
+            } else {
+                Vec::new()
+            }
+        }
+        KeyCode::Char('n') => {
+            if state.bot_automations.action_query.is_some() {
+                return Vec::new();
+            }
+            state.bot_automations.form = Some(AutomationForm::create());
+            state.bot_automations.error = None;
+            state.bot_automations.notice = None;
+            Vec::new()
+        }
+        KeyCode::Char('e') => {
+            let Some(automation) = selected_automation(state) else {
+                return Vec::new();
+            };
+            if state.bot_automations.action_query.is_some() {
+                return Vec::new();
+            }
+            vec![action_effect(
+                state,
+                BotRequest::AutomationSetEnabled {
+                    bot_ref: state.bot_automations.bot_ref.clone(),
+                    automation_id: automation.id,
+                    expected_version: automation.version,
+                    enabled: !automation.enabled,
+                },
+            )]
+        }
+        KeyCode::Char('t') => {
+            let Some(automation) = selected_automation(state) else {
+                return Vec::new();
+            };
+            if state.bot_automations.action_query.is_some() {
+                return Vec::new();
+            }
+            vec![action_effect(
+                state,
+                BotRequest::AutomationTrigger {
+                    bot_ref: state.bot_automations.bot_ref.clone(),
+                    automation_id: automation.id,
+                    request_id: CommandId::generate(),
+                    origin: BotAutomationTriggerInput::Manual,
+                },
+            )]
+        }
+        KeyCode::Char('g') => {
+            let Some(automation) = selected_automation(state) else {
+                return Vec::new();
+            };
+            if state.bot_automations.action_query.is_some() {
+                return Vec::new();
+            }
+            vec![action_effect(
+                state,
+                BotRequest::AutomationGrant {
+                    bot_ref: state.bot_automations.bot_ref.clone(),
+                    automation_id: automation.id,
+                    allow_external_side_effects: true,
+                },
+            )]
+        }
+        KeyCode::Char('d') => {
+            if selected_automation(state).is_some() && state.bot_automations.action_query.is_none()
+            {
+                state.bot_automations.confirm_delete = true;
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn error_text(response: &BotResponse) -> Option<String> {
+    match response {
+        BotResponse::Error {
+            code,
+            message,
+            current_version,
+            ..
+        } => {
+            let mut text = format!("{code}: {message}");
+            if let Some(version) = current_version {
+                text.push_str(&format!(" (current version {version})"));
+            }
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+fn upsert_automation(state: &mut AppState, automation: BotAutomationView) {
+    if let Some(existing) = state
+        .bot_automations
+        .automations
+        .iter_mut()
+        .find(|existing| existing.id == automation.id)
+    {
+        *existing = automation;
+    } else {
+        state.bot_automations.automations.push(automation);
+    }
+}
+
+pub fn apply_response(
+    state: &mut AppState,
+    requester_session_id: &SessionId,
+    query_id: &CommandId,
+    response: &BotResponse,
+) -> bool {
+    let ours = state.bot_automations.list_query.as_ref() == Some(query_id)
+        || state.bot_automations.runs_query.as_ref() == Some(query_id)
+        || state.bot_automations.action_query.as_ref() == Some(query_id);
+    if !ours {
+        return false;
+    }
+    if requester_session_id != &state.session_id {
+        if state.bot_automations.list_query.as_ref() == Some(query_id) {
+            state.bot_automations.list_query = None;
+        }
+        if state.bot_automations.runs_query.as_ref() == Some(query_id) {
+            state.bot_automations.runs_query = None;
+        }
+        if state.bot_automations.action_query.as_ref() == Some(query_id) {
+            state.bot_automations.action_query = None;
+        }
+        return true;
+    }
+    if let Some(text) = error_text(response) {
+        if state.bot_automations.list_query.as_ref() == Some(query_id) {
+            state.bot_automations.list_query = None;
+        }
+        if state.bot_automations.runs_query.as_ref() == Some(query_id) {
+            state.bot_automations.runs_query = None;
+        }
+        if state.bot_automations.action_query.as_ref() == Some(query_id) {
+            state.bot_automations.action_query = None;
+        }
+        if let Some(form) = state.bot_automations.form.as_mut() {
+            form.submitting = false;
+            form.error = Some(text.clone());
+        }
+        state.bot_automations.error = Some(text.clone());
+        state.notification = Some(Notification {
+            level: leveler_client_protocol::NotificationLevel::Warning,
+            message: text,
+        });
+        return true;
+    }
+    match response {
+        BotResponse::Automations { automations } => {
+            if state.bot_automations.list_query.as_ref() == Some(query_id) {
+                let selected_id = selected_automation(state).map(|automation| automation.id);
+                state.bot_automations.automations = automations.clone();
+                if let Some(id) = selected_id
+                    && let Some(index) = state
+                        .bot_automations
+                        .automations
+                        .iter()
+                        .position(|automation| automation.id == id)
+                {
+                    state.bot_automations.selected = index;
+                }
+                state.bot_automations.selected = state
+                    .bot_automations
+                    .selected
+                    .min(state.bot_automations.automations.len().saturating_sub(1));
+                state.bot_automations.list_query = None;
+                state.bot_automations.last_refresh = Some(Instant::now());
+                state.bot_automations.error = None;
+            }
+        }
+        BotResponse::Automation { automation } => {
+            if state.bot_automations.action_query.as_ref() == Some(query_id) {
+                let was_create = state.bot_automations.form.is_some();
+                if was_create {
+                    state.bot_automations.form = None;
+                }
+                upsert_automation(state, (**automation).clone());
+                state.bot_automations.action_query = None;
+                state.bot_automations.error = None;
+                state.bot_automations.notice = Some(format!(
+                    "{} {} [{}]",
+                    tr(state, "Automation", "自动化"),
+                    automation.name,
+                    automation.state
+                ));
+                state.bot_automations.last_refresh = None;
+            }
+        }
+        BotResponse::AutomationDeleted { automation_id } => {
+            if state.bot_automations.action_query.as_ref() == Some(query_id) {
+                state
+                    .bot_automations
+                    .automations
+                    .retain(|automation| &automation.id != automation_id);
+                state.bot_automations.selected = state
+                    .bot_automations
+                    .selected
+                    .min(state.bot_automations.automations.len().saturating_sub(1));
+                state.bot_automations.action_query = None;
+                state.bot_automations.error = None;
+                state.bot_automations.notice = Some(format!(
+                    "{} {automation_id}",
+                    tr(state, "Deleted automation", "已删除自动化")
+                ));
+            }
+        }
+        BotResponse::AutomationRun { run } => {
+            if state.bot_automations.action_query.as_ref() == Some(query_id) {
+                state.bot_automations.action_query = None;
+                state.bot_automations.error = None;
+                state.bot_automations.notice = Some(format!(
+                    "{} {} [{}]",
+                    tr(state, "Run", "运行"),
+                    run.id,
+                    run.state.as_str()
+                ));
+                if state.bot_automations.show_runs {
+                    state.bot_automations.last_runs_refresh = None;
+                } else if let Some(automation) = state
+                    .bot_automations
+                    .automations
+                    .iter()
+                    .find(|automation| automation.id == run.automation_id)
+                    .cloned()
+                {
+                    // Opening runs gives the user the live state right away.
+                    state.bot_automations.runs_for = Some(automation.id.clone());
+                    state.bot_automations.runs_title = automation.name.clone();
+                    state.bot_automations.show_runs = true;
+                    state.bot_automations.runs.clear();
+                    state.bot_automations.run_selected = 0;
+                    state.bot_automations.last_runs_refresh = None;
+                }
+            }
+        }
+        BotResponse::AutomationRuns { runs } => {
+            if state.bot_automations.runs_query.as_ref() == Some(query_id) {
+                state.bot_automations.runs = runs.clone();
+                state.bot_automations.run_selected = state
+                    .bot_automations
+                    .run_selected
+                    .min(state.bot_automations.runs.len().saturating_sub(1));
+                state.bot_automations.runs_query = None;
+                state.bot_automations.last_runs_refresh = Some(Instant::now());
+                state.bot_automations.error = None;
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if state.active_screen != Screen::BotAutomations {
+        return effects;
+    }
+    if state.bot_automations.form.is_some() {
+        return effects;
+    }
+    let due = state
+        .bot_automations
+        .last_refresh
+        .is_none_or(|last| now.duration_since(last) >= REFRESH_INTERVAL);
+    if state.bot_automations.list_query.is_none()
+        && state.bot_automations.action_query.is_none()
+        && due
+    {
+        effects.push(list_effect(state));
+    }
+    if state.bot_automations.show_runs
+        && state.bot_automations.runs_query.is_none()
+        && state.bot_automations.action_query.is_none()
+        && state
+            .bot_automations
+            .last_runs_refresh
+            .is_none_or(|last| now.duration_since(last) >= REFRESH_INTERVAL)
+        && let Some(effect) = runs_effect(state)
+    {
+        effects.push(effect);
+    }
+    effects
+}
+
+pub fn observe_failure(state: &mut AppState, message: Option<&str>) {
+    let text = message.map(str::to_string).unwrap_or_else(|| {
+        tr(
+            state,
+            "Bot automation request outcome is unknown",
+            "Bot 自动化请求结果未知",
+        )
+        .to_owned()
+    });
+    if state.active_screen == Screen::BotAutomations {
+        state.bot_automations.list_query = None;
+        state.bot_automations.runs_query = None;
+        state.bot_automations.action_query = None;
+        if let Some(form) = state.bot_automations.form.as_mut() {
+            form.submitting = false;
+            form.error = Some(text.clone());
+        }
+        state.bot_automations.error = Some(text.clone());
+    }
+    state.notification = Some(Notification {
+        level: leveler_client_protocol::NotificationLevel::Error,
+        message: text,
+    });
+}
+
+fn rule_lines(
+    state: &AppState,
+    automation: &BotAutomationView,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{}  [{}]  v{}",
+            automation.name, automation.state, automation.version
+        ),
+        Style::default()
+            .fg(theme.accent.primary)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(format!(
+        "{}  {}",
+        automation.id, automation.trigger_text
+    )));
+    lines.push(Line::from(format!(
+        "enabled={}  active={}  queued={}  failure_streak={}",
+        automation.enabled,
+        automation.active_runs,
+        automation.queued_runs,
+        automation.failure_streak
+    )));
+    if let Some(next) = &automation.next_run_at {
+        lines.push(Line::from(format!("next run: {next}")));
+    }
+    if let Some(schedule_id) = &automation.schedule_id {
+        lines.push(Line::from(format!(
+            "schedule: {schedule_id}  grant_valid={}",
+            automation
+                .grant_valid
+                .map(|valid| valid.to_string())
+                .unwrap_or_else(|| "-".into())
+        )));
+    }
+    lines.push(Line::from(format!(
+        "task: {}  budget: {}s / {} req / {} tokens",
+        if automation.create_task {
+            format!("creates `{}`", automation.task_title)
+        } else {
+            "(none)".into()
+        },
+        automation.budget.max_duration_secs,
+        automation.budget.max_model_requests,
+        automation.budget.max_model_tokens
+    )));
+    if let Some(error) = &automation.last_error {
+        lines.push(Line::from(Span::styled(
+            format!("last error: {error}"),
+            Style::default().fg(theme.status.error),
+        )));
+    }
+    if !automation.description.is_empty() {
+        lines.push(Line::from(format!(
+            "description: {}",
+            automation.description
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        tr(state, "Prompt", "Prompt"),
+        Style::default().fg(theme.text.muted),
+    )));
+    for line in automation.prompt.lines().take(12) {
+        lines.push(Line::from(line.to_owned()));
+    }
+    if let Some(run) = &automation.last_run {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            tr(state, "Last run", "最近运行"),
+            Style::default().fg(theme.text.muted),
+        )));
+        lines.extend(run_lines(state, run, theme));
+    }
+    lines
+}
+
+fn run_lines(
+    state: &AppState,
+    run: &BotAutomationRunView,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        format!(
+            "{}  [{}]  attempt {}",
+            run.id,
+            run.state.as_str(),
+            run.attempt
+        ),
+        Style::default()
+            .fg(theme.accent.primary)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(format!(
+        "rule: {} ({})",
+        run.automation_name, run.automation_id
+    )));
+    let source = match &run.source {
+        BotAutomationSource::Manual => "manual".to_owned(),
+        BotAutomationSource::Schedule {
+            schedule_id,
+            occurrence_id,
+            ..
+        } => format!("schedule {schedule_id} / {occurrence_id}"),
+        BotAutomationSource::Event { event_id } => format!("event {event_id}"),
+    };
+    lines.push(Line::from(format!("source: {source}")));
+    lines.push(Line::from(format!(
+        "task: {}  session: {}",
+        run.task_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "-".into()),
+        run.session_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "-".into())
+    )));
+    lines.push(Line::from(format!(
+        "runtime: {:?}  pending={}  cancel_requested={}  chain_depth={}",
+        run.runtime_state, run.pending_count, run.cancel_requested, run.chain_depth
+    )));
+    if let Some(outcome) = &run.outcome {
+        lines.push(Line::from(format!(
+            "outcome: {outcome}{}",
+            run.stop
+                .as_ref()
+                .map(|stop| format!(" (stop {stop})"))
+                .unwrap_or_default()
+        )));
+    }
+    if let Some(reason) = &run.reason {
+        lines.push(Line::from(format!("reason: {reason}")));
+    }
+    if let Some(error) = &run.error {
+        lines.push(Line::from(Span::styled(
+            format!("error: {error}"),
+            Style::default().fg(theme.status.error),
+        )));
+    }
+    if let Some(usage) = &run.usage {
+        lines.push(Line::from(format!(
+            "usage: requests={} input={} cached={} output={} reasoning={}",
+            usage.requests,
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens
+        )));
+    }
+    lines.push(Line::from(format!(
+        "times: created={} started={} finished={}",
+        run.created_at,
+        run.started_at.as_deref().unwrap_or("-"),
+        run.finished_at.as_deref().unwrap_or("-")
+    )));
+    if let Some(summary) = &run.summary {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            tr(state, "Summary", "摘要"),
+            Style::default().fg(theme.text.muted),
+        )));
+        for line in summary.lines().take(8) {
+            lines.push(Line::from(line.to_owned()));
+        }
+    }
+    lines
+}
+
+pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let theme = state.theme.clone();
+    let bot_ref = state.bot_automations.bot_ref.clone();
+    let hint = if state.bot_automations.form.is_some() {
+        tr(
+            state,
+            "Tab next · Enter create · Esc cancel",
+            "Tab 下一项 · Enter 创建 · Esc 取消",
+        )
+    } else if state.bot_automations.show_runs {
+        tr(
+            state,
+            "↑↓ select · c cancel run · r refresh · Esc back",
+            "↑↓ 选择 · c 取消运行 · r 刷新 · Esc 返回",
+        )
+    } else {
+        tr(
+            state,
+            "↑↓ select · Enter runs · e enable/disable · t trigger · g grant · n new · d delete · r refresh · Esc back",
+            "↑↓ 选择 · Enter 运行历史 · e 启停 · t 立即触发 · g 授权 · n 新建 · d 删除 · r 刷新 · Esc 返回",
+        )
+    };
+    let title = if state.bot_automations.show_runs {
+        format!("Bot Automations · {}", state.bot_automations.runs_title)
+    } else {
+        "Bot Automations".to_owned()
+    };
+    let page = crate::secondary::SecondaryPage {
+        title: title.as_str(),
+        status: crate::secondary::main_status_spans(state, area.width as usize),
+        hint,
+    };
+    let layout = crate::secondary::page_layout(state, area, 0);
+    crate::secondary::draw_header(frame, state, &layout, &page);
+    crate::secondary::draw_footer(frame, state, &layout, &page);
+    let body = layout.content;
+    if body.width == 0 || body.height == 0 {
+        return;
+    }
+    if let Some(form) = state.bot_automations.form.as_ref() {
+        let mut lines = Vec::new();
+        lines.push(Line::from(Span::styled(
+            tr(state, "New automation rule", "新建自动化规则"),
+            Style::default()
+                .fg(theme.accent.primary)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
+        for (index, field) in form.fields.iter().enumerate() {
+            let focused = index == form.focus;
+            let style = if focused {
+                Style::default()
+                    .fg(theme.accent.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text.secondary)
+            };
+            lines.push(Line::from(Span::styled(field.label.to_owned(), style)));
+            lines.push(Line::from(format!("  {}▌", field.value)));
+        }
+        if let Some(error) = &form.error {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                error.clone(),
+                Style::default().fg(theme.status.error),
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+        return;
+    }
+    if state.bot_automations.confirm_delete {
+        let title = selected_automation(state)
+            .map(|automation| format!("{} — {}", automation.id, automation.name))
+            .unwrap_or_default();
+        let lines = vec![
+            Line::from(Span::styled(
+                tr(state, "Delete this automation rule?", "删除该自动化规则？"),
+                Style::default()
+                    .fg(theme.status.error)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(title),
+            Line::from(tr(
+                state,
+                "Run history and linked BotTasks stay as history. The linked schedule definition is removed.",
+                "运行历史与关联 BotTask 保留为历史记录；关联的定时定义会被移除。",
+            )),
+            Line::from(tr(
+                state,
+                "Press y to confirm, n or Esc to cancel.",
+                "按 y 确认，n 或 Esc 取消。",
+            )),
+        ];
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+        return;
+    }
+    if state.bot_automations.confirm_cancel_run {
+        let title = selected_run(state)
+            .map(|run| format!("{} — {}", run.id, run.automation_name))
+            .unwrap_or_default();
+        let lines = vec![
+            Line::from(Span::styled(
+                tr(state, "Cancel this automation run?", "取消该自动化运行？"),
+                Style::default()
+                    .fg(theme.status.error)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(title),
+            Line::from(tr(
+                state,
+                "The Runtime settles the active turn; a queued run is cancelled before it starts.",
+                "Runtime 将结算该运行的活动回合；排队中的运行会在开始前取消。",
+            )),
+            Line::from(tr(
+                state,
+                "Press y to confirm, n or Esc to cancel.",
+                "按 y 确认，n 或 Esc 取消。",
+            )),
+        ];
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
+        return;
+    }
+    let header = Line::from(Span::styled(
+        format!("{}: {bot_ref}", tr(state, "Bot", "Bot")),
+        Style::default().fg(theme.text.muted),
+    ));
+    let detail_message = state
+        .bot_automations
+        .error
+        .clone()
+        .or_else(|| state.bot_automations.notice.clone());
+    let inner = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(body);
+    frame.render_widget(Paragraph::new(header), inner[0]);
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(40),
+            Constraint::Length(2),
+            Constraint::Percentage(58),
+        ])
+        .split(inner[1]);
+    let list_area = columns[0];
+    let detail_area = columns[2];
+    let list_height = list_area.height.max(1) as usize;
+    let mut detail_lines: Vec<Line<'static>> = Vec::new();
+    if let Some(message) = detail_message {
+        detail_lines.push(Line::from(Span::styled(
+            message,
+            Style::default().fg(theme.status.error),
+        )));
+        detail_lines.push(Line::from(""));
+    }
+    let mut list_lines: Vec<Line<'static>> = Vec::new();
+    if state.bot_automations.show_runs {
+        if state.bot_automations.runs.is_empty() {
+            let text = if state.bot_automations.runs_query.is_some() {
+                tr(state, "Loading runs…", "正在读取运行…")
+            } else {
+                tr(state, "No runs for this rule yet.", "该规则暂无运行记录。")
+            };
+            list_lines.push(Line::from(Span::styled(
+                text,
+                Style::default().fg(theme.text.muted),
+            )));
+        }
+        for (index, run) in state.bot_automations.runs.iter().enumerate() {
+            let style = if index == state.bot_automations.run_selected {
+                Style::default()
+                    .fg(theme.accent.primary)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text.secondary)
+            };
+            list_lines.push(Line::from(Span::styled(
+                format!(
+                    " {}  [{}]  {}",
+                    run.id,
+                    run.state.as_str(),
+                    run.reason
+                        .as_deref()
+                        .or(run.outcome.as_deref())
+                        .unwrap_or("")
+                ),
+                style,
+            )));
+        }
+        if let Some(run) = state
+            .bot_automations
+            .runs
+            .get(state.bot_automations.run_selected)
+        {
+            detail_lines.extend(run_lines(state, run, &theme));
+        }
+    } else {
+        if state.bot_automations.automations.is_empty() {
+            let text = if state.bot_automations.list_query.is_some() {
+                tr(state, "Loading automations…", "正在读取自动化…")
+            } else {
+                tr(
+                    state,
+                    "No automation rules configured for this Bot. Press n to create one.",
+                    "该 Bot 暂无自动化规则。按 n 新建。",
+                )
+            };
+            list_lines.push(Line::from(Span::styled(
+                text,
+                Style::default().fg(theme.text.muted),
+            )));
+        }
+        for (index, automation) in state.bot_automations.automations.iter().enumerate() {
+            let style = if index == state.bot_automations.selected {
+                Style::default()
+                    .fg(theme.accent.primary)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text.secondary)
+            };
+            list_lines.push(Line::from(Span::styled(
+                format!(
+                    " {}  [{}]  {}  ({}↻/{}⏳)",
+                    automation.name,
+                    automation.state,
+                    automation.trigger_text,
+                    automation.active_runs,
+                    automation.queued_runs
+                ),
+                style,
+            )));
+        }
+        if let Some(automation) = state
+            .bot_automations
+            .automations
+            .get(state.bot_automations.selected)
+        {
+            detail_lines.extend(rule_lines(state, automation, &theme));
+        }
+    }
+    let selected = if state.bot_automations.show_runs {
+        state.bot_automations.run_selected
+    } else {
+        state.bot_automations.selected
+    };
+    let offset = selected
+        .saturating_sub(list_height / 2)
+        .min(list_lines.len().saturating_sub(list_height));
+    frame.render_widget(
+        Paragraph::new(list_lines).scroll((offset as u16, 0)),
+        list_area,
+    );
+    frame.render_widget(
+        Paragraph::new(detail_lines).wrap(Wrap { trim: false }),
+        detail_area,
+    );
+}

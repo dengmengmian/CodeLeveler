@@ -1288,6 +1288,11 @@ fn action_text(action: &ScheduleAction) -> String {
         ScheduleAction::Agent { goal } => format!("agent: {goal}"),
         ScheduleAction::Notify { title, body } => format!("notify: {title} — {body}"),
         ScheduleAction::Email(email) => format!("email: {}", email.description()),
+        ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            ..
+        } => format!("bot: {bot_id} automation {automation_id}"),
     }
 }
 
@@ -1318,6 +1323,16 @@ fn action_json(action: &ScheduleAction) -> serde_json::Value {
             "to": email.to,
             "subject": email.subject,
             "body": email.body,
+        }),
+        ScheduleAction::Bot {
+            bot_id,
+            automation_id,
+            automation_revision,
+        } => serde_json::json!({
+            "kind": "bot",
+            "bot_id": bot_id,
+            "automation_id": automation_id,
+            "automation_revision": automation_revision,
         }),
     }
 }

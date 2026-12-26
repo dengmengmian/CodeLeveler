@@ -9,8 +9,8 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 
 use crate::cli::{
-    BotCommand, BotSoulCommand, BotTaskCommand, BotTaskStateArg, BotWorkerCommand,
-    BotWorkerWorkspaceArg, RunMode,
+    BotAutomationCommand, BotCommand, BotSoulCommand, BotTaskCommand, BotTaskStateArg,
+    BotWorkerCommand, BotWorkerWorkspaceArg, RunMode,
 };
 use crate::common::{map_mode, wire_mode};
 use crate::output::Line;
@@ -44,11 +44,18 @@ mod imp {
     use leveler_client_protocol::bot::{
         BotInteractionState, BotRequest, BotResponse, BotRuntimeState, BotView, WORKSPACE_CHANNEL,
     };
+    use leveler_client_protocol::bot_automation::{
+        BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
+        BotAutomationRunId, BotAutomationRunState, BotAutomationRunView, BotAutomationTrigger,
+        BotAutomationTriggerInput, BotAutomationUpdate, BotAutomationView, BotEventKind,
+        BotEventRule,
+    };
     use leveler_client_protocol::bot_work::{
         BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
         BotTaskUpdate, BotTaskView, BotWorkerCreate, BotWorkerId, BotWorkerResultView,
         BotWorkerView, BotWorkerWorkspaceRequest,
     };
+    use leveler_client_protocol::schedule::ScheduleTriggerWire;
     use leveler_client_protocol::{
         ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
     };
@@ -128,8 +135,16 @@ mod imp {
             BotResponse::Task { .. }
             | BotResponse::Tasks { .. }
             | BotResponse::Worker { .. }
-            | BotResponse::Workers { .. } => {
-                anyhow::bail!("unexpected task/Worker response where one Bot was expected")
+            | BotResponse::Workers { .. }
+            | BotResponse::Automation { .. }
+            | BotResponse::Automations { .. }
+            | BotResponse::AutomationRun { .. }
+            | BotResponse::AutomationRuns { .. }
+            | BotResponse::AutomationEvents { .. }
+            | BotResponse::AutomationDeleted { .. } => {
+                anyhow::bail!(
+                    "unexpected task/Worker/automation response where one Bot was expected"
+                )
             }
             BotResponse::Error {
                 code,
@@ -618,6 +633,960 @@ mod imp {
                 parse_acceptance_json(&text).map(Some)
             }
             (None, None) => Ok(None),
+        }
+    }
+
+    fn unwrap_automation(response: BotResponse) -> anyhow::Result<BotAutomationView> {
+        match response {
+            BotResponse::Automation { automation } => Ok(*automation),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn unwrap_automation_run(response: BotResponse) -> anyhow::Result<BotAutomationRunView> {
+        match response {
+            BotResponse::AutomationRun { run } => Ok(*run),
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn read_prompt_arg(
+        inline: Option<String>,
+        file: Option<PathBuf>,
+        required: bool,
+    ) -> anyhow::Result<Option<String>> {
+        match (inline, file) {
+            (Some(_), Some(_)) => anyhow::bail!("pass --prompt or --prompt-file, not both"),
+            (Some(text), None) => Ok(Some(text)),
+            (None, Some(path)) => {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| anyhow::anyhow!("reading {}: {error}", path.display()))?;
+                Ok(Some(text))
+            }
+            (None, None) if required => anyhow::bail!("--prompt or --prompt-file is required"),
+            (None, None) => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_trigger(
+        once: Option<String>,
+        every_secs: Option<u64>,
+        daily: Option<String>,
+        weekly: Option<String>,
+        time: Option<String>,
+        timezone: Option<String>,
+        cron: Option<String>,
+        on: &[String],
+        task_states: &[String],
+        worker_states: &[String],
+        interaction_kinds: &[String],
+        interaction_states: &[String],
+        required: bool,
+    ) -> anyhow::Result<Option<BotAutomationTrigger>> {
+        let schedule_flags = usize::from(once.is_some())
+            + usize::from(every_secs.is_some())
+            + usize::from(daily.is_some())
+            + usize::from(weekly.is_some())
+            + usize::from(cron.is_some());
+        let event_flags = !on.is_empty()
+            || !task_states.is_empty()
+            || !worker_states.is_empty()
+            || !interaction_kinds.is_empty()
+            || !interaction_states.is_empty();
+        if schedule_flags > 1 || (schedule_flags > 0 && event_flags) {
+            anyhow::bail!(
+                "pass exactly one trigger: --once, --every-secs, --daily, --weekly+--time, --cron or --on"
+            );
+        }
+        if schedule_flags > 0 {
+            if !task_states.is_empty()
+                || !worker_states.is_empty()
+                || !interaction_kinds.is_empty()
+                || !interaction_states.is_empty()
+            {
+                anyhow::bail!("event filters may only be used with --on");
+            }
+            let trigger = if let Some(at) = once {
+                ScheduleTriggerWire::Once { at }
+            } else if let Some(every_secs) = every_secs {
+                ScheduleTriggerWire::Every {
+                    every_secs,
+                    anchor: None,
+                }
+            } else if let Some(time) = daily {
+                ScheduleTriggerWire::Daily { time, timezone }
+            } else if let Some(weekdays) = weekly {
+                let Some(time) = time else {
+                    anyhow::bail!("--weekly also needs --time HH:MM");
+                };
+                ScheduleTriggerWire::Weekly {
+                    weekdays,
+                    time,
+                    timezone,
+                }
+            } else {
+                let Some(expression) = cron else {
+                    anyhow::bail!("missing schedule trigger");
+                };
+                ScheduleTriggerWire::Cron {
+                    expression,
+                    timezone,
+                }
+            };
+            return Ok(Some(BotAutomationTrigger::Schedule { trigger }));
+        }
+        if event_flags {
+            if !on.is_empty() {
+                let mut kinds = Vec::new();
+                for raw in on {
+                    let kind = BotEventKind::parse(raw.trim()).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown event kind `{raw}`; use worker_terminal, worker_waiting_user, task_state_changed, interaction_resolved or automation_run_terminal"
+                        )
+                    })?;
+                    if !kinds.contains(&kind) {
+                        kinds.push(kind);
+                    }
+                }
+                let mut parsed_task_states = Vec::new();
+                for raw in task_states {
+                    let state = BotTaskState::parse(raw.trim())
+                        .ok_or_else(|| anyhow::anyhow!("unknown task state `{raw}`"))?;
+                    if !parsed_task_states.contains(&state) {
+                        parsed_task_states.push(state);
+                    }
+                }
+                let mut parsed_worker_states = Vec::new();
+                for raw in worker_states {
+                    let state =
+                        leveler_client_protocol::bot_work::BotWorkerState::parse(raw.trim())
+                            .ok_or_else(|| anyhow::anyhow!("unknown worker state `{raw}`"))?;
+                    if !parsed_worker_states.contains(&state) {
+                        parsed_worker_states.push(state);
+                    }
+                }
+                let mut parsed_interaction_kinds = Vec::new();
+                for raw in interaction_kinds {
+                    let kind = leveler_client_protocol::bot::BotInteractionKind::parse(raw.trim())
+                        .ok_or_else(|| anyhow::anyhow!("unknown interaction kind `{raw}`"))?;
+                    if !parsed_interaction_kinds.contains(&kind) {
+                        parsed_interaction_kinds.push(kind);
+                    }
+                }
+                let mut parsed_interaction_states = Vec::new();
+                for raw in interaction_states {
+                    let state =
+                        leveler_client_protocol::bot::BotInteractionState::parse(raw.trim())
+                            .ok_or_else(|| anyhow::anyhow!("unknown interaction state `{raw}`"))?;
+                    if !parsed_interaction_states.contains(&state) {
+                        parsed_interaction_states.push(state);
+                    }
+                }
+                return Ok(Some(BotAutomationTrigger::Event {
+                    rule: BotEventRule {
+                        kinds,
+                        task_states: parsed_task_states,
+                        worker_states: parsed_worker_states,
+                        interaction_kinds: parsed_interaction_kinds,
+                        interaction_states: parsed_interaction_states,
+                    },
+                }));
+            }
+            anyhow::bail!("event filters need at least one --on EVENT_KIND");
+        }
+        if required {
+            anyhow::bail!(
+                "an automation needs a trigger: pass --once/--every-secs/--daily/--weekly/--cron or --on EVENT_KIND"
+            );
+        }
+        Ok(None)
+    }
+
+    fn build_budget(
+        base: BotAutomationBudget,
+        max_duration_secs: Option<u64>,
+        max_model_requests: Option<u32>,
+        max_model_tokens: Option<u64>,
+    ) -> BotAutomationBudget {
+        BotAutomationBudget {
+            max_duration_secs: max_duration_secs.unwrap_or(base.max_duration_secs),
+            max_model_requests: max_model_requests.unwrap_or(base.max_model_requests),
+            max_model_tokens: max_model_tokens.unwrap_or(base.max_model_tokens),
+        }
+    }
+
+    async fn resolve_automation(
+        client: &LocalSocketRuntimeClient,
+        bot_ref: &str,
+        reference: &str,
+    ) -> anyhow::Result<BotAutomationView> {
+        let reference = reference.trim();
+        if reference.starts_with("bauto_") {
+            return unwrap_automation(
+                send_bot(
+                    client,
+                    BotRequest::AutomationGet {
+                        bot_ref: bot_ref.to_owned(),
+                        automation_id: BotAutomationId::new(reference),
+                    },
+                )
+                .await?,
+            );
+        }
+        let automations = match send_bot(
+            client,
+            BotRequest::AutomationList {
+                bot_ref: bot_ref.to_owned(),
+            },
+        )
+        .await?
+        {
+            BotResponse::Automations { automations } => automations,
+            BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+            other => anyhow::bail!("unexpected response: {other:?}"),
+        };
+        let mut matches: Vec<BotAutomationView> = automations
+            .into_iter()
+            .filter(|automation| automation.name == reference)
+            .collect();
+        match matches.len() {
+            0 => anyhow::bail!(
+                "no automation named `{reference}`; use an automation id or exact name from `leveler bot automation list`"
+            ),
+            1 => Ok(matches.remove(0)),
+            _ => {
+                let ids = matches
+                    .iter()
+                    .map(|automation| automation.id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                anyhow::bail!(
+                    "automation name `{reference}` is ambiguous; use one of the ids: {ids}"
+                )
+            }
+        }
+    }
+
+    fn print_automation(automation: &BotAutomationView) {
+        println!(
+            "{}  {}  [{}]",
+            automation.id, automation.name, automation.state
+        );
+        println!("  trigger:     {}", automation.trigger_text);
+        println!(
+            "  enabled:     {}  version {}  revision {}",
+            automation.enabled, automation.version, automation.revision
+        );
+        println!(
+            "  task:        {}",
+            if automation.create_task {
+                format!("creates BotTask `{}`", automation.task_title)
+            } else {
+                "(no BotTask)".to_owned()
+            }
+        );
+        println!(
+            "  budget:      max_duration_secs={} max_model_requests={} max_model_tokens={}",
+            automation.budget.max_duration_secs,
+            automation.budget.max_model_requests,
+            automation.budget.max_model_tokens
+        );
+        if let Some(schedule_id) = &automation.schedule_id {
+            println!(
+                "  schedule:    {} (grant_valid={})",
+                schedule_id,
+                automation
+                    .grant_valid
+                    .map(|valid| valid.to_string())
+                    .unwrap_or_else(|| "-".into())
+            );
+        }
+        if let Some(next) = &automation.next_run_at {
+            println!("  next run:    {next}");
+        }
+        println!(
+            "  runs:        active={} queued={} failure_streak={}",
+            automation.active_runs, automation.queued_runs, automation.failure_streak
+        );
+        if let Some(error) = &automation.last_error {
+            println!("  last error:  {error}");
+        }
+        if !automation.description.is_empty() {
+            println!("  description: {}", automation.description);
+        }
+        println!(
+            "  prompt:      {}",
+            automation.prompt.lines().next().unwrap_or("")
+        );
+        if let Some(run) = &automation.last_run {
+            print_run(run);
+        }
+    }
+
+    fn print_run(run: &BotAutomationRunView) {
+        println!(
+            "{}  {}  [{}]  rule={} ({})",
+            run.id,
+            run.automation_name,
+            run.state.as_str(),
+            run.automation_id,
+            run.attempt
+        );
+        println!(
+            "  source:      {}{}",
+            match &run.source {
+                leveler_client_protocol::bot_automation::BotAutomationSource::Manual =>
+                    "manual".to_owned(),
+                leveler_client_protocol::bot_automation::BotAutomationSource::Schedule {
+                    schedule_id,
+                    occurrence_id,
+                    ..
+                } => format!("schedule {schedule_id} occurrence {occurrence_id}"),
+                leveler_client_protocol::bot_automation::BotAutomationSource::Event {
+                    event_id,
+                } => {
+                    format!("event {event_id}")
+                }
+            },
+            run.trigger_detail
+                .as_ref()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default()
+        );
+        println!(
+            "  task:        {}   session: {}",
+            run.task_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "-".into()),
+            run.session_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "-".into())
+        );
+        println!(
+            "  runtime:     {:?} pending={} cancel_requested={}",
+            run.runtime_state, run.pending_count, run.cancel_requested
+        );
+        if let Some(usage) = &run.usage {
+            println!(
+                "  usage:       requests={} input={} cached={} output={} reasoning={}",
+                usage.requests,
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.output_tokens,
+                usage.reasoning_tokens
+            );
+        }
+        if let Some(outcome) = &run.outcome {
+            println!(
+                "  outcome:     {}{}",
+                outcome,
+                run.stop
+                    .as_ref()
+                    .map(|stop| format!(" (stop {stop})"))
+                    .unwrap_or_default()
+            );
+        }
+        if let Some(reason) = &run.reason {
+            println!("  reason:      {reason}");
+        }
+        if let Some(error) = &run.error {
+            println!("  error:       {error}");
+        }
+        println!(
+            "  times:       created={} started={} finished={}",
+            run.created_at,
+            run.started_at.as_deref().unwrap_or("-"),
+            run.finished_at.as_deref().unwrap_or("-")
+        );
+        if let Some(summary) = &run.summary {
+            println!("  summary:     {}", summary.lines().next().unwrap_or(""));
+        }
+    }
+
+    fn print_event(event: &BotAutomationEventView) {
+        println!(
+            "{}  {}  [{}]  source={} matched_runs={} attempts={} depth={}",
+            event.id,
+            event.kind.as_str(),
+            event.state,
+            event.source,
+            event.matched_runs,
+            event.attempts,
+            event.chain_depth
+        );
+        if let Some(reason) = &event.reason {
+            println!("  reason: {reason}");
+        }
+        if let Some(task) = &event.task_id {
+            println!("  task:   {task}");
+        }
+        if let Some(origin) = &event.origin_automation_id {
+            println!("  origin: {origin}");
+        }
+        println!(
+            "  at:     {} (updated {})",
+            event.created_at, event.updated_at
+        );
+    }
+
+    async fn run_automation(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        command: BotAutomationCommand,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        match command {
+            BotAutomationCommand::List { bot, json } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let automations = match send_bot(
+                    &client,
+                    BotRequest::AutomationList {
+                        bot_ref: bot.clone(),
+                    },
+                )
+                .await?
+                {
+                    BotResponse::Automations { automations } => automations,
+                    BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+                    other => anyhow::bail!("unexpected response: {other:?}"),
+                };
+                if json {
+                    print_json(&automations)?;
+                } else if automations.is_empty() {
+                    println!("no automation rules configured for this Bot");
+                } else {
+                    for automation in &automations {
+                        println!(
+                            "{}  {}  [{}]  {}  enabled={} v{}",
+                            automation.id,
+                            automation.name,
+                            automation.state,
+                            automation.trigger_text,
+                            automation.enabled,
+                            automation.version
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Show {
+                bot,
+                automation,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let view = resolve_automation(&client, &bot, &automation).await?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Create {
+                bot,
+                name,
+                description,
+                prompt,
+                prompt_file,
+                task_title,
+                no_task,
+                once,
+                every_secs,
+                daily,
+                weekly,
+                time,
+                timezone,
+                cron,
+                on,
+                task_states,
+                worker_states,
+                interaction_kinds,
+                interaction_states,
+                max_duration_secs,
+                max_model_requests,
+                max_model_tokens,
+                disabled,
+                grant_unattended,
+                allow_external_side_effects,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let prompt = read_prompt_arg(prompt, prompt_file, true)?.expect("required prompt");
+                let trigger = build_trigger(
+                    once,
+                    every_secs,
+                    daily,
+                    weekly,
+                    time,
+                    timezone,
+                    cron,
+                    &on,
+                    &task_states,
+                    &worker_states,
+                    &interaction_kinds,
+                    &interaction_states,
+                    true,
+                )?
+                .expect("required trigger");
+                let budget = build_budget(
+                    BotAutomationBudget::default(),
+                    max_duration_secs,
+                    max_model_requests,
+                    max_model_tokens,
+                );
+                let view = unwrap_automation(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationCreate {
+                            bot_ref: bot.clone(),
+                            request_id: Some(CommandId::generate()),
+                            create: BotAutomationCreate {
+                                name,
+                                description,
+                                trigger,
+                                prompt,
+                                task_title,
+                                create_task: !no_task,
+                                budget,
+                                enabled: !disabled,
+                                grant_unattended,
+                                allow_external_side_effects,
+                            },
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Update {
+                bot,
+                automation,
+                expected_version,
+                name,
+                description,
+                prompt,
+                prompt_file,
+                task_title,
+                no_task,
+                once,
+                every_secs,
+                daily,
+                weekly,
+                time,
+                timezone,
+                cron,
+                on,
+                task_states,
+                worker_states,
+                interaction_kinds,
+                interaction_states,
+                max_duration_secs,
+                max_model_requests,
+                max_model_tokens,
+                enable,
+                disable,
+                grant_unattended,
+                allow_external_side_effects,
+                revoke_grant,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                let expected_version = expected_version.unwrap_or(current.version);
+                if enable && disable {
+                    anyhow::bail!("pass --enable or --disable, not both");
+                }
+                if grant_unattended && !allow_external_side_effects {
+                    anyhow::bail!("--grant-unattended also needs --allow-external-side-effects");
+                }
+                if revoke_grant && grant_unattended {
+                    anyhow::bail!("pass --grant-unattended or --revoke-grant, not both");
+                }
+                let prompt = read_prompt_arg(prompt, prompt_file, false)?;
+                let trigger = build_trigger(
+                    once,
+                    every_secs,
+                    daily,
+                    weekly,
+                    time,
+                    timezone,
+                    cron,
+                    &on,
+                    &task_states,
+                    &worker_states,
+                    &interaction_kinds,
+                    &interaction_states,
+                    false,
+                )?;
+                let budget_changed = max_duration_secs.is_some()
+                    || max_model_requests.is_some()
+                    || max_model_tokens.is_some();
+                let budget = budget_changed.then(|| {
+                    build_budget(
+                        current.budget.clone(),
+                        max_duration_secs,
+                        max_model_requests,
+                        max_model_tokens,
+                    )
+                });
+                let update = BotAutomationUpdate {
+                    name,
+                    description,
+                    trigger,
+                    prompt,
+                    task_title,
+                    create_task: no_task.then_some(false),
+                    budget,
+                    enabled: if enable {
+                        Some(true)
+                    } else if disable {
+                        Some(false)
+                    } else {
+                        None
+                    },
+                    grant_unattended: if grant_unattended {
+                        Some(true)
+                    } else if revoke_grant {
+                        Some(false)
+                    } else {
+                        None
+                    },
+                    allow_external_side_effects: grant_unattended.then_some(true),
+                };
+                let view = unwrap_automation(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationUpdate {
+                            bot_ref: bot.clone(),
+                            automation_id: current.id.clone(),
+                            expected_version,
+                            update,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Enable {
+                bot,
+                automation,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                let view = unwrap_automation(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationSetEnabled {
+                            bot_ref: bot.clone(),
+                            automation_id: current.id.clone(),
+                            expected_version: expected_version.unwrap_or(current.version),
+                            enabled: true,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Disable {
+                bot,
+                automation,
+                expected_version,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                let view = unwrap_automation(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationSetEnabled {
+                            bot_ref: bot.clone(),
+                            automation_id: current.id.clone(),
+                            expected_version: expected_version.unwrap_or(current.version),
+                            enabled: false,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Grant {
+                bot,
+                automation,
+                allow_external_side_effects,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                let view = unwrap_automation(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationGrant {
+                            bot_ref: bot.clone(),
+                            automation_id: current.id.clone(),
+                            allow_external_side_effects,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_automation(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Delete {
+                bot,
+                automation,
+                expected_version,
+                yes,
+                json,
+            } => {
+                if !yes {
+                    anyhow::bail!("deleting an automation rule needs --yes");
+                }
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                match send_bot(
+                    &client,
+                    BotRequest::AutomationDelete {
+                        bot_ref: bot.clone(),
+                        automation_id: current.id.clone(),
+                        expected_version: expected_version.unwrap_or(current.version),
+                    },
+                )
+                .await?
+                {
+                    BotResponse::AutomationDeleted { automation_id } => {
+                        if json {
+                            print_json(&serde_json::json!({
+                                "deleted": automation_id,
+                            }))?;
+                        } else {
+                            println!("deleted automation {automation_id}");
+                        }
+                        Ok(std::process::ExitCode::SUCCESS)
+                    }
+                    BotResponse::Error { code, message, .. } => {
+                        anyhow::bail!("{code}: {message}")
+                    }
+                    other => anyhow::bail!("unexpected response: {other:?}"),
+                }
+            }
+            BotAutomationCommand::Trigger {
+                bot,
+                automation,
+                request_id,
+                wait,
+                timeout_secs,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current = resolve_automation(&client, &bot, &automation).await?;
+                let request_id = request_id
+                    .map(CommandId::new)
+                    .unwrap_or_else(CommandId::generate);
+                let mut run = unwrap_automation_run(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationTrigger {
+                            bot_ref: bot.clone(),
+                            automation_id: current.id.clone(),
+                            request_id,
+                            origin: BotAutomationTriggerInput::Manual,
+                        },
+                    )
+                    .await?,
+                )?;
+                if wait && !run.state.is_terminal() {
+                    let deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+                    loop {
+                        if tokio::time::Instant::now() >= deadline {
+                            anyhow::bail!(
+                                "run {} did not settle within {timeout_secs}s (last state {})",
+                                run.id,
+                                run.state.as_str()
+                            );
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        run = unwrap_automation_run(
+                            send_bot(
+                                &client,
+                                BotRequest::AutomationRunGet {
+                                    bot_ref: bot.clone(),
+                                    run_id: run.id.clone(),
+                                },
+                            )
+                            .await?,
+                        )?;
+                        if run.state.is_terminal() {
+                            break;
+                        }
+                    }
+                }
+                if json {
+                    print_json(&run)?;
+                } else {
+                    print_run(&run);
+                }
+                if wait && run.state != BotAutomationRunState::Completed {
+                    Ok(std::process::ExitCode::from(1))
+                } else {
+                    Ok(std::process::ExitCode::SUCCESS)
+                }
+            }
+            BotAutomationCommand::Runs {
+                bot,
+                automation,
+                limit,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let automation_id = match automation {
+                    Some(reference) => {
+                        Some(resolve_automation(&client, &bot, &reference).await?.id)
+                    }
+                    None => None,
+                };
+                let runs = match send_bot(
+                    &client,
+                    BotRequest::AutomationRuns {
+                        bot_ref: bot.clone(),
+                        automation_id,
+                        limit: Some(limit),
+                    },
+                )
+                .await?
+                {
+                    BotResponse::AutomationRuns { runs } => runs,
+                    BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+                    other => anyhow::bail!("unexpected response: {other:?}"),
+                };
+                if json {
+                    print_json(&runs)?;
+                } else if runs.is_empty() {
+                    println!("no automation runs recorded");
+                } else {
+                    for run in &runs {
+                        println!(
+                            "{}  {}  [{}]  task={} session={} outcome={} reason={}",
+                            run.id,
+                            run.automation_name,
+                            run.state.as_str(),
+                            run.task_id
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| "-".into()),
+                            run.session_id
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| "-".into()),
+                            run.outcome.as_deref().unwrap_or("-"),
+                            run.reason.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Run { bot, run, json } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let view = unwrap_automation_run(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationRunGet {
+                            bot_ref: bot.clone(),
+                            run_id: BotAutomationRunId::new(run.trim()),
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_run(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Cancel {
+                bot,
+                run,
+                reason,
+                json,
+            } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let view = unwrap_automation_run(
+                    send_bot(
+                        &client,
+                        BotRequest::AutomationCancelRun {
+                            bot_ref: bot.clone(),
+                            run_id: BotAutomationRunId::new(run.trim()),
+                            request_id: Some(CommandId::generate()),
+                            reason: (!reason.is_empty()).then_some(reason),
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&view)?;
+                } else {
+                    print_run(&view);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
+            BotAutomationCommand::Events { bot, limit, json } => {
+                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let events = match send_bot(
+                    &client,
+                    BotRequest::AutomationEvents {
+                        bot_ref: bot.clone(),
+                        limit: Some(limit),
+                    },
+                )
+                .await?
+                {
+                    BotResponse::AutomationEvents { events } => events,
+                    BotResponse::Error { code, message, .. } => anyhow::bail!("{code}: {message}"),
+                    other => anyhow::bail!("unexpected response: {other:?}"),
+                };
+                if json {
+                    print_json(&events)?;
+                } else if events.is_empty() {
+                    println!("no automation events recorded");
+                } else {
+                    for event in &events {
+                        print_event(event);
+                    }
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
         }
     }
 
@@ -1302,6 +2271,9 @@ mod imp {
         match command {
             BotCommand::Task { command } => run_task(&layout, config_dir, command).await,
             BotCommand::Worker { command } => run_worker(&layout, config_dir, command).await,
+            BotCommand::Automation { command } => {
+                run_automation(&layout, config_dir, command).await
+            }
             BotCommand::List { json } => {
                 let client = connect(&layout).await?;
                 let response = send_bot(&client, BotRequest::List).await?;

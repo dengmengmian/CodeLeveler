@@ -196,6 +196,157 @@ fn ensure_bot_command_columns(conn: &Connection) -> Result<(), BotError> {
     Ok(())
 }
 
+pub(super) fn ensure_store_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    ddl: &str,
+) -> Result<(), BotError> {
+    let mut columns = Vec::new();
+    {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in rows {
+            columns.push(name?);
+        }
+    }
+    if !columns.iter().any(|name| name == column) {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {ddl}"), [])?;
+    }
+    Ok(())
+}
+
+/// R3 automation schema: durable rules, runs and the event inbox. Every
+/// statement is additive so an existing R2 store upgrades in place.
+fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS bot_automations (
+            id TEXT PRIMARY KEY NOT NULL,
+            bot_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            trigger_kind TEXT NOT NULL,
+            trigger_json TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            task_title TEXT NOT NULL,
+            create_task INTEGER NOT NULL DEFAULT 1,
+            max_duration_secs INTEGER NOT NULL,
+            max_model_requests INTEGER NOT NULL,
+            max_model_tokens INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            schedule_id TEXT,
+            definition_hash TEXT NOT NULL,
+            failure_streak INTEGER NOT NULL DEFAULT 0,
+            last_failure_at TEXT,
+            last_error TEXT,
+            last_run_at TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            create_request_id TEXT,
+            create_fingerprint TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_bot_automations_bot ON bot_automations(bot_id);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_automations_schedule
+            ON bot_automations(schedule_id) WHERE schedule_id IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS bot_automation_runs (
+            id TEXT PRIMARY KEY NOT NULL,
+            bot_id TEXT NOT NULL,
+            automation_id TEXT NOT NULL,
+            automation_name TEXT NOT NULL,
+            task_id TEXT,
+            source_kind TEXT NOT NULL,
+            source_key TEXT NOT NULL UNIQUE,
+            source_json TEXT NOT NULL,
+            trigger_detail TEXT,
+            chain_json TEXT NOT NULL DEFAULT '[]',
+            chain_depth INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL,
+            outcome TEXT,
+            stop TEXT,
+            reason TEXT,
+            error TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            cancel_reason TEXT,
+            cancel_origin TEXT,
+            budget_json TEXT NOT NULL,
+            usage_json TEXT,
+            session_id TEXT,
+            session_request_id TEXT NOT NULL,
+            prompt_text TEXT NOT NULL,
+            marker TEXT NOT NULL,
+            baseline_sequence INTEGER,
+            baseline_turn_ordinal INTEGER,
+            turn_ordinal INTEGER,
+            baseline_message_count INTEGER,
+            baseline_requests INTEGER NOT NULL DEFAULT 0,
+            baseline_input_tokens INTEGER NOT NULL DEFAULT 0,
+            baseline_output_tokens INTEGER NOT NULL DEFAULT 0,
+            attempt INTEGER NOT NULL DEFAULT 1,
+            retry_at TEXT,
+            submitted_at TEXT,
+            started_at TEXT,
+            finished_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            waiting_since TEXT,
+            waited_secs INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_bot
+            ON bot_automation_runs(bot_id, created_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_state
+            ON bot_automation_runs(state, bot_id);
+         CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_session
+            ON bot_automation_runs(session_id) WHERE session_id IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS bot_event_log (
+            id TEXT PRIMARY KEY NOT NULL,
+            bot_id TEXT NOT NULL,
+            task_id TEXT,
+            worker_id TEXT,
+            run_id TEXT,
+            kind TEXT NOT NULL,
+            source TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            origin_run_id TEXT,
+            origin_automation_id TEXT,
+            chain_json TEXT NOT NULL DEFAULT '[]',
+            chain_depth INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'pending',
+            reason TEXT,
+            matched_runs INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_bot_event_log_bot_state
+            ON bot_event_log(bot_id, state, created_at);",
+    )?;
+    for (column, ddl) in [
+        ("origin_run_id", "origin_run_id TEXT"),
+        ("origin_automation_id", "origin_automation_id TEXT"),
+        ("chain_json", "chain_json TEXT NOT NULL DEFAULT '[]'"),
+        ("chain_depth", "chain_depth INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        ensure_store_column(conn, "bot_tasks", column, ddl)?;
+    }
+    for (column, ddl) in [
+        ("attempts", "attempts INTEGER NOT NULL DEFAULT 0"),
+        ("next_attempt_at", "next_attempt_at TEXT"),
+        ("error", "error TEXT"),
+    ] {
+        ensure_store_column(conn, "bot_events", column, ddl)?;
+    }
+    for (column, ddl) in [
+        ("waiting_since", "waiting_since TEXT"),
+        ("waited_secs", "waited_secs INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        ensure_store_column(conn, "bot_automation_runs", column, ddl)?;
+    }
+    Ok(())
+}
+
 fn ensure_bot_dir(root: &Path, id: &str) -> Result<PathBuf, BotError> {
     // Bot IDs are generated by the host; still refuse traversal defensively.
     if id.is_empty()
@@ -667,6 +818,7 @@ impl BotStore {
              CREATE INDEX IF NOT EXISTS idx_bot_events_state ON bot_events(state, bot_id);",
         )?;
         ensure_bot_command_columns(&conn)?;
+        ensure_automation_schema(&conn)?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
@@ -1264,6 +1416,18 @@ impl BotStore {
             params![id.as_str()],
         )?;
         tx.execute(
+            "DELETE FROM bot_automation_runs WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_automations WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_event_log WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) VALUES (?1, ?2, 'deleted', '{}', ?3)",
             params![id.as_str(), actor, now],
         )?;
@@ -1352,7 +1516,7 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE bot_interactions SET state = ?4, updated_at = ?5, resolved_at = ?5 \
              WHERE session_id = ?1 AND kind = ?2 AND request_id = ?3 AND state = 'pending'",
             params![
@@ -1363,6 +1527,32 @@ impl BotStore {
                 now
             ],
         )?;
+        if changed > 0 && state != BotInteractionState::Invalidated {
+            // R3 event inbox: a resolved human interaction is an event fact.
+            // The row's own status is the authority; a failure to append the
+            // inbox record must not undo the resolution, so it is logged.
+            let bot_id = conn
+                .query_row(
+                    "SELECT bot_id FROM bot_interactions WHERE session_id = ?1 \
+                     AND kind = ?2 AND request_id = ?3",
+                    params![session_id.as_str(), kind_str, request_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(bot_id) = bot_id
+                && let Err(error) = super::automation_store::append_interaction_event(
+                    &conn,
+                    &BotId::new(bot_id),
+                    session_id,
+                    kind,
+                    request_id,
+                    state,
+                    &now,
+                )
+            {
+                tracing::warn!(%error, session = %session_id, "could not append interaction event");
+            }
+        }
         Ok(())
     }
 

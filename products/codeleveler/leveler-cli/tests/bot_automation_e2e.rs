@@ -1,0 +1,685 @@
+//! R3 Bot automation end-to-end: a real `leveler serve` daemon, the real CLI
+//! (`leveler bot automation ...` and `leveler schedule dispatch`), the real
+//! Bot and schedule stores, and a scripted OpenAI-compatible provider.
+//!
+//! The crash tests build the binary with `--features test-crash-barrier` and
+//! SIGKILL the daemon at exact automation-run boundaries, then verify restart
+//! reconciliation never duplicates a turn or loses a definite outcome.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use leveler_test_support::{ManagedChild, MockResponse, MockServer};
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    config_dir: PathBuf,
+    repo: PathBuf,
+}
+
+fn test_env(base_url: &str) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let repo = tmp.path().join("repo");
+    let config_dir = tmp.path().join("configs");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(config_dir.join("providers")).unwrap();
+    std::fs::create_dir_all(config_dir.join("models")).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[retry]\nmax_retries = 0\n\n[assist]\nprompt_suggestions = false\naway_summary = false\n\n[mindspace]\nenabled = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_dir.join("providers/mock.yaml"),
+        format!("id: mock\nprotocol: openai_chat\nbase_url: {base_url}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        config_dir.join("models/m.yaml"),
+        r#"
+id: m
+provider: mock
+model_id: mock-model
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: false
+  structured_output: true
+  reasoning: false
+  vision: false
+limits:
+  context_window: 131072
+  reliable_context: 65536
+  max_output_tokens: 4096
+  max_tool_schema_bytes: 65536
+  max_parallel_tool_calls: 1
+compatibility:
+  synthesize_tool_call_ids: true
+  drop_unsupported_fields: true
+"#,
+    )
+    .unwrap();
+    Env {
+        _tmp: tmp,
+        home,
+        config_dir,
+        repo,
+    }
+}
+
+fn spawn_daemon(env: &Env, ready: &Path, barrier: Option<(&str, &Path)>) -> ManagedChild {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_leveler"));
+    command
+        .arg("--repo")
+        .arg(&env.repo)
+        .arg("serve")
+        .arg("--ready-json")
+        .arg(ready)
+        .env("LEVELER_HOME", &env.home)
+        .env("HOME", &env.home)
+        .env("LEVELER_CONFIG_DIR", &env.config_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some((variable, path)) = barrier {
+        command.env(variable, path);
+    }
+    ManagedChild::spawn(&mut command).expect("spawn leveler serve")
+}
+
+fn wait_ready(ready: &Path, child: &mut ManagedChild, timeout: Duration) -> serde_json::Value {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if ready.is_file()
+            && let Ok(raw) = std::fs::read_to_string(ready)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            return value;
+        }
+        if let Some(status) = child.try_wait().expect("child status") {
+            panic!("daemon exited before readiness: {status}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "daemon never became ready within {timeout:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn run_cli(env: &Env, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .arg("--repo")
+        .arg(&env.repo)
+        .args(args)
+        .env("LEVELER_HOME", &env.home)
+        .env("HOME", &env.home)
+        .env("LEVELER_CONFIG_DIR", &env.config_dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run leveler CLI")
+}
+
+fn cli_json(env: &Env, args: &[&str]) -> serde_json::Value {
+    let output = run_cli(env, args);
+    assert!(
+        output.status.success(),
+        "leveler {:?} failed ({}):\nstdout: {}\nstderr: {}",
+        args,
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "leveler {:?} did not print JSON ({error}): {}",
+            args,
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn text_response(content: &str) -> MockResponse {
+    let frame = serde_json::json!({
+        "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
+    })
+    .to_string();
+    MockResponse::sse(&[&frame])
+}
+
+fn gated_plain_response(content: &str, release: Arc<tokio::sync::Notify>) -> MockResponse {
+    let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
+    let closing =
+        serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
+            .to_string();
+    MockResponse::GatedSse {
+        first: format!("data: {opening}\n\n"),
+        tail: format!("data: {closing}\n\ndata: [DONE]\n\n"),
+        release,
+    }
+}
+
+fn create_bot(env: &Env, name: &str) -> String {
+    let repo = env.repo.to_string_lossy().into_owned();
+    let view = cli_json(
+        env,
+        &[
+            "bot",
+            "create",
+            name,
+            "--workspace",
+            &repo,
+            "--model",
+            "mock/m",
+            "--mode",
+            "request-approval",
+            "--json",
+        ],
+    );
+    view["id"].as_str().expect("bot id").to_owned()
+}
+
+fn automation_run(env: &Env, bot: &str, run_id: &str) -> Option<serde_json::Value> {
+    let output = run_cli(env, &["bot", "automation", "run", bot, run_id, "--json"]);
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
+}
+
+fn wait_run_terminal(env: &Env, bot: &str, run_id: &str, timeout: Duration) -> serde_json::Value {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(run) = automation_run(env, bot, run_id) {
+            let state = run["state"].as_str().unwrap_or("");
+            if matches!(
+                state,
+                "completed" | "failed" | "cancelled" | "interrupted" | "unknown"
+            ) {
+                return run;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "automation run {run_id} did not settle within {timeout:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_manual_and_scheduled_automation_run_real_provider_turns() {
+    let server = MockServer::start(vec![
+        text_response("MANUAL_AUTOMATION_OK"),
+        text_response("SCHEDULED_AUTOMATION_OK"),
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let ready = env.home.join("daemon-ready.json");
+    let mut daemon = spawn_daemon(&env, &ready, None);
+    wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+    let bot = create_bot(&env, "Auto E2E");
+
+    // Manual trigger through the real CLI: creates the BotTask, runs a real
+    // Runtime turn on the scripted provider, and reaches Completed.
+    let automation = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "create",
+            &bot,
+            "--name",
+            "Manual check",
+            "--prompt",
+            "Produce the manual deliverable.",
+            "--on",
+            "task_state_changed",
+            "--task-state",
+            "blocked",
+            "--task-title",
+            "Manual delivery",
+            "--json",
+        ],
+    );
+    let automation_id = automation["id"].as_str().unwrap().to_owned();
+    assert_eq!(automation["state"], "active");
+    let run = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "trigger",
+            &bot,
+            &automation_id,
+            "--request-id",
+            "e2e-manual-1",
+            "--wait",
+            "--timeout-secs",
+            "30",
+            "--json",
+        ],
+    );
+    assert_eq!(run["state"], "completed", "{run}");
+    assert_eq!(run["outcome"], "completed");
+    let run_id = run["id"].as_str().unwrap().to_owned();
+    let task_id = run["task_id"].as_str().expect("task created").to_owned();
+    assert_eq!(server.request_count(), 1);
+    // The same request id replays the same run without a second model call.
+    let replay = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "trigger",
+            &bot,
+            &automation_id,
+            "--request-id",
+            "e2e-manual-1",
+            "--json",
+        ],
+    );
+    assert_eq!(replay["id"], run["id"]);
+    assert_eq!(server.request_count(), 1);
+    let tasks = cli_json(&env, &["bot", "task", "list", &bot, "--all", "--json"]);
+    let task = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["id"] == task_id.as_str())
+        .expect("task listed");
+    assert_eq!(
+        task["state"], "waiting",
+        "run terminal never fakes task Done"
+    );
+    let runs = cli_json(&env, &["bot", "automation", "runs", &bot, "--json"]);
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["id"], run_id.as_str());
+
+    // Scheduled trigger through the existing scheduler: a due occurrence is
+    // claimed by `leveler schedule dispatch`, handed to the Bot Host, executed
+    // by the daemon, and its result written back to the schedule run history.
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let scheduled = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "create",
+            &bot,
+            "--name",
+            "Scheduled check",
+            "--prompt",
+            "Produce the scheduled deliverable.",
+            "--once",
+            &past,
+            "--task-title",
+            "Scheduled delivery",
+            "--grant-unattended",
+            "--allow-external-side-effects",
+            "--json",
+        ],
+    );
+    let scheduled_id = scheduled["id"].as_str().unwrap().to_owned();
+    let schedule_id = scheduled["schedule_id"]
+        .as_str()
+        .expect("linked schedule id")
+        .to_owned();
+    assert_eq!(scheduled["grant_valid"], true);
+    assert_eq!(scheduled["state"], "active");
+    // An alternate home never auto-registers an OS wakeup.
+    assert!(
+        !env.home.join("Library/LaunchAgents").exists(),
+        "auto wakeup must stay off for an alternate home"
+    );
+    let dispatch = cli_json(&env, &["schedule", "dispatch", "--max", "5", "--json"]);
+    assert!(
+        dispatch["handed_off"].as_u64().unwrap_or(0) >= 1,
+        "dispatch handed the occurrence to the Bot Host: {dispatch}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let scheduled_run = loop {
+        let runs = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "runs",
+                &bot,
+                "--automation",
+                &scheduled_id,
+                "--json",
+            ],
+        );
+        if let Some(run) = runs.as_array().unwrap().first()
+            && run["state"] == "completed"
+        {
+            break run.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "scheduled automation run did not complete: {runs}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let scheduled_run_id = scheduled_run["id"].as_str().unwrap().to_owned();
+    assert_eq!(server.request_count(), 2);
+    // A second dispatch pass observes the Bot run terminal and settles the
+    // schedule run.
+    let dispatch2 = cli_json(&env, &["schedule", "dispatch", "--max", "5", "--json"]);
+    assert_eq!(
+        dispatch2["succeeded"].as_u64().unwrap_or(0),
+        1,
+        "{dispatch2}"
+    );
+    let schedule_runs = cli_json(
+        &env,
+        &["schedule", "runs", "--definition", &schedule_id, "--json"],
+    );
+    let schedule_run = schedule_runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["bot_run_id"] == scheduled_run_id.as_str())
+        .expect("schedule run records the Bot run identity");
+    assert_eq!(schedule_run["state"], "succeeded", "{schedule_run}");
+    assert_eq!(schedule_run["task_outcome"], "completed");
+    // The occurrence is settled: another pass claims nothing and calls no model.
+    let dispatch3 = cli_json(&env, &["schedule", "dispatch", "--max", "5", "--json"]);
+    assert_eq!(dispatch3["claimed"].as_u64().unwrap_or(0), 0, "{dispatch3}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(server.request_count(), 2);
+    let scheduled_runs = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "runs",
+            &bot,
+            "--automation",
+            &scheduled_id,
+            "--json",
+        ],
+    );
+    assert_eq!(scheduled_runs.as_array().unwrap().len(), 1);
+
+    // Events from the real task transitions are visible in the durable inbox.
+    let events = cli_json(&env, &["bot", "automation", "events", &bot, "--json"]);
+    let events = events.as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "task_state_changed" && event["source"] == "task"),
+        "event inbox holds task transitions: {events:?}"
+    );
+
+    // Disabling a rule refuses a manual trigger with a clear blocked error.
+    let disabled = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "disable",
+            &bot,
+            &automation_id,
+            "--json",
+        ],
+    );
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["state"], "disabled");
+    let refused = run_cli(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "trigger",
+            &bot,
+            &automation_id,
+            "--json",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("disabled"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    // Re-enabling succeeds and a grant refresh is idempotent.
+    let enabled = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "enable",
+            &bot,
+            &automation_id,
+            "--json",
+        ],
+    );
+    assert_eq!(enabled["state"], "active");
+    let granted = cli_json(
+        &env,
+        &[
+            "bot",
+            "automation",
+            "grant",
+            &bot,
+            &scheduled_id,
+            "--allow-external-side-effects",
+            "--json",
+        ],
+    );
+    assert_eq!(granted["grant_valid"], true);
+    assert_eq!(server.request_count(), 2);
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+#[cfg(feature = "test-crash-barrier")]
+mod crash {
+    use super::*;
+
+    fn crash_marker() -> PathBuf {
+        PathBuf::from(format!(
+            ".test-crash-barrier-{}",
+            leveler_core::new_uuid_string()
+        ))
+    }
+
+    fn wait_barrier(path: &Path, daemon: &mut ManagedChild, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while !path.is_file() {
+            if let Some(status) = daemon.try_wait().unwrap() {
+                panic!("daemon exited before reaching crash barrier: {status}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "daemon never reached crash barrier {path:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn kill_daemon(daemon: &mut ManagedChild) {
+        daemon.kill().expect("SIGKILL daemon");
+        let _ = daemon.wait();
+    }
+
+    fn create_event_automation(env: &Env, bot: &str, name: &str) -> String {
+        let automation = cli_json(
+            env,
+            &[
+                "bot",
+                "automation",
+                "create",
+                bot,
+                "--name",
+                name,
+                "--prompt",
+                "Execute the recovery probe.",
+                "--on",
+                "task_state_changed",
+                "--no-task",
+                "--json",
+            ],
+        );
+        automation["id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_before_run_submit_redelivers_once_after_restart() {
+        let server = MockServer::start(vec![text_response("RECOVERED_BEFORE_SUBMIT")]).await;
+        let env = test_env(&server.base_url());
+        let ready = env.home.join("daemon-ready.json");
+        let barrier_path = crash_marker();
+        let barrier = env.home.join(&barrier_path);
+        let mut daemon = spawn_daemon(
+            &env,
+            &ready,
+            Some((
+                "LEVELER_TEST_BEFORE_AUTOMATION_RUN_SUBMIT_BARRIER",
+                &barrier,
+            )),
+        );
+        wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+        let bot = create_bot(&env, "Crash Bot");
+        let automation_id = create_event_automation(&env, &bot, "Before submit");
+        let run = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "trigger",
+                &bot,
+                &automation_id,
+                "--json",
+            ],
+        );
+        let run_id = run["id"].as_str().unwrap().to_owned();
+        wait_barrier(&barrier, &mut daemon, Duration::from_secs(20));
+        kill_daemon(&mut daemon);
+        assert_eq!(
+            server.request_count(),
+            0,
+            "no request escaped before submit"
+        );
+        // Restart the same home without the barrier: the queued run is
+        // redelivered under its stable command identity exactly once.
+        let ready2 = env.home.join("daemon-ready-2.json");
+        let mut daemon2 = spawn_daemon(&env, &ready2, None);
+        wait_ready(&ready2, &mut daemon2, Duration::from_secs(30));
+        let done = wait_run_terminal(&env, &bot, &run_id, Duration::from_secs(30));
+        assert_eq!(done["state"], "completed", "{done}");
+        assert_eq!(server.request_count(), 1);
+        let runs = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "runs",
+                &bot,
+                "--automation",
+                &automation_id,
+                "--json",
+            ],
+        );
+        assert_eq!(runs.as_array().unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            server.request_count(),
+            1,
+            "no duplicate turn after recovery"
+        );
+        let _ = daemon2.kill();
+        let _ = daemon2.wait();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_after_run_admission_never_duplicates_the_turn() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let server = MockServer::start(vec![gated_plain_response(
+            "ADMITTED_BEFORE_KILL",
+            release.clone(),
+        )])
+        .await;
+        let env = test_env(&server.base_url());
+        let ready = env.home.join("daemon-ready.json");
+        let barrier_path = crash_marker();
+        let barrier = env.home.join(&barrier_path);
+        let mut daemon = spawn_daemon(
+            &env,
+            &ready,
+            Some((
+                "LEVELER_TEST_AFTER_AUTOMATION_RUN_ADMISSION_BARRIER",
+                &barrier,
+            )),
+        );
+        wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+        let bot = create_bot(&env, "Admitted Crash Bot");
+        let automation_id = create_event_automation(&env, &bot, "After admission");
+        let run = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "trigger",
+                &bot,
+                &automation_id,
+                "--json",
+            ],
+        );
+        let run_id = run["id"].as_str().unwrap().to_owned();
+        wait_barrier(&barrier, &mut daemon, Duration::from_secs(20));
+        // Wait until the admitted turn actually reached the provider, then
+        // SIGKILL the daemon while its streamed response is still in flight.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server.request_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "admitted turn never reached the provider"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(server.request_count(), 1);
+        kill_daemon(&mut daemon);
+        let ready2 = env.home.join("daemon-ready-2.json");
+        let mut daemon2 = spawn_daemon(&env, &ready2, None);
+        wait_ready(&ready2, &mut daemon2, Duration::from_secs(30));
+        release.notify_waiters();
+        let done = wait_run_terminal(&env, &bot, &run_id, Duration::from_secs(30));
+        assert_eq!(
+            done["state"], "interrupted",
+            "an admitted turn killed mid-flight is interrupted, not completed or replayed: {done}"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "the admitted turn was never replayed after restart"
+        );
+        let runs = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "runs",
+                &bot,
+                "--automation",
+                &automation_id,
+                "--json",
+            ],
+        );
+        assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(server.request_count(), 1);
+        let _ = daemon2.kill();
+        let _ = daemon2.wait();
+    }
+}

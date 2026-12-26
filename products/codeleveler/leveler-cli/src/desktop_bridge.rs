@@ -1360,6 +1360,9 @@ fn valid_desktop_schedule_action(action: &ScheduleActionWire) -> bool {
                 && !subject.contains('\0')
                 && !body.contains('\0')
         }
+        // R3 Bot automation schedules are managed through the Bot automation
+        // surface; the generic Desktop schedule editor does not create them.
+        ScheduleActionWire::Bot { .. } => false,
     }
 }
 

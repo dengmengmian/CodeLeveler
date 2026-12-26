@@ -1375,8 +1375,19 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             query_id,
             response,
         } => {
-            let handled =
-                crate::bot_work::apply_response(state, &requester_session_id, &query_id, &response);
+            let handled = crate::bot_automation::apply_response(
+                state,
+                &requester_session_id,
+                &query_id,
+                &response,
+            );
+            let handled = handled
+                || crate::bot_work::apply_response(
+                    state,
+                    &requester_session_id,
+                    &query_id,
+                    &response,
+                );
             if !handled {
                 crate::bots::apply_response(state, &requester_session_id, &query_id, *response);
             }

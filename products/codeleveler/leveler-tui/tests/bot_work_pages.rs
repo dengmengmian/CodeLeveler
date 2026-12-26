@@ -123,6 +123,8 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
         completion: None,
         workers: Vec::new(),
         pending: Vec::new(),
+        origin_run_id: None,
+        origin_automation_id: None,
     }
 }
 

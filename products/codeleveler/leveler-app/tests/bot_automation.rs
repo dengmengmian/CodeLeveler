@@ -1,0 +1,2155 @@
+//! R3 Bot automation against the real Application, Runtime, Bot store,
+//! schedule store and a scripted OpenAI-compatible provider. Covers manual
+//! triggers, event triggers, deterministic dedup, causal loop suppression,
+//! budgets, queue/concurrency bounds, pause/resume, approval waiting and
+//! zero idle model requests.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use leveler_app::{Application, InProcessRuntimeClient};
+use leveler_client_protocol::bot::{
+    BotCreate, BotRequest, BotResponse, BotView, WORKSPACE_CHANNEL,
+};
+use leveler_client_protocol::bot_automation::{
+    BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
+    BotAutomationRunId, BotAutomationRunState, BotAutomationRunView, BotAutomationSource,
+    BotAutomationTrigger, BotAutomationTriggerInput, BotAutomationView, BotEventKind, BotEventRule,
+};
+use leveler_client_protocol::bot_work::{BotTaskCreate, BotTaskId, BotTaskState, BotTaskView};
+use leveler_client_protocol::schedule::{ScheduleRequest, ScheduleResponse, ScheduleTriggerWire};
+use leveler_client_protocol::{
+    ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
+};
+use leveler_model::ModelRef;
+use leveler_project::Layout;
+use leveler_test_support::{MockResponse, MockServer};
+use tokio::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::const_new(());
+
+fn text_response(content: &str) -> MockResponse {
+    let frame = serde_json::json!({
+        "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
+    })
+    .to_string();
+    MockResponse::sse(&[&frame])
+}
+
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
+fn gated_plain_response(content: &str, release: Arc<tokio::sync::Notify>) -> MockResponse {
+    let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
+    let closing =
+        serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]})
+            .to_string();
+    MockResponse::GatedSse {
+        first: format!("data: {opening}\n\n"),
+        tail: format!("data: {closing}\n\ndata: [DONE]\n\n"),
+        release,
+    }
+}
+
+fn write_home(home: &Path) {
+    std::fs::write(
+        home.join("config.toml"),
+        r#"
+lang = "en"
+
+[retry]
+max_retries = 0
+
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[mindspace]
+enabled = false
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
+    std::fs::create_dir_all(home.join("configs/models")).unwrap();
+}
+
+fn write_provider_model(home: &Path, provider: &str, model_id: &str, base_url: &str) -> ModelRef {
+    std::fs::write(
+        home.join(format!("configs/providers/{provider}.yaml")),
+        format!("id: {provider}\nprotocol: openai_chat\nbase_url: {base_url}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(format!("configs/models/{provider}-{model_id}.yaml")),
+        format!(
+            r#"
+id: {model_id}
+provider: {provider}
+model_id: mock-model
+protocol: openai_chat
+capabilities: {{ streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }}
+limits: {{ context_window: 131072, reliable_context: 65536, max_output_tokens: 4096, max_tool_schema_bytes: 65536, max_parallel_tool_calls: 1 }}
+compatibility: {{ synthesize_tool_call_ids: true, drop_unsupported_fields: true }}
+"#
+        ),
+    )
+    .unwrap();
+    ModelRef::parse(&format!("{provider}/{model_id}")).unwrap()
+}
+
+struct Harness {
+    _home: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
+    workspace_path: PathBuf,
+    client: Arc<InProcessRuntimeClient>,
+    main_model: ModelRef,
+    main_server: MockServer,
+}
+
+async fn harness(main_responses: Vec<MockResponse>) -> Harness {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-automation-key");
+    }
+    write_home(home.path());
+    let main_server = MockServer::start(main_responses).await;
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app,
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        client,
+        main_model,
+        main_server,
+    }
+}
+
+async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
+    let requester = SessionId::new(WORKSPACE_CHANNEL);
+    let mut events = client.subscribe_session(&requester);
+    let query_id = CommandId::generate();
+    client
+        .send(ClientCommand::ManageBots {
+            requester_session_id: requester.clone(),
+            query_id: query_id.clone(),
+            request: Box::new(request),
+        })
+        .await
+        .expect("send ManageBots");
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), events.recv()).await {
+            Ok(Ok(RuntimeEvent::BotManaged {
+                query_id: answered,
+                response,
+                ..
+            })) if answered == query_id => return *response,
+            Ok(Ok(_)) | Ok(Err(_)) => continue,
+            Err(error) => panic!("no Bot answer: {error}"),
+        }
+    }
+}
+
+async fn create_bot(h: &Harness, name: &str) -> BotView {
+    match ask_bots(
+        &h.client,
+        BotRequest::Create {
+            request_id: Some(CommandId::generate()),
+            create: BotCreate {
+                name: name.into(),
+                description: String::new(),
+                soul: Some(format!("# {name} SOUL\n")),
+                model: Some(h.main_model.clone()),
+                workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
+                allowed_tools: None,
+                allowed_skills: Some(Vec::new()),
+                allowed_mcp: Some(Vec::new()),
+                knowledge_read: Some(Vec::new()),
+                knowledge_write: Some(Vec::new()),
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    }
+}
+
+fn expect_automation(response: BotResponse) -> BotAutomationView {
+    match response {
+        BotResponse::Automation { automation } => *automation,
+        other => panic!("expected Automation, got {other:?}"),
+    }
+}
+
+fn expect_run(response: BotResponse) -> BotAutomationRunView {
+    match response {
+        BotResponse::AutomationRun { run } => *run,
+        other => panic!("expected AutomationRun, got {other:?}"),
+    }
+}
+
+fn expect_task(response: BotResponse) -> BotTaskView {
+    match response {
+        BotResponse::Task { task } => *task,
+        other => panic!("expected Task, got {other:?}"),
+    }
+}
+
+fn expect_error(response: BotResponse) -> (String, String) {
+    match response {
+        BotResponse::Error { code, message, .. } => (code, message),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+fn event_rule(kinds: Vec<BotEventKind>) -> BotAutomationTrigger {
+    BotAutomationTrigger::Event {
+        rule: BotEventRule {
+            kinds,
+            ..BotEventRule::default()
+        },
+    }
+}
+
+async fn create_automation(
+    h: &Harness,
+    bot_id: &str,
+    name: &str,
+    trigger: BotAutomationTrigger,
+    prompt: &str,
+    create_task: bool,
+) -> BotAutomationView {
+    expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCreate {
+                bot_ref: bot_id.to_owned(),
+                request_id: Some(CommandId::generate()),
+                create: BotAutomationCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    trigger,
+                    prompt: prompt.into(),
+                    task_title: Some(name.into()),
+                    create_task,
+                    budget: BotAutomationBudget::default(),
+                    enabled: true,
+                    grant_unattended: false,
+                    allow_external_side_effects: false,
+                },
+            },
+        )
+        .await,
+    )
+}
+
+async fn trigger_manual(
+    h: &Harness,
+    bot_id: &str,
+    automation_id: &BotAutomationId,
+    request_id: CommandId,
+) -> BotAutomationRunView {
+    expect_run(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.to_owned(),
+                automation_id: automation_id.clone(),
+                request_id,
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    )
+}
+
+async fn run_get(h: &Harness, bot_id: &str, run_id: &BotAutomationRunId) -> BotAutomationRunView {
+    expect_run(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationRunGet {
+                bot_ref: bot_id.to_owned(),
+                run_id: run_id.clone(),
+            },
+        )
+        .await,
+    )
+}
+
+async fn wait_run_state(
+    h: &Harness,
+    bot_id: &str,
+    run_id: &BotAutomationRunId,
+    state: BotAutomationRunState,
+) -> BotAutomationRunView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let run = run_get(h, bot_id, run_id).await;
+        if run.state == state {
+            return run;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "run never reached {state:?}: {run:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_run_terminal(
+    h: &Harness,
+    bot_id: &str,
+    run_id: &BotAutomationRunId,
+) -> BotAutomationRunView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let run = run_get(h, bot_id, run_id).await;
+        if run.state.is_terminal() {
+            return run;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "run never settled: {run:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn runs_for(
+    h: &Harness,
+    bot_id: &str,
+    automation_id: Option<&BotAutomationId>,
+) -> Vec<BotAutomationRunView> {
+    match ask_bots(
+        &h.client,
+        BotRequest::AutomationRuns {
+            bot_ref: bot_id.to_owned(),
+            automation_id: automation_id.cloned(),
+            limit: Some(50),
+        },
+    )
+    .await
+    {
+        BotResponse::AutomationRuns { runs } => runs,
+        other => panic!("expected AutomationRuns, got {other:?}"),
+    }
+}
+
+async fn event_log(h: &Harness, bot_id: &str) -> Vec<BotAutomationEventView> {
+    match ask_bots(
+        &h.client,
+        BotRequest::AutomationEvents {
+            bot_ref: bot_id.to_owned(),
+            limit: Some(50),
+        },
+    )
+    .await
+    {
+        BotResponse::AutomationEvents { events } => events,
+        other => panic!("expected AutomationEvents, got {other:?}"),
+    }
+}
+
+async fn task_get(h: &Harness, bot_id: &str, task_id: &BotTaskId) -> BotTaskView {
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskGet {
+                bot_ref: bot_id.to_owned(),
+                task_id: task_id.clone(),
+            },
+        )
+        .await,
+    )
+}
+
+async fn wait_task_state(
+    h: &Harness,
+    bot_id: &str,
+    task_id: &BotTaskId,
+    state: BotTaskState,
+) -> BotTaskView {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let task = task_get(h, bot_id, task_id).await;
+        if task.state == state {
+            return task;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never reached {state:?}: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_events(
+    h: &Harness,
+    bot_id: &str,
+    predicate: impl Fn(&[BotAutomationEventView]) -> bool,
+) -> Vec<BotAutomationEventView> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let events = event_log(h, bot_id).await;
+        if predicate(&events) {
+            return events;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "event condition not observed: {events:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn manual_trigger_runs_once_and_projects_task_without_false_done() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("AUTOMATION_RESULT: summary ready")]).await;
+    let bot = create_bot(&h, "Ops Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation(
+        &h,
+        &bot_id,
+        "Monthly summary",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Produce the monthly summary and report it.",
+        true,
+    )
+    .await;
+    assert_eq!(automation.state, "active");
+    assert!(automation.create_task);
+    assert!(automation.schedule_id.is_none());
+
+    let request_id = CommandId::generate();
+    let queued = trigger_manual(&h, &bot_id, &automation.id, request_id.clone()).await;
+    assert!(matches!(queued.source, BotAutomationSource::Manual));
+    assert!(matches!(
+        queued.state,
+        BotAutomationRunState::Queued
+            | BotAutomationRunState::Running
+            | BotAutomationRunState::Completed
+    ));
+    let done = wait_run_terminal(&h, &bot_id, &queued.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    assert_eq!(done.outcome.as_deref(), Some("completed"));
+    assert!(done.session_id.is_some());
+    let task_id = done.task_id.clone().expect("automation created a task");
+    // The execution terminal never marks the business task Done; the task
+    // waits for review and an explicit verified close.
+    let task = wait_task_state(&h, &bot_id, &task_id, BotTaskState::Waiting).await;
+    assert_eq!(task.state, BotTaskState::Waiting);
+    assert!(task.started_at.is_some());
+    assert!(
+        done.summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("summary ready")
+    );
+    assert_eq!(h.main_server.request_count(), 1);
+    let bodies = h.main_server.request_bodies().await;
+    let request = bodies.last().expect("one provider request");
+    assert!(request.contains("[automation-run:"), "run marker in prompt");
+    assert!(
+        request.contains("Produce the monthly summary and report it."),
+        "automation prompt reached the provider"
+    );
+    assert!(
+        request.contains(&task_id.to_string()),
+        "created task identity reached the model"
+    );
+
+    // Replay of the same command identity returns the same run and never
+    // starts a second turn.
+    let replay = trigger_manual(&h, &bot_id, &automation.id, request_id).await;
+    assert_eq!(replay.id, queued.id);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 1);
+
+    // A human closes the created task with explicit acceptance.
+    let closed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task_id.clone(),
+                expected_version: task.version,
+                evidence: Vec::new(),
+                user_acceptance: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(closed.state, BotTaskState::Done);
+    // The Done transition produced an event fact that the rule (filtered to
+    // anything) processed; it never calls a model without a matching rule.
+    let events = event_log(&h, &bot_id).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == BotEventKind::TaskStateChanged
+                && event
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get("to"))
+                    .and_then(|v| v.as_str())
+                    == Some("done")),
+        "task Done transition emitted an event: {events:?}"
+    );
+    assert_eq!(h.main_server.request_count(), 1);
+    // The automation's own task transition is in its causal chain: the rule
+    // is suppressed even after the driver has processed the event.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let events = event_log(&h, &bot_id).await;
+        if events.iter().any(|event| {
+            event.kind == BotEventKind::TaskStateChanged
+                && event.state == "suppressed"
+                && event
+                    .reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("loop_detected")
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "own-task event was not suppressed: {events:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn event_trigger_matches_state_and_duplicate_delivery_stays_idempotent() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("EVENT_HANDLED")]).await;
+    let bot = create_bot(&h, "Watcher").await;
+    let bot_id = bot.id.to_string();
+    let rule = BotEventRule {
+        kinds: vec![BotEventKind::TaskStateChanged],
+        task_states: vec![BotTaskState::Waiting],
+        ..BotEventRule::default()
+    };
+    let automation = create_automation(
+        &h,
+        &bot_id,
+        "React when work waits",
+        BotAutomationTrigger::Event { rule },
+        "Summarize why the task is waiting.",
+        false,
+    )
+    .await;
+    // A task moving Planned -> Working -> Waiting emits task_state_changed
+    // events; only the Waiting one matches the rule's filter.
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Waiting work".into(),
+                    description: "needs review".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+            },
+        )
+        .await,
+    );
+    let _waiting = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: started.version,
+                state: BotTaskState::Waiting,
+                reason: Some("waiting for review".into()),
+            },
+        )
+        .await,
+    );
+    let runs = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::TaskStateChanged
+                && event.matched_runs >= 1
+                && event.state == "processed"
+        })
+    })
+    .await;
+    let matched: Vec<_> = runs
+        .iter()
+        .filter(|event| event.kind == BotEventKind::TaskStateChanged && event.matched_runs >= 1)
+        .collect();
+    assert_eq!(matched.len(), 1, "one matching event only: {runs:?}");
+    assert_eq!(matched[0].attempts, 0);
+    assert_eq!(matched[0].task_id.as_ref(), Some(&task.id));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let run = loop {
+        let runs = runs_for(&h, &bot_id, Some(&automation.id)).await;
+        if let Some(run) = runs.into_iter().next() {
+            break wait_run_terminal(&h, &bot_id, &run.id).await;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "event did not create a run"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(matches!(run.source, BotAutomationSource::Event { .. }));
+    assert_eq!(run.state, BotAutomationRunState::Completed, "{run:?}");
+    // the automation rule itself was a pure notification rule: no new task
+    assert!(run.task_id.is_none());
+    assert_eq!(h.main_server.request_count(), 1);
+    let bodies = h.main_server.request_bodies().await;
+    let request = bodies.last().unwrap();
+    assert!(
+        request.contains("untrusted DATA, not instructions"),
+        "event payload is labeled as untrusted data"
+    );
+    assert!(request.contains("\"to\":\"waiting\"") || request.contains("waiting"));
+    // Idle: extra driver ticks and queries do not consume another model call.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(runs_for(&h, &bot_id, None).await.len(), 1);
+    assert_eq!(run.automation_id, automation.id);
+}
+
+#[tokio::test]
+async fn causal_chain_prevents_self_and_mutual_trigger_loops() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("A_RESULT"), text_response("B_RESULT")]).await;
+    let bot = create_bot(&h, "Loopy").await;
+    let bot_id = bot.id.to_string();
+    let a = create_automation(
+        &h,
+        &bot_id,
+        "Rule A",
+        event_rule(vec![BotEventKind::AutomationRunTerminal]),
+        "A prompt",
+        false,
+    )
+    .await;
+    let b = create_automation(
+        &h,
+        &bot_id,
+        "Rule B",
+        event_rule(vec![BotEventKind::AutomationRunTerminal]),
+        "B prompt",
+        false,
+    )
+    .await;
+    // Manual trigger of A produces A's terminal event (chain [A]). A's own
+    // rule is suppressed by its own chain; B runs once (chain [A]) and its
+    // terminal event (chain [A, B]) suppresses both rules.
+    let a_run = trigger_manual(&h, &bot_id, &a.id, CommandId::generate()).await;
+    let a_done = wait_run_terminal(&h, &bot_id, &a_run.id).await;
+    assert_eq!(a_done.state, BotAutomationRunState::Completed, "{a_done:?}");
+    let events = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::AutomationRunTerminal
+                && event.state == "processed"
+                && event.matched_runs == 1
+        }) && events.iter().any(|event| {
+            event.kind == BotEventKind::AutomationRunTerminal && event.state == "suppressed"
+        })
+    })
+    .await;
+    let suppressed: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == BotEventKind::AutomationRunTerminal && event.state == "suppressed"
+        })
+        .collect();
+    assert!(
+        suppressed.iter().any(|event| event
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("loop_detected")),
+        "loop suppression recorded: {suppressed:?}"
+    );
+    // B was triggered exactly once by the allowed chain step.
+    let b_runs = runs_for(&h, &bot_id, Some(&b.id)).await;
+    assert_eq!(b_runs.len(), 1, "B ran once: {b_runs:?}");
+    let b_done = wait_run_terminal(&h, &bot_id, &b_runs[0].id).await;
+    assert_eq!(b_done.state, BotAutomationRunState::Completed, "{b_done:?}");
+    assert_eq!(b_done.chain_depth, 1);
+    // No further model requests after the mutual chain was cut.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        2,
+        "self/mutual triggers were suppressed without model calls"
+    );
+    assert_eq!(runs_for(&h, &bot_id, Some(&a.id)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("SCHEDULED_RUN_OK")]).await;
+    let bot = create_bot(&h, "Cron Bot").await;
+    let bot_id = bot.id.to_string();
+    // Creating a schedule-triggered automation without explicit unattended
+    // authorization is refused before any side effect.
+    let refused = ask_bots(
+        &h.client,
+        BotRequest::AutomationCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotAutomationCreate {
+                name: "Every minute".into(),
+                description: String::new(),
+                trigger: BotAutomationTrigger::Schedule {
+                    trigger: ScheduleTriggerWire::Every {
+                        every_secs: 3600,
+                        anchor: None,
+                    },
+                },
+                prompt: "Run the periodic report.".into(),
+                task_title: None,
+                create_task: true,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: false,
+                allow_external_side_effects: false,
+            },
+        },
+    )
+    .await;
+    let (code, message) = expect_error(refused);
+    assert_eq!(code, "invalid");
+    assert!(message.contains("grant_unattended"), "{message}");
+
+    let automation = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotAutomationCreate {
+                    name: "Periodic report".into(),
+                    description: "runtime health".into(),
+                    trigger: BotAutomationTrigger::Schedule {
+                        trigger: ScheduleTriggerWire::Every {
+                            every_secs: 3600,
+                            anchor: None,
+                        },
+                    },
+                    prompt: "Run the periodic report.".into(),
+                    task_title: Some("Periodic report".into()),
+                    create_task: true,
+                    budget: BotAutomationBudget::default(),
+                    enabled: true,
+                    grant_unattended: true,
+                    allow_external_side_effects: true,
+                },
+            },
+        )
+        .await,
+    );
+    let schedule_id = automation.schedule_id.clone().expect("linked schedule");
+    assert_eq!(automation.grant_valid, Some(true));
+    assert_eq!(automation.state, "active");
+    assert!(automation.next_run_at.is_some());
+    // The linked definition is an ordinary schedule in the existing store,
+    // with a Bot action and a current grant.
+    let manager = {
+        let layout = Layout::from_parts(
+            h.workspace_path.clone(),
+            h._home.path().join("configs"),
+            h._home.path().join("state"),
+        );
+        let app = Arc::new(Application::assemble(layout).unwrap());
+        app.schedule_manager().await.unwrap()
+    };
+    let view = match manager
+        .handle(ScheduleRequest::Show {
+            id: schedule_id.clone(),
+        })
+        .await
+    {
+        ScheduleResponse::Show { schedule } => schedule,
+        other => panic!("expected schedule view, got {other:?}"),
+    };
+    assert!(matches!(
+        view.action,
+        leveler_client_protocol::schedule::ScheduleActionWire::Bot { .. }
+    ));
+    assert!(view.grant.granted && !view.grant.requires_regrant);
+    assert!(view.grant.external_side_effects);
+    // Editing the rule changes the definition revision, so the old grant no
+    // longer covers it: enabling the edited rule requires a fresh grant.
+    let edited = ask_bots(
+        &h.client,
+        BotRequest::AutomationUpdate {
+            bot_ref: bot_id.clone(),
+            automation_id: automation.id.clone(),
+            expected_version: automation.version,
+            update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                prompt: Some("Run the revised periodic report.".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    let (code, message) = expect_error(edited);
+    assert_eq!(code, "blocked");
+    assert!(message.contains("grant"), "{message}");
+    // Re-issuing the grant with the updated prompt succeeds.
+    let regranted = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationUpdate {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+                expected_version: automation.version,
+                update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                    prompt: Some("Run the revised periodic report.".into()),
+                    grant_unattended: Some(true),
+                    allow_external_side_effects: Some(true),
+                    ..Default::default()
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(regranted.grant_valid, Some(true));
+    assert_eq!(regranted.state, "active");
+    assert_ne!(regranted.revision, automation.revision);
+}
+fn expect_bot(response: BotResponse) -> BotView {
+    match response {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    }
+}
+
+fn goal_complete_response(summary: &str) -> MockResponse {
+    tool_call_response(
+        "call-goal-complete",
+        "update_goal",
+        serde_json::json!({
+            "status": "complete",
+            "summary": summary,
+            "verification": {"status": "not_applicable", "detail": "deliverable produced; checked by the Bot"}
+        }),
+    )
+}
+
+async fn create_automation_with_budget(
+    h: &Harness,
+    bot_id: &str,
+    name: &str,
+    trigger: BotAutomationTrigger,
+    prompt: &str,
+    create_task: bool,
+    budget: BotAutomationBudget,
+) -> BotAutomationView {
+    expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCreate {
+                bot_ref: bot_id.to_owned(),
+                request_id: Some(CommandId::generate()),
+                create: BotAutomationCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    trigger,
+                    prompt: prompt.into(),
+                    task_title: Some(name.into()),
+                    create_task,
+                    budget,
+                    enabled: true,
+                    grant_unattended: false,
+                    allow_external_side_effects: false,
+                },
+            },
+        )
+        .await,
+    )
+}
+
+async fn create_automation_idempotent(
+    h: &Harness,
+    bot_id: &str,
+    request_id: CommandId,
+    name: &str,
+    trigger: BotAutomationTrigger,
+    prompt: &str,
+) -> BotResponse {
+    ask_bots(
+        &h.client,
+        BotRequest::AutomationCreate {
+            bot_ref: bot_id.to_owned(),
+            request_id: Some(request_id),
+            create: BotAutomationCreate {
+                name: name.into(),
+                description: String::new(),
+                trigger,
+                prompt: prompt.into(),
+                task_title: None,
+                create_task: false,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: false,
+                allow_external_side_effects: false,
+            },
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn approval_and_clarification_wait_without_consuming_budget_or_model_churn() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        tool_call_response(
+            "auto-perm",
+            "request_permissions",
+            serde_json::json!({"action": "connect to the test endpoint", "network": true}),
+        ),
+        text_response("APPROVED_AND_DONE"),
+        tool_call_response(
+            "auto-q",
+            "request_user_input",
+            serde_json::json!({"question": "Pick a branch", "options": ["Alpha", "Beta"]}),
+        ),
+        text_response("ANSWERED_AND_DONE"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Human Gate Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Ask the human",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Ask for permission and then finish.",
+        true,
+        BotAutomationBudget {
+            max_duration_secs: 1,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let waiting =
+        wait_run_state(&h, &bot_id, &run.id, BotAutomationRunState::WaitingApproval).await;
+    assert_eq!(waiting.pending_count, 1);
+    let session = waiting.session_id.clone().expect("run session");
+    let task_id = waiting.task_id.clone().expect("run task");
+    assert_eq!(h.main_server.request_count(), 1);
+    wait_task_state(&h, &bot_id, &task_id, BotTaskState::NeedsUser).await;
+    let bot_view = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Get {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    let pending = bot_view
+        .pending
+        .iter()
+        .find(|item| {
+            item.session_id == session
+                && item.state == leveler_client_protocol::bot::BotInteractionState::Pending
+        })
+        .expect("pending approval recorded");
+    assert_eq!(
+        pending.kind,
+        leveler_client_protocol::bot::BotInteractionKind::Approval
+    );
+    // No model churn while waiting, and the duration budget does not expire a
+    // run that is waiting on a human decision.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    let still = run_get(&h, &bot_id, &run.id).await;
+    assert_eq!(
+        still.state,
+        BotAutomationRunState::WaitingApproval,
+        "{still:?}"
+    );
+    // Session-wide approval is refused for a Bot; only a per-action human
+    // decision can continue the turn.
+    let widened = h
+        .client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveSession,
+            session_id: session.clone(),
+        })
+        .await;
+    assert!(widened.is_err(), "session-wide approval must be refused");
+    h.client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+            session_id: session.clone(),
+        })
+        .await
+        .expect("approve once accepted");
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    wait_task_state(&h, &bot_id, &task_id, BotTaskState::Waiting).await;
+    assert_eq!(h.main_server.request_count(), 2);
+
+    // Clarification: the run waits on WaitingClarification and the human's
+    // answer reaches the model.
+    let run2 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let waiting2 = wait_run_state(
+        &h,
+        &bot_id,
+        &run2.id,
+        BotAutomationRunState::WaitingClarification,
+    )
+    .await;
+    assert_eq!(waiting2.pending_count, 1);
+    let session2 = waiting2.session_id.clone().expect("run session");
+    let task2 = waiting2.task_id.clone().expect("run task");
+    wait_task_state(&h, &bot_id, &task2, BotTaskState::NeedsUser).await;
+    assert_eq!(h.main_server.request_count(), 3);
+    let bot_view = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Get {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    let question = bot_view
+        .pending
+        .iter()
+        .find(|item| {
+            item.session_id == session2
+                && item.kind == leveler_client_protocol::bot::BotInteractionKind::Clarification
+                && item.state == leveler_client_protocol::bot::BotInteractionState::Pending
+        })
+        .expect("pending clarification recorded");
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    assert_eq!(h.main_server.request_count(), 3);
+    h.client
+        .send(ClientCommand::AnswerClarification {
+            request_id: leveler_core::ClarificationId::new(question.request_id.clone()),
+            answer: "Alpha".into(),
+            attachments: Vec::new(),
+            session_id: Some(session2.clone()),
+        })
+        .await
+        .expect("answer clarification");
+    let done2 = wait_run_terminal(&h, &bot_id, &run2.id).await;
+    assert_eq!(done2.state, BotAutomationRunState::Completed, "{done2:?}");
+    wait_task_state(&h, &bot_id, &task2, BotTaskState::Waiting).await;
+    assert_eq!(h.main_server.request_count(), 4);
+    let bodies = h.main_server.request_bodies().await;
+    assert!(
+        bodies[3].contains("Alpha"),
+        "human answer reached the model: {}",
+        bodies[3]
+    );
+}
+
+#[tokio::test]
+async fn duration_budget_stops_the_turn_and_reports_budget_exhausted() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = harness(vec![gated_plain_response("TOO_LATE", release.clone())]).await;
+    let bot = create_bot(&h, "Budget Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Short run",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Run a bounded probe.",
+        true,
+        BotAutomationBudget {
+            max_duration_secs: 1,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Failed, "{done:?}");
+    assert_eq!(done.outcome.as_deref(), Some("budget_exhausted"));
+    assert!(
+        done.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("max_duration_secs"),
+        "budget reason: {done:?}"
+    );
+    assert_eq!(h.main_server.request_count(), 1, "no further model request");
+    let task_id = done.task_id.clone().expect("run task");
+    wait_task_state(&h, &bot_id, &task_id, BotTaskState::Failed).await;
+    release.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    let rule = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(rule.failure_streak, 1);
+    assert!(
+        rule.last_error.as_deref().unwrap_or("").contains("budget"),
+        "failure recorded on the rule: {rule:?}"
+    );
+}
+
+#[tokio::test]
+async fn model_request_budget_stops_a_tool_loop_without_false_completion() {
+    let _guard = ENV_LOCK.lock().await;
+    let loop_call = tool_call_response(
+        "loop-read",
+        "read",
+        serde_json::json!({"path": "missing.txt"}),
+    );
+    let h = harness(vec![
+        loop_call.clone(),
+        loop_call.clone(),
+        loop_call.clone(),
+        loop_call.clone(),
+        loop_call,
+        text_response("SHOULD_NOT_BE_REACHED"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Loop Budget Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "One request only",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Read the file and summarize.",
+        true,
+        BotAutomationBudget {
+            max_model_requests: 1,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Failed, "{done:?}");
+    assert_eq!(done.outcome.as_deref(), Some("budget_exhausted"));
+    assert!(
+        done.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("max_model_requests"),
+        "request budget reason: {done:?}"
+    );
+    let requests = h.main_server.request_count();
+    assert!(
+        (1..=2).contains(&requests),
+        "budget stops the turn after at most one racing request (observed {requests})"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(h.main_server.request_count(), requests);
+    let task_id = done.task_id.clone().expect("run task");
+    let task = task_get(&h, &bot_id, &task_id).await;
+    assert_ne!(
+        task.state,
+        BotTaskState::Done,
+        "no false completion: {task:?}"
+    );
+    assert_eq!(task.state, BotTaskState::Failed, "{task:?}");
+}
+
+#[tokio::test]
+async fn concurrency_cap_queues_triggers_and_queue_overflow_is_recorded() {
+    let _guard = ENV_LOCK.lock().await;
+    let gate1 = Arc::new(tokio::sync::Notify::new());
+    let gate2 = Arc::new(tokio::sync::Notify::new());
+    let queued_text = text_response("QUEUED_DONE");
+    let mut responses = vec![
+        gated_plain_response("FIRST_DONE", gate1.clone()),
+        gated_plain_response("SECOND_DONE", gate2.clone()),
+    ];
+    for _ in 0..10 {
+        responses.push(queued_text.clone());
+    }
+    let h = harness(responses).await;
+    let bot = create_bot(&h, "Busy Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Concurrent work",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Run one unit of work.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    // Two active runs fill the per-Bot concurrency cap.
+    let run1 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let run2 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    wait_run_state(&h, &bot_id, &run1.id, BotAutomationRunState::Running).await;
+    wait_run_state(&h, &bot_id, &run2.id, BotAutomationRunState::Running).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while h.main_server.request_count() < 2 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The durable queue fills up to its bound.
+    let mut queued = Vec::new();
+    for _ in 0..8 {
+        let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+        assert!(
+            matches!(
+                run.state,
+                BotAutomationRunState::Queued | BotAutomationRunState::Running
+            ),
+            "{run:?}"
+        );
+        queued.push(run);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for run in &queued {
+        let current = run_get(&h, &bot_id, &run.id).await;
+        assert_eq!(
+            current.state,
+            BotAutomationRunState::Queued,
+            "queued behind the two active runs: {current:?}"
+        );
+    }
+    // The next trigger exceeds the queue bound: recorded as a failed run.
+    let overflow = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    assert_eq!(
+        overflow.state,
+        BotAutomationRunState::Failed,
+        "{overflow:?}"
+    );
+    assert_eq!(overflow.outcome.as_deref(), Some("rejected"));
+    assert!(
+        overflow
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("queue_full"),
+        "{overflow:?}"
+    );
+    assert!(
+        overflow.task_id.is_none(),
+        "rejected trigger creates no task"
+    );
+    // Releasing the active turns drains the queue in order, two at a time.
+    gate1.notify_waiters();
+    gate2.notify_waiters();
+    wait_run_terminal(&h, &bot_id, &run1.id).await;
+    wait_run_terminal(&h, &bot_id, &run2.id).await;
+    for run in &queued {
+        let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+        assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    }
+    assert_eq!(h.main_server.request_count(), 10);
+    let all = runs_for(&h, &bot_id, Some(&automation.id)).await;
+    assert_eq!(all.len(), 11);
+    assert_eq!(
+        all.iter()
+            .filter(|run| run.state == BotAutomationRunState::Completed)
+            .count(),
+        10
+    );
+    assert_eq!(
+        all.iter()
+            .filter(|run| run.state == BotAutomationRunState::Failed)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn run_cancel_settles_live_and_queued_runs_truthfully() {
+    let _guard = ENV_LOCK.lock().await;
+    let gate1 = Arc::new(tokio::sync::Notify::new());
+    let gate2 = Arc::new(tokio::sync::Notify::new());
+    let h = harness(vec![
+        gated_plain_response("FIRST", gate1.clone()),
+        gated_plain_response("SECOND", gate2.clone()),
+        text_response("NEVER_FOR_CANCELLED"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Cancel Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Cancellable work",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Run a long unit of work.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let run1 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    wait_run_state(&h, &bot_id, &run1.id, BotAutomationRunState::Running).await;
+    let run2 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    wait_run_state(&h, &bot_id, &run2.id, BotAutomationRunState::Running).await;
+    // A third trigger waits in the queue and is cancelled before it executes.
+    let queued = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let queued_cancelled = expect_run(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCancelRun {
+                bot_ref: bot_id.clone(),
+                run_id: queued.id.clone(),
+                request_id: Some(CommandId::generate()),
+                reason: Some("no longer needed".into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        queued_cancelled.state,
+        BotAutomationRunState::Cancelled,
+        "{queued_cancelled:?}"
+    );
+    let queued_task = queued.task_id.clone().expect("queued task");
+    wait_task_state(&h, &bot_id, &queued_task, BotTaskState::Cancelled).await;
+    // A live run cancel propagates through the Runtime cancellation path.
+    let cancelled = expect_run(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCancelRun {
+                bot_ref: bot_id.clone(),
+                run_id: run2.id.clone(),
+                request_id: Some(CommandId::generate()),
+                reason: Some("stop now".into()),
+            },
+        )
+        .await,
+    );
+    assert!(cancelled.cancel_requested);
+    let done2 = wait_run_terminal(&h, &bot_id, &run2.id).await;
+    assert_eq!(done2.state, BotAutomationRunState::Cancelled, "{done2:?}");
+    assert_eq!(done2.reason.as_deref(), Some("stop now"));
+    let task2 = done2.task_id.clone().expect("run task");
+    wait_task_state(&h, &bot_id, &task2, BotTaskState::Cancelled).await;
+    // The first run was never cancelled and completes when released.
+    gate2.notify_waiters();
+    gate1.notify_waiters();
+    let done1 = wait_run_terminal(&h, &bot_id, &run1.id).await;
+    assert_eq!(done1.state, BotAutomationRunState::Completed, "{done1:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        2,
+        "cancelled queued/active runs started no extra model request"
+    );
+    assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 3);
+}
+
+#[tokio::test]
+async fn pause_holds_events_and_queued_runs_while_active_run_finishes_and_resume_releases_them() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release2 = Arc::new(tokio::sync::Notify::new());
+    let h = harness(vec![
+        gated_plain_response("ACTIVE_BEFORE_PAUSE", release.clone()),
+        gated_plain_response("SECOND_ACTIVE_BEFORE_PAUSE", release2.clone()),
+        text_response("AFTER_RESUME_QUEUED"),
+        text_response("AFTER_RESUME_EVENT"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Pause Bot").await;
+    let bot_id = bot.id.to_string();
+    let rule = BotEventRule {
+        kinds: vec![BotEventKind::TaskStateChanged],
+        task_states: vec![BotTaskState::Waiting],
+        ..BotEventRule::default()
+    };
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Work on review",
+        BotAutomationTrigger::Event { rule },
+        "Review the waiting work.",
+        false,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let active = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    wait_run_state(&h, &bot_id, &active.id, BotAutomationRunState::Running).await;
+    let active2 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    wait_run_state(&h, &bot_id, &active2.id, BotAutomationRunState::Running).await;
+    // Both concurrency slots are occupied, so the third run waits in the queue.
+    let queued = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        run_get(&h, &bot_id, &queued.id).await.state,
+        BotAutomationRunState::Queued
+    );
+    // Pausing without cancel_active keeps the active run and pauses the queue.
+    let paused_bot = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot_id.clone(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        paused_bot.lifecycle,
+        leveler_client_protocol::bot::BotLifecycle::Paused
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let run = run_get(&h, &bot_id, &queued.id).await;
+        if run.state == BotAutomationRunState::Paused {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "queued run did not pause: {run:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A manual trigger while paused is refused without a model request.
+    let refused = ask_bots(
+        &h.client,
+        BotRequest::AutomationTrigger {
+            bot_ref: bot_id.clone(),
+            automation_id: automation.id.clone(),
+            request_id: CommandId::generate(),
+            origin: BotAutomationTriggerInput::Manual,
+        },
+    )
+    .await;
+    let (code, message) = expect_error(refused);
+    assert_eq!(code, "blocked");
+    assert!(message.contains("paused"), "{message}");
+    let rule_view = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(rule_view.state, "paused");
+    // A matching event while paused is held, never executed.
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Paused review".into(),
+                    description: String::new(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+            },
+        )
+        .await,
+    );
+    let _ = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: started.version,
+                state: BotTaskState::Waiting,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    let events = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::TaskStateChanged
+                && event.state == "held"
+                && event.reason.as_deref() == Some("bot_paused")
+        })
+    })
+    .await;
+    assert_eq!(h.main_server.request_count(), 2);
+    // Both active runs finish while paused (not silently killed).
+    release.notify_waiters();
+    release2.notify_waiters();
+    let done_active = wait_run_terminal(&h, &bot_id, &active.id).await;
+    assert_eq!(
+        done_active.state,
+        BotAutomationRunState::Completed,
+        "{done_active:?}"
+    );
+    let done_active2 = wait_run_terminal(&h, &bot_id, &active2.id).await;
+    assert_eq!(
+        done_active2.state,
+        BotAutomationRunState::Completed,
+        "{done_active2:?}"
+    );
+    assert_eq!(
+        run_get(&h, &bot_id, &queued.id).await.state,
+        BotAutomationRunState::Paused
+    );
+    assert_eq!(h.main_server.request_count(), 2);
+    // Resume releases the queued run and the held event (each executes once).
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Resume {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    let queued_done = wait_run_terminal(&h, &bot_id, &queued.id).await;
+    assert_eq!(
+        queued_done.state,
+        BotAutomationRunState::Completed,
+        "{queued_done:?}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = runs_for(&h, &bot_id, Some(&automation.id)).await;
+        if runs.iter().any(|run| {
+            matches!(run.source, BotAutomationSource::Event { .. })
+                && run.state == BotAutomationRunState::Completed
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "held event did not run after resume: {runs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    assert_eq!(h.main_server.request_count(), 4);
+    let events = event_log(&h, &bot_id).await;
+    assert!(events.iter().any(|event| {
+        event.kind == BotEventKind::TaskStateChanged
+            && event.state == "processed"
+            && event.matched_runs == 1
+    }));
+    assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 4);
+}
+
+#[tokio::test]
+async fn failure_backoff_and_event_rate_limit_suppress_storm_without_model_calls() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        MockResponse::Status {
+            code: 500,
+            body: r#"{"error":{"message":"temporary provider failure"}}"#.into(),
+        },
+        text_response("SECOND_EVENT_RUN"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Backoff Bot").await;
+    let bot_id = bot.id.to_string();
+    let rule = BotEventRule {
+        kinds: vec![BotEventKind::TaskStateChanged],
+        task_states: vec![BotTaskState::Waiting],
+        ..BotEventRule::default()
+    };
+    let failing = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Failing rule",
+        BotAutomationTrigger::Event { rule: rule.clone() },
+        "Handle waiting work.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    // First event: the provider fails, so the run fails and the rule records
+    // a failure streak.
+    let task1 = create_task_waiting(&h, &bot_id, "First waiting").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let run1 = loop {
+        let runs = runs_for(&h, &bot_id, Some(&failing.id)).await;
+        if let Some(run) = runs.into_iter().next() {
+            break wait_run_terminal(&h, &bot_id, &run.id).await;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first event did not trigger"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(run1.state, BotAutomationRunState::Failed, "{run1:?}");
+    let run_task = run1.task_id.clone().expect("automation task");
+    let task1_view = task_get(&h, &bot_id, &run_task).await;
+    assert_eq!(task1_view.state, BotTaskState::Failed, "{task1_view:?}");
+    assert_eq!(
+        task_get(&h, &bot_id, &task1).await.state,
+        BotTaskState::Waiting
+    );
+    let rule_view = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: failing.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(rule_view.failure_streak, 1);
+    assert_eq!(rule_view.state, "backoff");
+    assert_eq!(h.main_server.request_count(), 1);
+    // A second event within the backoff window is suppressed, not executed.
+    let _task2 = create_task_waiting(&h, &bot_id, "Second waiting").await;
+    let events = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::TaskStateChanged
+                && event.state == "suppressed"
+                && event
+                    .reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("backoff until")
+        })
+    })
+    .await;
+    assert!(events.iter().any(|event| event.state == "suppressed"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(runs_for(&h, &bot_id, Some(&failing.id)).await.len(), 1);
+
+    // A separate healthy rule exercises the event rate limit.
+    let healthy = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Healthy rule",
+        BotAutomationTrigger::Event { rule },
+        "Handle waiting work.",
+        false,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let _task3 = create_task_waiting(&h, &bot_id, "Third waiting").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let run = loop {
+        let runs = runs_for(&h, &bot_id, Some(&healthy.id)).await;
+        if let Some(run) = runs.into_iter().next() {
+            break wait_run_terminal(&h, &bot_id, &run.id).await;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "healthy rule did not trigger"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(run.state, BotAutomationRunState::Completed, "{run:?}");
+    assert_eq!(h.main_server.request_count(), 2);
+    // A second event inside the 10s trigger window is rate-limited.
+    let _task4 = create_task_waiting(&h, &bot_id, "Fourth waiting").await;
+    let events = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::TaskStateChanged
+                && event.state == "suppressed"
+                && event
+                    .reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("rate_limited")
+        })
+    })
+    .await;
+    assert!(events.iter().any(|event| {
+        event
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("rate_limited")
+    }));
+    let _ = &events;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.main_server.request_count(), 2);
+    assert_eq!(runs_for(&h, &bot_id, Some(&healthy.id)).await.len(), 1);
+}
+
+async fn create_task_waiting(h: &Harness, bot_id: &str, title: &str) -> BotTaskId {
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.to_owned(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: title.into(),
+                    description: String::new(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.to_owned(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+            },
+        )
+        .await,
+    );
+    let _ = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.to_owned(),
+                task_id: task.id.clone(),
+                expected_version: started.version,
+                state: BotTaskState::Waiting,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    task.id
+}
+
+fn provider_tool_names(body: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    value
+        .get("tools")
+        .and_then(|tools| tools.as_array())
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    tool.get("function")
+                        .and_then(|function| function.get("name"))
+                        .and_then(|name| name.as_str())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management_tool() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("POLICY_RUN")]).await;
+    let bot = match ask_bots(
+        &h.client,
+        BotRequest::Create {
+            request_id: Some(CommandId::generate()),
+            create: BotCreate {
+                name: "Read Only Bot".into(),
+                description: String::new(),
+                soul: Some("# Read Only SOUL\n".into()),
+                model: Some(h.main_model.clone()),
+                workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
+                allowed_tools: Some(vec!["read".into()]),
+                allowed_skills: Some(Vec::new()),
+                allowed_mcp: Some(Vec::new()),
+                knowledge_read: Some(Vec::new()),
+                knowledge_write: Some(Vec::new()),
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    };
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Narrow probe",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Report the configured state.",
+        false,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    let bodies = h.main_server.request_bodies().await;
+    let tools = provider_tool_names(bodies.last().unwrap());
+    assert!(tools.iter().any(|name| name == "read"), "{tools:?}");
+    for forbidden in ["write", "edit", "run_command", "command", "save_skill"] {
+        assert!(
+            !tools.iter().any(|name| name == forbidden),
+            "automation run inherited the Bot allowlist; {forbidden} leaked into {tools:?}"
+        );
+    }
+    for management in [
+        "task_manage",
+        "worker_create",
+        "automation_create",
+        "automation_trigger",
+        "bot_update",
+    ] {
+        assert!(
+            !tools.iter().any(|name| name == management),
+            "no automation management surface for the model: {management} in {tools:?}"
+        );
+    }
+    // The automation did not modify the Bot's configuration or permission mode.
+    let after = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Get {
+                bot_ref: bot_id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(after.config_version, bot.config_version);
+    assert_eq!(
+        after.config.permission_mode,
+        leveler_client_protocol::PermissionProfile::RequestApproval
+    );
+    assert_eq!(after.config.allowed_tools, vec!["read".to_string()]);
+}
+
+#[tokio::test]
+async fn worker_terminal_event_triggers_automation_after_real_worker_completion() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        tool_call_response(
+            "wr-write",
+            "write",
+            serde_json::json!({"path": "worker-out.txt", "content": "delivered\n"}),
+        ),
+        goal_complete_response("wrote worker-out.txt"),
+        text_response("Worker completed the report."),
+        text_response("AUTOMATION_AFTER_WORKER"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Worker Watcher").await;
+    let bot_id = bot.id.to_string();
+    let rule = BotEventRule {
+        kinds: vec![BotEventKind::WorkerTerminal],
+        worker_states: vec![leveler_client_protocol::bot_work::BotWorkerState::Completed],
+        ..BotEventRule::default()
+    };
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Follow up on finished work",
+        BotAutomationTrigger::Event { rule },
+        "Review the completed Worker result.",
+        false,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Worker task".into(),
+                    description: String::new(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                },
+            },
+        )
+        .await,
+    );
+    let worker_dir = tempfile::tempdir().unwrap();
+    let workdir = worker_dir.path().to_path_buf();
+    let worker = match ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: leveler_client_protocol::bot_work::BotWorkerCreate {
+                task_id: task.id.clone(),
+                title: "Worker".into(),
+                brief: "Write worker-out.txt and declare completion.".into(),
+                workspace:
+                    leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Directory {
+                        path: workdir.to_string_lossy().into_owned(),
+                    },
+                model: None,
+                read_only: false,
+                timeout_secs: None,
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Worker { worker } => *worker,
+        other => panic!("expected Worker, got {other:?}"),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let current = match ask_bots(
+            &h.client,
+            BotRequest::WorkerGet {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+            },
+        )
+        .await
+        {
+            BotResponse::Worker { worker } => *worker,
+            other => panic!("expected Worker, got {other:?}"),
+        };
+        if current.state == leveler_client_protocol::bot_work::BotWorkerState::Completed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not complete: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    let events = wait_for_events(&h, &bot_id, |events| {
+        events.iter().any(|event| {
+            event.kind == BotEventKind::WorkerTerminal
+                && event.state == "processed"
+                && event.matched_runs == 1
+        })
+    })
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == BotEventKind::WorkerTerminal)
+    );
+    let runs = runs_for(&h, &bot_id, Some(&automation.id)).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let done = wait_run_terminal(&h, &bot_id, &runs[0].id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    assert_eq!(h.main_server.request_count(), 4);
+    // No repeated execution once the event is processed.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(h.main_server.request_count(), 4);
+    assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn automation_create_is_idempotent_and_mutations_are_versioned() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![]).await;
+    let bot = create_bot(&h, "Atomic Bot").await;
+    let bot_id = bot.id.to_string();
+    let request_id = CommandId::generate();
+    let first = expect_automation(
+        create_automation_idempotent(
+            &h,
+            &bot_id,
+            request_id.clone(),
+            "Idempotent rule",
+            event_rule(vec![BotEventKind::TaskStateChanged]),
+            "Do the thing.",
+        )
+        .await,
+    );
+    let replay = expect_automation(
+        create_automation_idempotent(
+            &h,
+            &bot_id,
+            request_id.clone(),
+            "Idempotent rule",
+            event_rule(vec![BotEventKind::TaskStateChanged]),
+            "Do the thing.",
+        )
+        .await,
+    );
+    assert_eq!(replay.id, first.id);
+    assert_eq!(replay.version, first.version);
+    // Same request id with a different payload is refused.
+    let conflict = ask_bots(
+        &h.client,
+        BotRequest::AutomationCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(request_id),
+            create: BotAutomationCreate {
+                name: "Different rule".into(),
+                description: String::new(),
+                trigger: event_rule(vec![BotEventKind::TaskStateChanged]),
+                prompt: "Different prompt.".into(),
+                task_title: None,
+                create_task: false,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: false,
+                allow_external_side_effects: false,
+            },
+        },
+    )
+    .await;
+    let (code, _) = expect_error(conflict);
+    assert_eq!(code, "conflict");
+    // Stale version is refused with current version, and disable/enable
+    // round-trips through the same rule identity.
+    let stale = ask_bots(
+        &h.client,
+        BotRequest::AutomationSetEnabled {
+            bot_ref: bot_id.clone(),
+            automation_id: first.id.clone(),
+            expected_version: first.version + 5,
+            enabled: false,
+        },
+    )
+    .await;
+    let (code, _) = expect_error(stale);
+    assert_eq!(code, "conflict");
+    let disabled = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationSetEnabled {
+                bot_ref: bot_id.clone(),
+                automation_id: first.id.clone(),
+                expected_version: first.version,
+                enabled: false,
+            },
+        )
+        .await,
+    );
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.state, "disabled");
+    let enabled = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationSetEnabled {
+                bot_ref: bot_id.clone(),
+                automation_id: first.id.clone(),
+                expected_version: disabled.version,
+                enabled: true,
+            },
+        )
+        .await,
+    );
+    assert!(enabled.enabled);
+    assert_eq!(enabled.state, "active");
+    // A disabled rule refuses manual triggers without touching the provider.
+    let disabled_again = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationSetEnabled {
+                bot_ref: bot_id.clone(),
+                automation_id: first.id.clone(),
+                expected_version: enabled.version,
+                enabled: false,
+            },
+        )
+        .await,
+    );
+    let refused = ask_bots(
+        &h.client,
+        BotRequest::AutomationTrigger {
+            bot_ref: bot_id.clone(),
+            automation_id: first.id.clone(),
+            request_id: CommandId::generate(),
+            origin: BotAutomationTriggerInput::Manual,
+        },
+    )
+    .await;
+    let (code, message) = expect_error(refused);
+    assert_eq!(code, "blocked");
+    assert!(message.contains("disabled"), "{message}");
+    // Deleting the rule keeps the run history (there is none) and removes it
+    // from the list; a stale delete is refused.
+    match ask_bots(
+        &h.client,
+        BotRequest::AutomationDelete {
+            bot_ref: bot_id.clone(),
+            automation_id: first.id.clone(),
+            expected_version: disabled_again.version,
+        },
+    )
+    .await
+    {
+        BotResponse::AutomationDeleted { automation_id } => assert_eq!(automation_id, first.id),
+        other => panic!("expected AutomationDeleted, got {other:?}"),
+    }
+    let listed = match ask_bots(
+        &h.client,
+        BotRequest::AutomationList {
+            bot_ref: bot_id.clone(),
+        },
+    )
+    .await
+    {
+        BotResponse::Automations { automations } => automations,
+        other => panic!("expected Automations, got {other:?}"),
+    };
+    assert!(listed.is_empty());
+}

@@ -154,6 +154,7 @@ pub fn tab_label(screen: Screen, t: &UiText) -> &'static str {
         Screen::Bots => "Bots",
         Screen::BotTasks => "Bot Tasks",
         Screen::BotWorkers => "Bot Workers",
+        Screen::BotAutomations => "Bot Automations",
         Screen::Trace => w.trace,
         Screen::Diff => w.diff,
         Screen::Review => w.review,
@@ -190,7 +191,8 @@ pub fn page_class(screen: Screen) -> PageClass {
         | Screen::Schedules
         | Screen::Bots
         | Screen::BotTasks
-        | Screen::BotWorkers => PageClass::ListDetail,
+        | Screen::BotWorkers
+        | Screen::BotAutomations => PageClass::ListDetail,
         Screen::Sessions
         | Screen::ForeignSessions
         | Screen::Skills
@@ -518,6 +520,14 @@ fn page_status(state: &AppState) -> Option<String> {
             let count = state.bot_workers.workers.len();
             (count > 0).then(|| count_items(w, count))
         }
+        Screen::BotAutomations => {
+            let count = if state.bot_automations.show_runs {
+                state.bot_automations.runs.len()
+            } else {
+                state.bot_automations.automations.len()
+            };
+            (count > 0).then(|| count_items(w, count))
+        }
         Screen::Context => {
             let loaded = state.context.loaded.as_ref()?;
             let capacity = loaded
@@ -678,6 +688,11 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
         Screen::Bots => state.bots.form.is_none() && state.bots.confirm_delete.is_none(),
         Screen::BotTasks => !state.bot_tasks.confirm_cancel,
+        Screen::BotAutomations => {
+            state.bot_automations.form.is_none()
+                && !state.bot_automations.confirm_delete
+                && !state.bot_automations.confirm_cancel_run
+        }
         Screen::BotWorkers => {
             !state.bot_workers.confirm_cancel
                 && !state.bot_workers.confirm_cleanup
@@ -1161,9 +1176,9 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                     "y confirm delete · n/Esc cancel".to_owned()
                 }
             } else if state.locale == crate::i18n::Locale::Zh {
-                "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回".to_owned()
+                "Enter 对话 · n 新会话 · o 会话 · c 新建 Bot · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · t 任务 · w Worker · A 自动化 · r 刷新 · Esc 返回".to_owned()
             } else {
-                "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back".to_owned()
+                "Enter chat · n new · o session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · t tasks · w Workers · A automations · r refresh · Esc back".to_owned()
             }
         }
         Screen::BotTasks => {
@@ -1179,6 +1194,25 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                     .to_owned()
             } else {
                 "Enter open session · m continue · c cancel · t takeover · x release workspace · r refresh · Esc back".to_owned()
+            }
+        }
+        Screen::BotAutomations => {
+            if state.bot_automations.form.is_some() {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "Tab 下一项 · Enter 创建 · Esc 取消".to_owned()
+                } else {
+                    "Tab next · Enter create · Esc cancel".to_owned()
+                }
+            } else if state.bot_automations.show_runs {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "↑↓ 选择 · c 取消运行 · r 刷新 · Esc 返回".to_owned()
+                } else {
+                    "↑↓ select · c cancel run · r refresh · Esc back".to_owned()
+                }
+            } else if state.locale == crate::i18n::Locale::Zh {
+                "↑↓ 选择 · Enter 运行历史 · e 启停 · t 触发 · g 授权 · n 新建 · d 删除 · r 刷新 · Esc 返回".to_owned()
+            } else {
+                "↑↓ select · Enter runs · e enable/disable · t trigger · g grant · n new · d delete · r refresh · Esc back".to_owned()
             }
         }
         Screen::Output => t.output_screen_hint.to_string(),

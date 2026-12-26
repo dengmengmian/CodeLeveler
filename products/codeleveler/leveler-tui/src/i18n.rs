@@ -2867,6 +2867,7 @@ pub struct SchedulesText {
     pub doctor_ok: &'static str,
 
     pub notice_native_edit: &'static str,
+    pub notice_bot_edit: &'static str,
     pub notice_not_running: &'static str,
     pub notice_wakeup_unsupported: &'static str,
     pub error_disconnected: &'static str,
@@ -3922,6 +3923,7 @@ static ZH: UiText = UiText {
         doctor_ok: "后台调度检查通过",
 
         notice_native_edit: "原生动作无法在终端中编辑，请使用桌面端或 CLI。",
+        notice_bot_edit: "Bot 自动化定时规则请在 Bot 自动化页面管理。",
         notice_not_running: "该任务当前没有在运行。",
         notice_wakeup_unsupported: "本平台不支持系统唤醒。",
         error_disconnected: "运行时未连接。",
@@ -6019,6 +6021,7 @@ static EN: UiText = UiText {
         doctor_ok: "Background scheduling checks passed",
 
         notice_native_edit: "A native action cannot be edited in the terminal. Use the Desktop app or the CLI.",
+        notice_bot_edit: "Bot automation schedules are managed from the Bot Automations page.",
         notice_not_running: "That task is not running.",
         notice_wakeup_unsupported: "OS wakeup is not supported on this platform.",
         error_disconnected: "The runtime is not connected.",

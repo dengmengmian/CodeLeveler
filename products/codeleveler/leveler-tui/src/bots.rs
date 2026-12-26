@@ -450,7 +450,13 @@ pub fn apply_response(
         BotResponse::Task { .. }
         | BotResponse::Tasks { .. }
         | BotResponse::Worker { .. }
-        | BotResponse::Workers { .. } => {}
+        | BotResponse::Workers { .. }
+        | BotResponse::Automation { .. }
+        | BotResponse::Automations { .. }
+        | BotResponse::AutomationRun { .. }
+        | BotResponse::AutomationRuns { .. }
+        | BotResponse::AutomationEvents { .. }
+        | BotResponse::AutomationDeleted { .. } => {}
     }
 }
 
@@ -845,6 +851,12 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('w') => {
             if let Some(bot) = state.bots.selected_bot().cloned() {
                 return crate::bot_work::open_workers_for_bot(state, bot.id.as_str());
+            }
+            Vec::new()
+        }
+        KeyCode::Char('A') => {
+            if let Some(bot) = state.bots.selected_bot().cloned() {
+                return crate::bot_automation::open_for_bot(state, bot.id.as_str());
             }
             Vec::new()
         }

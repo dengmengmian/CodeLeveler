@@ -49,7 +49,7 @@ pub use leveler_triggers::{
     LocalTime, OccurrenceId, RunId, ScheduleError, ScheduleId, ScheduleTrigger, WeekdaySet,
     host_timezone, parse_cron, parse_timezone,
 };
-pub use manage::{ScheduleManager, doctor_checks};
+pub use manage::{ScheduleManager, doctor_checks, trigger_from_wire, trigger_wire};
 pub use notify::{
     NotificationDelivery, NotificationGateway, NotificationPermission, NotificationPlan,
     NotificationReceipt, NotificationRequest, immediate_notification_identifier,
@@ -280,6 +280,8 @@ pub enum ActionKind {
     Notify,
     /// One frozen outbound email, sent through the host's mail provider.
     Email,
+    /// One claimed occurrence handed to a persistent Bot's automation rule.
+    Bot,
 }
 
 impl ActionKind {
@@ -290,6 +292,7 @@ impl ActionKind {
             Self::Agent => "agent",
             Self::Notify => "notify",
             Self::Email => "email",
+            Self::Bot => "bot",
         }
     }
 
@@ -300,6 +303,7 @@ impl ActionKind {
             "agent" => Some(Self::Agent),
             "notify" => Some(Self::Notify),
             "email" => Some(Self::Email),
+            "bot" => Some(Self::Bot),
             _ => None,
         }
     }
@@ -307,7 +311,10 @@ impl ActionKind {
     /// Whether the kind can create effects outside CodeLeveler's workspace.
     /// A system reminder only posts a local notification, so it does not.
     pub const fn may_have_external_side_effects(self) -> bool {
-        matches!(self, Self::Shell | Self::Native | Self::Agent | Self::Email)
+        matches!(
+            self,
+            Self::Shell | Self::Native | Self::Agent | Self::Email | Self::Bot
+        )
     }
 
     /// Shell, native, agent and email runs need a persisted unattended grant.
@@ -338,6 +345,16 @@ pub enum ScheduleAction {
     },
     /// One frozen outbound email.
     Email(EmailAction),
+    /// Hand the occurrence to a persistent Bot automation rule. The Bot Host
+    /// owns the Bot's session, identity, policy, budget and run record; the
+    /// schedule store keeps the time rule, occurrence and run history.
+    Bot {
+        bot_id: String,
+        automation_id: String,
+        /// Hash of the rule's execution declaration and permission scope the
+        /// occurrence was generated for. A rule edited later no longer matches.
+        automation_revision: String,
+    },
 }
 
 impl ScheduleAction {
@@ -348,6 +365,7 @@ impl ScheduleAction {
             Self::Agent { .. } => ActionKind::Agent,
             Self::Notify { .. } => ActionKind::Notify,
             Self::Email(_) => ActionKind::Email,
+            Self::Bot { .. } => ActionKind::Bot,
         }
     }
 
@@ -414,6 +432,15 @@ impl ScheduleAction {
                 Ok(())
             }
             Self::Email(email) => email.validate(),
+            Self::Bot {
+                bot_id,
+                automation_id,
+                automation_revision,
+            } => {
+                validate_identifier(bot_id, "bot id", 128)?;
+                validate_identifier(automation_id, "automation id", 128)?;
+                validate_identifier(automation_revision, "automation revision", 128)
+            }
         }
     }
 
@@ -423,7 +450,11 @@ impl ScheduleAction {
     pub fn command(&self) -> &str {
         match self {
             Self::Shell { command } => command,
-            Self::Native { .. } | Self::Agent { .. } | Self::Notify { .. } | Self::Email(_) => "",
+            Self::Native { .. }
+            | Self::Agent { .. }
+            | Self::Notify { .. }
+            | Self::Email(_)
+            | Self::Bot { .. } => "",
         }
     }
 
@@ -452,8 +483,29 @@ impl ScheduleAction {
             Self::Agent { goal } => Ok(format!("agent\u{0}{goal}")),
             Self::Notify { title, body } => Ok(format!("notify\u{0}{title}\u{0}{body}")),
             Self::Email(email) => Ok(email.fingerprint()),
+            Self::Bot {
+                bot_id,
+                automation_id,
+                automation_revision,
+            } => Ok(format!(
+                "bot\u{0}{bot_id}\u{0}{automation_id}\u{0}{automation_revision}"
+            )),
         }
     }
+}
+
+fn validate_identifier(value: &str, what: &str, max_bytes: usize) -> Result<(), ScheduleError> {
+    if value.is_empty()
+        || value.len() > max_bytes
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    {
+        return Err(ScheduleError::Invalid(format!(
+            "{what} must be 1-{max_bytes} ASCII letters, digits, `_`, `-`, `.` or `:`"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_text(
@@ -1433,6 +1485,9 @@ pub struct ScheduleRun {
     /// off. `None` means no baseline was observed, so per-run attribution is
     /// impossible and no usage figures are invented.
     pub usage_baseline: Option<UsageSnapshot>,
+    /// Bot automation runs only: the Bot-domain run id this occurrence handed
+    /// off to. Reconciliation asks the Bot Host for that run's real state.
+    pub bot_run_id: Option<String>,
     /// When this dispatcher handed an agent run to the runtime and stopped
     /// owning its lifetime.
     pub handed_off_at: Option<DateTime<Utc>>,

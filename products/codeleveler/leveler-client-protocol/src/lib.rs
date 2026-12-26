@@ -39,6 +39,8 @@
 mod approval;
 /// Persistent Bot identity, configuration and interaction wire contract.
 pub mod bot;
+/// Persistent Bot automation rules, runs and event-inbox wire contract.
+pub mod bot_automation;
 /// Persistent Bot business tasks and Workers wire contract.
 pub mod bot_work;
 /// The runtime's resource-budget status for the current task epoch.

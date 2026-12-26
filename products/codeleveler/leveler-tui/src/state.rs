@@ -557,6 +557,8 @@ pub struct AppState {
     pub bot_tasks: crate::bot_work::BotTasksState,
     /// `/bot-workers`: Bot persistent Workers page state.
     pub bot_workers: crate::bot_work::BotWorkersState,
+    /// `/bot-automations`: one Bot's automation rules and runs.
+    pub bot_automations: crate::bot_automation::BotAutomationsState,
     /// Durable product identity attached to the open session (Bot in R1).
     pub session_identity: Option<leveler_client_protocol::UiSessionIdentity>,
     /// `/memory`: a view over the runtime's memory API. Presentation only; the
@@ -1165,6 +1167,7 @@ impl AppState {
             bots: crate::bots::BotsState::default(),
             bot_tasks: crate::bot_work::BotTasksState::default(),
             bot_workers: crate::bot_work::BotWorkersState::default(),
+            bot_automations: crate::bot_automation::BotAutomationsState::default(),
             session_identity: None,
             memory: crate::memory::MemoryState::default(),
             mindspace: crate::mindspace::MindSpaceState::default(),

@@ -453,9 +453,9 @@ impl ScheduleForm {
             // Unreachable: `begin_edit` refuses a native action before this
             // point. Keeping the arm total means the form cannot be built for
             // a native action by accident.
-            ScheduleActionWire::Native { .. } | ScheduleActionWire::Email { .. } => {
-                (ScheduleActionKind::Shell, String::new())
-            }
+            ScheduleActionWire::Native { .. }
+            | ScheduleActionWire::Email { .. }
+            | ScheduleActionWire::Bot { .. } => (ScheduleActionKind::Shell, String::new()),
         };
         let trigger_kind = match &view.trigger {
             ScheduleTriggerWire::Once { .. } => ScheduleTriggerKind::Once,
@@ -883,6 +883,7 @@ fn action_kind_label(kind: &str, action: &ScheduleActionWire, t: &SchedulesText)
         ("agent", _) => t.action_agent,
         ("notify", _) | (_, ScheduleActionWire::Notify { .. }) => t.action_notify,
         ("email", _) | (_, ScheduleActionWire::Email { .. }) => t.action_email,
+        ("bot", _) | (_, ScheduleActionWire::Bot { .. }) => "bot",
         _ => t.action_native,
     }
 }
@@ -892,6 +893,7 @@ fn action_detail(action: &ScheduleActionWire) -> String {
         ScheduleActionWire::Shell { command } => command.clone(),
         ScheduleActionWire::Agent { goal } => goal.clone(),
         ScheduleActionWire::Native { action, .. } => action.clone(),
+        ScheduleActionWire::Bot { automation_id, .. } => format!("Bot automation {automation_id}"),
         ScheduleActionWire::Notify { title, body } if body.is_empty() => title.clone(),
         ScheduleActionWire::Notify { title, body } => format!("{title} — {body}"),
         ScheduleActionWire::Email {
@@ -1127,6 +1129,10 @@ fn begin_edit(state: &mut AppState) -> Vec<Effect> {
     }
     if matches!(view.action, ScheduleActionWire::Email { .. }) {
         state.schedule.error = Some(t.schedules.notice_email_edit.into());
+        return Vec::new();
+    }
+    if matches!(view.action, ScheduleActionWire::Bot { .. }) {
+        state.schedule.error = Some(t.schedules.notice_bot_edit.into());
         return Vec::new();
     }
     state.schedule.form = Some(ScheduleForm::from_view(&view));

@@ -35,9 +35,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use leveler_client_protocol::bot::{BotRequest, BotResponse, WORKSPACE_CHANNEL};
+use leveler_client_protocol::bot_automation::{
+    BotAutomationId, BotAutomationRunId, BotAutomationRunState, BotAutomationRunView,
+    BotAutomationTriggerInput,
+};
 use leveler_client_protocol::{
-    ApprovalPolicy, ClientCommand, ClientError, CommandEnvelope, CommandId, SessionId,
-    UiSessionSnapshot, UiTaskStatus,
+    ApprovalPolicy, ClientCommand, ClientError, CommandEnvelope, CommandId, RuntimeEvent,
+    SessionId, UiSessionSnapshot, UiTaskStatus,
 };
 use leveler_local_transport::{
     CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService,
@@ -320,6 +325,9 @@ impl Dispatcher {
         for state in self.reconcile_agent_runs(now).await? {
             summary.record(state);
         }
+        for state in self.reconcile_bot_runs(now).await? {
+            summary.record(state);
+        }
         for state in self.reconcile_shell_runs(now).await? {
             summary.record(state);
         }
@@ -469,6 +477,7 @@ impl Dispatcher {
             ScheduleAction::Agent { .. } => self.handoff_agent(claim).await,
             ScheduleAction::Notify { .. } => self.run_notify(claim).await,
             ScheduleAction::Email(_) => self.run_email(claim).await,
+            ScheduleAction::Bot { .. } => self.handoff_bot(claim).await,
         }
     }
 
@@ -1343,10 +1352,7 @@ impl Dispatcher {
         };
         if let Err(error) = verify_scheduled_session(&snapshot, &definition) {
             return self
-                .settle(
-                    &claim.run_id,
-                    RunOutcome::Blocked { error },
-                )
+                .settle(&claim.run_id, RunOutcome::Blocked { error })
                 .await;
         }
         if !snapshot.interrupted_tool_calls.is_empty() {
@@ -1505,6 +1511,407 @@ impl Dispatcher {
                 .await?;
         }
         Ok(RunState::Running)
+    }
+
+    /// Hand one claimed occurrence to the Bot Host's automation rule.
+    ///
+    /// The schedule store keeps the occurrence and run; the Bot Host owns the
+    /// Bot session, identity, policy, budget and run record. Delivery is
+    /// at-most-once: the request carries the schedule run id as its stable
+    /// command identity, so a retried acknowledgement returns the same Bot
+    /// run without starting a second one. A Bot run that is already terminal
+    /// settles the schedule run immediately; otherwise the schedule observes
+    /// the Bot run's real state on later passes.
+    async fn handoff_bot(&self, claim: Claim) -> Result<RunState, ScheduleError> {
+        let definition = match self.store.definition(&claim.definition.id).await {
+            Ok(Some(current)) => current,
+            Ok(None) => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Blocked {
+                            error: "the schedule definition was removed after this \
+                                    occurrence was claimed; no Bot automation was triggered"
+                                .into(),
+                        },
+                    )
+                    .await;
+            }
+            Err(error) => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Failed {
+                            exit_code: None,
+                            error: format!(
+                                "the schedule could not be re-read before its authorization \
+                                 decision; no Bot automation was triggered: {error}"
+                            ),
+                        },
+                    )
+                    .await;
+            }
+        };
+        if definition.action != claim.definition.action {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: "the schedule's action changed after this occurrence was \
+                                claimed; the claimed Bot automation was not triggered"
+                            .into(),
+                    },
+                )
+                .await;
+        }
+        let (bot_id, automation_id, automation_revision) = match &definition.action {
+            ScheduleAction::Bot {
+                bot_id,
+                automation_id,
+                automation_revision,
+            } => (
+                bot_id.clone(),
+                automation_id.clone(),
+                automation_revision.clone(),
+            ),
+            _ => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Blocked {
+                            error: "the occurrence's action is not a Bot automation action".into(),
+                        },
+                    )
+                    .await;
+            }
+        };
+        // A Bot turn can use tools and act outside the workspace; the grant
+        // must authorize that classification before anything is contacted.
+        if let Err(reason) = definition.unattended_authorization(ActionKind::Bot, true) {
+            return self
+                .settle(&claim.run_id, RunOutcome::Blocked { error: reason })
+                .await;
+        }
+        let client = match self.connector.connect(&definition.workspace).await {
+            Ok(client) => client,
+            Err(error) => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Failed {
+                            exit_code: None,
+                            error: format!(
+                                "could not connect to the runtime that owns this schedule: {error}"
+                            ),
+                        },
+                    )
+                    .await;
+            }
+        };
+        let request = BotRequest::AutomationTrigger {
+            bot_ref: bot_id,
+            automation_id: BotAutomationId::new(automation_id),
+            request_id: CommandId::new(format!("schedule-bot-{}", claim.run_id)),
+            origin: BotAutomationTriggerInput::Schedule {
+                schedule_id: definition.id.to_string(),
+                occurrence_id: claim.occurrence.id.to_string(),
+                schedule_run_id: claim.run_id.to_string(),
+            },
+        };
+        let query_id = CommandId::new(format!("schedule-bot-query-{}", claim.run_id));
+        let response = match ask_bot(&client, request, query_id).await {
+            Ok(response) => response,
+            Err(error) => {
+                // The request may or may not have created the Bot run; the
+                // stable command identity makes a later acknowledgement safe,
+                // but the schedule never delivers the occurrence a second time.
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Unknown {
+                            error: format!(
+                                "the Bot Host handoff acknowledgement was not observed ({error}); \
+                                 the occurrence is not delivered again"
+                            ),
+                        },
+                    )
+                    .await;
+            }
+        };
+        let bot_run = match response {
+            BotResponse::AutomationRun { run } => *run,
+            BotResponse::Error { code, message, .. } => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Blocked {
+                            error: format!(
+                                "the Bot automation refused the occurrence ({code}; \
+                                 revision {automation_revision}): {message}"
+                            ),
+                        },
+                    )
+                    .await;
+            }
+            other => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Unknown {
+                            error: format!(
+                                "the Bot Host returned an unexpected answer to the automation \
+                                 handoff: {other:?}"
+                            ),
+                        },
+                    )
+                    .await;
+            }
+        };
+        if let Some(outcome) = bot_run_outcome(&bot_run) {
+            let facts = RunFacts {
+                task_outcome: Some(bot_run.state.as_str().to_string()),
+                provider: definition
+                    .model
+                    .as_ref()
+                    .map(|model| model.provider.clone()),
+                ..RunFacts::default()
+            };
+            return self.settle_with_facts(&claim.run_id, outcome, facts).await;
+        }
+        let deadline = leveler_core::now()
+            + chrono::Duration::seconds(definition.timeout.as_secs().min(i64::MAX as u64) as i64);
+        let handed_off = self
+            .store
+            .mark_bot_handed_off(&claim.run_id, bot_run.id.as_str(), deadline)
+            .await?;
+        if !handed_off {
+            return Ok(self
+                .store
+                .run(&claim.run_id)
+                .await?
+                .map(|run| run.state)
+                .unwrap_or(RunState::Unknown));
+        }
+        if let Some(definition) = self.store.definition(&definition.id).await? {
+            self.store
+                .ensure_next_occurrence(&definition, leveler_core::now())
+                .await?;
+        }
+        Ok(RunState::Running)
+    }
+
+    /// Observe every handed-off Bot automation run and settle the ones whose
+    /// Bot run reached a real terminal state. Loss of observation keeps the
+    /// schedule run `running` until its deadline grace expires; it never
+    /// re-delivers the occurrence.
+    async fn reconcile_bot_runs(&self, now: DateTime<Utc>) -> Result<Vec<RunState>, ScheduleError> {
+        let mut settled = Vec::new();
+        for HandedOffRun { run, definition } in self.store.handed_off_runs().await? {
+            let (bot_id, _automation_id) = match &definition.action {
+                ScheduleAction::Bot {
+                    bot_id,
+                    automation_id,
+                    ..
+                } => (bot_id.clone(), automation_id.clone()),
+                _ => continue,
+            };
+            let Some(bot_run_id) = run.bot_run_id.clone() else {
+                if let Some(state) = self
+                    .bot_observation_lost(
+                        &run,
+                        now,
+                        &definition,
+                        "the handed-off Bot run identity is missing",
+                    )
+                    .await?
+                {
+                    settled.push(state);
+                }
+                continue;
+            };
+            let client = match self.connector.connect(&definition.workspace).await {
+                Ok(client) => client,
+                Err(error) => {
+                    if let Some(state) = self
+                        .bot_observation_lost(
+                            &run,
+                            now,
+                            &definition,
+                            &format!("could not connect: {error}"),
+                        )
+                        .await?
+                    {
+                        settled.push(state);
+                    }
+                    continue;
+                }
+            };
+            let request = BotRequest::AutomationRunGet {
+                bot_ref: bot_id.clone(),
+                run_id: BotAutomationRunId::new(bot_run_id.clone()),
+            };
+            let query_id = CommandId::new(format!("schedule-bot-status-{}", run.id));
+            match ask_bot(&client, request, query_id).await {
+                Ok(BotResponse::AutomationRun { run: bot_run }) => {
+                    if let Some(outcome) = bot_run_outcome(&bot_run) {
+                        let facts = RunFacts {
+                            task_outcome: Some(bot_run.state.as_str().to_string()),
+                            provider: definition
+                                .model
+                                .as_ref()
+                                .map(|model| model.provider.clone()),
+                            ..RunFacts::default()
+                        };
+                        settled.push(self.settle_with_facts(&run.id, outcome, facts).await?);
+                        continue;
+                    }
+                    let deadline = run.deadline_at.unwrap_or(now);
+                    let cancel_requested = self.store.cancel_requested(&run.id).await?;
+                    if (cancel_requested || now >= deadline) && run.cancel_issued_at.is_none() {
+                        let reason = if cancel_requested {
+                            "the schedule run was cancelled".to_string()
+                        } else {
+                            format!(
+                                "the schedule run exceeded its {}s deadline",
+                                definition.timeout.as_secs()
+                            )
+                        };
+                        let cancel_request = BotRequest::AutomationCancelRun {
+                            bot_ref: bot_id.clone(),
+                            run_id: BotAutomationRunId::new(bot_run_id.clone()),
+                            request_id: Some(CommandId::new(format!(
+                                "schedule-bot-cancel-{}",
+                                run.id
+                            ))),
+                            reason: Some(reason),
+                        };
+                        let cancel_query =
+                            CommandId::new(format!("schedule-bot-cancel-query-{}", run.id));
+                        match ask_bot(&client, cancel_request, cancel_query).await {
+                            Ok(BotResponse::AutomationRun { .. }) => {
+                                let _ = self.store.mark_cancel_issued(&run.id).await;
+                            }
+                            Ok(BotResponse::Error { message, .. }) => tracing::warn!(
+                                run = run.id.as_str(),
+                                %message,
+                                "the Bot Host refused to cancel the scheduled Bot run"
+                            ),
+                            Ok(_) => tracing::warn!(
+                                run = run.id.as_str(),
+                                "the Bot Host returned an unexpected answer to cancellation"
+                            ),
+                            Err(error) => tracing::warn!(
+                                run = run.id.as_str(),
+                                %error,
+                                "Bot run cancellation was not acknowledged"
+                            ),
+                        }
+                        continue;
+                    }
+                    if now
+                        >= deadline + chrono::Duration::seconds(AGENT_CANCEL_GRACE.as_secs() as i64)
+                        && let Some(state) = self
+                            .bot_observation_lost(
+                                &run,
+                                now,
+                                &definition,
+                                "the Bot run did not settle after its deadline cancellation",
+                            )
+                            .await?
+                    {
+                        settled.push(state);
+                    }
+                }
+                Ok(BotResponse::Error { code, message, .. }) => {
+                    if let Some(state) = self
+                        .bot_observation_lost(
+                            &run,
+                            now,
+                            &definition,
+                            &format!("the Bot Host refused observation ({code}): {message}"),
+                        )
+                        .await?
+                    {
+                        settled.push(state);
+                    }
+                }
+                Ok(_) => {
+                    if let Some(state) = self
+                        .bot_observation_lost(
+                            &run,
+                            now,
+                            &definition,
+                            "the Bot Host returned an unexpected answer",
+                        )
+                        .await?
+                    {
+                        settled.push(state);
+                    }
+                }
+                Err(error) => {
+                    if let Some(state) = self
+                        .bot_observation_lost(&run, now, &definition, &error)
+                        .await?
+                    {
+                        settled.push(state);
+                    }
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    async fn bot_observation_lost(
+        &self,
+        run: &crate::ScheduleRun,
+        now: DateTime<Utc>,
+        definition: &ScheduleDefinition,
+        detail: &str,
+    ) -> Result<Option<RunState>, ScheduleError> {
+        let deadline = run.deadline_at.unwrap_or(run.started_at);
+        let grace =
+            chrono::Duration::seconds((OBSERVE_RETRY_GRACE + AGENT_CANCEL_GRACE).as_secs() as i64);
+        if now < deadline + grace {
+            tracing::warn!(
+                run = run.id.as_str(),
+                %detail,
+                "Bot automation run observation failed; it stays running"
+            );
+            return Ok(None);
+        }
+        Ok(Some(
+            self.settle_with_facts(
+                &run.id,
+                RunOutcome::Unknown {
+                    error: format!(
+                        "the schedule could not observe this Bot automation run within its \
+                         deadline and {detail}; it may have executed and its effect is unknown"
+                    ),
+                },
+                RunFacts {
+                    provider: definition
+                        .model
+                        .as_ref()
+                        .map(|model| model.provider.clone()),
+                    ..RunFacts::default()
+                },
+            )
+            .await?,
+        ))
+    }
+
+    async fn settle_with_facts(
+        &self,
+        run_id: &RunId,
+        outcome: RunOutcome,
+        facts: RunFacts,
+    ) -> Result<RunState, ScheduleError> {
+        Ok(self
+            .store
+            .finish_run_with_facts(run_id, outcome, facts)
+            .await?
+            .map(|run| run.state)
+            .unwrap_or(RunState::Unknown))
     }
 
     async fn ensure_horizon(&self, now: DateTime<Utc>) -> Result<(), ScheduleError> {
@@ -1735,6 +2142,11 @@ impl Dispatcher {
     ) -> Result<Vec<RunState>, ScheduleError> {
         let mut settled = Vec::new();
         for HandedOffRun { run, definition } in self.store.handed_off_runs().await? {
+            // Bot action runs have their own observation path; the Agent path
+            // must never misclassify them as a changed definition.
+            if matches!(definition.action, ScheduleAction::Bot { .. }) {
+                continue;
+            }
             if !matches!(definition.action, ScheduleAction::Agent { .. }) {
                 settled.push(
                     self.settle(
@@ -1994,6 +2406,97 @@ impl Dispatcher {
 /// A persisted grant names a permission mode, contract and model. A reused
 /// session whose live configuration no longer matches that exact grant cannot
 /// inherit it; the run is blocked before any goal or policy is attached.
+/// How many times a lost Bot Host acknowledgement is re-asked under the same
+/// stable command identity. The Bot request is idempotent, so a re-ask can
+/// only return the run the first request created.
+const BOT_HANDOFF_ATTEMPTS: usize = 3;
+const BOT_HANDOFF_WAIT: Duration = Duration::from_millis(1_200);
+const BOT_HANDOFF_TOTAL: Duration = Duration::from_secs(20);
+
+/// Ask the Bot Host one `ManageBots` query and wait for its typed answer.
+/// A local socket subscription may still be attaching on the first send, so
+/// the same `query_id` is re-sent (never a new request identity).
+async fn ask_bot(
+    client: &Arc<dyn LocalRuntimeService>,
+    request: BotRequest,
+    query_id: CommandId,
+) -> Result<BotResponse, String> {
+    let requester = SessionId::new(WORKSPACE_CHANNEL);
+    let mut events = client.subscribe_session(&requester);
+    let started = Instant::now();
+    for _ in 0..BOT_HANDOFF_ATTEMPTS {
+        client
+            .send(ClientCommand::ManageBots {
+                requester_session_id: requester.clone(),
+                query_id: query_id.clone(),
+                request: Box::new(request.clone()),
+            })
+            .await
+            .map_err(|error| format!("could not send the Bot request: {error}"))?;
+        let wait_until = Instant::now() + BOT_HANDOFF_WAIT;
+        loop {
+            let now = Instant::now();
+            if now >= wait_until || started.elapsed() >= BOT_HANDOFF_TOTAL {
+                break;
+            }
+            match tokio::time::timeout(wait_until - now, events.recv()).await {
+                Ok(Ok(RuntimeEvent::BotManaged {
+                    requester_session_id,
+                    query_id: answered,
+                    response,
+                })) if requester_session_id == requester && answered == query_id => {
+                    return Ok(*response);
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                    return Err("the Bot response stream closed".into());
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    Err("no Bot response was observed".into())
+}
+
+/// Map a terminal Bot automation run onto the schedule's run outcome. Active
+/// states return `None`.
+fn bot_run_outcome(run: &BotAutomationRunView) -> Option<RunOutcome> {
+    let detail = || {
+        run.reason
+            .clone()
+            .or_else(|| run.error.clone())
+            .or_else(|| run.outcome.clone())
+            .unwrap_or_else(|| format!("Bot automation run {}", run.id))
+    };
+    match run.state {
+        BotAutomationRunState::Completed => Some(RunOutcome::Succeeded { exit_code: None }),
+        BotAutomationRunState::Failed => Some(RunOutcome::Failed {
+            exit_code: None,
+            error: detail(),
+        }),
+        BotAutomationRunState::Cancelled => Some(RunOutcome::Cancelled {
+            error: Some(detail()),
+        }),
+        BotAutomationRunState::Interrupted | BotAutomationRunState::Unknown => {
+            Some(RunOutcome::Unknown {
+                error: format!(
+                    "Bot automation run {} ended {}: {}",
+                    run.id,
+                    run.state.as_str(),
+                    detail()
+                ),
+            })
+        }
+        BotAutomationRunState::Queued
+        | BotAutomationRunState::Paused
+        | BotAutomationRunState::Running
+        | BotAutomationRunState::WaitingApproval
+        | BotAutomationRunState::WaitingClarification => None,
+    }
+}
+
 fn verify_scheduled_session(
     snapshot: &leveler_client_protocol::UiSessionSnapshot,
     definition: &ScheduleDefinition,

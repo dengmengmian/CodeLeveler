@@ -592,4 +592,24 @@ pub struct BotTaskView {
     pub workers: Vec<BotWorkerView>,
     #[serde(default)]
     pub pending: Vec<BotInteractionView>,
+    /// Present when an R3 automation rule created this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_automation_id: Option<String>,
+}
+
+/// Durable wake-delivery retry bound. A failed wake admission is retried with
+/// exponential backoff up to this many attempts, then recorded as `failed`
+/// with its error instead of retrying silently forever.
+pub const BOT_EVENT_MAX_DELIVERY_ATTEMPTS: u32 = 5;
+pub const BOT_EVENT_DELIVERY_BACKOFF_BASE_SECS: u64 = 5;
+pub const BOT_EVENT_DELIVERY_BACKOFF_MAX_SECS: u64 = 300;
+
+/// Backoff before retry attempt `attempts` (1-based) of a failed wake
+/// admission. Pure arithmetic so tests and the store agree on the schedule.
+pub fn event_delivery_backoff_secs(attempts: u32) -> u64 {
+    let shift = attempts.saturating_sub(1).min(16);
+    let base = BOT_EVENT_DELIVERY_BACKOFF_BASE_SECS.saturating_mul(1u64 << shift);
+    base.min(BOT_EVENT_DELIVERY_BACKOFF_MAX_SECS)
 }

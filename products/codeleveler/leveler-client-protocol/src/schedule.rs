@@ -63,6 +63,14 @@ pub enum ScheduleActionWire {
         #[serde(default)]
         body: String,
     },
+    /// Hand one claimed occurrence to a persistent Bot's automation rule.
+    /// `automation_revision` binds the occurrence to the exact rule definition
+    /// and permission scope the user authorized.
+    Bot {
+        bot_id: String,
+        automation_id: String,
+        automation_revision: String,
+    },
 }
 
 /// The email fields the detail surface shows. Present only for an email
@@ -315,6 +323,10 @@ pub struct ScheduleRunView {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<String>,
+    /// Bot action runs only: the Bot automation run this occurrence handed off
+    /// to, so a surface can follow the real Bot run state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

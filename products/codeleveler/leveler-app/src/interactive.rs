@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod bot_automation_host;
 mod bot_host;
 mod bot_work_host;
 mod idle_eviction;
@@ -928,11 +929,16 @@ pub struct InProcessRuntimeClient {
     bot_work_driver_started: Arc<std::sync::atomic::AtomicBool>,
     /// Active Worker sessions that already have a terminal-event watcher.
     bot_worker_watchers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// Active automation-run sessions with a usage/terminal watcher.
+    bot_automation_watchers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// Serializes internal Bot event delivery within this host.
     bot_event_delivery: Arc<tokio::sync::Mutex<()>>,
     /// Serializes Worker creation, admission and observation transitions so
     /// reader-triggered reconciliation cannot race the background driver.
     bot_worker_transition: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes R3 automation rule mutations that touch both the Bot store
+    /// and the linked schedule definition.
+    bot_automation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 type ChildCancels = Arc<Mutex<HashMap<SessionId, HashMap<String, CancellationToken>>>>;
@@ -2516,8 +2522,10 @@ impl InProcessRuntimeClient {
             session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_work_driver_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_worker_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            bot_automation_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_event_delivery: Arc::new(tokio::sync::Mutex::new(())),
             bot_worker_transition: Arc::new(tokio::sync::Mutex::new(())),
+            bot_automation_lock: Arc::new(tokio::sync::Mutex::new(())),
             user_shells: Arc::new(crate::user_shell::UserShellStore::default()),
             checkpoints: Arc::new(crate::checkpoints::CheckpointStore::default()),
             live_views: Arc::new(crate::live_view::LiveViews::default()),

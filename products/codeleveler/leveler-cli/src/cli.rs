@@ -3507,6 +3507,254 @@ pub enum BotCommand {
         #[command(subcommand)]
         command: BotWorkerCommand,
     },
+    /// Manage this Bot's automation rules, runs and event inbox.
+    Automation {
+        #[command(subcommand)]
+        command: BotAutomationCommand,
+    },
+}
+
+/// R3 Bot automation management (`leveler bot automation ...`).
+#[derive(Debug, Subcommand)]
+pub enum BotAutomationCommand {
+    /// List a Bot's automation rules.
+    List {
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one automation rule by id or exact name.
+    Show {
+        bot: String,
+        automation: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create an automation rule with a schedule trigger or an event trigger.
+    Create {
+        bot: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long = "prompt-file", value_name = "PATH")]
+        prompt_file: Option<PathBuf>,
+        #[arg(long = "task-title")]
+        task_title: Option<String>,
+        /// The run does not create a BotTask.
+        #[arg(long = "no-task")]
+        no_task: bool,
+        /// Schedule: run once at this RFC3339 instant.
+        #[arg(long)]
+        once: Option<String>,
+        /// Schedule: run every N seconds.
+        #[arg(long = "every-secs")]
+        every_secs: Option<u64>,
+        /// Schedule: run daily at HH:MM.
+        #[arg(long)]
+        daily: Option<String>,
+        /// Schedule: weekdays expression for a weekly rule (e.g. `mon-fri`).
+        #[arg(long)]
+        weekly: Option<String>,
+        /// Schedule: local wall-clock time HH:MM (for --weekly).
+        #[arg(long, value_name = "HH:MM")]
+        time: Option<String>,
+        /// Schedule: IANA timezone for a calendar/all trigger.
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Schedule: five-field cron expression.
+        #[arg(long)]
+        cron: Option<String>,
+        /// Event: event kind to subscribe to (repeatable). One of
+        /// worker_terminal, worker_waiting_user, task_state_changed,
+        /// interaction_resolved, automation_run_terminal.
+        #[arg(long = "on", value_name = "EVENT_KIND")]
+        on: Vec<String>,
+        /// Event filter: BotTask state (with task_state_changed; repeatable).
+        #[arg(long = "task-state", value_name = "STATE")]
+        task_states: Vec<String>,
+        /// Event filter: Worker state (with worker_terminal; repeatable).
+        #[arg(long = "worker-state", value_name = "STATE")]
+        worker_states: Vec<String>,
+        /// Event filter: interaction kind (repeatable).
+        #[arg(long = "interaction-kind", value_name = "KIND")]
+        interaction_kinds: Vec<String>,
+        /// Event filter: interaction state (repeatable).
+        #[arg(long = "interaction-state", value_name = "STATE")]
+        interaction_states: Vec<String>,
+        #[arg(long = "max-duration-secs")]
+        max_duration_secs: Option<u64>,
+        #[arg(long = "max-model-requests")]
+        max_model_requests: Option<u32>,
+        #[arg(long = "max-model-tokens")]
+        max_model_tokens: Option<u64>,
+        /// Create the rule disabled.
+        #[arg(long)]
+        disabled: bool,
+        /// Explicitly authorize unattended execution (required for a schedule trigger).
+        #[arg(long = "grant-unattended")]
+        grant_unattended: bool,
+        /// Also authorize actions with effects outside the workspace (required
+        /// together with --grant-unattended for a Bot automation).
+        #[arg(long = "allow-external-side-effects")]
+        allow_external_side_effects: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update an automation rule under its observed version.
+    Update {
+        bot: String,
+        automation: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long = "prompt-file", value_name = "PATH")]
+        prompt_file: Option<PathBuf>,
+        #[arg(long = "task-title")]
+        task_title: Option<String>,
+        #[arg(long = "no-task")]
+        no_task: bool,
+        #[arg(long)]
+        once: Option<String>,
+        #[arg(long = "every-secs")]
+        every_secs: Option<u64>,
+        #[arg(long)]
+        daily: Option<String>,
+        #[arg(long)]
+        weekly: Option<String>,
+        #[arg(long, value_name = "HH:MM")]
+        time: Option<String>,
+        #[arg(long)]
+        timezone: Option<String>,
+        #[arg(long)]
+        cron: Option<String>,
+        #[arg(long = "on", value_name = "EVENT_KIND")]
+        on: Vec<String>,
+        #[arg(long = "task-state", value_name = "STATE")]
+        task_states: Vec<String>,
+        #[arg(long = "worker-state", value_name = "STATE")]
+        worker_states: Vec<String>,
+        #[arg(long = "interaction-kind", value_name = "KIND")]
+        interaction_kinds: Vec<String>,
+        #[arg(long = "interaction-state", value_name = "STATE")]
+        interaction_states: Vec<String>,
+        #[arg(long = "max-duration-secs")]
+        max_duration_secs: Option<u64>,
+        #[arg(long = "max-model-requests")]
+        max_model_requests: Option<u32>,
+        #[arg(long = "max-model-tokens")]
+        max_model_tokens: Option<u64>,
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+        /// Re-issue the unattended grant for the updated rule.
+        #[arg(long = "grant-unattended")]
+        grant_unattended: bool,
+        /// Required together with --grant-unattended.
+        #[arg(long = "allow-external-side-effects")]
+        allow_external_side_effects: bool,
+        /// Remove the unattended grant from the linked schedule.
+        #[arg(long = "revoke-grant")]
+        revoke_grant: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a rule's triggers (requires a valid grant for schedule rules).
+    Enable {
+        bot: String,
+        automation: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pause a rule's triggers.
+    Disable {
+        bot: String,
+        automation: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Authorize unattended schedule execution for a rule.
+    Grant {
+        bot: String,
+        automation: String,
+        /// Explicit acknowledgment that the Bot turn can act outside the workspace.
+        #[arg(long = "allow-external-side-effects")]
+        allow_external_side_effects: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a rule. Run history and linked BotTasks stay as history.
+    Delete {
+        bot: String,
+        automation: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trigger a rule now as a trusted local user (manual, idempotent per request id).
+    Trigger {
+        bot: String,
+        automation: String,
+        /// Stable idempotency key for this manual trigger.
+        #[arg(long = "request-id")]
+        request_id: Option<String>,
+        /// Wait until the run reaches a terminal state.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long = "timeout-secs", default_value_t = 600)]
+        timeout_secs: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent automation runs.
+    Runs {
+        bot: String,
+        #[arg(long)]
+        automation: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one automation run.
+    Run {
+        bot: String,
+        run: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a queued or active run.
+    Cancel {
+        bot: String,
+        run: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent entries of the Bot's durable event inbox.
+    Events {
+        bot: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Workspace selection for `leveler bot worker create`.

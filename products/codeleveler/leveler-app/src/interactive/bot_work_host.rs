@@ -315,7 +315,7 @@ fn worker_marker(worker_id: &BotWorkerId) -> String {
 /// builds the daemon with `--features test-crash-barrier` and kills it at the
 /// named boundary, then verifies restart reconciliation.
 #[cfg(feature = "test-crash-barrier")]
-fn hit_worker_crash_barrier(variable: &str, marker: &[u8]) {
+pub(super) fn hit_worker_crash_barrier(variable: &str, marker: &[u8]) {
     use std::io::Write as _;
     let Some(raw_path) = std::env::var_os(variable) else {
         return;
@@ -348,7 +348,7 @@ fn hit_worker_crash_barrier(variable: &str, marker: &[u8]) {
 }
 
 #[cfg(not(feature = "test-crash-barrier"))]
-fn hit_worker_crash_barrier(_variable: &str, _marker: &[u8]) {}
+pub(super) fn hit_worker_crash_barrier(_variable: &str, _marker: &[u8]) {}
 
 #[derive(Debug, Default)]
 struct WorkspaceInspection {
@@ -2134,6 +2134,8 @@ impl InProcessRuntimeClient {
             completion: task.completion.clone(),
             workers: worker_views,
             pending,
+            origin_run_id: task.origin_run_id.clone(),
+            origin_automation_id: task.origin_automation_id.clone(),
         })
     }
 
@@ -4333,11 +4335,14 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list pending events"),
         }
+        if let Err(error) = self.drive_bot_automations(&store).await {
+            tracing::warn!(%error, "Bot work driver: automation pass failed");
+        }
     }
 
     /// Watch one session's Runtime event stream for settlement and poke the
     /// driver. One watcher per session; it holds only a Weak host handle.
-    fn ensure_session_watcher(self: &Arc<Self>, session_id: &SessionId) {
+    pub(super) fn ensure_session_watcher(self: &Arc<Self>, session_id: &SessionId) {
         {
             let mut watchers = self
                 .bot_worker_watchers
@@ -4553,11 +4558,17 @@ impl InProcessRuntimeClient {
                 self.ensure_session_watcher(&main_session);
             }
             Err(error) => {
-                store.reset_events_pending(&ids, &request_id)?;
+                // Bounded retry with backoff: the event stays pending until
+                // the delivery-attempt bound, then becomes `failed` with its
+                // error instead of waking a model every tick forever.
+                let (deferred, failed) =
+                    store.defer_events_after_failure(&ids, &request_id, &error.to_string())?;
                 tracing::warn!(
                     %error,
                     bot = %bot_id,
-                    "Bot internal event wake was not admitted; keeping events pending"
+                    deferred,
+                    failed,
+                    "Bot internal event wake was not admitted; delivery deferred or recorded failed"
                 );
                 self.ensure_session_watcher(&main_session);
             }

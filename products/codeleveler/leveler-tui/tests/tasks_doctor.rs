@@ -397,6 +397,7 @@ fn schedule_terminal_runs_are_not_reported_as_running() {
     let mut state = state();
     let mut view = schedule("nightly", false);
     view.last_run = Some(ScheduleRunView {
+        bot_run_id: None,
         id: "run-1".into(),
         state: "failed".into(),
         scheduled_for: "2026-11-17T00:00:00Z".into(),

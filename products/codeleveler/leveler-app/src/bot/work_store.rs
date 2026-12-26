@@ -38,6 +38,10 @@ pub struct BotTaskRecord {
     pub completed_at: Option<String>,
     pub workspace: Option<String>,
     pub completion: Option<BotTaskCompletionView>,
+    /// R3 automation provenance: the run and rule that created this task, and
+    /// the causal automation chain used for loop prevention.
+    pub origin_run_id: Option<String>,
+    pub origin_automation_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -197,12 +201,14 @@ impl BotStore {
             completed_at: row.get(13)?,
             workspace: row.get(14)?,
             completion,
+            origin_run_id: row.get(16)?,
+            origin_automation_id: row.get(17)?,
         })
     }
 
     const TASK_COLUMNS: &'static str = "id, bot_id, title, description, acceptance_json, state, \
         version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
-        completed_at, workspace, completion_json";
+        completed_at, workspace, completion_json, origin_run_id, origin_automation_id";
 
     pub fn task(&self, id: &BotTaskId) -> Result<Option<BotTaskRecord>, BotError> {
         let conn = self
@@ -528,6 +534,23 @@ impl BotStore {
                 now
             ],
         )?;
+        if old_state != to {
+            let bot_id: String = tx.query_row(
+                "SELECT bot_id FROM bot_tasks WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )?;
+            super::automation_store::append_task_state_event(
+                &tx,
+                id,
+                &BotId::new(bot_id),
+                old_state,
+                to,
+                reason,
+                version as u64 + 1,
+                &now,
+            )?;
+        }
         tx.commit()?;
         drop(conn);
         self.task(id)?
@@ -598,6 +621,21 @@ impl BotStore {
                     .to_string(),
                     now
                 ],
+            )?;
+            let bot_id: String = tx.query_row(
+                "SELECT bot_id FROM bot_tasks WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )?;
+            super::automation_store::append_task_state_event(
+                &tx,
+                id,
+                &BotId::new(bot_id),
+                old_state,
+                to,
+                reason,
+                version as u64 + 1,
+                &now,
             )?;
         }
         tx.commit()?;
@@ -1588,6 +1626,13 @@ impl BotStore {
                 now
             ],
         )?;
+        // The same event fact enters the R3 inbox. A failure to mirror must
+        // not undo the wake queue row, but it is logged rather than hidden.
+        if let Err(error) = super::automation_store::append_wake_event_mirror(
+            &conn, id, bot_id, task_id, worker_id, kind, payload,
+        ) {
+            tracing::warn!(%error, event = %id, "could not mirror Bot event into the event inbox");
+        }
         Ok(inserted > 0)
     }
 
@@ -1597,13 +1642,15 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = now_rfc3339();
         let mut stmt = conn.prepare(
             "SELECT id, bot_id, task_id, worker_id, attempt_id, kind, payload_json, state, \
              delivery_request_id, created_at, updated_at, delivered_at \
              FROM bot_events WHERE bot_id = ?1 AND state IN ('pending', 'delivering') \
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?2) \
              ORDER BY created_at ASC, id",
         )?;
-        let rows = stmt.query_map(params![bot_id.as_str()], Self::event_from_row)?;
+        let rows = stmt.query_map(params![bot_id.as_str(), now], Self::event_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
@@ -1613,10 +1660,12 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = now_rfc3339();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering')",
+            "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering') \
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)",
         )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![now], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(BotId::new(row?));

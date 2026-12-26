@@ -83,6 +83,23 @@ impl InProcessRuntimeClient {
     ) -> Result<BotResponse, BotError> {
         if matches!(
             &request,
+            BotRequest::AutomationCreate { .. }
+                | BotRequest::AutomationUpdate { .. }
+                | BotRequest::AutomationList { .. }
+                | BotRequest::AutomationGet { .. }
+                | BotRequest::AutomationSetEnabled { .. }
+                | BotRequest::AutomationGrant { .. }
+                | BotRequest::AutomationDelete { .. }
+                | BotRequest::AutomationTrigger { .. }
+                | BotRequest::AutomationRuns { .. }
+                | BotRequest::AutomationRunGet { .. }
+                | BotRequest::AutomationCancelRun { .. }
+                | BotRequest::AutomationEvents { .. }
+        ) {
+            return self.handle_bot_automation_request(actor, request).await;
+        }
+        if matches!(
+            &request,
             BotRequest::TaskCreate { .. }
                 | BotRequest::TaskList { .. }
                 | BotRequest::TaskGet { .. }
@@ -212,6 +229,8 @@ impl InProcessRuntimeClient {
                         self.cancel_bot_workers_for_pause(&record)
                             .await
                             .map_err(|error| BotError::internal(error.to_string()))?;
+                        self.cancel_bot_automation_runs_for_pause(&store, &record)
+                            .await?;
                         self.cancel_bot_turns(&record.id).await?;
                     }
                     self.app.bot_work_notify().notify_one();
@@ -223,6 +242,8 @@ impl InProcessRuntimeClient {
                         self.cancel_bot_workers_for_pause(&record)
                             .await
                             .map_err(|error| BotError::internal(error.to_string()))?;
+                        self.cancel_bot_automation_runs_for_pause(&store, &record)
+                            .await?;
                         self.cancel_bot_turns(&record.id).await?;
                     }
                     self.app.bot_work_notify().notify_one();
@@ -537,17 +558,22 @@ impl InProcessRuntimeClient {
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
         let store = self.bot_store()?;
-        let worker_sessions: HashSet<SessionId> = store
+        let mut background_sessions: HashSet<SessionId> = store
             .workers_for_bot(bot_id, None, true)
             .map_err(|error| BotError::internal(error.to_string()))?
             .into_iter()
             .filter_map(|worker| worker.session_id)
             .collect();
+        background_sessions.extend(
+            store
+                .run_sessions_for_bot(bot_id)
+                .map_err(|error| BotError::internal(error.to_string()))?,
+        );
         Ok(sessions
             .into_iter()
             .find(|linked| {
                 !linked.archived
-                    && !worker_sessions.contains(&SessionId::new(linked.session.id.clone()))
+                    && !background_sessions.contains(&SessionId::new(linked.session.id.clone()))
             })
             .map(|linked| SessionId::new(linked.session.id)))
     }
@@ -732,6 +758,16 @@ impl InProcessRuntimeClient {
                 )));
             }
         }
+        if let Ok(runs) = store.non_terminal_runs_for_bot(&record.id)
+            && let Some(run) = runs.first()
+        {
+            return Err(BotError::blocked(format!(
+                "cannot {action} Bot {}: automation run {} is {}; wait for it to settle or cancel it first",
+                record.name,
+                run.id,
+                run.state.as_str()
+            )));
+        }
         if let Ok(active) = store.active_workers_for_bot(&record.id)
             && let Some(worker) = active.first()
         {
@@ -796,6 +832,18 @@ impl InProcessRuntimeClient {
 
     /// Live pending approvals/clarifications for one session (including durable
     /// clarifications the Runtime restores after a restart).
+    pub(super) async fn session_pending_kinds(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<BotInteractionKind>, BotError> {
+        Ok(self
+            .live_session_pending(session_id)
+            .await?
+            .into_iter()
+            .map(|pending| pending.kind)
+            .collect())
+    }
+
     async fn live_session_pending(
         &self,
         session_id: &SessionId,

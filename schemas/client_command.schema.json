@@ -4823,6 +4823,256 @@
         }
       }
     },
+    "BotAutomationBudget": {
+      "description": "Per-run execution budget. A mechanical stop, never a task budget: the host cancels the run's Runtime turn when one of these limits is reached and records `budget_exhausted` with the real Runtime terminal.",
+      "type": "object",
+      "properties": {
+        "max_duration_secs": {
+          "default": 900,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "max_model_requests": {
+          "default": 40,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "max_model_tokens": {
+          "default": 1500000,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "BotAutomationCreate": {
+      "description": "Request payload to create one automation rule.",
+      "type": "object",
+      "required": [
+        "name",
+        "prompt",
+        "trigger"
+      ],
+      "properties": {
+        "allow_external_side_effects": {
+          "description": "Whether the unattended grant also covers actions with external side effects. A Bot turn can use tools, so the host requires this together with `grant_unattended`.",
+          "default": false,
+          "type": "boolean"
+        },
+        "budget": {
+          "default": {
+            "max_duration_secs": 900,
+            "max_model_requests": 40,
+            "max_model_tokens": 1500000
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotAutomationBudget"
+            }
+          ]
+        },
+        "create_task": {
+          "description": "Whether a run creates a BotTask in `Planned` state. Defaults to true.",
+          "default": true,
+          "type": "boolean"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "grant_unattended": {
+          "description": "Explicit user authorization for unattended schedule execution. A schedule trigger refuses creation without it; event rules require the rule's explicit configuration instead.",
+          "default": false,
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Instruction delivered to the Bot's proactive turn.",
+          "type": "string"
+        },
+        "task_title": {
+          "description": "Task title used when the run creates a BotTask. Defaults to `name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trigger": {
+          "$ref": "#/definitions/BotAutomationTrigger"
+        }
+      }
+    },
+    "BotAutomationTrigger": {
+      "description": "What fires an automation rule.",
+      "oneOf": [
+        {
+          "description": "Reuse the existing schedule store for time rules and occurrences.",
+          "type": "object",
+          "required": [
+            "kind",
+            "trigger"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "schedule"
+              ]
+            },
+            "trigger": {
+              "$ref": "#/definitions/ScheduleTriggerWire"
+            }
+          }
+        },
+        {
+          "description": "Subscribe to registered Bot-domain event facts.",
+          "type": "object",
+          "required": [
+            "kind",
+            "rule"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "event"
+              ]
+            },
+            "rule": {
+              "$ref": "#/definitions/BotEventRule"
+            }
+          }
+        }
+      ]
+    },
+    "BotAutomationTriggerInput": {
+      "description": "What the host is asked to record when a trigger is submitted. A trusted local caller chooses `Manual`; the schedule dispatcher names the claimed occurrence. A mismatch with the rule's own trigger is refused.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "manual"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "occurrence_id",
+            "schedule_id",
+            "schedule_run_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "schedule"
+              ]
+            },
+            "occurrence_id": {
+              "type": "string"
+            },
+            "schedule_id": {
+              "type": "string"
+            },
+            "schedule_run_id": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "BotAutomationUpdate": {
+      "description": "Partial replacement of a rule under the observed version. Absent fields keep their stored value.",
+      "type": "object",
+      "properties": {
+        "allow_external_side_effects": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotAutomationBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "create_task": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "grant_unattended": {
+          "description": "Re-issue the unattended grant for the updated definition in the same command. Necessary when an action change invalidated the old grant.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotAutomationTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "BotConfig": {
       "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
       "type": "object",
@@ -4990,6 +5240,124 @@
           ]
         }
       }
+    },
+    "BotEventKind": {
+      "description": "Registered Bot-domain event kinds an automation rule may subscribe to.\n\nThis is a closed set of internally produced event facts; external webhook or connector payloads are not part of R3 and cannot reach a rule.",
+      "oneOf": [
+        {
+          "description": "A persistent Worker reached a settled state.",
+          "type": "string",
+          "enum": [
+            "worker_terminal"
+          ]
+        },
+        {
+          "description": "A Worker's turn is waiting on a human approval or clarification.",
+          "type": "string",
+          "enum": [
+            "worker_waiting_user"
+          ]
+        },
+        {
+          "description": "A BotTask changed business state.",
+          "type": "string",
+          "enum": [
+            "task_state_changed"
+          ]
+        },
+        {
+          "description": "A Bot approval or clarification was resolved.",
+          "type": "string",
+          "enum": [
+            "interaction_resolved"
+          ]
+        },
+        {
+          "description": "An automation run reached a terminal state.",
+          "type": "string",
+          "enum": [
+            "automation_run_terminal"
+          ]
+        }
+      ]
+    },
+    "BotEventRule": {
+      "description": "Typed filter for one event kind. Empty state filters match any value of that kind; a filter on an unrelated kind is rejected at validation.",
+      "type": "object",
+      "required": [
+        "kinds"
+      ],
+      "properties": {
+        "interaction_kinds": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotInteractionKind"
+          }
+        },
+        "interaction_states": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotInteractionState"
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotEventKind"
+          }
+        },
+        "task_states": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotTaskState"
+          }
+        },
+        "worker_states": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotWorkerState"
+          }
+        }
+      }
+    },
+    "BotInteractionKind": {
+      "type": "string",
+      "enum": [
+        "approval",
+        "clarification"
+      ]
+    },
+    "BotInteractionState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "approved",
+            "denied",
+            "answered",
+            "skipped",
+            "cancelled"
+          ]
+        },
+        {
+          "description": "A live Runtime waiter currently owns the request.",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "The Runtime no longer holds the request (for example after a restart). It is not approved and cannot be approved from this record; a fresh Runtime request is required to reconfirm the action.",
+          "type": "string",
+          "enum": [
+            "invalidated"
+          ]
+        }
+      ]
     },
     "BotRequest": {
       "oneOf": [
@@ -5862,6 +6230,362 @@
               "type": "string"
             }
           }
+        },
+        {
+          "description": "Create one durable automation rule for this Bot.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "create",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "create": {
+              "$ref": "#/definitions/BotAutomationCreate"
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_create"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Replace fields of a rule under the observed version.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "expected_version",
+            "type",
+            "update"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_update"
+              ]
+            },
+            "update": {
+              "$ref": "#/definitions/BotAutomationUpdate"
+            }
+          }
+        },
+        {
+          "description": "List this Bot's automation rules.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_list"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Show one automation rule.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_get"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Enable or pause a rule's triggers.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "enabled",
+            "expected_version",
+            "type"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_set_enabled"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Issue or refresh the unattended grant for a schedule-triggered rule.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "allow_external_side_effects": {
+              "default": false,
+              "type": "boolean"
+            },
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_grant"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Delete a rule. Run history and linked BotTasks stay as history.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "expected_version",
+            "type"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_delete"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Record one trigger occurrence (manual user request or a claimed schedule occurrence) and return its idempotent run.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "bot_ref",
+            "request_id",
+            "type"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "origin": {
+              "default": {
+                "kind": "manual"
+              },
+              "allOf": [
+                {
+                  "$ref": "#/definitions/BotAutomationTriggerInput"
+                }
+              ]
+            },
+            "request_id": {
+              "$ref": "#/definitions/CommandId"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_trigger"
+              ]
+            }
+          }
+        },
+        {
+          "description": "List recent runs of this Bot, optionally filtered by rule.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "bot_ref": {
+              "type": "string"
+            },
+            "limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_runs"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Show one run.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "run_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_run_get"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Cancel a queued or live run.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "run_id",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_cancel_run"
+              ]
+            }
+          }
+        },
+        {
+          "description": "List recent entries of the Bot's durable event inbox.",
+          "type": "object",
+          "required": [
+            "bot_ref",
+            "type"
+          ],
+          "properties": {
+            "bot_ref": {
+              "type": "string"
+            },
+            "limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "automation_events"
+              ]
+            }
+          }
         }
       ]
     },
@@ -6207,6 +6931,74 @@
           ]
         }
       }
+    },
+    "BotWorkerState": {
+      "description": "Business state of a Worker, projected from durable Worker records plus real Runtime execution facts. `Running` is only reported while the Runtime actually owns a live turn for the Worker session.",
+      "oneOf": [
+        {
+          "description": "Creation intent persisted; workspace/session may not exist yet.",
+          "type": "string",
+          "enum": [
+            "created"
+          ]
+        },
+        {
+          "description": "Workspace and/or independent root session are being prepared.",
+          "type": "string",
+          "enum": [
+            "preparing"
+          ]
+        },
+        {
+          "description": "The Runtime owns a live Worker turn.",
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "description": "The Worker turn is waiting for a human approval/clarification.",
+          "type": "string",
+          "enum": [
+            "waiting_user"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded success.",
+          "type": "string",
+          "enum": [
+            "completed"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded failure/blocked/incomplete.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "Runtime terminal recorded explicit cancellation.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        },
+        {
+          "description": "Process/host interruption left the attempt interrupted.",
+          "type": "string",
+          "enum": [
+            "interrupted"
+          ]
+        },
+        {
+          "description": "The outcome cannot be established or attributed; never treated as success.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        }
+      ]
     },
     "BotWorkerWorkspaceRequest": {
       "description": "Workspace selection for a new Worker.",
@@ -6733,6 +7525,33 @@
             },
             "to": {
               "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Hand one claimed occurrence to a persistent Bot's automation rule. `automation_revision` binds the occurrence to the exact rule definition and permission scope the user authorized.",
+          "type": "object",
+          "required": [
+            "automation_id",
+            "automation_revision",
+            "bot_id",
+            "kind"
+          ],
+          "properties": {
+            "automation_id": {
+              "type": "string"
+            },
+            "automation_revision": {
+              "type": "string"
+            },
+            "bot_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "bot"
+              ]
             }
           }
         }

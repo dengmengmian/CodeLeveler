@@ -12,6 +12,10 @@ use leveler_core::{CommandId, SessionId};
 use leveler_model::ModelRef;
 
 use crate::PermissionProfile;
+use crate::bot_automation::{
+    BotAutomationCreate, BotAutomationId, BotAutomationRunId, BotAutomationRunView,
+    BotAutomationTriggerInput, BotAutomationUpdate, BotAutomationView,
+};
 use crate::bot_work::{
     BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState, BotTaskUpdate, BotTaskView,
     BotWorkerCreate, BotWorkerId, BotWorkerView,
@@ -222,6 +226,23 @@ pub struct BotSessionView {
 pub enum BotInteractionKind {
     Approval,
     Clarification,
+}
+
+impl BotInteractionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Clarification => "clarification",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approval" => Some(Self::Approval),
+            "clarification" => Some(Self::Clarification),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,6 +567,86 @@ pub enum BotRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<u64>,
     },
+    /// Create one durable automation rule for this Bot.
+    AutomationCreate {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        create: BotAutomationCreate,
+    },
+    /// Replace fields of a rule under the observed version.
+    AutomationUpdate {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+        expected_version: u64,
+        update: BotAutomationUpdate,
+    },
+    /// List this Bot's automation rules.
+    AutomationList {
+        bot_ref: String,
+    },
+    /// Show one automation rule.
+    AutomationGet {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+    },
+    /// Enable or pause a rule's triggers.
+    AutomationSetEnabled {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+        expected_version: u64,
+        enabled: bool,
+    },
+    /// Issue or refresh the unattended grant for a schedule-triggered rule.
+    AutomationGrant {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+        #[serde(default)]
+        allow_external_side_effects: bool,
+    },
+    /// Delete a rule. Run history and linked BotTasks stay as history.
+    AutomationDelete {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+        expected_version: u64,
+    },
+    /// Record one trigger occurrence (manual user request or a claimed
+    /// schedule occurrence) and return its idempotent run.
+    AutomationTrigger {
+        bot_ref: String,
+        automation_id: BotAutomationId,
+        request_id: CommandId,
+        #[serde(default)]
+        origin: BotAutomationTriggerInput,
+    },
+    /// List recent runs of this Bot, optionally filtered by rule.
+    AutomationRuns {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        automation_id: Option<BotAutomationId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Show one run.
+    AutomationRunGet {
+        bot_ref: String,
+        run_id: BotAutomationRunId,
+    },
+    /// Cancel a queued or live run.
+    AutomationCancelRun {
+        bot_ref: String,
+        run_id: BotAutomationRunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// List recent entries of the Bot's durable event inbox.
+    AutomationEvents {
+        bot_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -582,6 +683,24 @@ pub enum BotResponse {
     },
     Workers {
         workers: Vec<BotWorkerView>,
+    },
+    Automation {
+        automation: Box<BotAutomationView>,
+    },
+    Automations {
+        automations: Vec<BotAutomationView>,
+    },
+    AutomationRun {
+        run: Box<BotAutomationRunView>,
+    },
+    AutomationRuns {
+        runs: Vec<BotAutomationRunView>,
+    },
+    AutomationEvents {
+        events: Vec<crate::bot_automation::BotAutomationEventView>,
+    },
+    AutomationDeleted {
+        automation_id: BotAutomationId,
     },
     Error {
         /// Stable error category for client decisions (`invalid`, `conflict`,
