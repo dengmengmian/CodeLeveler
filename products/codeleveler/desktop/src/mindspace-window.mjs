@@ -60,6 +60,7 @@ workspace = createMindspaceWorkspace({
   deliver,
   channel: workspaceChannel,
   closePage: () => api.openMainWindow?.({}),
+  askQuestion: request => api.askQuestion(request),
   openSettings: () => api.openMainWindow?.({ settings: true }),
   openExternal: url => (/^https?:\/\//i.test(String(url)) ? api.openExternal(url) : Promise.resolve()),
   toggleTheme: () => {
@@ -92,8 +93,8 @@ api.onEvent(frame => {
 });
 api.onOpenSettings(() => workspace.openStorageSettings());
 api.onQuitInspect?.(() => {
-  workspace.flushPersisted?.();
-  api.quitInspectResult({ running: false, unsavedDrafts: workspace.unsavedDraftCount?.() ?? 0 });
+  const draftsPersisted = workspace.flushPersisted();
+  api.quitInspectResult({ running: false, unsavedDrafts: workspace.unsavedDraftCount(), draftsPersisted });
 });
 document.addEventListener('keydown', event => {
   if (workspace?.handleKeydown?.(event)) return;
@@ -104,8 +105,12 @@ window.addEventListener('storage', event => {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (!storedSettings().theme || storedSettings().theme === 'system') applyTheme();
 });
-window.addEventListener('beforeunload', () => {
-  try { workspace.flushPersisted?.(); } catch { /* window teardown cannot retry */ }
+window.addEventListener('beforeunload', event => {
+  // Native window close can bypass the application quit inspection.
+  if (!workspace.flushPersisted()) {
+    event.preventDefault();
+    event.returnValue = false;
+  }
 });
 
 async function initialize() {

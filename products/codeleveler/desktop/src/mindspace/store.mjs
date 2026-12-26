@@ -1,6 +1,7 @@
 // Pure MindSpace UI V1 state helpers: persistence validation, explorer tree
 // construction, graph filtering/layout and presentation labels. No DOM and no
 // runtime access lives here so the same rules can be unit tested in Node.
+import { withIndexedLinks } from './links.mjs';
 import { parseFrontmatter } from './frontmatter.mjs';
 import { initializationStateCopy } from './errors.mjs';
 
@@ -201,6 +202,7 @@ export function defaultWorkspacePersisted() {
     inspectorOpen: true,
     inspectorTab: 'related',
     graphScope: 'global',
+    graphFocusId: null,
     graphRelationType: 'all',
     drafts: [],
   };
@@ -245,16 +247,20 @@ export function sanitizePersisted(raw) {
   const draftIds = new Set();
   let draftChars = 0;
   let conflictChars = 0;
+  let baselineChars = 0;
   const noteTabIds = new Set(tabs.filter(tab => tab.type === 'note').map(tab => tab.id));
   const cleanShort = (value, max) => (typeof value === 'string' && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value) ? value : null);
-  for (const item of Array.isArray(raw.drafts) ? raw.drafts.slice(0, 16) : []) {
+  for (const item of Array.isArray(raw.drafts) ? raw.drafts.slice(0, MAX_TABS) : []) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (typeof item.nodeId !== 'string' || !noteTabIds.has(item.nodeId) || draftIds.has(item.nodeId)) continue;
     if (typeof item.draft !== 'string' || item.draft.length > 300000) continue;
     if (item.savedContent !== undefined && (typeof item.savedContent !== 'string' || item.savedContent.length > 300000)) continue;
     if (item.baseHash != null && (typeof item.baseHash !== 'string' || item.baseHash.length > 128)) continue;
     if (item.baseRevision != null && (typeof item.baseRevision !== 'string' || item.baseRevision.length > 128)) continue;
-    if (draftChars + item.draft.length > 1500000) break;
+    baselineChars += item.savedContent?.length ?? 0;
+    // Legacy snapshots could include 16 full-sized saved versions. Preserve
+    // that bound even when more, smaller drafts fit alongside one another.
+    if (draftChars + item.draft.length > 1500000 || baselineChars > 16 * 300000) break;
     let conflict = null;
     const rawConflict = item.conflict;
     if (rawConflict && typeof rawConflict === 'object' && !Array.isArray(rawConflict)) {
@@ -281,6 +287,7 @@ export function sanitizePersisted(raw) {
       savedContent: item.savedContent ?? '',
       baseHash: item.baseHash ?? null,
       baseRevision: item.baseRevision ?? null,
+      saveUnknown: item.saveUnknown === true,
       conflict,
     });
   }
@@ -295,6 +302,7 @@ export function sanitizePersisted(raw) {
     inspectorOpen: raw.inspectorOpen !== false,
     inspectorTab: INSPECTOR_TABS.includes(raw.inspectorTab) ? raw.inspectorTab : 'related',
     graphScope: raw.graphScope === 'local' ? 'local' : 'global',
+    graphFocusId: typeof raw.graphFocusId === 'string' && /^[\w.-]{1,128}$/.test(raw.graphFocusId) ? raw.graphFocusId : null,
     graphRelationType: typeof raw.graphRelationType === 'string' && raw.graphRelationType.length <= 64 ? raw.graphRelationType : 'all',
     drafts,
   };
@@ -331,10 +339,28 @@ export function loadPersisted(storage, key) {
 export function savePersisted(storage, key, snapshot) {
   if (!storage || !key) return false;
   try {
-    const clean = sanitizePersisted(snapshot);
-    clean.activeKey = snapshot.activeKey && clean.tabs.some(tab => tab.key === snapshot.activeKey) ? snapshot.activeKey : clean.tabs[0].key;
-    storage.setItem(MS_STORAGE_PREFIX + key, JSON.stringify(clean));
-    return true;
+    // Keep dirty tabs ahead of disposable navigation history. Never replace
+    // the last good snapshot with a successful-looking partial draft write.
+    const tabs = snapshot.tabs ?? [];
+    const openNotes = new Set(tabs.filter(tab => tab.type === 'note').map(tab => tab.id));
+    const drafts = new Map();
+    for (const row of snapshot.drafts ?? []) {
+      if (!openNotes.has(row?.nodeId) || drafts.has(row.nodeId)) continue;
+      if (drafts.size === MAX_TABS) return false;
+      drafts.set(row.nodeId, row);
+    }
+    const keep = new Set(tabs.filter(tab => tab.type === 'note' && drafts.has(tab.id)));
+    const active = tabs.find(tab => tab.key === snapshot.activeKey);
+    if (active && keep.size < MAX_TABS) keep.add(active);
+    for (const tab of tabs) {
+      if (keep.size >= MAX_TABS) break;
+      keep.add(tab);
+    }
+    const clean = sanitizePersisted({ ...snapshot, tabs: tabs.filter(tab => keep.has(tab)), drafts: [...drafts.values()] });
+    if (clean.drafts.length !== drafts.size || (drafts.size && !clean.spaceId)) return false;
+    const payload = JSON.stringify(clean);
+    storage.setItem(MS_STORAGE_PREFIX + key, payload);
+    return storage.getItem(MS_STORAGE_PREFIX + key) === payload;
   } catch {
     return false;
   }
@@ -503,6 +529,7 @@ export function buildLocalGraph(baseGraph, focusId, focusDetail, assetLookup = n
   const edges = [];
   const edgeIds = new Set();
   if (!focusId) return { nodes: [], edges: [] };
+  baseGraph = withIndexedLinks(baseGraph, focusId, focusDetail?.links);
   const maxDepth = Math.max(1, Math.min(3, Math.round(Number(depth) || 1)));
   const baseNodes = new Map((baseGraph?.nodes ?? []).map(node => [node.node_id, { ...node }]));
   const hopMap = new Map([[focusId, 0]]);

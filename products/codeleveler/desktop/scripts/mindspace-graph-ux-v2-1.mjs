@@ -403,6 +403,53 @@ async function runPrimary20() {
   await page.waitForFunction(() => !(document.querySelector('.ms-graph-stats')?.innerText ?? '').includes('局部图谱'), null, { timeout: 20000 });
   await waitSettled(page);
 
+  // Switch the local center via the scope control, not the context-menu shortcut.
+  const second = fx.nodes.find(item => item.title.startsWith('权限准入'));
+  const secondNode = page.locator('.ms-gnode[data-node-id="' + second.id + '"]');
+  await secondNode.click({ button: 'right' });
+  await page.getByRole('button', { name: '聚焦此节点' }).click();
+  await page.getByRole('tab', { name: '局部', exact: true }).click();
+  await waitSettled(page);
+  const actualFocus = await page.locator('.ms-gnode.ms-focus').getAttribute('data-node-id');
+  record('graph20_local_scope_follows_current_selection', actualFocus === second.id, { actualFocus, expected: second.id });
+  await page.getByRole('button', { name: '返回全局' }).click();
+  await waitSettled(page);
+
+  // A real graph -> note -> graph round trip must retain the user's camera and query.
+  await searchInput.fill('权限准入');
+  await page.locator('.ms-graph-search-row').filter({ hasText: second.title }).first().click();
+  await page.locator('.ms-graph-zoom button[aria-label="放大"]').click();
+  const beforeVisit = await measure(page);
+  await secondNode.click();
+  await page.locator('.ms-note-view[data-node-id="' + second.id + '"] .ms-doc-body').waitFor();
+  await page.locator('.ms-tab[data-key="graph"]').click();
+  await waitSettled(page);
+  const waitForCameraSize = () => page.waitForFunction(size => {
+    const stage = document.querySelector('.ms-graph-stage')?.getBoundingClientRect();
+    const box = document.querySelector('.ms-graph-svg')?.viewBox.baseVal;
+    return stage?.width === size.width && stage.height === size.height
+      && box?.width === Math.round(size.width) && box.height === Math.round(size.height);
+  }, beforeVisit.stage);
+  await waitForCameraSize();
+  const afterVisit = await measure(page);
+  const restoredQuery = await searchInput.inputValue();
+  record('graph20_note_roundtrip_restores_camera_and_search',
+    beforeVisit.camera !== base.camera && beforeVisit.camera === afterVisit.camera && restoredQuery === '权限准入',
+    { before: beforeVisit.camera, after: afterVisit.camera, restoredQuery });
+  await toggle.click();
+  await inspector.waitFor({ state: 'visible' });
+  await toggle.click();
+  await inspector.waitFor({ state: 'hidden' });
+  await waitSettled(page);
+  await waitForCameraSize();
+  const afterToggle = await measure(page);
+  record('graph20_inspector_toggle_retains_manually_adjusted_camera',
+    beforeVisit.camera === afterToggle.camera, { before: beforeVisit.camera, after: afterToggle.camera });
+  await clearSearch(page);
+  await page.locator('.ms-graph-zoom button[aria-label="重置 / 适配视图"]').click();
+  await page.mouse.click(base.stage.x + 24, base.stage.y + base.stage.height - 24);
+  await waitSettled(page);
+
   // Settings: filters, groups, labels, arrows, node size, forces, relayout, remount, reset.
   await page.locator('.ms-graph-settings-trigger').click();
   await page.waitForSelector('.ms-graph-settings:not([hidden])', { timeout: 10000 });
@@ -530,6 +577,7 @@ async function runPrimary20() {
   await page.waitForFunction(() => document.querySelector('.ms-note-view .ms-doc-title')?.textContent.includes('MindSpace 知识图谱交互设计原则'), null, { timeout: 20000 });
   const noteText = await page.locator('.ms-note-view').innerText();
   record('graph20_metadata_hidden_in_note', !noteText.includes('mkp_version') && !noteText.includes('mkp_relations'), {});
+  await page.locator('[data-note-mode="edit"]').click();
   await page.waitForSelector('.cm-content', { timeout: 15000 });
   await page.locator('.cm-content').click();
   await page.keyboard.press('Meta+ArrowDown').catch(() => {});
@@ -562,6 +610,84 @@ async function runPrimary20() {
   const after = afterNodes.find(n => n.node_id === before.node_id);
   record('graph20_rename_preserves_node_identity', Boolean(after) && after.title === before.title && after.path === newRel.split(path.sep).join('/'), { before, after });
   evidence.data.vault_hash_before = vaultBefore;
+}
+
+async function runIndexedLinks() {
+  const fx = await ensureFixture({ binary, rootDir: path.join(fixturesRoot, 'links'), size: '200', providerPort, force: true });
+  // The last five notes are isolated in this fixture. Give two the same
+  // title, and let a third reference one explicitly and one ambiguously.
+  const [left, right, focus] = fx.nodes.slice(-3);
+  const title = '同名周报';
+  const hub = '项目导航';
+  const changeTitle = async (node, name, body) => {
+    const filename = path.join(fx.vault, node.path);
+    const text = await readFile(filename, 'utf8');
+    await writeFile(filename, text.replace(/^mkp_title: .*$/m, 'mkp_title: ' + JSON.stringify(name))
+      .replace(/^# .*$/m, '# ' + name) + '\n' + body + '\n');
+  };
+  await changeTitle(left, title, '第一份周报');
+  await changeTitle(right, title, '第二份周报');
+  const pathTarget = right.path.replace(/\.md$/, '');
+  await changeTitle(focus, hub, '[[同名周报]] 与 [[' + pathTarget + '|指定周报]]');
+  for (const item of fx.nodes.slice(0, 101)) {
+    const filename = path.join(fx.vault, item.path);
+    await writeFile(filename, await readFile(filename, 'utf8') + '\n[[项目导航]]\n');
+  }
+  fixtureCli(binary, fx, ['mindspace', 'reconcile', '--vault', fx.vault, '--state', fx.state, '--json']);
+  const before = await hashVault(fx.vault);
+  const { app, page, errors } = await launchApp(fx);
+  await openGraph(page);
+  const hubNode = page.locator('.ms-gnode[data-node-id="' + focus.id + '"]');
+  await hubNode.focus();
+  await page.keyboard.press('Space');
+  const toggle = page.getByRole('button', { name: '切换关联上下文面板' });
+  await toggle.click();
+  const inspector = page.locator('.ms-inspector');
+  const graphMore = inspector.getByRole('button', { name: '加载更多关联' });
+  await graphMore.waitFor();
+  const graphPaths = async () => {
+    const paths = new Set(await inspector.locator('button .ms-item-desc').allTextContents());
+    return fx.nodes.slice(0, 101).filter(node => paths.has(node.path)).length;
+  };
+  const firstGraphPage = await graphPaths();
+  await graphMore.click();
+  await graphMore.waitFor({ state: 'detached' });
+  const secondGraphPage = await graphPaths();
+  record('graph_inspector_backlinks_show_paths_across_pages', firstGraphPage === 100 && secondGraphPage === 101,
+    { firstGraphPage, secondGraphPage });
+  await toggle.click();
+  await inspector.waitFor({ state: 'hidden' });
+  await hubNode.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.ms-note-view[data-node-id="' + focus.id + '"] .ms-doc-body').waitFor();
+  const backlinks = page.locator('.ms-related-rel-wikilink.ms-related-rel-incoming');
+  const more = page.getByRole('button', { name: '加载更多关联' });
+  await more.waitFor();
+  const firstPage = await backlinks.count();
+  await more.click();
+  await more.waitFor({ state: 'detached' });
+  const secondPage = await backlinks.count();
+  record('indexed_backlinks_load_second_page_without_replacing_note', firstPage === 100 && secondPage === 101
+    && (await page.locator('.ms-doc-body').innerText()).includes('指定周报'), { firstPage, secondPage });
+  const ambiguous = page.locator('.markdown-wikilink[data-wikilink="同名周报"]');
+  record('indexed_ambiguous_target_not_auto_linked', await ambiguous.getAttribute('data-missing') === 'true'
+    && await page.locator('.ms-related-entity[data-entity-id="' + left.id + '"]').count() === 0);
+  await ambiguous.click();
+  const picker = page.getByRole('dialog', { name: '选择要打开的笔记' });
+  await picker.waitFor();
+  const options = await picker.locator('option').allTextContents();
+  await picker.locator('select').selectOption({ label: left.path });
+  await picker.getByRole('button', { name: '打开笔记' }).click();
+  await page.locator('.ms-note-view[data-node-id="' + left.id + '"] .ms-doc-body').waitFor();
+  record('ambiguous_link_picks_requested_path', options.includes(left.path) && options.includes(right.path)
+    && (await page.locator('.ms-doc-body').innerText()).includes('第一份周报'));
+  await page.locator('.ms-tab[data-key="note:' + focus.id + '"]').click();
+  await page.getByRole('button', { name: '指定周报' }).first().click();
+  await page.locator('.ms-note-view[data-node-id="' + right.id + '"] .ms-doc-body').waitFor();
+  record('explicit_link_visits_correct_duplicate', (await page.locator('.ms-doc-body').innerText()).includes('第二份周报'));
+  record('indexed_navigation_read_only', before === await hashVault(fx.vault));
+  evidence.errors.push(...errors.map(e => 'links: ' + e));
+  await app.close(); activeApp = null;
 }
 
 async function runScaled(size, expectations = {}) {
@@ -679,11 +805,16 @@ try {
   };
   console.log('environment', evidence.environment);
   await runPrimary20();
+  await runIndexedLinks();
   await runScaled('200', { rendered: 200, total: 200, edges: 485, sampled: 'false', statsIncludes: '显示 200 / 200 个节点' });
   await runScaled('1000', { rendered: 1000, total: 1000, edges: 2474, sampled: 'false', statsIncludes: '显示 1,000 / 1,000 个节点' });
   await runScaled('10000', { rendered: 2000, total: 10000, edges: 4460, sampled: 'true', statsIncludes: '显示 2,000 / 10,000 个节点', hiddenSearch: true });
   await runScaled('real', { rendered: 1006, total: 1006, edges: 1400, sampled: 'false', statsIncludes: '显示 1,006 / 1,006 个节点', real: true });
 } catch (error) {
+  if (activeApp) {
+    const page = activeApp.windows().find(item => item.url().includes('mindspace.html'));
+    if (page) await shot(page, 'graph-failure').catch(() => {});
+  }
   evidence.errors.push(`fatal: ${error.stack || error.message}`);
   console.error('FATAL', error);
 } finally {

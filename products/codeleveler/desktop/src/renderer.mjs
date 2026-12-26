@@ -4,6 +4,7 @@ import {
   envelopeHasReceiptScope,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
+import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
 
 let startupRecovery = null;
@@ -18156,6 +18157,39 @@ function applyComposerEdit(command, selection) {
   syncComposerDraft();
 }
 
+function receiveMindspaceQuestion(request) {
+  const input = $('message');
+  if (openingTask || loading || composerSubmitting || pendingSubmit || composingCommand
+      || uncertain || document.querySelector('dialog[open]')) {
+    toast('主窗口正在处理操作，草稿未改变。请完成操作后再试。', { tone: 'warning' });
+    return false;
+  }
+  let next;
+  const previous = input.value || drafts.get(draftKey()) || '';
+  try {
+    next = composeQuestion(previous, request);
+  } catch (error) {
+    toast(error.message, { tone: 'warning' });
+    return false;
+  }
+  if (entryPage) closePage();
+  if (activeView !== 'chat') {
+    activeView = 'chat';
+    render();
+  }
+  closeComposerPopovers();
+  closeNarrowSidebar();
+  if (rightbarOpen && (rightbarExpanded || document.body.classList.contains('rightbar-overlay'))) closeRightbar();
+  input.value = next;
+  syncComposerDraft();
+  input.focus();
+  const caret = next.indexOf('\n', previous ? previous.length + 2 : 0);
+  input.setSelectionRange(caret, caret);
+  if (!previous) input.scrollTop = 0;
+  toast((previous ? '已保留原草稿，追加' : '已填入') + (request.truncated ? '笔记节选' : '笔记引用') + '，尚未发送。', { tone: 'info' });
+  return true;
+}
+
 function syncComposerDraft() {
   composerError('');
   resizeComposer();
@@ -18327,4 +18361,7 @@ refreshTasks().then(async () => {
     const task = remembered ? tasks.find(item => item.id === remembered) : null;
     if (task && !current) await openTask(task);
   } catch { /* remembered session may no longer exist */ }
-}).catch(error => showError(error.message));
+}).catch(error => showError(error.message)).finally(() => {
+  // Accept quotations after the restored conversation has populated its draft.
+  api.onMindspaceQuestion?.(receiveMindspaceQuestion).catch(() => showError('知识空间提问入口暂不可用。'));
+});

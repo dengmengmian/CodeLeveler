@@ -291,7 +291,6 @@ fn rename_or_move_node_inner(
     expected_revision: Option<&str>,
     principal: &str,
     session_id: Option<&str>,
-    _now: &str,
     action: &str,
     lease: &ScopeLease,
 ) -> MindSpaceResult<FileOperationOutcome> {
@@ -398,7 +397,6 @@ fn rename_or_move_node_inner(
         ..FileOperationOutcome::default()
     };
     let _ = session_id;
-    let _ = _now;
     service.state().record_audit(
         Some(&space_id),
         Some("user"),
@@ -436,7 +434,6 @@ pub fn rename_node(
             .get_node(&space_id, node_id)?
             .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
         let new_path = join_relative(parent_of(&node.path), &format!("{stem}.md"));
-        let now = crate::model::now_utc_rfc3339();
         rename_or_move_node_inner(
             service,
             node_id,
@@ -446,7 +443,6 @@ pub fn rename_node(
             expected_revision,
             principal,
             session_id,
-            &now,
             "rename_node",
             lease,
         )
@@ -471,7 +467,6 @@ pub fn move_node(
             .ok_or_else(|| MindSpaceError::NotFound(format!("node {node_id}")))?;
         let stem = stem_of(&node.path);
         let new_path = format!("{directory}/{stem}.md");
-        let now = crate::model::now_utc_rfc3339();
         rename_or_move_node_inner(
             service,
             node_id,
@@ -481,7 +476,6 @@ pub fn move_node(
             expected_revision,
             principal,
             session_id,
-            &now,
             "move_node",
             lease,
         )
@@ -1014,7 +1008,8 @@ pub fn delete_node(
             });
         }
         authorize_write(service, principal, &node.path)?;
-        if let Some(conflict) = verify_node_base(service, &node, expected_hash, expected_revision)? {
+        if let Some(conflict) = verify_node_base(service, &node, expected_hash, expected_revision)?
+        {
             let mut conflict = conflict;
             conflict.action = "delete_node".to_owned();
             return Ok(conflict);
@@ -1140,9 +1135,10 @@ pub fn restore_trash(
             let (payload, meta) = trash_paths(vault, trash_id, directory)?;
             if meta.is_file() && payload.exists() {
                 let bytes = read_file_bounded(vault, &meta)?;
-                let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-                    MindSpaceError::InvalidModel(format!("trash metadata: {error}"))
-                })?;
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        MindSpaceError::InvalidModel(format!("trash metadata: {error}"))
+                    })?;
                 found = Some((directory, payload, meta, parsed));
                 break;
             }

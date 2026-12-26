@@ -240,15 +240,12 @@ fn build_counts(service: &MindSpaceService, space_id: &str) -> Result<UiMindSpac
         }
     }
     let nodes = state
-        .list_nodes(space_id, false)
-        .map_err(|error| error.to_string())?
-        .len() as u64;
+        .count_nodes(space_id)
+        .map_err(|error| error.to_string())? as u64;
     let relations = state
-        .list_relations(space_id)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|relation| relation.status != leveler_mindspace::model::RelationStatus::Deleted)
-        .count() as u64;
+        .count_live_relations(space_id)
+        .map_err(|error| error.to_string())?;
+    let assets = state.list_assets(space_id, false).unwrap_or_default();
     Ok(UiMindSpaceCounts {
         nodes,
         revisions: state
@@ -266,25 +263,17 @@ fn build_counts(service: &MindSpaceService, space_id: &str) -> Result<UiMindSpac
         issues_reassessing,
         issues_resolved,
         issues_ignored,
-        assets: state
-            .list_assets(space_id, false)
-            .map(|assets| assets.len() as u64)
-            .unwrap_or(0),
-        assets_failed: state
-            .list_assets(space_id, false)
-            .map(|assets| {
-                assets
-                    .iter()
-                    .filter(|asset| {
-                        matches!(
-                            asset.parse_status,
-                            leveler_mindspace::asset::ParseStatus::Failed
-                                | leveler_mindspace::asset::ParseStatus::TextUnavailable
-                        )
-                    })
-                    .count() as u64
+        assets: assets.len() as u64,
+        assets_failed: assets
+            .iter()
+            .filter(|asset| {
+                matches!(
+                    asset.parse_status,
+                    leveler_mindspace::asset::ParseStatus::Failed
+                        | leveler_mindspace::asset::ParseStatus::TextUnavailable
+                )
             })
-            .unwrap_or(0),
+            .count() as u64,
     })
 }
 
@@ -298,21 +287,16 @@ fn build_space_summary(
         .canonical()
         .as_str()
         .to_owned();
+    let counts = build_counts(service, &space.space_id)?;
     Ok(UiMindSpaceSpaceSummary {
         space_id: space.space_id.clone(),
         name: space.name.clone(),
         kind: space.kind.as_str().to_owned(),
         vault_path: space.vault_path.clone(),
         layout,
-        node_count: service
-            .state()
-            .count_nodes(&space.space_id)
-            .map_err(|error| error.to_string())? as u64,
-        revision_count: service
-            .state()
-            .count_revisions(&space.space_id)
-            .map_err(|error| error.to_string())? as u64,
-        counts: build_counts(service, &space.space_id)?,
+        node_count: counts.nodes,
+        revision_count: counts.revisions,
+        counts,
         bound: bound_space_id.is_some_and(|bound| bound == space.space_id),
     })
 }
@@ -325,7 +309,7 @@ pub(crate) fn space_allows_read(service: &MindSpaceService, space: &Space) -> bo
     policy.is_some_and(|policy| policy.allows(&space.principal_id, "read", None))
 }
 
-fn build_directories(service: &MindSpaceService, nodes: &[Node]) -> Vec<UiMindSpaceDirectory> {
+fn build_directories(service: &MindSpaceService, paths: &[String]) -> Vec<UiMindSpaceDirectory> {
     let layout = service.layout();
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut dirs: BTreeSet<String> = BTreeSet::new();
@@ -348,8 +332,8 @@ fn build_directories(service: &MindSpaceService, nodes: &[Node]) -> Vec<UiMindSp
             }
         }
     }
-    for node in nodes {
-        if let Some((parent, _)) = node.path.rsplit_once('/') {
+    for path in paths {
+        if let Some((parent, _)) = path.rsplit_once('/') {
             let segments: Vec<&str> = parent.split('/').collect();
             let mut current = String::new();
             for segment in segments {
@@ -358,9 +342,8 @@ fn build_directories(service: &MindSpaceService, nodes: &[Node]) -> Vec<UiMindSp
                 }
                 current.push_str(segment);
                 dirs.insert(current.clone());
-                counts.entry(current.clone()).or_insert(0);
+                *counts.entry(current.clone()).or_insert(0) += 1;
             }
-            *counts.entry(parent.to_owned()).or_insert(0) += 1;
         }
     }
     dirs.into_iter()
@@ -557,7 +540,7 @@ pub(crate) fn build_status(
     status.selected_space_id = Some(service.space().space_id.clone());
     status.vault_layout = service.layout().canonical().as_str().to_owned();
     status.settings.auto_commit_low_auto = service.auto_commit_low_auto_enabled().unwrap_or(false);
-    status.counts = build_counts(service, &service.space().space_id).unwrap_or_default();
+
     if let Ok(spaces) = service.state().list_spaces() {
         for space in &spaces {
             if space_allows_read(service, space)
@@ -582,6 +565,11 @@ pub(crate) fn build_status(
     {
         status.spaces.push(summary);
     }
+    status.counts = status
+        .active_space
+        .as_ref()
+        .map(|space| space.counts.clone())
+        .unwrap_or_default();
     status.index = read_index_health(service, &service.space().space_id);
     status.health = health_summary_light(
         service,
@@ -590,28 +578,23 @@ pub(crate) fn build_status(
         &status.counts,
         watcher_error.as_deref(),
     );
-    let nodes = service
+    let paths = service
         .state()
-        .list_nodes(&service.space().space_id, false)
+        .live_node_paths(&service.space().space_id)
         .unwrap_or_default();
-    status.directories = build_directories(service, &nodes);
+    status.directories = build_directories(service, &paths);
     status.canonical_directories = service
         .layout()
         .dirs()
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-    let mut recent = nodes;
-    recent.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    status.recent_nodes = recent
-        .into_iter()
-        .take(8)
-        .map(|node| node_summary(&node))
+    status.recent_nodes = service
+        .state()
+        .recently_modified_nodes(&service.space().space_id, 8)
+        .unwrap_or_default()
+        .iter()
+        .map(node_summary)
         .collect();
     status.auto_commit_history = service
         .state()
@@ -680,19 +663,71 @@ pub(crate) fn list_nodes(
     })
 }
 
+fn note_links(
+    service: &MindSpaceService,
+    node: &Node,
+    offset: u32,
+) -> Option<leveler_client_protocol::mindspace::UiMindSpaceNoteLinks> {
+    use leveler_client_protocol::mindspace::{UiMindSpaceNoteLinks, UiMindSpaceOutgoingLink};
+    let space = &service.space().space_id;
+    if service
+        .state()
+        .get_index_health(space)
+        .ok()?
+        .is_some_and(|h| h.dirty)
+    {
+        return None;
+    }
+    let index =
+        leveler_mindspace::index::SearchIndex::open_existing(&service.config().index_db_path())
+            .ok()?;
+    let page = index
+        .note_links(space, &node.node_id, &node.content_hash, offset)
+        .ok()??;
+    // An unavailable or stale index must never make a note unreadable or
+    // silently turn its inbound references into an empty list.
+    let summary = |id: &str| {
+        service
+            .get_node(id)
+            .ok()
+            .filter(|n| n.status != leveler_mindspace::model::NodeStatus::Deleted)
+            .map(|n| node_summary(&n))
+    };
+    let mut outgoing = Vec::new();
+    for (target, id) in page.outgoing {
+        let node = match id {
+            Some(id) => Some(summary(&id)?),
+            None => None,
+        };
+        outgoing.push(UiMindSpaceOutgoingLink { target, node });
+    }
+    Some(UiMindSpaceNoteLinks {
+        incoming: page
+            .incoming
+            .iter()
+            .map(|id| summary(id))
+            .collect::<Option<Vec<_>>>()?,
+        outgoing,
+        incoming_total: page.incoming_total,
+        outgoing_total: page.outgoing_total,
+        offset,
+    })
+}
+
 pub(crate) fn read_node(
     service: &MindSpaceService,
     node_id: &str,
     max_content_bytes: u32,
+    links_offset: u32,
 ) -> Result<UiMindSpaceNodeDetail, String> {
     let node = service
         .get_node(node_id)
         .map_err(|error| error.to_string())?;
-    let bytes = service
+    let (bytes, file_hash) = service
         .vault()
         .read_node_file(&node.path)
-        .map_err(|error| error.to_string())?
-        .0;
+        .map_err(|error| error.to_string())?;
+    let content_out_of_sync = file_hash != node.content_hash;
     let content_bytes = bytes.len() as u64;
     let cap = (max_content_bytes.min(MINDSPACE_CONTENT_MAX_BYTES) as usize).max(1);
     let truncated = bytes.len() > cap;
@@ -716,14 +751,9 @@ pub(crate) fn read_node(
     }
     let mut relations: Vec<UiMindSpaceRelation> = service
         .state()
-        .list_relations(&service.space().space_id)
+        .live_relations_for_node(&service.space().space_id, &node.node_id, 64)
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|relation| {
-            relation.status != leveler_mindspace::model::RelationStatus::Deleted
-                && (relation.from_node_id == node.node_id || relation.to_node_id == node.node_id)
-        })
-        .take(64)
         .map(|relation| relation_view(&relation))
         .collect();
     relations.sort_by(|left, right| left.relation_id.cmp(&right.relation_id));
@@ -747,6 +777,12 @@ pub(crate) fn read_node(
         revisions = revisions.split_off(revisions.len() - 200);
     }
     Ok(UiMindSpaceNodeDetail {
+        content_out_of_sync,
+        links: if content_out_of_sync {
+            None
+        } else {
+            note_links(service, &node, links_offset)
+        },
         node: node_summary(&node),
         content,
         content_bytes,
@@ -2619,6 +2655,116 @@ mod graph_projection_tests {
 
     fn note(content: &str) -> String {
         format!("---\nmkp_version: 1\nmkp_type: note\nmkp_status: active\n---\n{content}")
+    }
+
+    #[test]
+    fn per_note_links_and_counts_are_complete_even_when_the_overview_is_sampled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config =
+            MindSpaceConfig::for_paths(dir.path().join("vault"), dir.path().join("state"));
+        config.enabled = true;
+        let space = init_space(&config, "Links", SpaceKind::Personal).unwrap();
+        let folder = config.vault_path.join("01-Projects");
+        for part in ["A", "B"] {
+            fs::create_dir_all(folder.join(part)).unwrap();
+            fs::write(folder.join(part).join("Weekly.md"), note("# Weekly\n")).unwrap();
+        }
+        for i in 0..101 {
+            fs::write(
+                folder.join(format!("A/Note{i}.md")),
+                note(&format!(
+                    "# Note{i}\n\n[[Weekly]] [[01-Projects/B/Weekly]] [[01-Projects/B/Weekly]]"
+                )),
+            )
+            .unwrap();
+        }
+        let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+        service.reconcile().unwrap();
+        let nodes = service.state().list_nodes(&space.space_id, false).unwrap();
+        let beta = nodes
+            .iter()
+            .find(|n| n.path == "01-Projects/B/Weekly.md")
+            .unwrap();
+        let alpha = nodes.iter().find(|n| n.title == "Note1").unwrap();
+        let paths = service.state().live_node_paths(&space.space_id).unwrap();
+        let dirs = super::build_directories(&service, &paths);
+        assert_eq!(
+            service
+                .state()
+                .recently_modified_nodes(&space.space_id, 8)
+                .unwrap()
+                .len(),
+            8
+        );
+        assert_eq!(
+            dirs.iter()
+                .find(|d| d.path == "01-Projects")
+                .unwrap()
+                .node_count,
+            103
+        );
+        let detail = super::read_node(&service, &beta.node_id, 1024, 0).unwrap();
+        let data = serde_json::to_value(detail).unwrap();
+        assert_eq!(data["links"]["incoming_total"], 101);
+        assert_eq!(data["links"]["incoming"].as_array().unwrap().len(), 100);
+        let next = super::read_node(&service, &beta.node_id, 1, 100)
+            .unwrap()
+            .links
+            .unwrap();
+        assert_eq!(next.incoming.len(), 1);
+        assert_eq!(next.incoming_total, 101);
+        assert!(
+            data["links"]["incoming"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| n["node_id"] != next.incoming[0].node_id)
+        );
+        let detail = super::read_node(&service, &alpha.node_id, 1024, 0).unwrap();
+        let data = serde_json::to_value(detail).unwrap();
+        assert_eq!(data["links"]["outgoing_total"], 2);
+        assert_eq!(
+            data["links"]["outgoing"][0]["node"]["node_id"],
+            beta.node_id
+        );
+        assert!(data["links"]["outgoing"][1]["node"].is_null());
+
+        let state = service.state();
+        let policy_id = space.default_policy_id.as_deref().unwrap();
+        let mut policy = state.get_access_policy(policy_id).unwrap().unwrap();
+        policy.default_effect = "deny_owner".into();
+        policy.rules = vec![leveler_mindspace::model::AccessRule {
+            subject: leveler_mindspace::model::AccessSubject {
+                kind: "principal".into(),
+                id: space.principal_id.clone(),
+            },
+            actions: vec!["read".into()],
+            resource_prefix: Some("01-Projects/A/".into()),
+        }];
+        state
+            .insert_access_policy(&leveler_mindspace::model::now_utc_rfc3339(), &policy)
+            .unwrap();
+        assert!(service.get_node(&beta.node_id).is_err());
+        let restricted = super::read_node(&service, &alpha.node_id, 1024, 0).unwrap();
+        assert!(restricted.links.is_none());
+
+        policy.default_effect = "deny".into();
+        state
+            .insert_access_policy(&leveler_mindspace::model::now_utc_rfc3339(), &policy)
+            .unwrap();
+        assert!(service.get_node(&beta.node_id).is_ok());
+        fs::write(
+            config.vault_path.join(&alpha.path),
+            note("# Note1\n\n[[Other]]"),
+        )
+        .unwrap();
+        let changed = super::read_node(&service, &alpha.node_id, 1024, 0).unwrap();
+        assert!(changed.content.contains("[[Other]]"));
+        assert!(changed.links.is_none());
+        assert_eq!(
+            serde_json::to_value(changed).unwrap()["content_out_of_sync"],
+            true
+        );
     }
 
     #[test]

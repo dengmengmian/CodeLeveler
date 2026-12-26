@@ -11651,6 +11651,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 space_id,
                 node_id,
+                links_offset,
                 max_content_bytes,
             } => {
                 let result: Result<_, String> = async {
@@ -11663,8 +11664,12 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         .clamp(1, leveler_client_protocol::MINDSPACE_CONTENT_MAX_BYTES);
                     let app = self.app.clone();
                     tokio::task::spawn_blocking(move || {
-                        app.mindspace()
-                            .query_node(space.as_deref(), &node_id, max_bytes)
+                        app.mindspace().query_node(
+                            space.as_deref(),
+                            &node_id,
+                            max_bytes,
+                            links_offset.unwrap_or_default(),
+                        )
                     })
                     .await
                     .map_err(|error| format!("MindSpace node task failed: {error}"))?

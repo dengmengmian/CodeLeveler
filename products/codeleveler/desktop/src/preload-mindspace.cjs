@@ -22,12 +22,14 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   chooseAsset: () => invoke('desktop:mindspace-window-asset'),
   openExternal: url => invoke('desktop:mindspace-open-external', String(url ?? '')),
   copyText: text => invoke('desktop:mindspace-copy-text', String(text ?? '')),
+  askQuestion: request => invoke('desktop:mindspace-ask', request),
   openMainWindow: options => invoke('desktop:mindspace-open-main', { settings: options?.settings === true }),
   onEvent: callback => subscribe('desktop:event', callback),
   onOpenSettings: callback => subscribe('desktop:mindspace-settings', callback),
   onQuitInspect: callback => subscribe('desktop:quit-inspect', callback),
   quitInspectResult: payload => ipcRenderer.send('desktop:quit-inspect-result', {
     running: payload?.running === true,
-    unsavedDrafts: Number.isInteger(payload?.unsavedDrafts) ? payload.unsavedDrafts : 0,
+    unsavedDrafts: Number.isInteger(payload?.unsavedDrafts) ? payload.unsavedDrafts : null,
+    draftsPersisted: payload?.draftsPersisted === true,
   }),
 }));

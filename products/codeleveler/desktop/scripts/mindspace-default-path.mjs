@@ -168,7 +168,7 @@ async function openMindspace(fixture) {
 async function waitWorkspaceReady(page) {
   await page.waitForFunction(() => {
     const tree = document.querySelector('.ms-explorer-scroll');
-    return tree && [...tree.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('03-Knowledge'));
+    return tree && [...tree.querySelectorAll('.ms-tree-row')].some(row => row.title.includes('03-Knowledge'));
   }, null, { timeout: 30000 });
 }
 
@@ -186,7 +186,7 @@ async function readStoragePaths(page) {
 
 async function ensureHome(page) {
   if (!(await page.locator('.ms-home-view').count())) {
-    await page.locator('.ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+    await page.locator('.ms-tab').filter({ hasText: '知识首页' }).first().click();
     await page.waitForSelector('.ms-home-view', { timeout: 20000 });
   }
 }
@@ -230,6 +230,7 @@ try {
     await page.getByRole('button', { name: '创建知识空间' }).click();
     const dialog = page.locator('.ms-setup-dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ms-advanced-summary').click();
     const shown = {
       vault: await dialog.getByRole('textbox', { name: '笔记与资料目录' }).inputValue(),
       state: await dialog.getByRole('textbox', { name: '状态目录' }).inputValue(),
@@ -429,6 +430,7 @@ auto_dream = false
     await page.getByRole('button', { name: '创建知识空间' }).click();
     const dialog = page.locator('.ms-setup-dialog');
     await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ms-advanced-summary').click();
     const shown = {
       vault: await dialog.getByRole('textbox', { name: '笔记与资料目录' }).inputValue(),
       state: await dialog.getByRole('textbox', { name: '状态目录' }).inputValue(),

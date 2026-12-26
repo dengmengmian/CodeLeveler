@@ -73,9 +73,10 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
 // ------------------------------------------------------------------ fixture
-const temporary = await mkdtemp(path.join(os.homedir(), '.leveler-ui-v13-'));
+const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'leveler-ui-v13-')));
 const workspaceRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'leveler-ui-v13-work-')));
-const home = path.join(temporary, 'home');
+const userHome = path.join(temporary, 'home');
+const home = path.join(userHome, '.leveler');
 const workspace = path.join(workspaceRoot, 'workspace');
 const vault = path.join(home, 'mindspace', 'vault');
 const state = path.join(home, 'mindspace', 'state');
@@ -86,7 +87,8 @@ await writeFile(path.join(workspace, 'README.md'), '# MindSpace UI V1.3 acceptan
 spawnSync('git', ['init', '-q'], { cwd: workspace });
 spawnSync('git', ['add', '.'], { cwd: workspace });
 spawnSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'seed'], { cwd: workspace });
-const homeEnv = { ...process.env, LEVELER_HOME: home };
+const homeEnv = { ...process.env, HOME: userHome, USERPROFILE: userHome, LEVELER_HOME: home };
+for (const key of ['LEVELER_CONFIG_DIR', 'LEVELER_DESKTOP_PROFILE', 'DEEPSEEK_API_KEY', 'LEVELER_API_KEY']) delete homeEnv[key];
 const versionOut = spawnSync(binary, ['--version'], { env: homeEnv, encoding: 'utf8' });
 evidence.binary_version = versionOut.stdout.trim();
 evidence.binary_sha256 = sha256(await readFile(binary));
@@ -167,7 +169,7 @@ await writeFile(path.join(vault, nDelete.path), `${fmBlock(nDelete.node_id, '删
 const nConflict = cliNote('冲突笔记', '03-Knowledge', '# 冲突笔记\n\n服务器初始版本。\n');
 await writeFile(path.join(vault, nConflict.path), `${fmBlock(nConflict.node_id, '冲突笔记')}# 冲突笔记\n\n服务器初始版本。\n`);
 const nLink = cliNote('链接测试', '03-Knowledge', '# 链接测试\n\n占位。\n');
-await writeFile(path.join(vault, nLink.path), `${fmBlock(nLink.node_id, '链接测试')}# 链接测试\n\n[[03-Knowledge/Alpha/Beta/未命名笔记|未命名]]\n`);
+await writeFile(path.join(vault, nLink.path), `${fmBlock(nLink.node_id, '链接测试')}# 链接测试\n\n[关联阅读](关系笔记.md)\n\n[[03-Knowledge/Alpha/Beta/未命名笔记|未命名]]\n`);
 const nProtected = cliNote('文件操作笔记', '00-Inbox', '# 文件操作笔记\n\n用于重命名与移动。\n');
 for (const fileName of ['diagram.png', 'manual-zh.pdf', 'scanned.pdf', 'notes-zh.txt', 'plan.docx']) {
   const out = runCli(['mindspace', 'assets', 'import', path.join(fixturesDir, fileName), '--vault', vault, '--state', state, '--json'], { allowFailure: true });
@@ -230,7 +232,7 @@ function attachPage(win, label) {
   return win;
 }
 async function launchApp() {
-  const env = { ...process.env, LEVELER_HOME: home, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '120', LEVELER_BINARY: binary };
+  const env = { ...homeEnv, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '20', LEVELER_BINARY: binary };
   delete env.LEVELER_DESKTOP_EXE;
   app = await electron.launch(desktopLaunchOptions({ root, profile, env }));
   const win = await app.firstWindow();
@@ -270,17 +272,17 @@ async function shot(name) {
 async function waitWorkspaceStatus() {
   await page.waitForFunction(() => {
     const tree = document.querySelector('.ms-explorer-scroll');
-    return tree && [...tree.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('03-Knowledge'));
+    return Boolean(tree?.querySelector('.ms-dir-row[title*="03-Knowledge"]'));
   }, null, { timeout: 25000 });
 }
-async function ensureDirExpanded(name, { nested = false } = {}) {
-  const selector = nested ? '.ms-tree-row' : '.ms-tree-row.ms-dir-row';
-  const row = page.locator(selector).filter({ hasText: name }).first();
+async function ensureDirExpanded(name) {
+  const row = page.locator('.ms-dir-row[title*="' + name + '"]').first();
   await row.waitFor({ timeout: 15000 });
   const expanded = await row.getAttribute('aria-expanded');
-  if (expanded !== 'true') { await row.click(); await sleep(200); }
+  if (expanded !== 'true') await row.click();
+  await page.waitForFunction(dir => document.querySelector('.ms-dir-row[title*="' + dir + '"]')?.getAttribute('aria-expanded') === 'true', name);
 }
-async function openNoteFromExplorer(directory, title, mode = 'edit') {
+async function openNoteFromExplorer(directory, title, mode = null) {
   if (directory) await ensureDirExpanded(directory);
   const row = page.locator('.ms-explorer-scroll .ms-tree-row').filter({ hasText: title }).first();
   await row.waitFor({ timeout: 15000 });
@@ -292,7 +294,6 @@ async function openNoteFromExplorer(directory, title, mode = 'edit') {
     if (heading && heading.textContent.includes(expected)) return true;
     return (article.querySelector('.cm-content')?.innerText ?? '').includes(expected);
   }, title, { timeout: 20000 });
-  await sleep(260);
   if (mode) {
     const label = mode === 'read' ? '阅读' : (mode === 'source' ? '源码' : '编辑');
     await clickMode(label);
@@ -305,9 +306,14 @@ async function clickTab(titlePart) {
 }
 async function clickMode(label) {
   await page.locator('.ms-mode-btn').filter({ hasText: new RegExp(`^${label}$`) }).click();
-  await sleep(320);
+  await page.waitForFunction(expected => {
+    const article = document.querySelector('.ms-note-view');
+    if (!article || document.querySelector('.ms-mode-btn.active')?.textContent !== expected) return false;
+    if (expected === '阅读') return article.dataset.mode === 'read' && !article.querySelector('.cm-editor');
+    return Boolean(article.querySelector('.cm-content'));
+  }, label);
 }
-async function waitSaved(nodeId) {
+async function waitSaved() {
   await page.waitForFunction(() => {
     const pill = document.querySelector('.ms-save-label');
     return pill && pill.dataset.saveStatus === 'saved';
@@ -322,8 +328,28 @@ async function openProperties() {
   }
 }
 async function readFileText(relPath) { return readFile(path.join(vault, relPath), 'utf8'); }
-async function clipboardText() { return app.evaluate(({ clipboard }) => clipboard.readText()); }
-function clearClipboard() { return app.evaluate(({ clipboard }) => clipboard.writeText('')); }
+// Exercise the real UI, preload and Main IPC without touching the user's
+// pasteboard. Only the OS write at the very end is replaced in this fixture.
+async function captureDraftCopy() {
+  await app.evaluate(({ clipboard }) => {
+    const original = clipboard.writeText;
+    const capture = text => { globalThis.v13DraftCopy = text; };
+    clipboard.writeText = capture;
+    if (clipboard.writeText !== capture) throw new Error('Could not isolate clipboard writes');
+    globalThis.v13RestoreClipboard = () => {
+      clipboard.writeText = original;
+      delete globalThis.v13DraftCopy;
+      delete globalThis.v13RestoreClipboard;
+    };
+  });
+  try {
+    await page.locator('.ms-conflict button').filter({ hasText: '复制本地草稿' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent === '已复制本地草稿');
+    return await app.evaluate(() => globalThis.v13DraftCopy);
+  } finally {
+    await app.evaluate(() => globalThis.v13RestoreClipboard());
+  }
+}
 
 
 async function waitDirty(timeout = 8000) {
@@ -389,8 +415,84 @@ try {
     { windows: 2 });
 
   // ============================================== Scenario A: normal editing
+  mark('scenario-a-fast-navigation');
+  await openNoteFromExplorer('03-Knowledge', '链接测试');
+  const linkInitial = await readFileText(nLink.path);
+  record('a_existing_note_defaults_to_reading',
+    await page.locator('.ms-note-view[data-mode="read"] .ms-doc-body').isVisible()
+      && await page.locator('.ms-note-view .cm-editor').count() === 0);
+  await clickMode('编辑');
+  await page.locator('.ms-note-view .cm-content').click();
+  await page.keyboard.press('Meta+ArrowDown');
+  const marker = 'QUICK_NAVIGATION_V13';
+  const start = Date.now();
+  await page.keyboard.insertText(' ' + marker);
+  await waitDirty();
+  await page.keyboard.press('Meta+e');
+  const readingBefore = await page.locator('.ms-note-view[data-mode="read"]').innerText({ timeout: 900 });
+  await page.keyboard.press('Alt+ArrowLeft');
+  const leftNote = await page.locator('.ms-note-view').count() === 0;
+  await page.keyboard.press('Alt+ArrowRight');
+  const readingAfter = await page.evaluate(() => ({
+    id: document.querySelector('.ms-note-view')?.dataset.nodeId,
+    mode: document.querySelector('.ms-note-view')?.dataset.mode,
+    text: document.querySelector('.ms-note-view')?.innerText ?? '',
+    status: document.querySelector('.ms-save-label')?.dataset.saveStatus,
+  }));
+  const elapsed = Date.now() - start;
+  record('a_reading_back_forward_preserves_unsaved_text_before_autosave',
+    leftNote && readingBefore.includes(marker) && readingAfter.id === nLink.node_id
+      && readingAfter.mode === 'read' && readingAfter.text.includes(marker) && readingAfter.status === 'dirty'
+      && elapsed < 900 && await readFileText(nLink.path) === linkInitial,
+    { leftNote, status: readingAfter.status, mode: readingAfter.mode, elapsed });
+  await page.keyboard.press('Meta+e');
+  await waitSaved();
+  const afterNavigation = await readFileText(nLink.path);
+  record('a_navigation_autosave_commits_once_and_editor_agrees_with_disk',
+    afterNavigation.split(marker).length === 2
+      && JSON.stringify(managedSnapshot(afterNavigation)) === JSON.stringify(managedSnapshot(linkInitial))
+      && (await page.locator('.ms-note-view .cm-content').innerText()).includes(marker));
+
+  mark('scenario-a-close-during-autosave-delay');
+  const closeDialog = page.locator('dialog.ms-close-dialog');
+  async function editThenClose(text) {
+    await page.locator('.ms-note-view .cm-content').click();
+    await page.keyboard.press('Meta+ArrowDown');
+    await page.keyboard.insertText(' ' + text);
+    await waitDirty();
+    await page.locator('.ms-tab.active .ms-tab-close').click();
+    await closeDialog.waitFor({ state: 'visible' });
+    // Leave the decision open past the entire 900 ms autosave delay.
+    await sleep(1200);
+  }
+  await editThenClose('CANCEL_CLOSE_V13');
+  record('a_close_prompt_pauses_autosave_until_a_decision',
+    await readFileText(nLink.path) === afterNavigation
+      && await page.locator('.ms-save-label').getAttribute('data-save-status') === 'dirty');
+  await page.keyboard.press('Escape');
+  await closeDialog.waitFor({ state: 'detached' });
+  await waitSaved();
+  const afterEscape = await readFileText(nLink.path);
+  record('a_cancel_close_resumes_pending_autosave', afterEscape.split('CANCEL_CLOSE_V13').length === 2);
+  await editThenClose('DISCARD_CLOSE_V13');
+  await closeDialog.getByRole('button', { name: '放弃修改并关闭' }).click();
+  await closeDialog.waitFor({ state: 'detached' });
+  await openNoteFromExplorer('03-Knowledge', '链接测试', 'edit');
+  await sleep(1000);
+  record('a_discard_after_autosave_deadline_does_not_change_disk_or_editor',
+    await readFileText(nLink.path) === afterEscape
+      && !(await page.locator('.ms-note-view .cm-content').innerText()).includes('DISCARD_CLOSE_V13'));
+
+  await page.locator('.cm-lp-link[data-href="关系笔记.md"]').click({ timeout: 4000 });
+  const linkedArticle = page.locator('.ms-note-view[data-node-id="' + nRelations.node_id + '"]');
+  await linkedArticle.waitFor({ timeout: 4000 });
+  record('a_relative_link_from_editor_opens_existing_note_in_reading',
+    await linkedArticle.getAttribute('data-mode') === 'read' && await linkedArticle.locator('.ms-doc-body').isVisible());
+
   mark('scenario-a-reading-properties-no-metadata');
-  await openNoteFromExplorer('03-Knowledge', '关系笔记', null);
+  // The relative link has already opened this note. Reopening it would
+  // schedule a second read while the properties panel is being expanded.
+  await openProperties();
   const readState = await page.evaluate(() => {
     const article = document.querySelector('.ms-note-view');
     const details = article?.querySelector('.ms-properties');
@@ -515,6 +617,8 @@ try {
   // ============================================== Source Mode protection
   mark('scenario-a-source-mode-protection');
   await clickMode('源码');
+  // CodeMirror measures its visible ranges again after hiding managed rows.
+  await page.waitForFunction(() => document.querySelector('.ms-note-view .cm-content')?.innerText.includes('BODY_V13'));
   const sourceState = await page.evaluate(() => {
     const hidden = [...document.querySelectorAll('.ms-note-view .cm-line.cm-src-hidden-managed')];
     const article = document.querySelector('.ms-note-view');
@@ -747,9 +851,7 @@ try {
       && !reopenedConflict.text.includes('mkp_'),
     reopenedConflict);
 
-  await page.locator('.ms-conflict button').filter({ hasText: '复制本地草稿' }).click();
-  await sleep(250);
-  const copiedDraft = await clipboardText();
+  const copiedDraft = await captureDraftCopy();
   record('b_conflict_copy_local_draft', copiedDraft.includes('LOCALDRAFT_V13'), copiedDraft.slice(-60));
   await page.locator('.ms-conflict button').filter({ hasText: '重新加载服务器版本' }).click();
   const conflictDialog = page.locator('dialog.confirm-modal');
@@ -924,7 +1026,20 @@ try {
   record('d_delete_feedback_success_and_restore_available',
     deleteToast.includes('已移到 Vault 回收站') && deleteToast.includes('不是 Forget') && deleteToast.includes('恢复最近删除'),
     deleteToast);
+  await page.waitForFunction(() => ![...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('删除反馈笔记')));
   await page.locator('.ms-restore-deleted').click();
+  const restoreFeedback = await page.waitForFunction(() => {
+    if (document.querySelector('.toast-text')?.textContent.includes('已从回收站恢复')) return 'restored';
+    const banner = document.querySelector('.ms-banner-host')?.innerText ?? '';
+    if (banner.includes('知识服务正忙') && banner.includes('回收站条目仍保留')) return 'busy';
+    return false;
+  }, null, { timeout: 20000 });
+  if (await restoreFeedback.jsonValue() === 'busy') {
+    // Only retry a confirmed busy rejection with the original item still in trash.
+    record('d_busy_restore_retains_retryable_trash_entry', !await exists(path.join(vault, nDelete.path))
+      && await page.locator('.ms-restore-deleted').isEnabled());
+    await page.locator('.ms-restore-deleted').click();
+  }
   await page.waitForFunction(() => (document.querySelector('.toast-text')?.textContent ?? '').includes('已从回收站恢复'), null, { timeout: 20000 });
   await page.waitForFunction(() => [...document.querySelectorAll('.ms-tree-row')].some(row => row.textContent.includes('删除反馈笔记')), null, { timeout: 15000 });
   record('d_restore_feedback_success_and_file_restored',
@@ -932,7 +1047,7 @@ try {
     {});
 
   mark('scenario-d-ocr-success-and-failure');
-  await page.locator('.ms-tree-row.ms-dir-row').filter({ hasText: '04-Resources' }).first().click();
+  await ensureDirExpanded('04-Resources');
   await sleep(600);
   // Reader regression: image, PDF, TXT and DOCX still open through real viewers.
   for (const [file, check] of [
@@ -1085,7 +1200,7 @@ try {
 
   // ============================================== Scenario E: visual + layout
   mark('scenario-e-responsive-visual');
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="知识空间工作区"]').click();
   await sleep(300);
   await openNoteFromExplorer('03-Knowledge', '关系笔记', 'edit');
   const layoutChecks = [];
@@ -1128,6 +1243,40 @@ try {
   await setTheme('dark');
   await shot('v13-properties-edit-dark-1280');
   await setTheme('light');
+
+  mark('scenario-b-unavailable-draft');
+  await page.close();
+  // Seed the isolated profile as if an unsaved tab's note disappeared
+  // before the next launch. The host must still authorize this Space.
+  const localDraft = fmBlock(REL_TARGET, '待恢复', 'author: "张三"') + '# 待恢复\n\nDRAFT_RECOVERY_V13\n';
+  await chatPage.evaluate(({ spaceId, id, draft }) => {
+    const key = 'codeleveler.mindspace.workspace.v1.space:' + spaceId;
+    const activeKey = 'note:' + id;
+    localStorage.setItem(key, JSON.stringify({
+      spaceId, activeKey,
+      tabs: [{ key: activeKey, type: 'note', id, title: '待恢复' }],
+      drafts: [{ nodeId: id, draft, savedContent: '', baseHash: 'initial', baseRevision: 'r1' }],
+    }));
+  }, { spaceId, id: REL_TARGET, draft: localDraft });
+  page = await waitNewWindow(() => chatPage.locator('#nav-knowledge').click(), 'mindspace-recover');
+  const recovered = page.getByRole('textbox', { name: '本地未保存草稿' });
+  await recovered.waitFor({ timeout: 6000 });
+  await page.getByRole('button', { name: '全选草稿' }).click();
+  const projection = await recovered.evaluate(input => ({
+    readOnly: input.readOnly, selected: input.selectionStart === 0 && input.selectionEnd === input.value.length,
+    focused: document.activeElement === input,
+    value: input.value,
+  }));
+  record('b_unavailable_draft_remains_selectable_read_only_without_managed_fields',
+    projection.readOnly && projection.selected && projection.focused
+      && !projection.value.includes('mkp_') && projection.value.includes('DRAFT_RECOVERY_V13')
+      && projection.value.includes('author:') && await page.locator('.ms-note-view .cm-editor').count() === 0,
+    projection);
+  const previousDraftBox = await recovered.elementHandle();
+  await page.getByRole('button', { name: '重新读取', exact: true }).click();
+  await previousDraftBox.waitForElementState('hidden', { timeout: 6000 });
+  await recovered.waitFor({ timeout: 6000 });
+  record('b_read_failure_retry_keeps_recovered_draft', await recovered.inputValue() === projection.value);
 
   // Final integrity and renderer errors.
   const finalReconcile = runCli(['mindspace', 'reconcile', '--vault', vault, '--state', state, '--json']);

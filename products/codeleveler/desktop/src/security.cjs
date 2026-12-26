@@ -197,7 +197,8 @@ function validMindspaceCommand(command){
       return msPage(command,[],['directory'])
         && msOptional(command,'directory',msDirectory);
     case 'read_mind_space_node':
-      return msBase(command,['node_id'],['max_content_bytes'])
+      return msBase(command,['node_id'],['max_content_bytes','links_offset'])
+        && msOptional(command,'links_offset',value=>Number.isInteger(value)&&value>=0&&value<=0xffffffff)
         && msId(command.node_id)
         && msOptional(command,'max_content_bytes',value=>Number.isInteger(value)&&value>=1&&value<=256*1024);
     case 'read_mind_space_revision':

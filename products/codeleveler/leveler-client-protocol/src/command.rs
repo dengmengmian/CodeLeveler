@@ -964,6 +964,9 @@ pub enum ClientCommand {
         node_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_content_bytes: Option<u32>,
+        /// Zero-based offset into both ordered lists of distinct note links.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links_offset: Option<u32>,
     },
     /// Read one historical revision's bounded Markdown content. Answered by
     /// [`crate::RuntimeEvent::MindSpaceRevisionLoaded`].

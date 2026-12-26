@@ -3,9 +3,7 @@ mod common;
 use std::time::Duration;
 
 use leveler_mindspace::error::MindSpaceError;
-use leveler_mindspace::files::{
-    create_directory, delete_directory, delete_node, rename_node,
-};
+use leveler_mindspace::files::{create_directory, delete_directory, delete_node, rename_node};
 use leveler_mindspace::user::{UserNoteDraft, create_user_note};
 use leveler_mindspace::{SearchOptions, model::now_utc_rfc3339};
 
@@ -64,22 +62,20 @@ fn file_operations_respect_a_held_scope_lease() {
     );
     assert!(file.is_file(), "the file was moved despite the held lease");
 
-    let rename = rename_node(
-        &service,
-        &node_id,
-        "Renamed",
-        None,
-        None,
-        &principal,
-        None,
-    );
+    let rename = rename_node(&service, &node_id, "Renamed", None, None, &principal, None);
     assert!(
         matches!(rename, Err(MindSpaceError::Busy(_))),
         "rename_node must refuse while the scope lease is held: {rename:?}"
     );
-    assert!(file.is_file(), "the file was renamed despite the held lease");
     assert!(
-        !fx.config.vault_path.join("03-Knowledge/Renamed.md").exists(),
+        file.is_file(),
+        "the file was renamed despite the held lease"
+    );
+    assert!(
+        !fx.config
+            .vault_path
+            .join("03-Knowledge/Renamed.md")
+            .exists(),
         "a renamed file appeared despite the held lease"
     );
 

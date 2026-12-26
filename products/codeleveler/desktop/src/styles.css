@@ -4812,7 +4812,8 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 
 
 .ms-shell {
-  --ms-rail-width: 62px;
+  --ms-ink: #7356ba;
+  --ms-rail-width: 56px;
   --ms-explorer-width: 254px;
   --ms-inspector-width: 290px;
   height: 100%;
@@ -5217,34 +5218,36 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .ms-conflict-side .ms-raw { max-height: 220px; }
 
 /* -------------------------------------------------------------------- home */
-.ms-home-view { max-width: 1000px; margin: 0 auto; padding: 52px 44px 80px; }
-.ms-home-title { font-size: 34px; line-height: 1.25; letter-spacing: -1px; font-weight: 690; margin: 6px 0 10px; }
-.ms-home-desc { font-size: 13px; color: var(--text-secondary); margin: 0 0 32px; max-width: 640px; line-height: 1.7; }
-.ms-home-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 22px; align-items: start; }
-.ms-home-card { border: 1px solid var(--border-l2); border-radius: 12px; padding: 18px 19px; background: var(--bg-base); min-width: 0; }
-.ms-home-card h3 { font-size: 13px; margin: 0 0 13px; font-weight: 650; }
-.ms-home-meta { grid-column: 1 / -1; }
-.ms-home-meta p { margin: 0 0 5px; overflow-wrap: anywhere; }
-.ms-recent-link {
-  display: flex; align-items: center; gap: 10px; padding: 10px 3px; border-bottom: 1px solid var(--border-l1);
-  width: 100%; text-align: left; color: var(--text-primary);
+/* A single reading column keeps the last position and outstanding edits
+   ahead of counts, even in a narrow window. */
+.ms-home-view {
+  width: min(100%, 820px); margin-inline: auto; padding: clamp(32px, 6vh, 72px) clamp(24px, 5vw, 56px) 64px;
 }
-.ms-recent-link:last-of-type { border-bottom: 0; }
-.ms-recent-link:hover { background: var(--hover); }
-.ms-recent-link svg { color: var(--text-tertiary); flex: none; }
-.ms-recent-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.ms-recent-title { font-size: 12px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ms-recent-path { font-size: 10px; color: var(--text-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ms-recent-link small { margin-left: auto; color: var(--text-caption); font-size: 10px; flex: none; }
-.ms-home-stat {
-  width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 8px 0;
-  border-bottom: 1px solid var(--border-l1); color: var(--text-secondary); font-size: 12px; text-align: left;
+.ms-home-head { margin-bottom: 32px; }
+.ms-home-title { margin: 0 0 8px; font-size: 29px; line-height: 1.3; font-weight: 660; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.ms-home-counts { color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ms-home-section { min-width: 0; margin-top: 28px; }
+.ms-home-section h2 {
+  margin: 0 0 6px; padding-block: 8px; border-bottom: 1px solid var(--border-l2);
+  display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; color: var(--text-secondary);
 }
-.ms-home-stat b { font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.ms-home-stat-action:hover { color: var(--text-primary); }
-.ms-home-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
-.ms-home-actions .button { display: inline-flex; align-items: center; gap: 5px; }
-/* First run and storage settings share the same create/open dialog. */
+.ms-home-section :is(.ms-recent-link, .ms-home-review) {
+  width: calc(100% + 20px); display: flex; align-items: center; gap: 11px; text-align: left;
+  padding: 10px; margin-inline: -10px; min-height: 45px; border-radius: 7px;
+}
+.ms-home-section button:hover { background: var(--hover); }
+.ms-home-section svg { color: var(--text-tertiary); flex: none; }
+.ms-home-section button:hover svg { color: var(--ms-ink); }
+.ms-recent-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.ms-recent-title, .ms-recent-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-recent-title { font-size: 14px; line-height: 1.45; font-weight: 530; }
+.ms-recent-path { font-size: 11.5px; line-height: 1.4; color: var(--text-tertiary); }
+.ms-recent-link small, .ms-home-review strong { margin-left: auto; font-size: 11.5px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; flex: none; }
+.ms-home-section .ms-home-pending { color: var(--warning); }
+.ms-home-empty { padding-block: 40px; }
+.ms-home-empty h2 { font-size: 18px; }
+.ms-home-empty p { color: var(--text-secondary); }
+.ms-home-empty .button { display: inline-flex; align-items: center; gap: 6px; margin: 10px 10px 0 0; }
 .ms-home-view:has(.ms-setup) { min-height: 100%; display: grid; place-items: center; }
 .ms-setup { text-align: center; }
 .ms-setup-mark {
@@ -5539,7 +5542,6 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
     width: min(300px, 82vw); min-width: 0; box-shadow: var(--panel-shadow);
   }
   .ms-document { padding-left: 40px; padding-right: 40px; }
-  .ms-home-grid { gap: 14px; }
   .ms-graph-help { display: none; }
 }
 @media (max-width: 840px) {
@@ -5553,7 +5555,6 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
   .ms-document { padding: 30px 22px 64px; }
   .ms-doc-title { font-size: 26px; }
   .ms-home-view { padding: 30px 22px 56px; }
-  .ms-home-grid { grid-template-columns: 1fr; }
   .ms-asset-split { grid-template-columns: 1fr; height: auto; }
   .ms-ocr-host { border-top: 1px solid var(--border-l2); max-height: 520px; }
   .ms-pdf-main { border-right: 0; }
@@ -5577,10 +5578,6 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .ms-explorer-action svg { color: var(--text-tertiary); }
 
 /* UX refinement: calmer reader/graph/review/home controls and embedded maintenance layout. */
-.ms-home-layout { display: grid; grid-template-columns: 1.4fr 1fr; gap: 22px; align-items: start; }
-.ms-home-overview { min-width: 0; }
-.ms-home-stat { cursor: default; }
-.ms-home-view .ms-recent-link:last-of-type { border-bottom: 0; }
 .ms-asset-single { grid-template-columns: 1fr !important; }
 .ms-asset-head .ms-asset-title-wrap { min-width: 0; max-width: 100%; }
 .ms-asset-actions { flex: none; }
@@ -5617,10 +5614,8 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 .knowledge-embedded .knowledge-kv-value { text-align: left; max-width: 100%; overflow-wrap: anywhere; }
 .knowledge-embedded .knowledge-card p { max-width: 760px; }
 @media (max-width: 1100px) {
-  .ms-home-layout { grid-template-columns: 1fr; gap: 14px; }
 }
 @media (max-width: 840px) {
-  .ms-home-layout { grid-template-columns: 1fr; }
   .ms-graph-help-pop { width: 200px; }
 }
 
@@ -6079,14 +6074,6 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-explorer-tab.active { background: var(--bg-base); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
 .ms-section-action { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--text-tertiary); background: transparent; border: 0; cursor: pointer; }
 .ms-section-action:hover { background: var(--hover); color: var(--text-primary); }
-.ms-home-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
-.ms-home-head .ms-home-title { margin: 0; }
-.ms-home-quick { display: flex; align-items: center; gap: 8px; }
-.ms-home-quick button { display: inline-flex; align-items: center; gap: 5px; }
-.ms-home-stat-btn { width: 100%; border: 0; background: transparent; cursor: pointer; border-radius: 7px; padding: 8px 6px; transition: background var(--duration-fast) var(--ease); text-align: left; }
-.ms-home-stat-btn:hover { background: var(--hover); }
-.ms-home-stat-right { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.ms-home-stat-arrow { color: var(--text-caption); font-weight: 400; font-size: 14px; }
 .ms-toc-pill { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border: 1px solid var(--border-l3); border-radius: 999px; background: var(--bg-module); color: var(--text-secondary); font-size: 12px; font-weight: 550; cursor: pointer; }
 .ms-toc-pill:hover { color: var(--text-primary); border-color: var(--border-l4); background: var(--hover); }
 .md-anchor-btn { min-width: 24px !important; min-height: 24px !important; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; }
@@ -6342,3 +6329,86 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .ms-graph-view .ms-graph-pan .ms-graph-svg { width: 100%; height: 100%; display: block; }
 .ms-graph-view .ms-graph-stage.ms-dragging .ms-gnode,
 .ms-graph-view .ms-graph-stage.ms-dragging .ms-gedge { pointer-events: none !important; }
+
+/* MindSpace reading, navigation and distraction-free canvas. */
+:root[data-theme="dark"] .ms-shell { --ms-ink: #bbacf6; }
+.ms-shell .ms-rail-btn { width: 41px; border-radius: 8px; }
+.ms-shell .ms-tree-row {
+  font-size: 13px; line-height: 1.45; padding-block: 5px; min-height: 30px;
+  color: var(--text-secondary); gap: 7px; border-radius: 6px;
+}
+.ms-shell .ms-tree-row:hover { color: var(--text-primary); }
+.ms-shell .ms-tree-row.active, .ms-shell .ms-search-row[aria-current="true"] {
+  background: color-mix(in srgb, var(--ms-ink) 10%, transparent);
+  color: var(--text-primary); font-weight: 550;
+}
+.ms-tree-row.active svg, .ms-dir-row[aria-expanded="true"] .ms-tree-chevron { color: var(--ms-ink); }
+.ms-explorer-scroll .ms-row-count { font-size: 11px; color: var(--text-tertiary); }
+.ms-shell .ms-search-more { margin: 5px 8px 9px; color: var(--ms-ink); }
+.ms-shell .ms-search-status { color: var(--text-secondary); padding: 6px 8px; }
+.ms-shell .ms-search-snippet { line-height: 1.6; overflow-wrap: anywhere; font-size: 12px; }
+.ms-shell .ms-search-row { margin: 2px 0; padding-block: 9px; }
+.ms-shell .ms-related-entity { border: 0; border-radius: 6px; margin-bottom: 6px; }
+.ms-related-entity .ms-related-open { padding-inline: 7px; }
+.ms-related-entity .ms-related-relations { padding: 0; }
+.ms-related-entity .ms-related-details { border: 0; padding: 0 7px 7px 30px; }
+.ms-related-entity .ms-related-details summary {
+  display: flex; align-items: center; gap: 4px; padding: 1px 0; font-size: 11px;
+}
+.ms-related-entity .ms-related-details summary::before { content: none; }
+.ms-related-entity .ms-related-details[open] summary > svg { transform: rotate(90deg); }
+.ms-related-entity .ms-related-rel-wikilink:not(.ms-related-rel-unresolved) {
+  font-size: 11px; background: transparent; color: var(--ms-ink); border: 0; padding: 0;
+}
+.ms-related-entity .ms-item-title { font-weight: 550; color: var(--text-primary); }
+.ms-related-entity .ms-item-desc {
+  font-size: 11px; color: var(--text-tertiary); line-height: 1.55;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.ms-related-open:is(:focus-visible,:hover) .ms-item-desc { white-space: normal; overflow-wrap: anywhere; }
+.ms-shell .ms-tabs-bar { height: 36px; background: var(--bg-module); }
+.ms-shell .ms-tab { font-size: 12px; font-weight: 450; }
+.ms-shell .ms-tab.active { border-color: transparent; color: var(--text-primary); }
+.ms-shell .ms-tab.active svg { color: var(--ms-ink); }
+.ms-shell[data-page="home"] .ms-tabs-bar:not(:has(.ms-tab:nth-child(2))) { display: none; }
+.ms-shell[data-page="home"] .ms-crumb { display: none; }
+.ms-shell[data-page="home"] .ms-crumb-sep { display: none; }
+.ms-shell .ms-doc-body, .ms-shell .ms-editor-host .cm-content { font-size: 15.5px; line-height: 1.8; }
+.ms-document .ms-doc-title { font-size: clamp(25px, 2.3vw, 31px); line-height: 1.34; letter-spacing: -.025em; margin-bottom: 20px; }
+.ms-document .ms-doc-body :is(h2,h3) { line-height: 1.45; margin: 1.5em 0 .55em; border-bottom: 0; padding-bottom: 0; }
+.ms-document .ms-doc-body p { margin: .9em 0; }
+.ms-document .ms-doc-body li { margin-block: .18em; }
+.ms-document .ms-doc-body :is(a,.md-link):not(.md-missing-link,.md-broken-link,.md-rejected-link) {
+  color: var(--ms-ink); text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--ms-ink) 50%, transparent);
+}
+.ms-document .ms-doc-body blockquote { border-left-color: color-mix(in srgb, var(--ms-ink) 54%, transparent); }
+.ms-shell .ms-setup-status { display: flex; gap: 18px; align-items: center; justify-content: center; }
+.ms-setup-status button { font-size: 12px; color: var(--text-secondary); }
+.ms-shell .ms-note-view { padding-top: clamp(26px, 5vh, 56px); }
+.ms-shell .ms-statusbar { min-height: 24px; font-size: 11px; border-color: var(--border-l1); }
+.ms-shell .ms-statusbar .ms-chrome-right:has(.ms-conn-ok) { color: var(--text-tertiary); }
+.ms-shell.ms-focused :is(.ms-sidebar,.ms-tabs-bar,.ms-inspector,.ms-crumb,.ms-crumb-sep),
+.ms-shell.ms-focused .ms-statusbar:not(:has(.ms-conn-error)) { display: none; }
+.ms-shell.ms-focused .ms-body { margin: 0; border-radius: 0; box-shadow: none; }
+.ms-shell.ms-focused .ms-toolbar { margin: 0; height: 46px; padding-inline: 12px; }
+:root[data-platform="darwin"] .ms-shell.ms-focused .ms-toolbar { margin-left: 82px; }
+.ms-focused .ms-crumb-current { font-size: 13px; font-weight: 500; }
+.ms-focused .ms-note-view { padding-top: clamp(40px, 7vh, 88px); }
+.ms-focused .ms-graph-view .ms-graph-settings:not(:has(details[open])) { width: min(222px, calc(100% - 24px)); }
+.ms-focused .ms-graph-view .ms-graph-footer { min-height: 30px; }
+@media (min-width: 850px) {
+  .ms-focused .ms-graph-view .ms-graph-toolbar {
+    position: fixed; top: 0; right: 52px; height: 46px; padding: 0; z-index: 92;
+    -webkit-app-region: no-drag;
+  }
+  .ms-focused .ms-graph-view .ms-graph-search-results { inset-inline: auto 0; }
+  .ms-focused .ms-graph-view .ms-graph-search:not(:focus-within,:hover) { color: var(--text-secondary); }
+}
+.ms-focused .ms-graph-view[data-sampled="false"]:not(:hover):not(:focus-within) .ms-graph-zoom { opacity: .5; }
+@media (max-width: 1120px) {
+  .ms-toolbar { padding-inline: 9px; gap: 4px; }
+  .ms-toolbar-right { gap: 3px; }
+  .ms-crumb, .ms-crumb-sep { display: none; }
+  .ms-toolbar .ms-mode-switch button { padding-inline: 7px; }
+}

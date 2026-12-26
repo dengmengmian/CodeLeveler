@@ -733,33 +733,32 @@ impl MindSpaceService {
 
     pub fn search(&self, query: &str, options: &SearchOptions) -> MindSpaceResult<SearchResponse> {
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
-        let mut response = index.search(
-            &self.space.space_id,
+        let space = &self.space.space_id;
+        let policy = match self.space.default_policy_id.as_deref() {
+            Some(id) => self.state.get_access_policy(id)?,
+            None => None,
+        };
+        index.search_filtered(
+            space,
             query,
-            options.limit,
-            options.offset,
+            (options.limit, options.offset),
             options.include_archived,
             options.statuses.as_deref(),
-        )?;
-        let mut filtered = Vec::with_capacity(response.results.len());
-        let mut removed = false;
-        for hit in response.results {
-            match self.state.get_node(&self.space.space_id, &hit.node_id)? {
-                Some(node)
-                    if node.status != NodeStatus::Deleted
-                        && node.content_hash == hit.content_hash
-                        && self.access_allowed("read", Some(&node.path)) =>
-                {
-                    filtered.push(hit);
-                }
-                _ => removed = true,
-            }
-        }
-        response.results = filtered;
-        if removed {
-            response.truncated = true;
-        }
-        Ok(response)
+            |batch| {
+                let ids: Vec<_> = batch.iter().map(|hit| hit.node_id.as_str()).collect();
+                let versions = self.state.search_node_versions(space, &ids)?;
+                batch.retain(|hit| {
+                    versions.get(&hit.node_id).is_some_and(|(path, hash)| {
+                        *hash == hit.content_hash
+                            && *path == hit.path
+                            && policy.as_ref().is_some_and(|policy| {
+                                policy.allows(&self.principal_id, "read", Some(path))
+                            })
+                    })
+                });
+                Ok(())
+            },
+        )
     }
 
     /// Bounded, read-only knowledge recall for a session prompt.

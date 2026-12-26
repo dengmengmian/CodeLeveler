@@ -10,6 +10,8 @@ import {
   buildLocalGraph, edgeCategory, filterGraph, formatCount, nodeTypeLabel,
   relationTypeLabel, shortId, uniqueNodeTypes, uniqueRelationTypes,
 } from './store.mjs';
+import { linksOffset, noteWikilink } from './links.mjs';
+import { restoreCamera, saveCamera } from './graph-state.mjs';
 import { localizeRuntimeError } from './errors.mjs';
 import { appendTechnicalDetail } from './error-view.mjs';
 import { computeGraphLayout, createLayoutInput } from './graph-layout.mjs';
@@ -251,7 +253,13 @@ export function renderGraphView(ws, host) {
   let selectedNodeId = state.selectedNodeId ?? null;
   let selectedEdgeId = state.selectedEdgeId ?? null;
   let hoveredId = null;
-  let searchQuery = '';
+  // Capture the key at mount. A scope switch mutates workspace state before
+  // the previous graph controller is torn down.
+  const viewKey = state.scope === 'local' ? 'local:' + state.focusId : 'global';
+  const savedView = state.views?.get(viewKey);
+  let searchQuery = savedView?.query ?? '';
+  let manualCamera = false;
+  let activeSignature = null;
   let searchSeq = 0;
   let externalSearch = { query: '', loading: false, error: null, items: [] };
   let stageSize = { width: 960, height: 580 };
@@ -317,22 +325,10 @@ export function renderGraphView(ws, host) {
     const focusId = state.focusId || state.selectedNodeId || ws.state.lastNoteId || null;
     if (!focusId) return { full: { nodes: [], edges: [] }, base, focusId: null, detail: null };
     const detail = state.details?.get?.(focusId) ?? state.details?.[focusId] ?? null;
-    const neighborSummaries = state.neighborSummaries;
-    const extraEdges = state.localExtraEdges?.get?.(focusId);
-    let localBase = base;
-    if (neighborSummaries?.size || extraEdges?.size) {
-      const nodes = [...(base.nodes ?? [])];
-      const known = new Set(nodes.map(node => node.node_id));
-      for (const node of neighborSummaries?.values?.() ?? []) {
-        if (!known.has(node.node_id)) { known.add(node.node_id); nodes.push(node); }
-      }
-      const edges = [...(base.edges ?? [])];
-      const edgeIds = new Set(edges.map(edge => edge.edge_id));
-      for (const edge of extraEdges?.values?.() ?? []) {
-        if (!edgeIds.has(edge.edge_id)) { edgeIds.add(edge.edge_id); edges.push(edge); }
-      }
-      localBase = { ...base, nodes, edges };
-    }
+    const summaries = state.neighborSummaries;
+    const localBase = summaries?.size
+      ? { ...base, nodes: [...summaries.values(), ...base.nodes] }
+      : base;
     const local = buildLocalGraph(localBase, focusId, detail, assetLookup, settings.localDepth);
     return { full: local, base, focusId, detail };
   }
@@ -722,7 +718,14 @@ export function renderGraphView(ws, host) {
     refreshBaseRadii();
   }
 
+  function applyCamera(snapshot) {
+    if (!snapshot) return;
+    ({ panX, panY, zoom: forceZoom } = restoreCamera(stageSize, snapshot, fitZoom));
+    manualCamera = true;
+  }
+
   function zoomBy(factor, anchorX = stageSize.width / 2, anchorY = stageSize.height / 2) {
+    manualCamera = true;
     const oldZoom = forceZoom;
     const nextZoom = Math.max(0.006, Math.min(4.0, fitZoom * 9, oldZoom * factor));
     const worldX = (anchorX - panX) / oldZoom;
@@ -735,6 +738,7 @@ export function renderGraphView(ws, host) {
   }
 
   function resetView() {
+    manualCamera = false;
     fitForce2D();
     applyGeometry();
     render();
@@ -1438,6 +1442,7 @@ export function renderGraphView(ws, host) {
   function focusNodeInView(nodeId) {
     const item = graphNodes.get(nodeId);
     if (!item) return;
+    manualCamera = true;
     forceZoom = Math.max(forceZoom, Math.min(1.4, fitZoom * 2.5));
     panX = stageSize.width / 2 - item.x2 * forceZoom;
     panY = stageSize.height / 2 - item.y2 * forceZoom;
@@ -1485,17 +1490,15 @@ export function renderGraphView(ws, host) {
       btn.addEventListener('click', () => { hideContextMenu(); handler(); });
       contextMenu.append(btn);
     };
-    if (!item.node.stub) addAction('打开笔记', () => openNode(nodeId));
-    addAction('查看局部关系', () => {
-      if (ws.openLocalGraph) ws.openLocalGraph(nodeId);
-      else if (ws.setGraphScope) { state.focusId = nodeId; ws.setGraphScope('local'); }
-    });
+    const source = item.node.virtual === 'source' || nodeId.startsWith('source:');
+    if (!item.node.stub) addAction(source ? '打开来源资料' : '打开笔记', () => openNode(nodeId));
+    if (!source && !item.node.stub) addAction('查看局部关系', () => ws.openLocalGraph(nodeId));
     addAction('聚焦此节点', () => { selectNode(nodeId); focusNodeInView(nodeId); });
-    if (!item.node.stub) addAction('复制双链 [[标题]]', () => {
-      const linkText = `[[${item.node.title || nodeId}]]`;
-      if (ws.copyToClipboard) ws.copyToClipboard(linkText, '双链');
-      else navigator.clipboard?.writeText?.(linkText).catch(() => {});
-      showMiniNotice(`已复制 ${linkText}`);
+    if (!source && !item.node.stub) addAction('复制双链', async () => {
+      const linkText = noteWikilink(item.node);
+      if (!linkText) { showMiniNotice('此路径无法表示为双链'); return; }
+      const copied = await ws.copyToClipboard(linkText);
+      if (!destroyed) showMiniNotice(copied ? '已复制 ' + linkText : '无法复制双链，请重试');
     });
     const rect = stage.getBoundingClientRect();
     const left = Math.max(8, Math.min(rect.width - 178, clientX - rect.left));
@@ -1618,6 +1621,11 @@ export function renderGraphView(ws, host) {
     }
     catSelect.addEventListener('change', () => {
       ws.setGraphFilter({ category: catSelect.value });
+      const relationSelect = filtersSec.querySelector('select[aria-label="语义关系类型"]');
+      if (relationSelect) {
+        relationSelect.disabled = !['all', 'semantic'].includes(catSelect.value);
+        relationSelect.value = state.filters.relationType;
+      }
       rebuildGraph({ resetViewState: false });
     });
     catField.append(catSelect);
@@ -1641,6 +1649,7 @@ export function renderGraphView(ws, host) {
       relSelect.disabled = state.filters?.category !== 'all' && state.filters?.category !== 'semantic';
       relSelect.addEventListener('change', () => {
         ws.setGraphFilter({ relationType: relSelect.value });
+        catSelect.value = state.filters.category;
         rebuildGraph({ resetViewState: false });
       });
       relField.append(relSelect);
@@ -1951,7 +1960,11 @@ export function renderGraphView(ws, host) {
       // Overlap SVG construction with the layout. Never paint the temporary seed cloud.
       requestLayoutWithInput(input, signature);
     }
+    const restore = !resetViewState && !activeSignature && savedView?.signature === signature;
+    activeSignature = signature;
+    manualCamera = false;
     fitForce2D();
+    if (cached && restore) applyCamera(savedView.camera);
     renderElements();
     renderLegend();
     updateStatsLine();
@@ -1989,7 +2002,11 @@ export function renderGraphView(ws, host) {
       stats.textContent = focusId
         ? `局部图谱（${settings.localDepth} 层） · ${formatCount(currentView.nodes.length)} 个节点 · ${formatCount(edgesRendered)} 条边${dedupNote}`
         : '局部图谱 · 请先选择一个节点';
-      stats.title = '';
+      const links = state.details?.get(focusId)?.links;
+      if (!links) stats.textContent += ' · 链接索引不可用，关系可能不完整';
+      else if (linksOffset(links) != null) stats.textContent += ' · 部分关联';
+      if (settings.localDepth > 1 && (base.sampled || base.truncated)) stats.textContent += ' · 多层关系抽样';
+      stats.title = stats.textContent;
       return;
     }
     const sampled = Boolean(base.sampled) || Boolean(base.truncated) || returned < totalIndexed;
@@ -2097,7 +2114,7 @@ export function renderGraphView(ws, host) {
     searchInput = null;
     searchResults = null;
 
-    if (ws.statusActive && !ws.statusActive() && ws.state.status) {
+    if (ws.statusReadable && !ws.statusReadable() && ws.state.status) {
       const box = el('div', 'ms-state');
       box.append(el('strong', undefined, '当前后端不提供知识图谱'), el('p', undefined, '启用 MindSpace 后可查看当前 Space 的全局与局部知识关系。'));
       const go = el('button', 'button secondary small', '备份与切换');
@@ -2127,12 +2144,12 @@ export function renderGraphView(ws, host) {
     currentFull = initialData.full;
     if (state.scope === 'local') {
       const focusId = initialData.focusId;
-      if (!focusId) {
+      const globalBtn = el('button', 'button secondary small', '查看全局图谱');
+      globalBtn.type = 'button';
+      globalBtn.addEventListener('click', () => ws.setGraphScope('global'));
+      if (!focusId || focusId.startsWith('source:')) {
         const empty = el('div', 'ms-state');
-        empty.append(el('p', undefined, '选择一个节点查看局部关系'));
-        const globalBtn = el('button', 'button secondary small', '查看全局图谱');
-        globalBtn.type = 'button';
-        globalBtn.addEventListener('click', () => ws.setGraphScope('global'));
+        empty.append(el('p', undefined, '选择一篇笔记查看局部关系'));
         empty.append(globalBtn);
         root.append(empty);
         return;
@@ -2146,7 +2163,7 @@ export function renderGraphView(ws, host) {
         const retry = el('button', 'button secondary small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => ws.reloadGraphDetail(focusId));
-        box.append(retry);
+        box.append(retry, globalBtn);
         root.append(box);
         return;
       }
@@ -2207,6 +2224,9 @@ export function renderGraphView(ws, host) {
     searchInput.placeholder = '搜索节点';
     searchInput.setAttribute('aria-label', '搜索图谱节点');
     searchInput.value = searchQuery;
+    searchInput.addEventListener('focus', () => {
+      if (searchQuery.trim() && searchResults.hidden) runGlobalSearch(searchQuery);
+    });
     searchWrap.append(searchInput);
     searchResults = el('div', 'ms-graph-search-results');
     searchResults.hidden = true;
@@ -2343,7 +2363,17 @@ export function renderGraphView(ws, host) {
     zoomButton('⌖', '重置 / 适配视图', () => resetView());
 
     const footer = el('div', 'ms-graph-footer');
-    footer.append(helpMenu, stats, zoomBox);
+    footer.append(helpMenu, stats);
+    if (state.scope === 'local' && linksOffset(initialData.detail?.links) != null) {
+      const more = el('button', 'button secondary small', '加载更多关联');
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        more.disabled = true;
+        ws.loadMoreLinks(initialData.detail, () => { more.disabled = false; });
+      });
+      footer.append(more);
+    }
+    footer.append(zoomBox);
     root.append(stage, footer);
 
     settingsPanel = buildSettingsPanel();
@@ -2473,6 +2503,7 @@ export function renderGraphView(ws, host) {
         if (panFrame) { cancelAnimationFrame(panFrame); panFrame = 0; }
         if (panLayer) panLayer.style.transform = '';
         if (drag.moved) {
+          manualCamera = true;
           updateCamera({ syncPoints: true });
           render();
           return;
@@ -2495,9 +2526,7 @@ export function renderGraphView(ws, host) {
       }
       if (!containsToolbarRect(event.target)) {
         event.preventDefault();
-        fitForce2D();
-        applyGeometry();
-        render();
+        resetView();
       }
     });
 
@@ -2523,15 +2552,19 @@ export function renderGraphView(ws, host) {
       if (event.key === '0') { event.preventDefault(); resetView(); }
     });
 
-    rebuildGraph({ resetViewState: true });
+    rebuildGraph();
 
     observer = new ResizeObserver(entries => {
       if (destroyed || !stage) return;
       const box = entries[0]?.contentRect;
       if (!box) return;
-      if (Math.abs(box.width - stageSize.width) < 12 && Math.abs(box.height - stageSize.height) < 12) return;
-      measureStage();
+      // Inspector transitions often finish with changes smaller than a node.
+      // Skipping that last frame leaves the SVG viewBox offset on every return.
+      if (Math.max(320, Math.round(box.width)) === stageSize.width
+          && Math.max(260, Math.round(box.height)) === stageSize.height) return;
+      const snapshot = manualCamera ? saveCamera(stageSize, panX, panY, forceZoom) : null;
       fitForce2D();
+      applyCamera(snapshot);
       applyGeometry();
       render();
     });
@@ -2560,7 +2593,19 @@ export function renderGraphView(ws, host) {
   paintRoot();
 
   return {
-    destroy() { destroyed = true; destroyStage(); },
+    destroy() {
+      if (stage && state.views) {
+        state.views.delete(viewKey);
+        state.views.set(viewKey, {
+          query: searchQuery, signature: activeSignature,
+          camera: manualCamera ? saveCamera(stageSize, panX, panY, forceZoom) : null,
+        });
+        if (state.views.size > MAX_POSITION_CACHE) state.views.delete(state.views.keys().next().value);
+      }
+      destroyed = true;
+      destroyStage();
+    },
+    currentGraphData() { return currentView; },
     refresh() { paintRoot(); },
     openFind() { searchInput?.focus(); },
   };

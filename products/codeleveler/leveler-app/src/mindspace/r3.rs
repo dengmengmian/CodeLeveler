@@ -188,9 +188,10 @@ impl MindSpaceRuntime {
         requested_space: Option<&str>,
         node_id: &str,
         max_content_bytes: u32,
+        links_offset: u32,
     ) -> Result<leveler_client_protocol::UiMindSpaceNodeDetail, String> {
         let opened = self.open_service_for_read(requested_space)?;
-        projection::read_node(&opened.service, node_id, max_content_bytes)
+        projection::read_node(&opened.service, node_id, max_content_bytes, links_offset)
     }
 
     pub(crate) fn query_revision(

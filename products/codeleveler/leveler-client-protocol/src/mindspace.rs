@@ -657,7 +657,31 @@ pub struct UiMindSpaceRevision {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceOutgoingLink {
+    pub target: String,
+    /// A missing target includes ambiguous and dangling links.
+    pub node: Option<UiMindSpaceNodeSummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMindSpaceNoteLinks {
+    pub outgoing: Vec<UiMindSpaceOutgoingLink>,
+    pub incoming: Vec<UiMindSpaceNodeSummary>,
+    pub outgoing_total: u64,
+    pub incoming_total: u64,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UiMindSpaceNodeDetail {
+    /// A missing page means the index could not vouch for this revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<UiMindSpaceNoteLinks>,
+    /// The file has changed since the recorded revision. Its content is a preview only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_out_of_sync: bool,
     pub node: UiMindSpaceNodeSummary,
     pub content: String,
     pub content_bytes: u64,

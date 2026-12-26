@@ -12,6 +12,8 @@ const { installedCatalog,resolveTarget,applicationIcon }=require('./open-in-app.
 const { RecentWorkspaceSelection,taskListOptions }=require('./workspace-selection.cjs');
 const { AttachmentIngress }=require('./attachment-ingress.cjs');
 const { copyText }=require('./clipboard-write.cjs');
+const { createQuestionHandoff }=require('./mindspace-question-ipc.cjs');
+const questions=createQuestionHandoff(openMainWindow);
 const { WorkspaceFiles }=require('./workspace-files.cjs');
 const managedWorkspace=require('./managed-workspace.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
@@ -177,7 +179,10 @@ async function inspectChatQuit(){
 }
 async function inspectMindspaceQuit(){
   if(!mindspaceWindowAlive()||mindspaceWindow.webContents.isDestroyed())return 0;
-  return inspectWindowQuit(mindspaceWindow.webContents,payload=>Number.isInteger(payload?.unsavedDrafts)&&payload.unsavedDrafts>=0?payload.unsavedDrafts:1,1);
+  return inspectWindowQuit(mindspaceWindow.webContents,payload=>{
+    if(!Number.isInteger(payload?.unsavedDrafts)||payload.unsavedDrafts<0)return null;
+    return payload.unsavedDrafts>0&&payload.draftsPersisted!==true?null:payload.unsavedDrafts;
+  },null);
 }
 async function requestQuit(){
   if(quitApproved||quitPromptOpen)return;
@@ -188,13 +193,18 @@ async function requestQuit(){
     // sequence: the chat's running state first, then MindSpace unsaved drafts.
     const chatRunning=await inspectChatQuit();
     const unsavedDrafts=await inspectMindspaceQuit();
+    if(unsavedDrafts===null&&mindspaceWindowAlive()){
+      mindspaceWindow.show();
+      await dialog.showMessageBox(mindspaceWindow,{type:'warning',title:'CodeLeveler',message:'无法确认知识空间的草稿已保留',detail:'已取消退出。请在知识空间中保存或复制未保存的内容，再重试退出。',buttons:['返回知识空间'],noLink:true});
+      return;
+    }
     proceed=!(chatRunning||unsavedDrafts>0);
     if(!proceed){
       const owner=(window&&!window.isDestroyed())?window:(mindspaceWindowAlive()?mindspaceWindow:null);
       if(!owner)return;
       const detail=[
         chatRunning?'当前正在运行的任务将会中断':'',
-        unsavedDrafts>0?`MindSpace 有 ${unsavedDrafts} 篇笔记含未保存草稿；退出后草稿会在下次打开 MindSpace 时恢复。`:'',
+        unsavedDrafts>0?`MindSpace 有 ${unsavedDrafts} 篇笔记含未保存草稿。草稿已暂存到本机，下次打开同一知识空间时可继续编辑。`:'',
       ].filter(Boolean).join('\n');
       const result=await dialog.showMessageBox(owner,{type:'warning',title:'CodeLeveler',message:'退出 CodeLeveler？',detail:detail||'当前正在运行的任务将会中断',buttons:['退出','取消'],defaultId:0,cancelId:1,noLink:true});
       proceed=result.response===0;
@@ -265,7 +275,7 @@ async function openChatWindow(){
     if(!quitApproved&&!mindspaceWindowAlive()){event.preventDefault();requestQuit();return;}
     try{browser?.destroy();}catch{/* browser already gone */}
   });
-  window.on('closed',()=>{attachments.activate(null);window=null;browser=null;folders.clear();});
+  window.on('closed',()=>{questions.close(window);attachments.activate(null);window=null;browser=null;folders.clear();});
   await window.loadURL('leveler-desktop://desktop/index.html');
   return window;
 }
@@ -311,7 +321,7 @@ async function openMindspaceWindow(settings=false){
 }
 app.whenReady().then(async()=>{
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/errors.mjs','mindspace/error-view.mjs']);
+  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(['node_modules/pdfjs-dist/build/pdf.mjs','node_modules/pdfjs-dist/build/pdf.worker.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(/^node_modules\/pdfjs-dist\/(cmaps|standard_fonts|wasm|iccs)\/[A-Za-z0-9._-]+$/.test(name)){const root=path.resolve(__dirname,'../node_modules/pdfjs-dist');const target=path.resolve(__dirname,'..',name);if(!target.startsWith(root+path.sep))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(target).toString());}if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
@@ -821,6 +831,9 @@ app.whenReady().then(async()=>{
   handleMindspace('desktop:mindspace-window-asset',async()=>{const result=await dialog.showOpenDialog(mindspaceWindow,{title:'导入 MindSpace 资料',properties:['openFile'],filters:[{name:'资料',extensions:['pdf','png','jpg','jpeg','webp','txt','docx']}]});if(result.canceled||!result.filePaths[0])return null;const selected=text(result.filePaths[0],'path');return {path:selected,name:path.basename(selected)};});
   handleMindspace('desktop:mindspace-open-external',async value=>{const url=new URL(text(value,'url'));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Invalid external URL');await shell.openExternal(url.href);return {ok:true};});
   handleMindspace('desktop:mindspace-copy-text',value=>copyText(value,clipboard));
+  handleMindspace('desktop:mindspace-ask',request=>questions.ask(request));
+  handle('desktop:mindspace-question-ready',()=>questions.ready(window));
+  handle('desktop:mindspace-question-applied',(id,ok)=>questions.acknowledge(window,id,ok));
   handleMindspace('desktop:mindspace-open-main',options=>{if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(key=>key!=='settings')||typeof options.settings!=='boolean')throw new Error('Invalid window request');return openMainWindow(options).then(()=>({ok:true}));});
   handleMindspace('desktop:mindspace-deliver',envelope=>{
     validateMindspaceEnvelope(envelope);

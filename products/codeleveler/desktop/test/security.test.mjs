@@ -400,7 +400,7 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
  const valid=[
    {type:'query_mind_space',session_id:'s1',query_id:'q'},
    {type:'list_mind_space_nodes',session_id:'s1',query_id:'q',space_id:'sp_1',directory:'00-Inbox',limit:200,offset:0},
-   {type:'read_mind_space_node',session_id:'s1',query_id:'q',node_id:'nd_1',max_content_bytes:262144},
+   {type:'read_mind_space_node',session_id:'s1',query_id:'q',node_id:'nd_1',max_content_bytes:262144,links_offset:100},
    {type:'read_mind_space_revision',session_id:'s1',query_id:'q',node_id:'nd_1',revision_id:'rev_1'},
    {type:'search_mind_space',session_id:'s1',query_id:'q',query:'验收',limit:100,offset:0},
    {type:'query_mind_space_graph',session_id:'s1',query_id:'q',max_nodes:300,max_edges:600},
@@ -440,6 +440,8 @@ test('MindSpace Knowledge Space commands are bounded, session-scoped and exact',
  }
  for(const bad of [
    {type:'query_mind_space',session_id:'s1'},
+   {type:'read_mind_space_node',session_id:'s1',query_id:'q',node_id:'nd_1',links_offset:-1},
+   {type:'read_mind_space_node',session_id:'s1',query_id:'q',node_id:'nd_1',links_offset:4294967296},
    {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'',content:'正文'},
    {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'标题',content:''},
    {type:'create_mind_space_note',session_id:'s1',query_id:'q',title:'标题',content:'正文',path:'/etc/passwd'},
