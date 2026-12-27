@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
-use leveler_client_protocol::bot::{BotCreate, BotRequest, BotResponse, WORKSPACE_CHANNEL};
+use leveler_client_protocol::bot::{
+    BotCreate, BotGroupMode, BotRequest, BotResponse, WORKSPACE_CHANNEL,
+};
+use leveler_client_protocol::bot_automation::BotAutomationBudget;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
     BotTaskUpdate, BotWorkerCreate, BotWorkerId, BotWorkerState, BotWorkerWorkspaceRequest,
@@ -4503,4 +4506,158 @@ async fn exhausted_group_task_cannot_be_reopened_or_completed_by_the_bot() {
         .await,
     );
     assert_eq!(resumed.state, BotTaskState::Working);
+}
+
+/// P8-0: budget exhaustion must be detected from observed Runtime usage on a
+/// group task operation, persist the task as blocked and refuse a Bot
+/// completion that would otherwise mask the over-budget execution.
+#[tokio::test]
+async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools = vec![
+        "write".to_string(),
+        "task_inspect".to_string(),
+        "task_manage".to_string(),
+    ];
+    let leader = create_bot_with(&h, "Budget Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Budget Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Budget Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            budget: Some(BotAutomationBudget {
+                max_model_requests: 1,
+                ..BotAutomationBudget::default()
+            }),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+        },
+    )
+    .await
+    else {
+        panic!("update group budget");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Budgeted group task".into(),
+                    description: "Write the deliverable within a one-request budget.".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "file".into(),
+                        description: "budget.txt exists".into(),
+                        check: Some(BotTaskCheck::WorkspaceFile {
+                            path: "budget.txt".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(session.clone()),
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "budget-write",
+            "write",
+            serde_json::json!({"path": "budget.txt", "content": "ok\n"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "budget-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": started.version,
+                "evidence": [{"kind": "workspace_file", "path": "budget.txt"}]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("The budget stopped completion."))
+        .await;
+    submit_main_turn(
+        &h.client,
+        &session,
+        "Write budget.txt and complete the task.",
+    )
+    .await;
+    let after = task_get(&h, &leader_id.to_string(), &task.id).await;
+    assert_ne!(
+        after.state,
+        BotTaskState::Done,
+        "a Bot must not complete a group task after observed budget exhaustion: {after:?}"
+    );
+    assert!(after.completion.is_none(), "{after:?}");
+    let BotResponse::Group { group: observed } = ask_bots(
+        &h.client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let charged = observed
+        .task_usage
+        .iter()
+        .find(|usage| usage.task_id == task.id)
+        .expect("task usage projection");
+    assert!(charged.exhausted, "{charged:?}");
+    assert!(
+        charged.usage.requests + charged.usage.unknown_requests >= 1,
+        "{charged:?}"
+    );
 }

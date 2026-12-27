@@ -634,6 +634,28 @@ mod crash {
         .to_string()
     }
 
+    fn read_tool_response_with_usage(prompt: u64, completion: u64) -> MockResponse {
+        let call = serde_json::json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0, "id":"read-file", "type":"function",
+            "function":{"name":"read", "arguments":r#"{"path":"missing.txt"}"#}
+        }]}}]})
+        .to_string();
+        let finish = serde_json::json!({
+            "choices": [{"delta": {}, "finish_reason": "tool_calls"}]
+        })
+        .to_string();
+        let usage = serde_json::json!({
+            "choices": [],
+            "usage": {
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": prompt + completion
+            }
+        })
+        .to_string();
+        MockResponse::sse(&[&call, &finish, &usage])
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sigkill_while_stopping_workers_preserves_the_aggregate_budget() {
         for boundary in [
@@ -742,7 +764,48 @@ mod crash {
             assert_eq!(settled["usage"]["requests"], 1 + charged);
             assert_eq!(cli_json(&env, &trigger)["id"], id);
             assert_eq!(server.request_count(), requests);
+            // B20: the budget terminal run and its projected task survive a
+            // further restart with the same usage, result and zero replay.
+            let task_id = run["task_id"].as_str().expect("run task");
+            let tasks = cli_json(&env, &["bot", "task", "list", &bot, "--all", "--json"]);
+            let task_before = tasks
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|task| task["id"] == task_id)
+                .expect("task listed")
+                .clone();
+            assert_eq!(task_before["state"], "failed", "{boundary}: {task_before}");
             kill_daemon(&mut restarted);
+            let ready_second = env.home.join("after-second.json");
+            let mut restarted2 = spawn_daemon(&env, &ready_second, None);
+            wait_ready(&ready_second, &mut restarted2, Duration::from_secs(30));
+            let again = wait_run_terminal(&env, &bot, id, Duration::from_secs(30));
+            assert_eq!(again["state"], settled["state"], "{boundary}: {again}");
+            assert_eq!(again["outcome"], settled["outcome"], "{boundary}");
+            assert_eq!(again["usage"], settled["usage"], "{boundary}: {again}");
+            assert_eq!(again["finished_at"], settled["finished_at"], "{boundary}");
+            let workers2 = cli_json(&env, &["bot", "worker", "list", &bot, "--all", "--json"]);
+            assert_eq!(workers2.as_array().unwrap().len(), 1);
+            assert_eq!(workers2[0]["id"], worker["id"]);
+            assert_eq!(workers2[0]["state"], workers[0]["state"]);
+            assert_eq!(workers2[0]["usage"], workers[0]["usage"]);
+            let tasks2 = cli_json(&env, &["bot", "task", "list", &bot, "--all", "--json"]);
+            let task_after = tasks2
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|task| task["id"] == task_id)
+                .expect("task listed")
+                .clone();
+            assert_eq!(task_after["state"], "failed", "{boundary}: {task_after}");
+            assert_eq!(task_after["version"], task_before["version"]);
+            assert_eq!(server.request_count(), requests, "{boundary}");
+            let replay = cli_json(&env, &trigger);
+            assert_eq!(replay["id"], id);
+            assert_eq!(replay["state"], settled["state"]);
+            assert_eq!(replay["usage"], settled["usage"]);
+            kill_daemon(&mut restarted2);
         }
     }
 
@@ -971,6 +1034,18 @@ mod crash {
             done["state"], "interrupted",
             "an admitted turn killed mid-flight is interrupted, not completed or replayed: {done}"
         );
+        let usage = done["usage"].as_object().expect("interrupted run usage");
+        assert_eq!(
+            usage["requests"], 0,
+            "no row settled before the crash: {done}"
+        );
+        assert_eq!(
+            usage["unknown_requests"], 1,
+            "the request sent before the crash is counted unknown: {done}"
+        );
+        assert_eq!(usage["input_tokens"], 0, "{done}");
+        assert_eq!(usage["output_tokens"], 0, "{done}");
+        assert_eq!(usage["estimated_tokens"], 0, "{done}");
         assert_eq!(
             server.request_count(),
             1,
@@ -991,6 +1066,90 @@ mod crash {
         assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(server.request_count(), 1);
+        let _ = daemon2.kill();
+        let _ = daemon2.wait();
+    }
+
+    /// P8-0 B10/B11/B12: the first provider request settled with reported
+    /// usage; the second was in flight when the host was SIGKILLed. Restart
+    /// recovers the first row exactly, counts the second as unknown, does not
+    /// forge tokens, and never replays the interrupted request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sigkill_mid_second_request_recovers_reported_usage_and_counts_unknown() {
+        let server = MockServer::start(vec![
+            read_tool_response_with_usage(100, 20),
+            MockResponse::NeverResponds,
+        ])
+        .await;
+        let env = test_env(&server.base_url());
+        let ready = env.home.join("daemon-ready.json");
+        let mut daemon = spawn_daemon(&env, &ready, None);
+        wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+        let bot = create_bot(&env, "Usage recovery");
+        let automation_id = create_event_automation(&env, &bot, "Usage recovery");
+        let trigger = [
+            "bot",
+            "automation",
+            "trigger",
+            &bot,
+            &automation_id,
+            "--request-id",
+            "p8-usage-run",
+            "--json",
+        ];
+        let run = cli_json(&env, &trigger);
+        let run_id = run["id"].as_str().unwrap().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while server.request_count() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the second model request never reached the provider"
+            );
+            tokio::task::yield_now().await;
+        }
+        let active = automation_run(&env, &bot, &run_id).expect("active run record");
+        let session_before = active["session_id"].clone();
+        assert!(session_before.is_string(), "{active}");
+        kill_daemon(&mut daemon);
+        let ready2 = env.home.join("daemon-ready-2.json");
+        let mut daemon2 = spawn_daemon(&env, &ready2, None);
+        wait_ready(&ready2, &mut daemon2, Duration::from_secs(30));
+        let done = wait_run_terminal(&env, &bot, &run_id, Duration::from_secs(30));
+        assert_eq!(done["state"], "interrupted", "{done}");
+        assert_eq!(done["session_id"], session_before, "{done}");
+        let usage = done["usage"].as_object().expect("interrupted run usage");
+        assert_eq!(usage["requests"], 1, "{done}");
+        assert_eq!(usage["input_tokens"], 100, "{done}");
+        assert_eq!(usage["output_tokens"], 20, "{done}");
+        assert_eq!(usage["estimated_tokens"], 0, "{done}");
+        assert_eq!(usage["unmeasured_requests"], 0, "{done}");
+        assert_eq!(
+            usage["unknown_requests"], 1,
+            "the in-flight second request is unknown, never zero: {done}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            server.request_count(),
+            2,
+            "the interrupted request was never replayed, and no wake/dispatch ran"
+        );
+        let replay = cli_json(&env, &trigger);
+        assert_eq!(replay["id"], run_id);
+        assert_eq!(replay["state"], "interrupted");
+        assert_eq!(replay["usage"], done["usage"]);
+        let runs = cli_json(
+            &env,
+            &[
+                "bot",
+                "automation",
+                "runs",
+                &bot,
+                "--automation",
+                &automation_id,
+                "--json",
+            ],
+        );
+        assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
         let _ = daemon2.kill();
         let _ = daemon2.wait();
     }

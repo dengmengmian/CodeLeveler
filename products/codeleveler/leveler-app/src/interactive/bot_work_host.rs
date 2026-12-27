@@ -449,10 +449,20 @@ impl InProcessRuntimeClient {
                 }
                 _ => None,
             };
-            if let Some(task_id) = task_id
+            if let Some(task_id) = task_id.as_ref()
                 && let Ok(turn) = self.bot_tool_turn(session).await
             {
-                store.bind_group_turn_id(session, &task_id, &turn)?;
+                store.bind_group_turn_id(session, task_id, &turn)?;
+            }
+            // Check observed usage before every Bot-issued task operation. The
+            // exhaustion flag is persistent once set; prompts that only read
+            // the task can proceed, while new dispatch, state changes and
+            // completion are refused by the task guards below.
+            if !is_human(actor)
+                && let Some(task_id) = task_id.as_ref()
+                && let Some(task) = store.task(task_id)?
+            {
+                self.group_budget_exhausted(&store, &task, false).await?;
             }
         }
         let visible = store.visible_work(&bot, session, &request)?;
@@ -888,6 +898,11 @@ impl InProcessRuntimeClient {
                 ),
                 Some(task.version),
             ));
+        }
+        if !is_human(actor) && store.group_task_exhausted(task_id)? {
+            return Err(BotError::blocked(format!(
+                "task {task_id} group budget is exhausted; only a trusted user can start its execution"
+            )));
         }
         self.validate_task_caller(&store, &record, &task, session_id, actor)
             .await?;

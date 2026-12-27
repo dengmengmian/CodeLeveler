@@ -381,3 +381,50 @@ async fn watcher_subscribes_before_spawn_so_a_fast_terminal_is_not_lost() {
         "watcher exits after a terminal"
     );
 }
+
+/// P8-0: watcher installation is idempotent (no duplicate watcher or
+/// notification source per session) and a later turn can reinstall a watcher
+/// after the previous terminal ended it.
+#[tokio::test]
+async fn watcher_installation_is_idempotent_and_reinstalls_after_a_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let layout = leveler_project::Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("config"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(crate::Application::assemble_for_home(layout).unwrap());
+    let host = Arc::new(InProcessRuntimeClient::new(
+        app,
+        leveler_model::ModelRef::parse("mock/m").unwrap(),
+        leveler_execution::PermissionProfile::RequestApproval,
+        false,
+    ));
+    let session = SessionId::new("watcher-idempotency");
+    let notify = host.app.bot_work_notify();
+    assert!(host.ensure_session_watcher(&session));
+    assert!(
+        !host.ensure_session_watcher(&session),
+        "a second install must attach no duplicate watcher"
+    );
+    assert_eq!(host.bot_worker_watchers.lock().unwrap().len(), 1);
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    let _ = host.events_for(&session).send(RuntimeEvent::TurnCompleted);
+    tokio::time::timeout(Duration::from_millis(500), &mut notified)
+        .await
+        .expect("terminal notification");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(host.bot_worker_watchers.lock().unwrap().is_empty());
+    // The next turn installs a fresh watcher and receives its own terminal.
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    assert!(host.ensure_session_watcher(&session));
+    let _ = host.events_for(&session).send(RuntimeEvent::TurnCompleted);
+    tokio::time::timeout(Duration::from_millis(500), &mut notified)
+        .await
+        .expect("reinstalled watcher observes the next terminal");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(host.bot_worker_watchers.lock().unwrap().is_empty());
+}

@@ -2934,3 +2934,188 @@ async fn token_budget_counts_admission_estimates_when_provider_omits_usage() {
         h.main_server.request_count()
     );
 }
+
+/// P8-0: the documented Observed Usage Threshold permits only in-flight
+/// overrun already admitted before the threshold was observed. Threshold 1
+/// with a main turn and three Worker requests all in flight before any row
+/// settles produces exactly four requests: the threshold cannot revoke an
+/// admitted request, all three in-flight Worker requests are cancelled once
+/// the first settled row reaches the threshold, and no further request or
+/// dispatch is admitted. Four is the runtime's whole active-turn capacity, so
+/// the observable boundary is threshold + already-admitted in-flight turns.
+#[tokio::test]
+async fn request_threshold_overrun_is_bounded_by_inflight_admissions() {
+    use leveler_client_protocol::bot_work::{BotWorkerCreate, BotWorkerWorkspaceRequest};
+    let _guard = ENV_LOCK.lock().await;
+    let main_release = Arc::new(tokio::sync::Notify::new());
+    let worker_gates: Vec<Arc<tokio::sync::Notify>> = (0..3)
+        .map(|_| Arc::new(tokio::sync::Notify::new()))
+        .collect();
+    let worker_server = MockServer::start(
+        worker_gates
+            .iter()
+            .map(|gate| MockResponse::GatedSse {
+                first: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n".into(),
+                tail: format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                        "index": 0,
+                        "id": "call-goal-complete",
+                        "type": "function",
+                        "function": {
+                            "name": "update_goal",
+                            "arguments": serde_json::json!({
+                                "status": "complete",
+                                "summary": "worker finished",
+                                "verification": {"status": "not_applicable", "detail": "returned"}
+                            }).to_string()
+                        }
+                    }]}}]}),
+                    serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+                ),
+                release: gate.clone(),
+            })
+            .collect(),
+    )
+    .await;
+    let h = harness_with_extra_models(
+        vec![gated_plain_response("MAIN_DONE", main_release.clone())],
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Threshold Bound").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Threshold bound",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Coordinate three Workers within a one-request threshold.",
+        true,
+        BotAutomationBudget {
+            max_model_requests: 1,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let task_id = loop {
+        let current = run_get(&h, &bot_id, &run.id).await;
+        if let Some(task_id) = current.task_id.clone() {
+            break task_id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "run task never created: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    while h.main_server.request_count() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main run request never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for index in 1..=3 {
+        let created = ask_bots(
+            &h.client,
+            BotRequest::WorkerCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::new(format!("threshold-worker-{index}"))),
+                create: BotWorkerCreate {
+                    task_id: task_id.clone(),
+                    title: format!("In-flight Worker {index}"),
+                    brief: "Finish the assignment.".into(),
+                    workspace: BotWorkerWorkspaceRequest::Default,
+                    model: Some(ModelRef::parse("mockw/m2").unwrap()),
+                    read_only: true,
+                    timeout_secs: None,
+                },
+            },
+        )
+        .await;
+        assert!(
+            matches!(created, BotResponse::Worker { .. }),
+            "worker {index}: {created:?}"
+        );
+        while worker_server.request_count() < index {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Worker {index} request never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    // Four requests are in flight, admitted before any row settled.
+    let in_flight = run_get(&h, &bot_id, &run.id).await;
+    assert_eq!(
+        in_flight.usage.expect("active usage").requests,
+        0,
+        "no settled row exists while all four requests are gated"
+    );
+    // One settled request reaches threshold 1; the three already-admitted
+    // Worker requests are cancelled as the bounded in-flight overrun.
+    main_release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let current = run_get(&h, &bot_id, &run.id).await;
+        if current.cancel_requested || current.usage.as_ref().is_some_and(|u| u.requests >= 1) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "threshold was never observed: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for gate in &worker_gates {
+        gate.notify_one();
+    }
+    let settled = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(settled.state, BotAutomationRunState::Failed, "{settled:?}");
+    assert_eq!(
+        settled.outcome.as_deref(),
+        Some("budget_exhausted"),
+        "{settled:?}"
+    );
+    let usage = settled.usage.expect("run usage");
+    assert_eq!(
+        usage.requests + usage.unknown_requests,
+        4,
+        "threshold 1 plus the three requests already admitted in flight: {usage:?}"
+    );
+    assert_eq!(usage.input_tokens + usage.output_tokens, 0, "{usage:?}");
+    assert!(usage.estimated_tokens > 0, "{usage:?}");
+    assert_eq!(usage.unmeasured_requests, usage.requests, "{usage:?}");
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(worker_server.request_count(), 3);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.main_server.request_count(), 1);
+    assert_eq!(
+        worker_server.request_count(),
+        3,
+        "exhaustion must not admit another request"
+    );
+    // New dispatch is refused after exhaustion.
+    let refused = ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id,
+            request_id: Some(CommandId::generate()),
+            create: BotWorkerCreate {
+                task_id,
+                title: "Late Worker".into(),
+                brief: "Must be refused.".into(),
+                workspace: BotWorkerWorkspaceRequest::Default,
+                model: Some(ModelRef::parse("mockw/m2").unwrap()),
+                read_only: true,
+                timeout_secs: None,
+            },
+        },
+    )
+    .await;
+    let error = expect_error(refused);
+    assert_eq!(error.0, "blocked", "{error:?}");
+}

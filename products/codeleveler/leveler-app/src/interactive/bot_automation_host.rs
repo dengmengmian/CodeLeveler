@@ -2634,14 +2634,18 @@ impl InProcessRuntimeClient {
     /// the driver so the mechanical per-run budget is enforced promptly; a
     /// terminal or approval/clarification resolution also pokes it. One
     /// watcher per session; it holds only a Weak host handle.
-    fn ensure_automation_watcher(self: &Arc<Self>, session_id: &SessionId) {
+    pub(super) fn ensure_automation_watcher(self: &Arc<Self>, session_id: &SessionId) -> bool {
+        // Subscribe synchronously before spawning: a terminal or usage event
+        // emitted before the task first runs would otherwise be lost until
+        // the fallback driver tick.
+        let mut receiver = self.events_for(session_id).subscribe();
         {
             let mut watchers = self
                 .bot_automation_watchers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !watchers.insert(session_id.clone()) {
-                return;
+                return false;
             }
         }
         let weak = Arc::downgrade(self);
@@ -2656,7 +2660,6 @@ impl InProcessRuntimeClient {
                     .remove(&session);
                 return;
             };
-            let mut receiver = host.events_for(&session).subscribe();
             drop(host);
             loop {
                 let outcome = tokio::select! {
@@ -2706,6 +2709,7 @@ impl InProcessRuntimeClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&session);
         });
+        true
     }
 
     // ---- Active-run reconciliation ----
@@ -2735,6 +2739,12 @@ impl InProcessRuntimeClient {
             .await?;
             return Ok(());
         };
+        // Re-install a lost watcher (for example after a broadcast lag) and
+        // re-check once after subscribing so a terminal emitted while this
+        // pass was reading facts is not left for the fallback tick.
+        if run.state.is_active() && self.ensure_automation_watcher(&session) {
+            self.app.bot_work_notify().notify_one();
+        }
         let db = self
             .app
             .open_database()
@@ -3866,6 +3876,49 @@ mod tests {
                 }
             )
             .unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod p8_watcher_tests {
+    use super::*;
+
+    /// P8-0: an automation run that emits a fast terminal right after the
+    /// watcher is installed must be observed. Subscribing synchronously in
+    /// `ensure_automation_watcher` closes the spawn-then-subscribe gap that
+    /// otherwise leaves the run waiting for the 20-second fallback tick.
+    #[tokio::test]
+    async fn automation_watcher_subscribes_before_spawn_so_a_fast_terminal_is_not_lost() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let layout = leveler_project::Layout::from_parts(
+            workspace.path().to_path_buf(),
+            home.path().join("config"),
+            home.path().join("state"),
+        );
+        let app = Arc::new(crate::Application::assemble_for_home(layout).unwrap());
+        let host = Arc::new(InProcessRuntimeClient::new(
+            app,
+            leveler_model::ModelRef::parse("mock/m").unwrap(),
+            leveler_execution::PermissionProfile::RequestApproval,
+            false,
+        ));
+        let session = SessionId::new("automation-watcher-race");
+        let notify = host.app.bot_work_notify();
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        assert!(host.ensure_automation_watcher(&session));
+        // Emit before yielding to the spawned watcher task: only a receiver
+        // created synchronously in ensure_automation_watcher can see it.
+        let _ = host.events_for(&session).send(RuntimeEvent::TurnCompleted);
+        tokio::time::timeout(Duration::from_millis(500), &mut notified)
+            .await
+            .expect("fast automation terminal was lost until the fallback tick");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            host.bot_automation_watchers.lock().unwrap().is_empty(),
+            "automation watcher exits after a terminal"
         );
     }
 }

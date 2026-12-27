@@ -12,16 +12,20 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use leveler_client_protocol::bot::{BotCreate, BotRequest, BotResponse, WORKSPACE_CHANNEL};
+use leveler_client_protocol::bot::{
+    BotCreate, BotGroupMode, BotRequest, BotResponse, WORKSPACE_CHANNEL,
+};
+use leveler_client_protocol::bot_automation::BotAutomationBudget;
 use leveler_client_protocol::bot_work::{
-    BotTaskAcceptance, BotTaskCreate, BotTaskId, BotTaskState, BotTaskView, BotWorkerCreate,
-    BotWorkerId, BotWorkerState, BotWorkerView, BotWorkerWorkspaceRequest,
+    BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskId, BotTaskState, BotTaskView,
+    BotWorkerCreate, BotWorkerId, BotWorkerState, BotWorkerView, BotWorkerWorkspaceRequest,
 };
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
 use leveler_local_transport::LocalSocketRuntimeClient;
 use leveler_model::ModelRef;
+use leveler_storage::{Database, ModelRequestRepository, SessionUsageTotals};
 use leveler_test_support::{ManagedChild, MockResponse, MockServer};
 
 struct Env {
@@ -200,6 +204,13 @@ fn expect_workers(response: BotResponse) -> Vec<BotWorkerView> {
     match response {
         BotResponse::Workers { workers } => workers,
         other => panic!("expected Workers, got {other:?}"),
+    }
+}
+
+fn expect_error(response: BotResponse) -> (String, String) {
+    match response {
+        BotResponse::Error { code, message, .. } => (code, message),
+        other => panic!("expected Error, got {other:?}"),
     }
 }
 
@@ -1230,4 +1241,953 @@ async fn worker_waiting_for_approval_sigkill_settles_interrupted_and_can_be_cont
     let task = task_get(&client, &setup).await;
     assert_eq!(task.state, BotTaskState::Waiting);
     drop(daemon);
+}
+
+// ── P8-0: trusted completion, usage recovery and terminal-state restart ─────
+
+fn tool_call_with_usage(
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+    prompt: u64,
+    completion: u64,
+) -> MockResponse {
+    let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    let usage = serde_json::json!({
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion
+        }
+    })
+    .to_string();
+    MockResponse::sse(&[&call, &finish, &usage])
+}
+
+fn text_with_usage(content: &str, prompt: u64, completion: u64) -> MockResponse {
+    let frame = serde_json::json!({
+        "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
+    })
+    .to_string();
+    let usage = serde_json::json!({
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion
+        }
+    })
+    .to_string();
+    MockResponse::sse(&[&frame, &usage])
+}
+
+fn sessions_db_path(env: &Env) -> PathBuf {
+    let projects = env.home.join("state/projects");
+    let entries = std::fs::read_dir(&projects)
+        .unwrap_or_else(|error| panic!("read {}: {error}", projects.display()));
+    for entry in entries.flatten() {
+        let candidate = entry.path().join("sessions.db");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("no sessions.db under {}", projects.display());
+}
+
+async fn session_totals(env: &Env, session: &SessionId) -> SessionUsageTotals {
+    let db = Database::connect(&sessions_db_path(env))
+        .await
+        .expect("open sessions database");
+    ModelRequestRepository::new(&db)
+        .reconcile_session(session)
+        .await
+        .expect("reconcile session usage")
+        .total
+}
+
+async fn wait_task_state(
+    client: &LocalSocketRuntimeClient,
+    bot_ref: &str,
+    task_id: &BotTaskId,
+    state: BotTaskState,
+    timeout: Duration,
+) -> BotTaskView {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let task = expect_task(
+            bot_manage(
+                client,
+                BotRequest::TaskGet {
+                    bot_ref: bot_ref.to_owned(),
+                    task_id: task_id.clone(),
+                },
+            )
+            .await,
+        );
+        if task.state == state {
+            return task;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never reached {state:?}: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_snapshot_settled(
+    client: &LocalSocketRuntimeClient,
+    session: &SessionId,
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let snapshot = client.snapshot(session).await.unwrap();
+        if snapshot.status != "running" {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session never settled: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[test]
+fn trusted_done_task_restart_preserves_evidence_session_usage_and_no_replay() {
+    leveler_test_support::bounded_test(
+        "trusted_done_task_restart_preserves_evidence_session_usage_and_no_replay",
+        Duration::from_secs(120),
+        trusted_done_task_restart_preserves_evidence_session_usage_and_no_replay_body,
+    );
+}
+
+async fn trusted_done_task_restart_preserves_evidence_session_usage_and_no_replay_body() {
+    let server = MockServer::start(vec![]).await;
+    let env = test_env(&server.base_url());
+    let ready1 = env.home.join("ready-p8-done-1.json");
+    let mut daemon = spawn_daemon(&env, &ready1, None);
+    wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let bot = expect_bot(
+        bot_manage(
+            &client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: "P8 Trusted Done".into(),
+                    description: String::new(),
+                    soul: Some("# P8 Trusted Done SOUL\n".into()),
+                    model: Some(ModelRef::parse("mock/m").unwrap()),
+                    workspace: Some(env.repo.to_string_lossy().into_owned()),
+                    permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
+                    allowed_tools: Some(vec![
+                        "write".into(),
+                        "task_inspect".into(),
+                        "task_manage".into(),
+                    ]),
+                    allowed_skills: Some(Vec::new()),
+                    allowed_mcp: Some(Vec::new()),
+                    knowledge_read: Some(Vec::new()),
+                    knowledge_write: Some(Vec::new()),
+                },
+            },
+        )
+        .await,
+    );
+    let bot_ref = bot.id.to_string();
+    let chat = open_chat(&client, &bot_ref).await;
+    let task = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_ref.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "P8 trusted completion".into(),
+                    description: "Write the evidence file and complete through the Host.".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "done-file".into(),
+                        description: "p8-done.txt exists in the main workspace".into(),
+                        check: Some(BotTaskCheck::WorkspaceFile {
+                            path: "p8-done.txt".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskStart {
+                bot_ref: bot_ref.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    server
+        .push(tool_call_with_usage(
+            "p8-write",
+            "write",
+            serde_json::json!({"path": "p8-done.txt", "content": "p8 trusted done\n"}),
+            100,
+            10,
+        ))
+        .await;
+    server
+        .push(tool_call_with_usage(
+            "p8-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": started.version,
+                "evidence": [{"kind": "workspace_file", "path": "p8-done.txt"}]
+            }),
+            120,
+            15,
+        ))
+        .await;
+    server
+        .push(text_with_usage("The trusted task is complete.", 60, 5))
+        .await;
+    client
+        .send(ClientCommand::SubmitMessage {
+            session_id: chat.clone(),
+            content: "Write p8-done.txt and complete the task with verified evidence.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit direct task turn");
+    let done = wait_task_state(
+        &client,
+        &bot_ref,
+        &task.id,
+        BotTaskState::Done,
+        Duration::from_secs(30),
+    )
+    .await;
+    wait_snapshot_settled(&client, &chat, Duration::from_secs(20)).await;
+    assert_eq!(server.request_count(), 3);
+    let completion = done.completion.clone().expect("completion record");
+    assert!(completion.evidence.iter().all(|evidence| evidence.verified));
+    let evidence = completion
+        .evidence
+        .iter()
+        .find(|evidence| evidence.kind == "workspace_file")
+        .expect("workspace file evidence");
+    assert_eq!(evidence.path.as_deref(), Some("p8-done.txt"));
+    assert_eq!(evidence.size_bytes, Some(16));
+    assert!(
+        evidence
+            .sha256
+            .as_deref()
+            .is_some_and(|sha| sha.len() == 64)
+    );
+    assert_eq!(done.execution_session_id, Some(chat.clone()));
+    assert!(done.workers.is_empty());
+    assert!(env.repo.join("p8-done.txt").is_file());
+    let before_snapshot = client.snapshot(&chat).await.unwrap();
+    let before_messages = before_snapshot.messages.len();
+    let before_sequence = before_snapshot.last_sequence;
+    assert_eq!(done.state, BotTaskState::Done);
+
+    kill_daemon(&mut daemon);
+    drop(client);
+    let before_usage = session_totals(&env, &chat).await;
+    assert_eq!(before_usage.requests, 3, "{before_usage:?}");
+    assert_eq!(before_usage.input_tokens, 280, "{before_usage:?}");
+    assert_eq!(before_usage.output_tokens, 30, "{before_usage:?}");
+    assert_eq!(before_usage.estimated_tokens, 0, "{before_usage:?}");
+    assert_eq!(before_usage.unmeasured_requests, 0, "{before_usage:?}");
+
+    let ready2 = env.home.join("ready-p8-done-2.json");
+    let mut daemon = spawn_daemon(&env, &ready2, None);
+    wait_ready(&ready2, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let after = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskGet {
+                bot_ref: bot_ref.clone(),
+                task_id: task.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(after.state, BotTaskState::Done);
+    assert_eq!(after.version, done.version);
+    assert_eq!(after.completed_at, done.completed_at);
+    assert_eq!(after.execution_session_id, Some(chat.clone()));
+    assert_eq!(after.completion, done.completion);
+    assert!(after.workers.is_empty());
+    let after_snapshot = client.snapshot(&chat).await.unwrap();
+    assert_eq!(after_snapshot.messages.len(), before_messages);
+    assert_eq!(after_snapshot.last_sequence, before_sequence);
+    assert_eq!(after_snapshot.status, before_snapshot.status);
+    let after_usage = session_totals(&env, &chat).await;
+    assert_eq!(
+        after_usage, before_usage,
+        "usage must survive restart intact"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        server.request_count(),
+        3,
+        "restarting a trusted Done task must not dispatch, settle or request again"
+    );
+    kill_daemon(&mut daemon);
+}
+
+#[test]
+fn worker_crash_mid_second_request_recovers_reported_usage_and_counts_unknown() {
+    leveler_test_support::bounded_test(
+        "worker_crash_mid_second_request_recovers_reported_usage_and_counts_unknown",
+        Duration::from_secs(150),
+        worker_crash_mid_second_request_recovers_reported_usage_and_counts_unknown_body,
+    );
+}
+
+async fn worker_crash_mid_second_request_recovers_reported_usage_and_counts_unknown_body() {
+    let server = MockServer::start(vec![
+        // First request completes with provider-reported usage; its row is
+        // durable before the second request starts.
+        tool_call_with_usage(
+            "p8-read",
+            "read",
+            serde_json::json!({"path": "missing.txt"}),
+            100,
+            20,
+        ),
+        // Second request is sent and never answers before the Host is killed.
+        MockResponse::NeverResponds,
+        // The interrupted Worker's Bot wake after restart.
+        text_response("Main observed the interrupted Worker."),
+        // WorkerContinue attempt 2: goal completion then final answer.
+        goal_complete_response("recovered worker finished"),
+        text_with_usage("Worker completed after recovery.", 50, 5),
+        // The completed Worker's Bot wake.
+        text_response("Main observed the completed Worker."),
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let ready1 = env.home.join("ready-p8-usage-1.json");
+    let mut daemon = spawn_daemon(&env, &ready1, None);
+    wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let setup = setup_bot_and_task(&env, &client).await;
+    let created = expect_worker(bot_manage(&client, worker_create_request(&setup)).await);
+    let worker_id = created.id.clone();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while server.request_count() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker second request never reached the provider"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let running = worker_get(&client, &setup, &worker_id).await;
+    assert_eq!(running.state, BotWorkerState::Running, "{running:?}");
+    assert_eq!(running.attempt, 1);
+    let session = running.session_id.clone().expect("worker session");
+    // Let the first usage row settle and the second request enter flight.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(server.request_count(), 2);
+    kill_daemon(&mut daemon);
+    drop(client);
+
+    let ready2 = env.home.join("ready-p8-usage-2.json");
+    let mut daemon = spawn_daemon(&env, &ready2, None);
+    wait_ready(&ready2, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let recovered = wait_worker_settled(&client, &setup, &worker_id, Duration::from_secs(30)).await;
+    assert_eq!(
+        recovered.state,
+        BotWorkerState::Interrupted,
+        "{recovered:?}"
+    );
+    assert_eq!(recovered.attempt, 1);
+    assert_eq!(recovered.session_id, Some(session.clone()));
+    let usage = recovered.usage.clone().expect("recovered Worker usage");
+    assert_eq!(
+        usage.requests, 1,
+        "reported first request recovered: {usage:?}"
+    );
+    assert_eq!(usage.input_tokens, 100, "{usage:?}");
+    assert_eq!(usage.output_tokens, 20, "{usage:?}");
+    assert_eq!(usage.estimated_tokens, 0, "{usage:?}");
+    assert_eq!(usage.unmeasured_requests, 0, "{usage:?}");
+    assert_eq!(
+        usage.unknown_requests, 1,
+        "the in-flight second request is unknown, never zero: {usage:?}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while server.request_count() < 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "interrupted Worker never woke the main Bot"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    wait_wake_marker_count(&client, &setup.chat, 1, Duration::from_secs(30)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        server.request_count(),
+        3,
+        "only the Bot wake may call the provider; the interrupted Worker request is not replayed"
+    );
+    assert_eq!(
+        worker_get(&client, &setup, &worker_id)
+            .await
+            .usage
+            .as_ref()
+            .map(|u| u.requests),
+        Some(1),
+        "recovery must not add a Worker request row"
+    );
+
+    // Continue in a new attempt; the historical unknown stays in the Worker
+    // usage while the new requests append their own measured/estimated rows.
+    let continued = expect_worker(
+        bot_manage(
+            &client,
+            BotRequest::WorkerContinue {
+                bot_ref: setup.bot_ref.clone(),
+                worker_id: worker_id.clone(),
+                request_id: Some(CommandId::generate()),
+                content: "Continue after the crashed request and finish.".into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(continued.attempt, 2, "{continued:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while server.request_count() < 6 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "continuation requests and wake never reached the provider"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let completed = wait_worker_settled(&client, &setup, &worker_id, Duration::from_secs(40)).await;
+    assert_eq!(completed.state, BotWorkerState::Completed, "{completed:?}");
+    assert_eq!(completed.attempt, 2);
+    assert_eq!(completed.session_id, Some(session));
+    let usage = completed.usage.clone().expect("completed Worker usage");
+    assert_eq!(usage.requests, 3, "{usage:?}");
+    assert_eq!(usage.input_tokens, 150, "{usage:?}");
+    assert_eq!(usage.output_tokens, 25, "{usage:?}");
+    assert!(
+        usage.estimated_tokens > 0,
+        "the goal response omitted provider usage and keeps its admission estimate: {usage:?}"
+    );
+    assert_eq!(usage.unmeasured_requests, 1, "{usage:?}");
+    assert_eq!(usage.unknown_requests, 1, "{usage:?}");
+    wait_wake_marker_count(&client, &setup.chat, 2, Duration::from_secs(30)).await;
+    let task = task_get(&client, &setup).await;
+    assert_eq!(task.state, BotTaskState::Waiting);
+
+    // Restarting a terminal Worker keeps its result, attempt and usage.
+    kill_daemon(&mut daemon);
+    drop(client);
+    let ready3 = env.home.join("ready-p8-usage-3.json");
+    let mut daemon = spawn_daemon(&env, &ready3, None);
+    wait_ready(&ready3, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let again = worker_get(&client, &setup, &worker_id).await;
+    assert_eq!(again.state, BotWorkerState::Completed);
+    assert_eq!(again.attempt, 2);
+    assert_eq!(again.usage, completed.usage);
+    assert_eq!(again.session_id, completed.session_id);
+    assert_eq!(worker_list(&client, &setup).await.len(), 1);
+    assert_eq!(
+        server.request_count(),
+        6,
+        "terminal Worker restart must not replay requests or dispatch"
+    );
+    kill_daemon(&mut daemon);
+}
+
+async fn create_p8_bot(
+    env: &Env,
+    client: &LocalSocketRuntimeClient,
+    name: &str,
+) -> leveler_client_protocol::bot::BotView {
+    expect_bot(
+        bot_manage(
+            client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    soul: Some(format!("# {name} SOUL\n")),
+                    model: Some(ModelRef::parse("mock/m").unwrap()),
+                    workspace: Some(env.repo.to_string_lossy().into_owned()),
+                    permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
+                    allowed_tools: None,
+                    allowed_skills: Some(Vec::new()),
+                    allowed_mcp: Some(Vec::new()),
+                    knowledge_read: Some(Vec::new()),
+                    knowledge_write: Some(Vec::new()),
+                },
+            },
+        )
+        .await,
+    )
+}
+
+#[test]
+fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart() {
+    leveler_test_support::bounded_test(
+        "crashed_worker_unknown_usage_counts_toward_group_budget_across_restart",
+        Duration::from_secs(150),
+        crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_body,
+    );
+}
+
+async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_body() {
+    let server = MockServer::start(vec![MockResponse::NeverResponds]).await;
+    let env = test_env(&server.base_url());
+    let ready1 = env.home.join("ready-p8-budget-1.json");
+    let mut daemon = spawn_daemon(&env, &ready1, None);
+    wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let leader = create_p8_bot(&env, &client, "P8 Budget Lead").await;
+    let peer = create_p8_bot(&env, &client, "P8 Budget Peer").await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "P8 Budget Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            budget: Some(BotAutomationBudget {
+                max_model_requests: 1,
+                ..BotAutomationBudget::default()
+            }),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+        },
+    )
+    .await
+    else {
+        panic!("update group budget");
+    };
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "P8 budget-bounded group task".into(),
+                    description: "A Worker request is sent and lost at the crash.".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let setup = Setup {
+        bot_ref: leader_id.to_string(),
+        task_id: task.id.clone(),
+        chat: session,
+    };
+    let created = expect_worker(
+        bot_manage(
+            &client,
+            BotRequest::WorkerCreate {
+                bot_ref: setup.bot_ref.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotWorkerCreate {
+                    task_id: task.id.clone(),
+                    title: "Budget Worker".into(),
+                    brief: "Send one request, then be interrupted by the host crash.".into(),
+                    workspace: BotWorkerWorkspaceRequest::Default,
+                    model: None,
+                    read_only: true,
+                    timeout_secs: None,
+                },
+            },
+        )
+        .await,
+    );
+    let worker_id = created.id.clone();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let worker = worker_get(&client, &setup, &worker_id).await;
+        if worker.state == BotWorkerState::Running && server.request_count() >= 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker never sent its request: {worker:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(server.request_count(), 1);
+    kill_daemon(&mut daemon);
+    drop(client);
+
+    let ready2 = env.home.join("ready-p8-budget-2.json");
+    let mut daemon = spawn_daemon(&env, &ready2, None);
+    wait_ready(&ready2, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let recovered = wait_worker_settled(&client, &setup, &worker_id, Duration::from_secs(30)).await;
+    assert_eq!(
+        recovered.state,
+        BotWorkerState::Interrupted,
+        "{recovered:?}"
+    );
+    let worker_usage = recovered.usage.clone().expect("Worker usage");
+    assert_eq!(worker_usage.requests, 0, "{worker_usage:?}");
+    assert_eq!(worker_usage.input_tokens, 0, "{worker_usage:?}");
+    assert_eq!(worker_usage.estimated_tokens, 0, "{worker_usage:?}");
+    assert_eq!(
+        worker_usage.unknown_requests, 1,
+        "the crashed in-flight request must be counted unknown: {worker_usage:?}"
+    );
+    if let Some(worker_session) = recovered.session_id.as_ref() {
+        let totals = session_totals(&env, worker_session).await;
+        assert_eq!(totals.requests, 0, "no row was written before the crash");
+    }
+    // The unknown request consumes the group's one-request budget; the
+    // observed failure is persisted as Blocked instead of resetting to zero.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let (task, charged) = loop {
+        let task = task_get(&client, &setup).await;
+        let BotResponse::Group { group } = bot_manage(
+            &client,
+            BotRequest::GroupGet {
+                group_id: group.id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("group unavailable");
+        };
+        let charged = group
+            .task_usage
+            .iter()
+            .find(|usage| usage.task_id == task.id)
+            .cloned()
+            .expect("task usage projection");
+        if task.state == BotTaskState::Blocked && charged.exhausted {
+            break (task, charged);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "exhausted group task was not projected after restart: {task:?} {charged:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        charged.usage.unknown_requests, 1,
+        "unknown usage must still count after restart: {charged:?}"
+    );
+    assert_eq!(charged.usage.requests, 0, "{charged:?}");
+    assert!(charged.exhausted, "{charged:?}");
+    assert_eq!(
+        server.request_count(),
+        1,
+        "an exhausted group must not wake the Bot or replay the request"
+    );
+    // New dispatch is refused against the same durable budget.
+    let refused = expect_error(
+        bot_manage(
+            &client,
+            BotRequest::WorkerCreate {
+                bot_ref: setup.bot_ref.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotWorkerCreate {
+                    task_id: task.id.clone(),
+                    title: "Post-crash Worker".into(),
+                    brief: "Must be refused by the exhausted budget.".into(),
+                    workspace: BotWorkerWorkspaceRequest::Default,
+                    model: None,
+                    read_only: true,
+                    timeout_secs: None,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(refused.0, "blocked", "{refused:?}");
+    assert!(
+        refused.1.contains("budget exhausted") || refused.1.contains("blocked and cannot accept"),
+        "refusal must name the blocked task or exhausted budget: {refused:?}"
+    );
+    kill_daemon(&mut daemon);
+    drop(client);
+
+    // A second restart keeps both the task/budget terminal state and usage.
+    let ready3 = env.home.join("ready-p8-budget-3.json");
+    let mut daemon = spawn_daemon(&env, &ready3, None);
+    wait_ready(&ready3, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let blocked = task_get(&client, &setup).await;
+    assert_eq!(blocked.state, BotTaskState::Blocked, "{blocked:?}");
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("group_budget_exhausted"),
+        "{blocked:?}"
+    );
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let charged = group
+        .task_usage
+        .iter()
+        .find(|usage| usage.task_id == task.id)
+        .expect("task usage projection");
+    assert_eq!(charged.usage.unknown_requests, 1, "{charged:?}");
+    assert!(charged.exhausted, "{charged:?}");
+    let again = worker_get(&client, &setup, &worker_id).await;
+    assert_eq!(again.state, BotWorkerState::Interrupted);
+    assert_eq!(again.usage, recovered.usage);
+    assert_eq!(server.request_count(), 1);
+    // A trusted local user can still perform the recovery transition.
+    let resumed = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskSetState {
+                bot_ref: setup.bot_ref.clone(),
+                task_id: task.id.clone(),
+                expected_version: blocked.version,
+                state: BotTaskState::Working,
+                reason: Some("user resolved the budget".into()),
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(resumed.state, BotTaskState::Working);
+    kill_daemon(&mut daemon);
+}
+
+#[test]
+fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_once() {
+    leveler_test_support::bounded_test(
+        "group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_once",
+        Duration::from_secs(150),
+        group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_once_body,
+    );
+}
+
+async fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_once_body() {
+    let server = MockServer::start(vec![
+        goal_complete_response("group worker finished"),
+        text_response("Worker finished for the group wake."),
+        MockResponse::NeverResponds,
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let ready1 = env.home.join("ready-p8-group-wake-1.json");
+    let barrier = env.home.join(crash_marker());
+    let mut daemon = spawn_daemon(
+        &env,
+        &ready1,
+        Some(("LEVELER_TEST_AFTER_BOT_WAKE_ADMITTED_BARRIER", &barrier)),
+    );
+    wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let leader = create_p8_bot(&env, &client, "P8 Group Wake Lead").await;
+    let peer = create_p8_bot(&env, &client, "P8 Group Wake Peer").await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "P8 Group Wake Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            budget: None,
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+        },
+    )
+    .await
+    else {
+        panic!("update group");
+    };
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        bot_manage(
+            &client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "P8 group wake recovery".into(),
+                    description: "A Worker terminal wake is admitted before the crash.".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let setup = Setup {
+        bot_ref: leader_id.to_string(),
+        task_id: task.id.clone(),
+        chat: session.clone(),
+    };
+    let created = expect_worker(
+        bot_manage(
+            &client,
+            BotRequest::WorkerCreate {
+                bot_ref: setup.bot_ref.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotWorkerCreate {
+                    task_id: task.id.clone(),
+                    title: "Wake Worker".into(),
+                    brief: "Finish and report the worker terminal event.".into(),
+                    workspace: BotWorkerWorkspaceRequest::Default,
+                    model: None,
+                    read_only: true,
+                    timeout_secs: None,
+                },
+            },
+        )
+        .await,
+    );
+    let worker_id = created.id;
+    wait_barrier(&barrier, &mut daemon, Duration::from_secs(40));
+    let worker = worker_get(&client, &setup, &worker_id).await;
+    assert_eq!(worker.state, BotWorkerState::Completed, "{worker:?}");
+    let requests_at_barrier = server.request_count();
+    kill_daemon(&mut daemon);
+    drop(client);
+
+    let ready2 = env.home.join("ready-p8-group-wake-2.json");
+    let mut daemon = spawn_daemon(&env, &ready2, None);
+    wait_ready(&ready2, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    wait_wake_marker_count(&client, &setup.chat, 1, Duration::from_secs(30)).await;
+    wait_snapshot_settled(&client, &setup.chat, Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let snapshot = client.snapshot(&setup.chat).await.unwrap();
+    let markers = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.text.contains("[BOT INTERNAL EVENT]"))
+        .count();
+    assert_eq!(
+        markers, 1,
+        "recovering the group wake must not duplicate its turn or transcript marker"
+    );
+    assert_eq!(
+        server.request_count(),
+        requests_at_barrier,
+        "the admitted group wake turn must not be replayed after restart"
+    );
+    let task = task_get(&client, &setup).await;
+    assert_eq!(task.state, BotTaskState::Waiting, "{task:?}");
+    let BotResponse::Group { group } = bot_manage(
+        &client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let charged = group
+        .task_usage
+        .iter()
+        .find(|usage| usage.task_id == task.id)
+        .expect("task usage projection");
+    assert_eq!(
+        charged.usage.unknown_requests, 1,
+        "recovering the admitted wake turn must bind it to the task and count its lost in-flight request: {charged:?}"
+    );
+    assert!(
+        charged.usage.requests >= 2,
+        "the completed Worker's reported requests remain charged: {charged:?}"
+    );
+    kill_daemon(&mut daemon);
 }
