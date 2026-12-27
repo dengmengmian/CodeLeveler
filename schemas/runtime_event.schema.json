@@ -5243,7 +5243,7 @@
       ]
     },
     "BotAutomationUsage": {
-      "description": "Model usage attributed to one run (session totals minus its baseline).",
+      "description": "Model usage attributed to one run (session totals minus its baseline).\n\nProvider-reported token sums never include `estimated_tokens`: that field carries Runtime admission estimates for rows whose provider reported no usage, so a missing measurement is visible and still contributes to a token cap. `unknown_requests` counts interrupted in-flight attempts whose final usage could not be recorded; they are not part of `requests` and their tokens are unknown, never zero.",
       "type": "object",
       "required": [
         "cached_input_tokens",
@@ -5254,6 +5254,12 @@
       ],
       "properties": {
         "cached_input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "estimated_tokens": {
+          "default": 0,
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -5274,6 +5280,18 @@
           "minimum": 0.0
         },
         "requests": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unknown_requests": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unmeasured_requests": {
+          "default": 0,
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -6768,6 +6786,16 @@
               "type": "null"
             }
           ]
+        },
+        "completion_blockers": {
+          "description": "Host-derived reasons this task cannot complete right now. Computed for single-task reads (`TaskGet` and task mutations); absent on list projections to keep them cheap. An empty list means no blocker was found at projection time and is not completion authority.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         },
         "created_at": {
           "type": "string"

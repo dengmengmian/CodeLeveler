@@ -726,6 +726,12 @@ pub struct SessionUsageTotals {
     /// Rows with no recorded runtime projection estimate — auxiliary calls, or
     /// rows from before the column existed. Counted, not read as zero.
     pub rows_without_projected_usage: u64,
+    /// Runtime admission estimates recorded for attempts whose provider
+    /// reported no token usage. Never provider-reported usage; kept separate so
+    /// a missing measurement cannot masquerade as a free call.
+    pub estimated_tokens: u64,
+    /// Recorded attempts with no provider-reported token usage at all.
+    pub unmeasured_requests: u64,
 }
 
 impl SessionUsageTotals {
@@ -743,6 +749,12 @@ impl SessionUsageTotals {
         self.requests += 1;
         self.input_tokens = self.input_tokens.saturating_add(record.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(record.output_tokens);
+        if record.input_tokens == 0 && record.output_tokens == 0 {
+            self.unmeasured_requests += 1;
+        }
+        self.estimated_tokens = self
+            .estimated_tokens
+            .saturating_add(record.estimated_tokens.unwrap_or(0));
         match record.cached_input_tokens {
             Some(value) => {
                 self.cached_input_tokens = self.cached_input_tokens.saturating_add(value)

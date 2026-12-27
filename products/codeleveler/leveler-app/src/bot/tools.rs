@@ -235,6 +235,48 @@ fn parse_worker_id(tool: &str, raw: Option<String>) -> Result<BotWorkerId, ToolE
     Ok(BotWorkerId::new(text))
 }
 
+/// Express per-action required and forbidden fields in JSON Schema instead of
+/// leaving them implicit in parser error text. The parser keeps the same
+/// conditions so a provider that ignores the schema still cannot bypass them.
+fn action_conditions(
+    schema: &mut serde_json::Value,
+    cases: &[(&str, &[&str], &[&str], &[&[&str]])],
+) {
+    let clauses = cases
+        .iter()
+        .map(|(action, required, forbidden, any_of)| {
+            let mut then = serde_json::Map::new();
+            if !required.is_empty() {
+                then.insert("required".into(), serde_json::json!(required));
+            }
+            if !any_of.is_empty() {
+                let alternatives: Vec<_> = any_of
+                    .iter()
+                    .map(|group| serde_json::json!({"required": group}))
+                    .collect();
+                then.insert("anyOf".into(), serde_json::Value::Array(alternatives));
+            }
+            if !forbidden.is_empty() {
+                let alternatives: Vec<_> = forbidden
+                    .iter()
+                    .map(|field| serde_json::json!({"required": [field]}))
+                    .collect();
+                then.insert("not".into(), serde_json::json!({"anyOf": alternatives}));
+            }
+            serde_json::json!({
+                "if": {
+                    "properties": {"action": {"const": action}},
+                    "required": ["action"]
+                },
+                "then": serde_json::Value::Object(then)
+            })
+        })
+        .collect();
+    if let Some(object) = schema.as_object_mut() {
+        object.insert("allOf".into(), serde_json::Value::Array(clauses));
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GroupInspectInput {
@@ -331,13 +373,24 @@ impl WorkTool for TaskInspectTool {
     }
 
     fn description(&self) -> &str {
-        "Read this Bot's persistent business tasks: `list` (with linked Workers) or `get` one \
-         task by id (description, acceptance requirements, Workers, results, pending \
-         interactions). Read-only. Use `task_manage` to change a task."
+        "Read this Bot's persistent business tasks. `list` returns compact task summaries with \
+         linked Worker states (no briefs or results; use `get` for details; include_closed \
+         defaults true). `get` returns one task by id with description, acceptance \
+         requirements, Workers/results, pending interactions and host-derived \
+         `completion_blockers` explaining what still prevents completion and which evidence or \
+         acceptance change is legal. Read-only; use `task_manage` to change a task."
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        leveler_tools::tools::closed_schema_of::<TaskInspectInput>()
+        let mut schema = leveler_tools::tools::closed_schema_of::<TaskInspectInput>();
+        action_conditions(
+            &mut schema,
+            &[
+                ("list", &[], &["task_id"], &[]),
+                ("get", &["task_id"], &[], &[]),
+            ],
+        );
+        schema
     }
 
     fn risk(&self) -> RiskLevel {
@@ -363,18 +416,95 @@ impl WorkTool for TaskInspectTool {
     ) -> Result<ToolOutput, ToolError> {
         let input: TaskInspectInput =
             leveler_tools::tools::parse_input(WorkTool::name(self), input)?;
+        let tool = WorkTool::name(self);
         let request = match input.action {
-            TaskInspectAction::List => BotRequest::TaskList {
-                bot_ref: self.bot_ref.clone(),
-                include_closed: input.include_closed.unwrap_or(true),
-            },
+            TaskInspectAction::List => {
+                if input.task_id.is_some() {
+                    return Err(invalid(
+                        tool,
+                        "`list` does not accept `task_id`; use action `get` with `task_id` for one task, or omit it to list tasks",
+                    ));
+                }
+                let request = BotRequest::TaskList {
+                    bot_ref: self.bot_ref.clone(),
+                    include_closed: input.include_closed.unwrap_or(true),
+                };
+                return match self
+                    .host
+                    .bot_work_request(&self.actor, context_session(context).as_ref(), request)
+                    .await
+                {
+                    Ok(leveler_client_protocol::bot::BotResponse::Tasks { tasks }) => {
+                        let summaries: Vec<serde_json::Value> =
+                            tasks.iter().map(compact_task_summary).collect();
+                        render(
+                            tool,
+                            &serde_json::json!({"type": "tasks", "tasks": summaries}),
+                        )
+                    }
+                    Ok(other) => render(tool, &other),
+                    Err(error) => Ok(ToolOutput::error(format!("{}: {error}", error.code()))),
+                };
+            }
             TaskInspectAction::Get => BotRequest::TaskGet {
                 bot_ref: self.bot_ref.clone(),
-                task_id: parse_task_id(WorkTool::name(self), input.task_id)?,
+                task_id: parse_task_id(tool, input.task_id)?,
             },
         };
         send(&self.host, &self.actor, context, request).await
     }
+}
+
+/// Compact list projection: it keeps the fields needed to pick a task or call
+/// task_manage, and drops duplicated briefs/results that `task_inspect get`
+/// already returns on demand. One model turn that lists then inspects must not
+/// carry the same long Worker payload twice.
+fn compact_task_summary(
+    task: &leveler_client_protocol::bot_work::BotTaskView,
+) -> serde_json::Value {
+    let acceptance: Vec<serde_json::Value> = task
+        .acceptance
+        .iter()
+        .map(|item| {
+            let kind = match &item.check {
+                None => "none",
+                Some(BotTaskCheck::WorkerCompleted { .. }) => "worker_completed",
+                Some(BotTaskCheck::DeliverableFile { .. }) => "deliverable_file",
+                Some(BotTaskCheck::WorkspaceFile { .. }) => "workspace_file",
+                Some(BotTaskCheck::Manual { .. }) => "manual",
+            };
+            serde_json::json!({"id": item.id, "kind": kind})
+        })
+        .collect();
+    let workers: Vec<serde_json::Value> = task
+        .workers
+        .iter()
+        .map(|worker| {
+            serde_json::json!({
+                "id": worker.id,
+                "title": worker.title,
+                "state": worker.state,
+                "attempt": worker.attempt,
+                "dismissed": worker.dismissed,
+                "pending_count": worker.pending_count,
+            })
+        })
+        .collect();
+    let mut summary = serde_json::json!({
+        "id": task.id,
+        "title": task.title,
+        "state": task.state,
+        "version": task.version,
+        "cancel_requested": task.cancel_requested,
+        "reason": task.reason,
+        "updated_at": task.updated_at,
+        "acceptance": acceptance,
+        "workers": workers,
+    });
+    if let Some(blockers) = &task.completion_blockers {
+        summary["completion_blockers"] = serde_json::json!(blockers);
+    }
+    summary
 }
 
 // ── task_manage ─────────────────────────────────────────────────────────────
@@ -561,17 +691,79 @@ impl WorkTool for TaskManageTool {
 
     fn description(&self) -> &str {
         "Create and drive this Bot's persistent business tasks. Actions: `create` (title, \
-         description, acceptance requirements), `update` (title/description/acceptance under \
-         expected_version), `start`, `set_state` (working/waiting/needs_user/blocked/failed with \
-         a reason), `complete` (requires expected_version plus host-verifiable evidence and all \
-         acceptance checks passing; a failed, cancelled, unknown or active Worker blocks \
-         completion until resolved or explicitly dismissed), `cancel`, `reopen` (done/failed). \
-         Read `task_id`, `version` and Worker states with `task_inspect`, and Worker results with \
-         `worker_inspect` first. A Worker finishing is never proof that the task is done."
+         optional description/acceptance), `update` (task_id + expected_version + at least one \
+         of title/description/acceptance), `start`, `set_state` (working/waiting/needs_user/ \
+         blocked/failed; reason required for blocked/failed), `complete` (task_id + \
+         expected_version + evidence; completion needs a host-verified file: `file` inside a \
+         completed Worker workspace or `workspace_file` in the task's bound session workspace, \
+         unless a passing file acceptance check already covers it. A Worker terminal or model \
+         summary alone is never proof; failed, cancelled, interrupted, unknown or active Workers \
+         block completion until resolved or explicitly dismissed), `cancel`, `reopen` (done/ \
+         failed). For a delegated group member Worker, `workspace_file` acceptance checks the \
+         task main workspace, while the Worker edits its isolated worktree: either place the \
+         identical file into the main workspace or update acceptance to Worker-scoped \
+         `deliverable_file`/`worker_completed` checks with the Worker ID and cite `file`/ \
+         `worker` evidence. Read task_id, version, completion_blockers and Worker states with \
+         task_inspect first. A Worker finishing is never proof the task is done."
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        leveler_tools::tools::closed_schema_of::<TaskManageInput>()
+        let mut schema = leveler_tools::tools::closed_schema_of::<TaskManageInput>();
+        action_conditions(
+            &mut schema,
+            &[
+                (
+                    "create",
+                    &["title"],
+                    &["task_id", "expected_version", "state", "reason", "evidence"],
+                    &[],
+                ),
+                (
+                    "update",
+                    &["task_id", "expected_version"],
+                    &["state", "reason", "evidence"],
+                    &[&["title"], &["description"], &["acceptance"]],
+                ),
+                (
+                    "start",
+                    &["task_id", "expected_version"],
+                    &[
+                        "title",
+                        "description",
+                        "acceptance",
+                        "state",
+                        "reason",
+                        "evidence",
+                    ],
+                    &[],
+                ),
+                (
+                    "set_state",
+                    &["task_id", "expected_version", "state"],
+                    &["title", "description", "acceptance", "evidence"],
+                    &[],
+                ),
+                (
+                    "complete",
+                    &["task_id", "expected_version"],
+                    &["title", "description", "acceptance", "state", "reason"],
+                    &[],
+                ),
+                (
+                    "cancel",
+                    &["task_id", "expected_version"],
+                    &["title", "description", "acceptance", "state", "evidence"],
+                    &[],
+                ),
+                (
+                    "reopen",
+                    &["task_id", "expected_version"],
+                    &["title", "description", "acceptance", "state", "evidence"],
+                    &[],
+                ),
+            ],
+        );
+        schema
     }
 
     fn risk(&self) -> RiskLevel {
@@ -833,7 +1025,9 @@ impl WorkTool for WorkerCreateTool {
          this Bot's tasks. The Worker inherits the Bot's permission ceiling and a narrowed \
          snapshot, works in its own isolated workspace (git worktree when the project is a git \
          repository, otherwise a host-provisioned directory) and continues after your turn \
-         ends. Returns the stable worker id and real state; use `worker_inspect` to follow it. \
+         ends. A delegated group specialist's changes stay in that isolated workspace; the task \
+         main workspace keeps its prior files unless you place the identical file there. \
+         Returns the stable worker id and real state; use `worker_inspect` to follow it. \
          Concurrency is bounded per Bot, per task and globally. Do not poll in a loop; the host \
          wakes this conversation with a structured event when a Worker settles."
     }
@@ -996,13 +1190,38 @@ impl WorkTool for WorkerInspectTool {
 
     fn description(&self) -> &str {
         "Read this Bot's persistent Workers: `list` (optionally filtered by task), `get` one \
-         Worker (state, workspace, session, result), `result` for its latest result record, or \
-         `wait` (bounded up to 60000 ms) until any listed Worker settles. Waiting never starts a \
-         model request and returns current state on timeout. Read-only."
+         Worker (state, workspace, session, brief, result), `result` for its latest result record \
+         only, or `wait` (bounded up to 60000 ms) until any listed Worker settles. Waiting never \
+         starts a model request and returns current state on timeout. Read-only."
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        leveler_tools::tools::closed_schema_of::<WorkerInspectInput>()
+        let mut schema = leveler_tools::tools::closed_schema_of::<WorkerInspectInput>();
+        action_conditions(
+            &mut schema,
+            &[
+                ("list", &[], &["worker_id", "worker_ids", "timeout_ms"], &[]),
+                (
+                    "get",
+                    &["worker_id"],
+                    &["task_id", "worker_ids", "timeout_ms", "include_closed"],
+                    &[],
+                ),
+                (
+                    "result",
+                    &["worker_id"],
+                    &["task_id", "worker_ids", "timeout_ms", "include_closed"],
+                    &[],
+                ),
+                (
+                    "wait",
+                    &["worker_ids"],
+                    &["worker_id", "task_id", "include_closed"],
+                    &[],
+                ),
+            ],
+        );
+        schema
     }
 
     fn risk(&self) -> RiskLevel {
@@ -1055,6 +1274,7 @@ impl WorkTool for WorkerInspectTool {
                 if input.task_id.is_some()
                     || input.worker_ids.is_some()
                     || input.timeout_ms.is_some()
+                    || input.include_closed.is_some()
                 {
                     return Err(invalid(tool, "`get` accepts only worker_id"));
                 }
@@ -1067,13 +1287,38 @@ impl WorkTool for WorkerInspectTool {
                 if input.task_id.is_some()
                     || input.worker_ids.is_some()
                     || input.timeout_ms.is_some()
+                    || input.include_closed.is_some()
                 {
                     return Err(invalid(tool, "`result` accepts only worker_id"));
                 }
-                BotRequest::WorkerResult {
+                let request = BotRequest::WorkerResult {
                     bot_ref: self.bot_ref.clone(),
                     worker_id: parse_worker_id(tool, input.worker_id)?,
-                }
+                };
+                return match self
+                    .host
+                    .bot_work_request(&self.actor, context_session(context).as_ref(), request)
+                    .await
+                {
+                    Ok(leveler_client_protocol::bot::BotResponse::Worker { worker }) => {
+                        // The result action is a result record, not a second
+                        // copy of the full Worker view (brief, workspace,
+                        // control metadata) the model may already hold.
+                        render(
+                            tool,
+                            &serde_json::json!({
+                                "type": "worker_result",
+                                "worker_id": worker.id,
+                                "task_id": worker.task_id,
+                                "attempt": worker.attempt,
+                                "state": worker.state,
+                                "result": worker.result,
+                            }),
+                        )
+                    }
+                    Ok(other) => render(tool, &other),
+                    Err(error) => Ok(ToolOutput::error(format!("{}: {error}", error.code()))),
+                };
             }
             WorkerInspectAction::Wait => {
                 if input.worker_id.is_some()
@@ -1155,7 +1400,16 @@ impl WorkTool for WorkerControlTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        leveler_tools::tools::closed_schema_of::<WorkerControlInput>()
+        let mut schema = leveler_tools::tools::closed_schema_of::<WorkerControlInput>();
+        action_conditions(
+            &mut schema,
+            &[
+                ("continue", &["worker_id", "content"], &["reason"], &[]),
+                ("cancel", &["worker_id"], &["content", "reason"], &[]),
+                ("dismiss", &["worker_id", "reason"], &["content"], &[]),
+            ],
+        );
+        schema
     }
 
     fn risk(&self) -> RiskLevel {

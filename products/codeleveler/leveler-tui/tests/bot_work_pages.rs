@@ -126,6 +126,7 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
         execution_session_id: None,
         origin_run_id: None,
         origin_automation_id: None,
+        completion_blockers: None,
     }
 }
 

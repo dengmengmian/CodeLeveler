@@ -330,6 +330,9 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             cached_input_tokens INTEGER NOT NULL DEFAULT 0,
             output_tokens INTEGER NOT NULL DEFAULT 0,
             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+            estimated_tokens INTEGER NOT NULL DEFAULT 0,
+            unmeasured_requests INTEGER NOT NULL DEFAULT 0,
+            unknown_requests INTEGER NOT NULL DEFAULT 0,
             frozen_at TEXT NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_bot_automation_worker_usage_run
@@ -356,6 +359,22 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
         ("waited_secs", "waited_secs INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_store_column(conn, "bot_automation_runs", column, ddl)?;
+    }
+    for (column, ddl) in [
+        (
+            "estimated_tokens",
+            "estimated_tokens INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "unmeasured_requests",
+            "unmeasured_requests INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "unknown_requests",
+            "unknown_requests INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        ensure_store_column(conn, "bot_automation_worker_usage", column, ddl)?;
     }
     Ok(())
 }

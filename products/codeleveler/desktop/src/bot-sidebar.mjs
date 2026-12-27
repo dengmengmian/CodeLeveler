@@ -38,16 +38,20 @@ export function groupTaskUsage(group, taskId, locale) {
   const task = group.task_usage?.find(row => row.task_id === taskId);
   if (!task?.usage || !task.budget) return null;
   const { usage, budget } = task;
-  const tokens = usage.input_tokens + usage.output_tokens;
+  const estimated = usage.estimated_tokens || 0;
+  const tokens = usage.input_tokens + usage.output_tokens + estimated;
+  const incomplete = (usage.unmeasured_requests || 0) + (usage.unknown_requests || 0);
   const en = locale === 'en';
-  return [
+  const rows = [
     task.exhausted ? (en ? 'Budget exhausted' : '预算耗尽') : (en ? 'Task usage' : '任务用量'),
     usage.requests + '/' + budget.max_model_requests + (en ? ' requests' : ' 次请求'),
     tokens + '/' + budget.max_model_tokens + ' tokens',
     task.elapsed_secs + '/' + budget.max_duration_secs + 's',
     task.active_workers + '/' + task.workers + (en ? ' Workers active' : ' 个 Worker 活跃'),
     task.handoffs + (en ? ' handoffs' : ' 次交接'),
-  ].join(' · ');
+  ];
+  if (incomplete > 0) rows.push(en ? 'usage incomplete' : '用量不完整');
+  return rows.join(' · ');
 }
 
 export function botSidebar({ api, locale, session, openSession, manage, repaint, busy, directoryChanged, consumeMention }) {

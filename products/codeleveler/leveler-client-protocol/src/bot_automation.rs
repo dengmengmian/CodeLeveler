@@ -441,6 +441,13 @@ impl BotAutomationRunState {
 }
 
 /// Model usage attributed to one run (session totals minus its baseline).
+///
+/// Provider-reported token sums never include `estimated_tokens`: that field
+/// carries Runtime admission estimates for rows whose provider reported no
+/// usage, so a missing measurement is visible and still contributes to a token
+/// cap. `unknown_requests` counts interrupted in-flight attempts whose final
+/// usage could not be recorded; they are not part of `requests` and their
+/// tokens are unknown, never zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotAutomationUsage {
@@ -449,6 +456,12 @@ pub struct BotAutomationUsage {
     pub cached_input_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub estimated_tokens: u64,
+    #[serde(default)]
+    pub unmeasured_requests: u64,
+    #[serde(default)]
+    pub unknown_requests: u64,
 }
 
 /// One durable projection of a rule.

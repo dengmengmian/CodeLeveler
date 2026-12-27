@@ -937,13 +937,16 @@ mod imp {
             for task in &group.task_usage {
                 let usage = &task.usage;
                 println!(
-                    "  task={}  requests={}/{}  input={}  cached={}  output={}  elapsed={}s  workers={}  active={}  handoffs={}  exhausted={}",
+                    "  task={}  requests={}/{}  input={}  cached={}  output={}  estimated={}  unmeasured={}  unknown={}  elapsed={}s  workers={}  active={}  handoffs={}  exhausted={}",
                     task.task_id,
                     usage.requests,
                     task.budget.max_model_requests,
                     usage.input_tokens,
                     usage.cached_input_tokens,
                     usage.output_tokens,
+                    usage.estimated_tokens,
+                    usage.unmeasured_requests,
+                    usage.unknown_requests,
                     task.elapsed_secs,
                     task.workers,
                     task.active_workers,
@@ -1438,12 +1441,15 @@ mod imp {
         );
         if let Some(usage) = &run.usage {
             println!(
-                "  usage:       requests={} input={} cached={} output={} reasoning={}",
+                "  usage:       requests={} input={} cached={} output={} reasoning={} estimated={} unmeasured={} unknown={}",
                 usage.requests,
                 usage.input_tokens,
                 usage.cached_input_tokens,
                 usage.output_tokens,
-                usage.reasoning_tokens
+                usage.reasoning_tokens,
+                usage.estimated_tokens,
+                usage.unmeasured_requests,
+                usage.unknown_requests
             );
         }
         if let Some(outcome) = &run.outcome {

@@ -343,3 +343,41 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
         assert!(store.delegated_worker(&worker.id).is_err());
     }
 }
+
+/// P7.3-C: a terminal event emitted before the spawned watcher task first
+/// runs must still be observed. Subscribing synchronously in
+/// `ensure_session_watcher` is what closes the old spawn-then-subscribe gap
+/// that left pending wake events waiting for the 20-second fallback tick.
+#[tokio::test]
+async fn watcher_subscribes_before_spawn_so_a_fast_terminal_is_not_lost() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let layout = leveler_project::Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("config"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(crate::Application::assemble_for_home(layout).unwrap());
+    let host = Arc::new(InProcessRuntimeClient::new(
+        app,
+        leveler_model::ModelRef::parse("mock/m").unwrap(),
+        leveler_execution::PermissionProfile::RequestApproval,
+        false,
+    ));
+    let session = SessionId::new("watcher-race");
+    let notify = host.app.bot_work_notify();
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    assert!(host.ensure_session_watcher(&session));
+    // Emit before yielding to the spawned watcher task: only a subscription
+    // created synchronously in ensure_session_watcher can observe it.
+    let _ = host.events_for(&session).send(RuntimeEvent::TurnCompleted);
+    tokio::time::timeout(Duration::from_millis(500), &mut notified)
+        .await
+        .expect("fast terminal event was lost until the fallback tick");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        host.bot_worker_watchers.lock().unwrap().is_empty(),
+        "watcher exits after a terminal"
+    );
+}

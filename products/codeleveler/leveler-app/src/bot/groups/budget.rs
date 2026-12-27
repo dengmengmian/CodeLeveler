@@ -242,20 +242,37 @@ impl BotStore {
         Ok(())
     }
 
+    pub(crate) fn group_task_exhausted(&self, task: &BotTaskId) -> Result<bool, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.query_row(
+            "SELECT group_exhausted_at IS NOT NULL FROM bot_tasks WHERE id = ?1",
+            [task.as_str()],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map(|value| value.unwrap_or(false))
+        .map_err(BotError::from)
+    }
+
     pub(crate) async fn group_usage(
         &self,
         db: &Database,
         task: &BotTaskId,
     ) -> Result<BotGroupTaskUsage, BotError> {
-        let (source, turns, workers, budget, started, ended, exhausted) = {
+        let (source, turns, workers, budget, started, ended, exhausted, cancel_requested) = {
             let conn = self
                 .inner
                 .conn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (source, raw, started, ended, exhausted) = conn.query_row(
+            let (source, raw, started, ended, exhausted, cancel_requested) = conn.query_row(
                 "SELECT m.session_id,coalesce(t.group_budget_json,'{}'),t.created_at,
-                  coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL
+                  coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL,
+                  t.cancel_requested
                  FROM bot_tasks t JOIN bot_group_members m ON t.execution_session_id=m.session_id
                  WHERE t.id=?1 AND t.bot_id=m.bot_id AND t.origin_run_id IS NULL",
                 [task.as_str()],
@@ -266,6 +283,7 @@ impl BotStore {
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, bool>(4)?,
+                        r.get::<_, i64>(5)? != 0,
                     ))
                 },
             )?;
@@ -279,16 +297,17 @@ impl BotStore {
                     r.get::<_, String>(0)
                 })?
                 .collect::<Result<HashSet<_>, _>>()?;
-            let mut stmt=conn.prepare("SELECT w.session_id,w.group_usage_until,d.worker_id IS NOT NULL,
+            let mut stmt=conn.prepare("SELECT w.id,w.session_id,w.group_usage_until,d.worker_id IS NOT NULL,
                     w.state IN ('created','preparing','running','waiting_user')
                  FROM bot_workers w LEFT JOIN bot_group_delegations d ON w.id=d.worker_id WHERE w.task_id=?1")?;
             let workers = stmt
                 .query_map([task.as_str()], |r| {
                     Ok((
-                        r.get::<_, Option<String>>(0)?.map(SessionId::new),
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, bool>(2)?,
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?.map(SessionId::new),
+                        r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
+                        r.get::<_, bool>(4)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -300,14 +319,17 @@ impl BotStore {
                 timestamp(&started)?,
                 ended.as_deref().map(timestamp).transpose()?,
                 exhausted,
+                cancel_requested,
             )
         };
         let mut usage = BotAutomationUsage::default();
         let repo = ModelRequestRepository::new(db);
         let mut counted = HashSet::new();
+        let mut cancelled_turns = HashSet::new();
+        let mut interrupted_linked = Vec::new();
         let mut accumulate = |row: leveler_storage::ScopedModelRequest| {
             let item = row.record;
-            if !counted.insert(item.id) {
+            if !counted.insert(item.id.clone()) {
                 return;
             }
             usage.requests = usage.requests.saturating_add(1);
@@ -319,6 +341,22 @@ impl BotStore {
             usage.reasoning_tokens = usage
                 .reasoning_tokens
                 .saturating_add(item.reasoning_tokens.unwrap_or(0).min(item.output_tokens));
+            // Admission estimates keep a missing provider measurement from
+            // disabling the token cap; they never join the reported totals.
+            usage.estimated_tokens = usage
+                .estimated_tokens
+                .saturating_add(item.estimated_tokens.unwrap_or(0));
+            if item.input_tokens == 0 && item.output_tokens == 0 {
+                usage.unmeasured_requests = usage.unmeasured_requests.saturating_add(1);
+            }
+            if item
+                .error_kind
+                .as_deref()
+                .is_some_and(|kind| kind.contains("cancel"))
+                && let Some(turn_id) = item.turn_id
+            {
+                cancelled_turns.insert(turn_id);
+            }
         };
         if !turns.is_empty() {
             // Never reload the entire conversation for each task on every
@@ -354,19 +392,42 @@ impl BotStore {
                     accumulate(row);
                 }
             }
+            interrupted_linked = linked
+                .iter()
+                .filter(|turn| turn.status == "interrupted")
+                .map(|turn| turn.id.clone())
+                .collect();
         }
-        for (sid, until, _, _) in &workers {
-            let Some(sid) = sid else { continue };
-            for row in repo
-                .load_window(
-                    Some(sid),
-                    None,
-                    until.as_deref().map(timestamp).transpose()?,
-                )
-                .await
-                .map_err(storage)?
-            {
-                accumulate(row);
+        for (worker_id, sid, until, _, _) in &workers {
+            if let Some(sid) = sid {
+                for row in repo
+                    .load_window(
+                        Some(sid),
+                        None,
+                        until.as_deref().map(timestamp).transpose()?,
+                    )
+                    .await
+                    .map_err(storage)?
+                {
+                    accumulate(row);
+                }
+            }
+            usage.unknown_requests =
+                usage
+                    .unknown_requests
+                    .saturating_add(self.worker_unknown_requests(
+                        &BotWorkerId::new(worker_id.clone()),
+                        until.as_deref(),
+                    )?);
+        }
+        if !cancel_requested {
+            // An interrupted group turn may have lost an in-flight model
+            // request before its usage row was written. Count one unknown
+            // request per such turn instead of silently resetting it to 0.
+            for turn_id in &interrupted_linked {
+                if !cancelled_turns.contains(turn_id) {
+                    usage.unknown_requests = usage.unknown_requests.saturating_add(1);
+                }
             }
         }
         let elapsed_secs = ended
@@ -374,10 +435,15 @@ impl BotStore {
             .signed_duration_since(started)
             .num_seconds()
             .max(0) as u64;
+        let requests_used = usage.requests.saturating_add(usage.unknown_requests);
+        let tokens_used = usage
+            .input_tokens
+            .saturating_add(usage.output_tokens)
+            .saturating_add(usage.estimated_tokens);
         let exhausted = exhausted
             || elapsed_secs >= budget.max_duration_secs
-            || usage.requests >= u64::from(budget.max_model_requests)
-            || usage.input_tokens.saturating_add(usage.output_tokens) >= budget.max_model_tokens;
+            || requests_used >= u64::from(budget.max_model_requests)
+            || tokens_used >= budget.max_model_tokens;
         Ok(BotGroupTaskUsage {
             task_id: task.clone(),
             budget,
@@ -385,8 +451,8 @@ impl BotStore {
             elapsed_secs,
             exhausted,
             workers: workers.len() as u32,
-            handoffs: workers.iter().filter(|w| w.2).count() as u32,
-            active_workers: workers.iter().filter(|w| w.3).count() as u32,
+            handoffs: workers.iter().filter(|w| w.3).count() as u32,
+            active_workers: workers.iter().filter(|w| w.4).count() as u32,
         })
     }
 }
@@ -415,5 +481,52 @@ mod tests {
                 Some("worker_terminal:w:a")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn unknown_requests_count_interrupted_attempts_once_until_handoff() {
+        let home = tempfile::tempdir().unwrap();
+        let store = BotStore::open(home.path()).unwrap();
+        let worker = BotWorkerId::new("bworker_unknown_probe");
+        {
+            let conn = store
+                .inner
+                .conn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, state, settled) in [
+                ("a1", "interrupted", "2026-12-27T01:00:00+00:00"),
+                ("a2", "unknown", "2026-12-27T02:00:00+00:00"),
+                ("a3", "completed", "2026-12-27T03:00:00+00:00"),
+            ] {
+                conn.execute(
+                    "INSERT INTO bot_worker_attempts(attempt_id, worker_id, attempt, request_id, state, result_json, settled_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'settled', ?5, ?6)",
+                    params![
+                        id,
+                        worker.as_str(),
+                        id[1..].parse::<i64>().unwrap(),
+                        format!("req-{id}"),
+                        serde_json::json!({"state": state}).to_string(),
+                        settled,
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(store.worker_unknown_requests(&worker, None).unwrap(), 2);
+        assert_eq!(
+            store
+                .worker_unknown_requests(&worker, Some("2026-12-27T01:30:00+00:00"))
+                .unwrap(),
+            1,
+            "attempts settled after a frozen handoff boundary belong to the user"
+        );
+        assert_eq!(
+            store
+                .worker_unknown_requests(&BotWorkerId::new("bworker_other"), None)
+                .unwrap(),
+            0
+        );
     }
 }

@@ -1593,6 +1593,18 @@ fn worker_detail_lines(
                 tr(state, "cached", "缓存"),
                 u.cached_input_tokens
             )));
+            if u.estimated_tokens > 0 || u.unmeasured_requests > 0 || u.unknown_requests > 0 {
+                lines.push(Line::from(format!(
+                    "{} · {} {} · {} {} · {} {}",
+                    tr(state, "Usage incomplete", "用量不完整"),
+                    u.estimated_tokens,
+                    tr(state, "estimated tokens", "估算 Token"),
+                    u.unmeasured_requests,
+                    tr(state, "unmeasured requests", "未报告请求"),
+                    u.unknown_requests,
+                    tr(state, "unknown requests", "未知请求"),
+                )));
+            }
         }
     }
     if worker.pending_count > 0 {

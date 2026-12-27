@@ -626,6 +626,12 @@ pub struct BotTaskView {
     pub origin_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_automation_id: Option<String>,
+    /// Host-derived reasons this task cannot complete right now. Computed for
+    /// single-task reads (`TaskGet` and task mutations); absent on list
+    /// projections to keep them cheap. An empty list means no blocker was
+    /// found at projection time and is not completion authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_blockers: Option<Vec<String>>,
 }
 
 /// Durable wake-delivery retry bound. A failed wake admission is retried with

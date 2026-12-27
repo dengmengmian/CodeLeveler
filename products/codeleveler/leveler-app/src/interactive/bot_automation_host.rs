@@ -3326,19 +3326,24 @@ impl InProcessRuntimeClient {
             }
         }
         let usage = self.run_usage(store, db, session, run).await?;
-        let requests_used = usage.requests;
-        let tokens_used = usage.input_tokens.saturating_add(usage.output_tokens);
+        let requests_used = usage.requests.saturating_add(usage.unknown_requests);
+        let tokens_used = usage
+            .input_tokens
+            .saturating_add(usage.output_tokens)
+            .saturating_add(usage.estimated_tokens);
         if requests_used >= u64::from(run.budget.max_model_requests) {
             let reason = format!(
-                "run budget exceeded: max_model_requests={} (used {requests_used})",
-                run.budget.max_model_requests
+                "run budget exceeded: max_model_requests={} (used {requests_used}, unknown {})",
+                run.budget.max_model_requests, usage.unknown_requests
             );
             self.request_budget_cancel(store, session, run, "budget_requests", &reason)
                 .await?;
         } else if tokens_used >= run.budget.max_model_tokens {
             let reason = format!(
-                "run budget exceeded: max_model_tokens={} (used {tokens_used})",
-                run.budget.max_model_tokens
+                "run budget exceeded: max_model_tokens={} (used {tokens_used} tokens = reported {} + admission estimate {})",
+                run.budget.max_model_tokens,
+                usage.input_tokens.saturating_add(usage.output_tokens),
+                usage.estimated_tokens
             );
             self.request_budget_cancel(store, session, run, "budget_tokens", &reason)
                 .await?;
@@ -3400,6 +3405,9 @@ impl InProcessRuntimeClient {
             cached_input_tokens: totals.cached_input_tokens.min(input_delta),
             output_tokens: output_delta,
             reasoning_tokens: totals.reasoning_tokens.min(output_delta),
+            estimated_tokens: totals.estimated_tokens,
+            unmeasured_requests: totals.unmeasured_requests,
+            unknown_requests: 0,
         };
         // Aggregate attributed Worker sessions into the same run usage. Past
         // usage remains counted through the handoff snapshot after a user
@@ -3421,6 +3429,15 @@ impl InProcessRuntimeClient {
                 usage.reasoning_tokens = usage
                     .reasoning_tokens
                     .saturating_add(snapshot.reasoning_tokens.min(snapshot.output_tokens));
+                usage.estimated_tokens = usage
+                    .estimated_tokens
+                    .saturating_add(snapshot.estimated_tokens);
+                usage.unmeasured_requests = usage
+                    .unmeasured_requests
+                    .saturating_add(snapshot.unmeasured_requests);
+                usage.unknown_requests = usage
+                    .unknown_requests
+                    .saturating_add(snapshot.unknown_requests);
                 continue;
             }
             let Some(worker_session) = worker.session_id.as_ref() else {
@@ -3446,6 +3463,35 @@ impl InProcessRuntimeClient {
                     .reasoning_tokens
                     .min(worker_usage.output_tokens),
             );
+            usage.estimated_tokens = usage
+                .estimated_tokens
+                .saturating_add(worker_usage.estimated_tokens);
+            usage.unmeasured_requests = usage
+                .unmeasured_requests
+                .saturating_add(worker_usage.unmeasured_requests);
+            usage.unknown_requests = usage
+                .unknown_requests
+                .saturating_add(store.worker_unknown_requests(&worker.id, None)?);
+        }
+        // A crashed/interrupted main run turn may have lost an in-flight
+        // request before its usage row was written. Count one unknown request
+        // unless a recorded cancellation row already accounts for that turn.
+        if !run.cancel_requested
+            && let Ok(turns) = leveler_storage::TurnRepository::new(db).list(session).await
+            && let Some(last) = turns.last()
+            && last.status == "interrupted"
+        {
+            let rows = repo.load_for_session(session).await.unwrap_or_default();
+            let graceful = rows.iter().any(|row| {
+                row.turn_id.as_deref() == Some(last.id.as_str())
+                    && row
+                        .error_kind
+                        .as_deref()
+                        .is_some_and(|kind| kind.contains("cancel"))
+            });
+            if !graceful {
+                usage.unknown_requests = usage.unknown_requests.saturating_add(1);
+            }
         }
         Ok(usage)
     }

@@ -2876,3 +2876,61 @@ async fn cumulative_worker_cap_survives_settlement_concurrent_creation_and_repla
     assert_eq!(Some(worker.id.clone()), first);
     assert_eq!(workers.request_count() as u64, attributed);
 }
+
+/// P7.3-D: a provider that omits usage must not disable the token cap. The
+/// Runtime admission estimate is counted for the cap, while provider-reported
+/// totals stay zero and the missing measurement is surfaced separately.
+#[tokio::test]
+async fn token_budget_counts_admission_estimates_when_provider_omits_usage() {
+    let _guard = ENV_LOCK.lock().await;
+    let loop_call = tool_call_response(
+        "estimate-read",
+        "read",
+        serde_json::json!({"path": "missing.txt"}),
+    );
+    let h = harness(vec![
+        loop_call.clone(),
+        loop_call.clone(),
+        loop_call,
+        text_response("SHOULD_NOT_BE_REACHED"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Estimate Budget").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Token estimate",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Read a missing file.",
+        true,
+        BotAutomationBudget {
+            max_model_requests: 8,
+            max_model_tokens: 1,
+            ..BotAutomationBudget::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Failed, "{done:?}");
+    assert_eq!(
+        done.outcome.as_deref(),
+        Some("budget_exhausted"),
+        "{done:?}"
+    );
+    let reason = done.reason.as_deref().unwrap_or("");
+    assert!(
+        reason.contains("max_model_tokens") && reason.contains("admission estimate"),
+        "token budget reason must name the estimate: {done:?}"
+    );
+    let usage = done.usage.expect("run usage");
+    assert!(usage.estimated_tokens > 0, "{usage:?}");
+    assert_eq!(usage.input_tokens + usage.output_tokens, 0, "{usage:?}");
+    assert_eq!(usage.unmeasured_requests, usage.requests, "{usage:?}");
+    assert!(
+        h.main_server.request_count() <= 2,
+        "estimated tokens stop the loop: {}",
+        h.main_server.request_count()
+    );
+}

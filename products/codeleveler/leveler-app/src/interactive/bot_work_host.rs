@@ -423,6 +423,37 @@ impl InProcessRuntimeClient {
                     .map_err(|e| BotError::internal(e.to_string()))?;
                 store.require_user_group_root(&db, session).await?;
             }
+            // A follow-up group turn that operates on a task is charged to
+            // that task once, to its first task-scoped tool call.
+            let task_id = match &request {
+                BotRequest::TaskGet { task_id, .. }
+                | BotRequest::TaskUpdate { task_id, .. }
+                | BotRequest::TaskStart { task_id, .. }
+                | BotRequest::TaskSetState { task_id, .. }
+                | BotRequest::TaskComplete { task_id, .. }
+                | BotRequest::TaskCancel { task_id, .. }
+                | BotRequest::TaskReopen { task_id, .. } => Some(task_id.clone()),
+                BotRequest::WorkerCreate { create, .. } => Some(create.task_id.clone()),
+                BotRequest::WorkerList {
+                    task_id: Some(task_id),
+                    ..
+                } => Some(task_id.clone()),
+                BotRequest::WorkerGet { worker_id, .. }
+                | BotRequest::WorkerResult { worker_id, .. }
+                | BotRequest::WorkerContinue { worker_id, .. }
+                | BotRequest::WorkerCancel { worker_id, .. }
+                | BotRequest::WorkerTakeover { worker_id, .. }
+                | BotRequest::WorkerDismiss { worker_id, .. }
+                | BotRequest::WorkerCleanup { worker_id, .. } => {
+                    store.worker(worker_id)?.map(|worker| worker.task_id)
+                }
+                _ => None,
+            };
+            if let Some(task_id) = task_id
+                && let Ok(turn) = self.bot_tool_turn(session).await
+            {
+                store.bind_group_turn_id(session, &task_id, &turn)?;
+            }
         }
         let visible = store.visible_work(&bot, session, &request)?;
         if matches!(
@@ -764,7 +795,7 @@ impl InProcessRuntimeClient {
         }
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &task).await?),
+            task: Box::new(self.build_task_view(&store, &record, &task, true).await?),
         })
     }
 
@@ -778,7 +809,7 @@ impl InProcessRuntimeClient {
         let tasks = store.tasks_for_bot(&record.id, include_closed)?;
         let mut views = Vec::with_capacity(tasks.len());
         for task in &tasks {
-            views.push(self.build_task_view(&store, &record, task).await?);
+            views.push(self.build_task_view(&store, &record, task, false).await?);
         }
         Ok(BotResponse::Tasks { tasks: views })
     }
@@ -792,7 +823,7 @@ impl InProcessRuntimeClient {
         let (store, record) = self.work_deps(bot_ref, actor, "read a task").await?;
         let task = require_task(&store, &record.id, task_id)?;
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &task).await?),
+            task: Box::new(self.build_task_view(&store, &record, &task, true).await?),
         })
     }
 
@@ -832,7 +863,10 @@ impl InProcessRuntimeClient {
         let updated = store.update_task(task_id, expected_version, &normalized, actor)?;
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -875,7 +909,10 @@ impl InProcessRuntimeClient {
         };
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -920,11 +957,16 @@ impl InProcessRuntimeClient {
                 task.state.as_str()
             )));
         }
+        if !is_human(actor) && store.group_task_exhausted(task_id)? {
+            return Err(BotError::blocked(format!(
+                "task {task_id} group budget is exhausted; only a trusted user can change its state"
+            )));
+        }
         self.validate_task_caller(&store, &record, &task, session_id, actor)
             .await?;
         if state == task.state {
             return Ok(BotResponse::Task {
-                task: Box::new(self.build_task_view(&store, &record, &task).await?),
+                task: Box::new(self.build_task_view(&store, &record, &task, true).await?),
             });
         }
         let allowed = match task.state {
@@ -985,7 +1027,10 @@ impl InProcessRuntimeClient {
         }
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -1120,6 +1165,11 @@ impl InProcessRuntimeClient {
                 Some(task.version),
             ));
         }
+        if !is_human(actor) && store.group_task_exhausted(task_id)? {
+            return Err(BotError::blocked(format!(
+                "task {task_id} group budget is exhausted; a trusted user must resolve the budget before a Bot can complete it"
+            )));
+        }
         if task.cancel_requested
             || !matches!(
                 task.state,
@@ -1144,14 +1194,38 @@ impl InProcessRuntimeClient {
         } else {
             task
         };
+        let before_refresh = task.clone();
         self.refresh_task_active_workers(&store, &record, task_id)
             .await?;
         let task = store.task(task_id)?.unwrap_or(task);
         if task.version != expected_version {
-            return Err(BotError::conflict(
-                "task changed during completion",
-                Some(task.version),
-            ));
+            // The Host's own mechanical projection (Worker presence changed)
+            // runs inside this call and bumps the version. Adopt that version
+            // only when nothing else about the task moved; an external edit,
+            // cancellation or terminal transition still fails CAS.
+            let host_projection = !task.cancel_requested
+                && matches!(
+                    task.state,
+                    BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser
+                )
+                && task.id == before_refresh.id
+                && task.bot_id == before_refresh.bot_id
+                && task.title == before_refresh.title
+                && task.description == before_refresh.description
+                && task.acceptance == before_refresh.acceptance
+                && task.workspace == before_refresh.workspace
+                && task.execution_session_id == before_refresh.execution_session_id
+                && task.origin_run_id == before_refresh.origin_run_id
+                && task.origin_automation_id == before_refresh.origin_automation_id
+                && task.created_by == before_refresh.created_by
+                && task.created_at == before_refresh.created_at
+                && task.cancel_requested == before_refresh.cancel_requested;
+            if !host_projection {
+                return Err(BotError::conflict(
+                    "task changed during completion",
+                    Some(task.version),
+                ));
+            }
         }
         let workers = store.workers_for_task(task_id)?;
         let mut blockers: Vec<String> = Vec::new();
@@ -1291,7 +1365,10 @@ impl InProcessRuntimeClient {
         store.ignore_events_for_task(task_id)?;
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -1327,7 +1404,7 @@ impl InProcessRuntimeClient {
             }
             BotTaskState::Cancelled => {
                 return Ok(BotResponse::Task {
-                    task: Box::new(self.build_task_view(&store, &record, &task).await?),
+                    task: Box::new(self.build_task_view(&store, &record, &task, true).await?),
                 });
             }
             _ => {}
@@ -1397,7 +1474,10 @@ impl InProcessRuntimeClient {
         };
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -1442,7 +1522,10 @@ impl InProcessRuntimeClient {
         )?;
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
-            task: Box::new(self.build_task_view(&store, &record, &updated).await?),
+            task: Box::new(
+                self.build_task_view(&store, &record, &updated, true)
+                    .await?,
+            ),
         })
     }
 
@@ -2509,6 +2592,7 @@ impl InProcessRuntimeClient {
         store: &Arc<crate::bot::BotStore>,
         record: &BotRecord,
         task: &BotTaskRecord,
+        include_blockers: bool,
     ) -> Result<BotTaskView, BotError> {
         let workers = store.workers_for_task(&task.id)?;
         let mut worker_views = Vec::with_capacity(workers.len());
@@ -2547,7 +2631,135 @@ impl InProcessRuntimeClient {
             execution_session_id: task.execution_session_id.clone(),
             origin_run_id: task.origin_run_id.clone(),
             origin_automation_id: task.origin_automation_id.clone(),
+            completion_blockers: if include_blockers {
+                Some(self.task_completion_blockers(store, record, task).await?)
+            } else {
+                None
+            },
         })
+    }
+
+    /// Host-known facts that currently prevent a Bot-driven completion. This
+    /// is a read-only projection over the same authorities completion checks
+    /// at call time; it never mutates a task or substitutes for the final
+    /// verification.
+    async fn task_completion_blockers(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+    ) -> Result<Vec<String>, BotError> {
+        if task.state.is_terminal() {
+            return Ok(Vec::new());
+        }
+        let mut blockers = Vec::new();
+        if task.cancel_requested || task.state == BotTaskState::Cancelling {
+            blockers.push(
+                "task cancellation is requested or in progress; a cancelled task cannot complete"
+                    .into(),
+            );
+            return Ok(blockers);
+        }
+        match task.state {
+            BotTaskState::Planned => blockers.push(
+                "task is planned; start it from the executing Bot session (task_manage start with expected_version) before completing, or ask a trusted user to accept it"
+                    .into(),
+            ),
+            BotTaskState::Blocked => blockers.push(format!(
+                "task is blocked{}; resolve the blocking condition first (a trusted user must change its state)",
+                task.reason
+                    .as_deref()
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            )),
+            BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser => {}
+            _ => {}
+        }
+        let workers = store.workers_for_task(&task.id)?;
+        let active: Vec<&BotWorkerRecord> = workers
+            .iter()
+            .filter(|worker| worker.state.is_active())
+            .collect();
+        if !active.is_empty() {
+            blockers.push(format!(
+                "active Workers remain: {}",
+                active
+                    .iter()
+                    .map(|worker| format!("{} ({})", worker.id, worker.state.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for worker in &workers {
+            if let Some(session) = &worker.session_id {
+                let pending = self.session_live_pending_count(session).await?;
+                if pending > 0 {
+                    blockers.push(format!(
+                        "Worker {} session {session} has {pending} pending approval/clarification item(s)",
+                        worker.id
+                    ));
+                }
+            }
+        }
+        for worker in &workers {
+            if !worker.dismissed
+                && matches!(
+                    worker.state,
+                    BotWorkerState::Failed
+                        | BotWorkerState::Cancelled
+                        | BotWorkerState::Interrupted
+                        | BotWorkerState::Unknown
+                )
+            {
+                blockers.push(format!(
+                    "Worker {} is {} and must be resolved or explicitly dismissed (worker_control dismiss) before completion",
+                    worker.id,
+                    worker.state.as_str()
+                ));
+            }
+        }
+        for worker in &workers {
+            if worker.dismissed || worker.state != BotWorkerState::Completed {
+                continue;
+            }
+            if let Err(error) = self.verify_group_delivery(store, record, task, worker) {
+                let text = format!("delivery evidence for Worker {}: {error}", worker.id);
+                if !blockers.contains(&text) {
+                    blockers.push(text);
+                }
+            }
+        }
+        let actor = format!("bot:{}", record.id.as_str());
+        for item in &task.acceptance {
+            match self
+                .verify_acceptance_item(store, record, task, item, &actor, false)
+                .await
+            {
+                Ok(result) if result.passed => {}
+                Ok(result) => blockers.push(format!(
+                    "acceptance [{}] {}: {}",
+                    result.id, result.description, result.detail
+                )),
+                Err(error) => blockers.push(format!(
+                    "acceptance [{}] {}: {error}",
+                    item.id, item.description
+                )),
+            }
+        }
+        let structured_file = task.acceptance.iter().any(|item| {
+            matches!(
+                item.check,
+                Some(BotTaskCheck::DeliverableFile { .. })
+                    | Some(BotTaskCheck::WorkspaceFile { .. })
+            )
+        });
+        if !structured_file {
+            blockers.push(
+                "completion also needs host-verified deliverable file evidence: `file` {worker_id, path} inside a completed Worker's workspace, or `workspace_file` {path} in the task's bound main session workspace (a Worker terminal or model summary alone is not delivery proof)"
+                    .into(),
+            );
+        }
+        Ok(blockers)
     }
 
     async fn build_worker_view(
@@ -2602,6 +2814,9 @@ impl InProcessRuntimeClient {
                 cached_input_tokens: total.cached_input_tokens.min(total.input_tokens),
                 output_tokens: total.output_tokens,
                 reasoning_tokens: total.reasoning_tokens.min(total.output_tokens),
+                estimated_tokens: total.estimated_tokens,
+                unmeasured_requests: total.unmeasured_requests,
+                unknown_requests: store.worker_unknown_requests(&worker.id, None)?,
             })
         } else {
             None
@@ -2755,38 +2970,81 @@ impl InProcessRuntimeClient {
             return Ok(());
         }
         for item in &task.acceptance {
-            let (path, delivery) = match &item.check {
-                Some(BotTaskCheck::WorkspaceFile { path, .. }) => (
-                    path,
-                    verify_file_in_workspace(
+            let path = match &item.check {
+                Some(BotTaskCheck::WorkspaceFile { path, .. }) => path,
+                Some(BotTaskCheck::DeliverableFile { path, .. }) => path,
+                _ => continue,
+            };
+            let settled = worker
+                .result
+                .as_ref()
+                .and_then(|r| r.get("delivery_sha256"))
+                .and_then(|files| files.get(path))
+                .and_then(serde_json::Value::as_str);
+            match &item.check {
+                Some(BotTaskCheck::WorkspaceFile { path, .. }) => {
+                    let delivery = match verify_file_in_workspace(
                         &self.direct_workspace_root(record, task)?,
                         path,
                         "the task main workspace",
-                    ),
-                ),
+                    ) {
+                        Ok(file) => file,
+                        Err(message) => {
+                            return Err(BotError::blocked(format!(
+                                "acceptance [{}] workspace_file `{path}` cannot be completed from Worker {}: main workspace verification failed ({message}). A delegated group Worker edits its own isolated workspace: either place the Worker's settled file at the same relative path in the task main workspace with identical bytes, or update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence",
+                                item.id, worker.id, worker.id
+                            )));
+                        }
+                    };
+                    match settled {
+                        None => {
+                            return Err(BotError::blocked(format!(
+                                "acceptance [{}] workspace_file `{path}`: Worker {} settled without a recorded digest at this path (the acceptance changed after settlement). Either update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence, or run a new attempt (worker_control continue) so the declared path is captured at settlement",
+                                item.id, worker.id, worker.id
+                            )));
+                        }
+                        Some(tested) if tested != delivery.sha256 => {
+                            return Err(BotError::blocked(format!(
+                                "acceptance [{}] workspace_file `{path}`: the main workspace file (sha256 {}) differs from Worker {}'s settled delivery (sha256 {}). Completion requires identical bytes at the same relative path in the task main workspace. Either bring the Worker's settled version into the main workspace (copy `{path}` from the Worker workspace shown by worker_inspect) or update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence. A new Worker attempt does not change the main workspace file",
+                                item.id, delivery.sha256, worker.id, tested, worker.id
+                            )));
+                        }
+                        Some(_) => {}
+                    }
+                }
                 Some(BotTaskCheck::DeliverableFile {
                     worker_id, path, ..
                 }) => {
                     let source = store
                         .worker(worker_id)?
                         .filter(|w| w.task_id == task.id && !w.dismissed)
-                        .ok_or_else(|| BotError::blocked("delivery Worker unavailable"))?;
-                    (path, verify_workspace_file(&source, path))
+                        .ok_or_else(|| BotError::blocked(format!(
+                            "acceptance [{}] deliverable_file `{path}`: Worker {worker_id} is unavailable or dismissed",
+                            item.id
+                        )))?;
+                    let delivery = verify_workspace_file(&source, path).map_err(|message| {
+                        BotError::blocked(format!(
+                            "acceptance [{}] deliverable_file `{path}` in Worker {worker_id}: {message}",
+                            item.id
+                        ))
+                    })?;
+                    match settled {
+                        None => {
+                            return Err(BotError::blocked(format!(
+                                "acceptance [{}] deliverable_file `{path}`: Worker {} settled without a recorded digest at this path (the requirement was added or changed after settlement). Run a new attempt (worker_control continue) so the current version is settled and captured",
+                                item.id, source.id
+                            )));
+                        }
+                        Some(tested) if tested != delivery.sha256 => {
+                            return Err(BotError::blocked(format!(
+                                "acceptance [{}] deliverable_file `{path}` in Worker {} changed after settlement (settled sha256 {}, current {}). Run a new attempt (worker_control continue) to settle the current version, or restore the settled file",
+                                item.id, source.id, tested, delivery.sha256
+                            )));
+                        }
+                        Some(_) => {}
+                    }
                 }
                 _ => continue,
-            };
-            let delivery = delivery.map_err(BotError::blocked)?;
-            let tested = worker
-                .result
-                .as_ref()
-                .and_then(|r| r.get("delivery_sha256"))
-                .and_then(|files| files.get(path))
-                .and_then(serde_json::Value::as_str);
-            if tested != Some(&delivery.sha256) {
-                return Err(BotError::blocked(format!(
-                    "Worker {} has no matching settled version for {path}; verify the current delivery in a new attempt",
-                    worker.id
-                )));
             }
         }
         Ok(())
@@ -4840,6 +5098,9 @@ impl InProcessRuntimeClient {
             cached_input_tokens: totals.cached_input_tokens.min(totals.input_tokens),
             output_tokens: totals.output_tokens,
             reasoning_tokens: totals.reasoning_tokens.min(totals.output_tokens),
+            estimated_tokens: totals.estimated_tokens,
+            unmeasured_requests: totals.unmeasured_requests,
+            unknown_requests: store.worker_unknown_requests(&worker.id, None)?,
         };
         store.record_automation_worker_usage_snapshot(&worker.id, run_id, &usage)?;
         Ok(())
@@ -5015,15 +5276,21 @@ impl InProcessRuntimeClient {
                         Ok(Some(updated)) => {
                             if updated.state.is_active()
                                 && let Some(session) = updated.session_id.clone()
+                                && self.ensure_session_watcher(&session)
                             {
-                                self.ensure_session_watcher(&session);
+                                // Re-check once after subscribing: a terminal
+                                // emitted between the reconcile read and the
+                                // subscription would otherwise wait for the
+                                // fallback tick.
+                                self.app.bot_work_notify().notify_one();
                             }
                         }
                         Ok(None) => {
                             if worker.state.is_active()
                                 && let Some(session) = worker.session_id.clone()
+                                && self.ensure_session_watcher(&session)
                             {
-                                self.ensure_session_watcher(&session);
+                                self.app.bot_work_notify().notify_one();
                             }
                         }
                         Err(error) => tracing::warn!(
@@ -5057,14 +5324,21 @@ impl InProcessRuntimeClient {
 
     /// Watch one session's Runtime event stream for settlement and poke the
     /// driver. One watcher per session; it holds only a Weak host handle.
-    pub(super) fn ensure_session_watcher(self: &Arc<Self>, session_id: &SessionId) {
+    ///
+    /// Returns `true` when this call installed a new watcher. The broadcast
+    /// subscription is created synchronously before the task is spawned: a
+    /// terminal emitted between a caller's liveness read and a later
+    /// subscription would otherwise be missed until the 20-second fallback
+    /// tick (observed as multi-second Worker-wake delays).
+    pub(super) fn ensure_session_watcher(self: &Arc<Self>, session_id: &SessionId) -> bool {
+        let mut receiver = self.events_for(session_id).subscribe();
         {
             let mut watchers = self
                 .bot_worker_watchers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !watchers.insert(session_id.clone()) {
-                return;
+                return false;
             }
         }
         let weak = Arc::downgrade(self);
@@ -5079,7 +5353,6 @@ impl InProcessRuntimeClient {
                     .remove(&session);
                 return;
             };
-            let mut receiver = host.events_for(&session).subscribe();
             drop(host);
             loop {
                 let outcome = tokio::select! {
@@ -5136,6 +5409,7 @@ impl InProcessRuntimeClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&session);
         });
+        true
     }
 
     async fn deliver_pending_events_for_bot(
@@ -5298,7 +5572,17 @@ impl InProcessRuntimeClient {
         if self.active.is_running(&main_session)
             || self.session_live_pending_count(&main_session).await? > 0
         {
-            self.ensure_session_watcher(&main_session);
+            let installed = self.ensure_session_watcher(&main_session);
+            // The liveness read above raced any terminal that landed before
+            // the synchronous subscription. Re-check now that the watcher is
+            // subscribed; an idle session retries immediately, never after
+            // the fallback tick.
+            if installed
+                && !self.active.is_running(&main_session)
+                && self.session_live_pending_count(&main_session).await? == 0
+            {
+                self.app.bot_work_notify().notify_one();
+            }
             return Ok(());
         }
         let grouped = matches!(&origin, TranscriptOrigin::DomainNotice { .. });

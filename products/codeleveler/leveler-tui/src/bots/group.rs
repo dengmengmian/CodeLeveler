@@ -631,6 +631,21 @@ pub(super) fn render_dialog(frame: &mut Frame, area: Rect, state: &mut AppState)
                         tr(state, "handoffs", "协作"),
                         task.handoffs
                     )));
+                    if usage.estimated_tokens > 0
+                        || usage.unmeasured_requests > 0
+                        || usage.unknown_requests > 0
+                    {
+                        lines.push(Line::from(format!(
+                            "{} · {} {} · {} {} · {} {}",
+                            tr(state, "Usage incomplete", "用量不完整"),
+                            usage.estimated_tokens,
+                            tr(state, "estimated tokens", "估算 Token"),
+                            usage.unmeasured_requests,
+                            tr(state, "unmeasured requests", "未报告请求"),
+                            usage.unknown_requests,
+                            tr(state, "unknown requests", "未知请求"),
+                        )));
+                    }
                     lines.push(Line::from(tr(
                         state,
                         "Observed usage. In-flight calls may exceed thresholds.",

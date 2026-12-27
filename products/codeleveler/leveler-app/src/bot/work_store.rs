@@ -976,7 +976,8 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.query_row(
-            "SELECT requests, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens \
+            "SELECT requests, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, \
+             estimated_tokens, unmeasured_requests, unknown_requests \
              FROM bot_automation_worker_usage WHERE worker_id = ?1",
             params![worker_id.as_str()],
             |row| {
@@ -986,11 +987,39 @@ impl BotStore {
                     cached_input_tokens: row.get::<_, i64>(2)?.max(0) as u64,
                     output_tokens: row.get::<_, i64>(3)?.max(0) as u64,
                     reasoning_tokens: row.get::<_, i64>(4)?.max(0) as u64,
+                    estimated_tokens: row.get::<_, i64>(5)?.max(0) as u64,
+                    unmeasured_requests: row.get::<_, i64>(6)?.max(0) as u64,
+                    unknown_requests: row.get::<_, i64>(7)?.max(0) as u64,
                 })
             },
         )
         .optional()
         .map_err(BotError::from)
+    }
+
+    /// Attempts of this Worker that settled as `interrupted` or `unknown`: an
+    /// in-flight model request may have been lost at the process boundary, so
+    /// its token usage is unknown rather than zero. `until` excludes attempts
+    /// after a frozen handoff boundary.
+    pub fn worker_unknown_requests(
+        &self,
+        worker_id: &BotWorkerId,
+        until: Option<&str>,
+    ) -> Result<u64, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_worker_attempts WHERE worker_id = ?1 \
+             AND result_json IS NOT NULL \
+             AND json_extract(result_json, '$.state') IN ('interrupted', 'unknown') \
+             AND (?2 IS NULL OR settled_at IS NULL OR settled_at <= ?2)",
+            params![worker_id.as_str(), until],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as u64)
     }
 
     /// Freeze the observed usage of a user-taken-over Worker at handoff. This
@@ -1011,8 +1040,9 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute(
             "INSERT INTO bot_automation_worker_usage(worker_id, run_id, requests, \
-             input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, frozen_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, \
+             estimated_tokens, unmeasured_requests, unknown_requests, frozen_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
              ON CONFLICT(worker_id) DO NOTHING",
             params![
                 worker_id.as_str(),
@@ -1022,6 +1052,9 @@ impl BotStore {
                 usage.cached_input_tokens.min(i64::MAX as u64) as i64,
                 usage.output_tokens.min(i64::MAX as u64) as i64,
                 usage.reasoning_tokens.min(i64::MAX as u64) as i64,
+                usage.estimated_tokens.min(i64::MAX as u64) as i64,
+                usage.unmeasured_requests.min(i64::MAX as u64) as i64,
+                usage.unknown_requests.min(i64::MAX as u64) as i64,
                 now,
             ],
         )?;
