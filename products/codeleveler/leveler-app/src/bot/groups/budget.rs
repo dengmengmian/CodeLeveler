@@ -203,6 +203,44 @@ impl BotStore {
         Ok(())
     }
 
+    /// Running turns of this group session bound to the task. Used when a
+    /// budget becomes exhausted: execution already in progress must stop, not
+    /// only new task operations.
+    pub(crate) async fn linked_running_group_turns(
+        &self,
+        db: &Database,
+        session: &SessionId,
+        task: &BotTaskId,
+    ) -> Result<Vec<String>, BotError> {
+        let running = TurnRepository::new(db)
+            .list_running(Some(session))
+            .await
+            .map_err(storage)?;
+        if running.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT EXISTS(SELECT 1 FROM bot_group_task_turns \
+             WHERE session_id=?1 AND turn_id=?2 AND task_id=?3)",
+        )?;
+        let mut linked = Vec::new();
+        for turn in running {
+            let found: bool = stmt
+                .query_row(params![session.as_str(), turn.id, task.as_str()], |row| {
+                    row.get(0)
+                })?;
+            if found {
+                linked.push(turn.id);
+            }
+        }
+        Ok(linked)
+    }
+
     pub(crate) fn bind_group_turn_id(
         &self,
         session: &SessionId,
@@ -421,6 +459,32 @@ impl BotStore {
                     )?);
         }
         if !cancel_requested {
+            // A graceful host/user cancellation during a tool wait is not a
+            // lost provider attempt: the durable terminal says the turn was
+            // cancelled. Only a genuinely unknown interruption contributes an
+            // extra unknown request.
+            if !interrupted_linked.is_empty() {
+                for record in leveler_storage::EventRepository::new(db)
+                    .load_by_types(&source, &["turn_finished"])
+                    .await
+                    .map_err(storage)?
+                {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.payload)
+                    else {
+                        continue;
+                    };
+                    let payload = value.get("payload").unwrap_or(&value);
+                    let Some(turn_id) = payload.get("turn_id").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if !interrupted_linked.iter().any(|id| id == turn_id) {
+                        continue;
+                    }
+                    if payload.get("stop_reason").and_then(|v| v.as_str()) == Some("cancelled") {
+                        cancelled_turns.insert(turn_id.to_owned());
+                    }
+                }
+            }
             // An interrupted group turn may have lost an in-flight model
             // request before its usage row was written. Count one unknown
             // request per such turn instead of silently resetting it to 0.

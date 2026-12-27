@@ -254,8 +254,12 @@ impl TaskEngine {
         // it before the terminal becomes observable, or a client could answer
         // a question into a task that no longer exists and start work the
         // user cancelled. The write is idempotent, so a caller that already
-        // settled the session's questions writes nothing.
-        if terminal.outcome == TaskOutcome::Cancelled {
+        // settled the session's questions writes nothing. A turn stopped with
+        // the Cancelled stop reason is a graceful stop too: its clarifier was
+        // dropped, so a question left open would resurface with no waiter.
+        if terminal.outcome == TaskOutcome::Cancelled
+            || terminal.stop == Some(StopReason::Cancelled)
+        {
             self.close_pending_questions(session_id, token).await?;
         }
         let event = EngineEvent::TaskFinished {

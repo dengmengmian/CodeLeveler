@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
-    BotCreate, BotGroupMode, BotRequest, BotResponse, WORKSPACE_CHANNEL,
+    BotCreate, BotGroupMode, BotInteractionKind, BotInteractionState, BotRequest, BotResponse,
+    BotRuntimeState, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::bot_automation::BotAutomationBudget;
 use leveler_client_protocol::bot_work::{
@@ -3864,6 +3865,80 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
         "task view must carry the same actionable blocker: {blockers:?}"
     );
 
+    // Evidence naming the unchanged main-workspace file cannot bypass the
+    // delegated Worker's delivery digest: the same cross-workspace rule the
+    // blocker projection states must hold at completion time.
+    h.main_server.clear().await;
+    let requests_before_workspace = h.main_server.request_count();
+    h.main_server
+        .push(tool_call_response(
+            "workspace-file-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": waiting.version,
+                "evidence": [{"kind": "workspace_file", "path": "src/fee.py"}]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Workspace evidence was refused."))
+        .await;
+    submit_main_turn(
+        &h.client,
+        &session,
+        "Complete with the main-workspace file as evidence.",
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while h.main_server.request_count() < requests_before_workspace + 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "workspace-evidence completion never reached the model (requests {})",
+            h.main_server.request_count()
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let after_workspace = task_get(&h, &leader_id.to_string(), &task.id).await;
+    assert_eq!(
+        after_workspace.state,
+        BotTaskState::Waiting,
+        "main-workspace evidence must not bypass delegated delivery proof: {after_workspace:?}"
+    );
+    assert!(after_workspace.completion.is_none(), "{after_workspace:?}");
+    let bodies = h.main_server.request_bodies().await;
+    let result_body: serde_json::Value =
+        serde_json::from_str(&bodies[requests_before_workspace + 1]).unwrap();
+    let workspace_result = result_body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        workspace_result.contains("main workspace")
+            && workspace_result.contains("deliverable_file"),
+        "workspace evidence refusal must carry the same legal alternative: {workspace_result}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&session).await.unwrap();
+        if snapshot.status != "running" && snapshot.pending_interactions.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "workspace-evidence turn did not settle: {}",
+            snapshot.status
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
     // Legal completion: update acceptance to Worker-scoped checks, then cite
     // the Worker and its delivered file in the same turn.
     h.main_server.clear().await;
@@ -3948,7 +4023,7 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
         .iter()
         .find(|usage| usage.task_id == task.id)
         .expect("task usage projection");
-    assert_eq!(charged.usage.requests, 11, "{charged:?}");
+    assert_eq!(charged.usage.requests, 13, "{charged:?}");
     assert_eq!(charged.usage.unknown_requests, 0, "{charged:?}");
 }
 
@@ -4627,19 +4702,50 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
     h.main_server
         .push(text_response("The budget stopped completion."))
         .await;
-    submit_main_turn(
-        &h.client,
-        &session,
-        "Write budget.txt and complete the task.",
-    )
-    .await;
-    let after = task_get(&h, &leader_id.to_string(), &task.id).await;
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Write budget.txt and complete the task.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit budgeted group turn");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let after = loop {
+        let task_view = task_get(&h, &leader_id.to_string(), &task.id).await;
+        if task_view.state == BotTaskState::Blocked {
+            break task_view;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "exhausted group task was not projected Blocked: {task_view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        after.reason.as_deref(),
+        Some("group_budget_exhausted"),
+        "{after:?}"
+    );
     assert_ne!(
         after.state,
         BotTaskState::Done,
         "a Bot must not complete a group task after observed budget exhaustion: {after:?}"
     );
     assert!(after.completion.is_none(), "{after:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&session).await.unwrap();
+        if snapshot.status != "running" && snapshot.pending_interactions.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "exhausted group turn did not settle: {}",
+            snapshot.status
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let BotResponse::Group { group: observed } = ask_bots(
         &h.client,
         BotRequest::GroupGet {
@@ -4659,5 +4765,286 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
     assert!(
         charged.usage.requests + charged.usage.unknown_requests >= 1,
         "{charged:?}"
+    );
+}
+
+/// P8: an observed group-budget exhaustion ends execution, not just new task
+/// operations. A group leader paused on `request_user_input` must have its
+/// pending clarification cancelled and its turn settled once the budget is
+/// exhausted; the provider must not be woken again after the Blocked task.
+#[tokio::test]
+async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarification() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::create_dir_all(repo_dir.path().join("src")).unwrap();
+    std::fs::write(repo_dir.path().join("src/fee.py"), "old = 1\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let release_worker = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![
+        gated_tool_response(
+            "budget-worker-write",
+            "write",
+            serde_json::json!({"path": "src/fee.py", "content": "fee = 7\n"}),
+            release_worker.clone(),
+        ),
+        goal_complete_response("fee implemented"),
+        text_response("Updated src/fee.py."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h =
+        harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
+    let tools: Vec<String> = [
+        "read",
+        "write",
+        "edit",
+        "command",
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let leader = create_bot_with(&h, "Budget Lead", Some(tools.clone())).await;
+    let member = create_bot_with(&h, "Budget Member", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let member_id = member.id.clone();
+    let mut config = member.config.clone();
+    config.model = Some(ModelRef::parse("mockw/m2").unwrap());
+    let _ = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: member_id.to_string(),
+                expected_version: member.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: member.name.clone(),
+                    description: member.description.clone(),
+                    config,
+                },
+            },
+        )
+        .await,
+    );
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Budget Team".into(),
+            members: vec![leader_id.clone(), member_id.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            budget: Some(BotAutomationBudget {
+                max_duration_secs: 1,
+                ..BotAutomationBudget::default()
+            }),
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+        },
+    )
+    .await
+    else {
+        panic!("update group budget");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Budgeted group turn".into(),
+                    description: "Must not keep running after budget exhaustion.".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "fee-file".into(),
+                        description: "src/fee.py contains the fee implementation".into(),
+                        check: Some(BotTaskCheck::WorkspaceFile {
+                            path: "src/fee.py".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    h.main_server
+        .push(tool_call_response(
+            "budget-leader-delegate",
+            "worker_create",
+            serde_json::json!({
+                "task_id": task.id.to_string(),
+                "group_member_id": member_id.to_string(),
+                "title": "Implement fee",
+                "brief": "Update src/fee.py with the fee implementation and declare complete."
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "budget-leader-question",
+            "request_user_input",
+            serde_json::json!({
+                "question": "Should I copy the Worker file into the main workspace?",
+                "options": ["Yes", "No"]
+            }),
+        ))
+        .await;
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Delegate the fee work, then ask before copying anything.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit budgeted leader turn");
+    // The leader delegates and then parks a real clarification while the Worker
+    // is still running.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let pending = loop {
+        let view = expect_bot(
+            ask_bots(
+                &h.client,
+                BotRequest::Get {
+                    bot_ref: leader_id.to_string(),
+                },
+            )
+            .await,
+        );
+        if let Some(item) = view.pending.iter().find(|item| {
+            item.session_id == session
+                && item.kind == BotInteractionKind::Clarification
+                && item.state == BotInteractionState::Pending
+        }) {
+            assert_eq!(view.runtime_state, BotRuntimeState::NeedsUser, "{view:?}");
+            break item.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "leader clarification never became pending: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    assert_eq!(h.main_server.request_count(), 2);
+    // Let the task's 1-second duration budget pass while the leader is parked.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    release_worker.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let blocked = loop {
+        let task_view = task_get(&h, &leader_id.to_string(), &task.id).await;
+        if task_view.state == BotTaskState::Blocked {
+            break task_view;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never became Blocked after exhaustion: {task_view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("group_budget_exhausted"),
+        "{blocked:?}"
+    );
+    // The parked leader turn must be cancelled: its pending clarification is
+    // resolved as Cancelled, the session is no longer running, and no wake
+    // turn reaches the provider after the Blocked task.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let view = loop {
+        let view = expect_bot(
+            ask_bots(
+                &h.client,
+                BotRequest::Get {
+                    bot_ref: leader_id.to_string(),
+                },
+            )
+            .await,
+        );
+        let resolved = view
+            .pending
+            .iter()
+            .find(|item| item.request_id == pending.request_id)
+            .map(|item| item.state);
+        let snapshot = h.client.snapshot(&session).await.unwrap();
+        if resolved == Some(BotInteractionState::Cancelled)
+            && snapshot.status != "running"
+            && snapshot.pending_interactions.is_empty()
+            && view.runtime_state != BotRuntimeState::Running
+            && view.runtime_state != BotRuntimeState::NeedsUser
+        {
+            break view;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "exhausted leader turn was not cancelled: interaction={resolved:?} snapshot_status={} pending={} bot={:?}",
+            snapshot.status,
+            snapshot.pending_interactions.len(),
+            view.runtime_state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        !view
+            .pending
+            .iter()
+            .any(|item| item.state == BotInteractionState::Pending),
+        "{view:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        2,
+        "an exhausted group task must not wake the leader again"
+    );
+    let BotResponse::Group { group: observed } = ask_bots(
+        &h.client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let charged = observed
+        .task_usage
+        .iter()
+        .find(|usage| usage.task_id == task.id)
+        .expect("task usage projection");
+    assert!(charged.exhausted, "{charged:?}");
+    assert_eq!(
+        charged.usage.unknown_requests, 0,
+        "a graceful budget cancellation during a tool wait did not lose a provider request: {charged:?}"
     );
 }

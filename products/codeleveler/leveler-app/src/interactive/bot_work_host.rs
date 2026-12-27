@@ -1299,6 +1299,24 @@ impl InProcessRuntimeClient {
                 blockers.join("; ")
             )));
         }
+        // Completion is the final delivery check, so it must enforce the same
+        // delegated-Worker delivery contract the blocker projection names.
+        // Otherwise a main-workspace file requirement whose size check passes
+        // on an unrelated pre-existing file would accept `workspace_file`
+        // evidence without proving the delegated Worker's delivery.
+        if !(is_human(actor) && user_acceptance) {
+            for worker in &workers {
+                if worker.dismissed || worker.state != BotWorkerState::Completed {
+                    continue;
+                }
+                if let Err(error) = self.verify_group_delivery(&store, &record, &task, worker) {
+                    return Err(BotError::blocked(format!(
+                        "task {task_id} cannot be completed: delivery evidence for Worker {}: {error}",
+                        worker.id
+                    )));
+                }
+            }
+        }
 
         let mut evidence_views = Vec::with_capacity(evidence.len());
         for item in &evidence {
@@ -1608,6 +1626,17 @@ impl InProcessRuntimeClient {
                 self.request_worker_cancel(store, &worker, "group_budget_exhausted", "host")
                     .await?;
             }
+        }
+        // Exhaustion also ends the group turn that is still executing for this
+        // task (for example a Worker wait that moved on to a clarification).
+        // Refusing later task operations alone would leave that turn alive;
+        // an answer arriving afterwards could then run workspace tools and
+        // provider rounds outside the exhausted budget.
+        let linked_running = store
+            .linked_running_group_turns(&db, source, &task.id)
+            .await?;
+        if !linked_running.is_empty() && self.active.is_running(source) {
+            self.cancel_active(source);
         }
         Ok(true)
     }
