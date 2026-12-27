@@ -368,6 +368,8 @@ pub enum RuntimeEvent {
         query_id: crate::CommandId,
         settings: Box<crate::settings::UiSettingsSnapshot>,
     },
+    /// A trusted-local Bot projection changed. Re-read the authorized snapshot.
+    BotProjectionChanged { session_id: crate::SessionId },
     /// The answer to [`crate::ClientCommand::ManageBots`]. Domain failures
     /// are carried inside the response; only a transport failure leaves no
     /// answer.

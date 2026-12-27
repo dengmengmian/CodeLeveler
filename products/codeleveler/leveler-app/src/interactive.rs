@@ -927,6 +927,8 @@ pub struct InProcessRuntimeClient {
     session_wakeups_started: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the single Bot work driver loop.
     bot_work_driver_started: Arc<std::sync::atomic::AtomicBool>,
+    bot_projection_version: Arc<Mutex<Option<(i64, i64)>>>,
+
     /// Active Worker sessions that already have a terminal-event watcher.
     bot_worker_watchers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// Active automation-run sessions with a usage/terminal watcher.
@@ -2279,6 +2281,17 @@ impl InProcessRuntimeClient {
         if cancel_owned_work {
             self.active.cancel_all();
         }
+        // A released admission is not a join. Give blocking turn drivers a
+        // bounded chance to finish their database work while Tokio is live.
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.active.drain_drivers(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("turn drivers did not finish cleanup before shutdown");
+        }
         // Only reconcile this boot. Other owners may still use the repository.
         let reap = self
             .reap_running_turns(None, leveler_engine::ReapScope::OwnBoot)
@@ -2521,6 +2534,7 @@ impl InProcessRuntimeClient {
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_work_driver_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bot_projection_version: Arc::new(Mutex::new(None)),
             bot_worker_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_automation_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_event_delivery: Arc::new(tokio::sync::Mutex::new(())),
@@ -5481,7 +5495,7 @@ impl InProcessRuntimeClient {
         text: &str,
         retitle: bool,
         image_refs: Vec<leveler_model::StoredImageRef>,
-        message_id: Option<MessageId>,
+        origin: &TranscriptOrigin,
         seed_input_id: Option<String>,
     ) -> Result<crate::active_turns::TurnLease, ClientError> {
         // Admission and durable clarification settlement are one ordered
@@ -5518,7 +5532,7 @@ impl InProcessRuntimeClient {
             .plaintext_disclosures()
             .clear_turn_slots(session_id.as_str());
         self.auxiliary_assists.cancel(session_id);
-        if retitle {
+        if retitle && *origin == TranscriptOrigin::UserInput {
             self.retitle_placeholder_session(session_id, text).await;
         }
         self.checkpoint_before_turn(session_id, text).await;
@@ -5527,12 +5541,17 @@ impl InProcessRuntimeClient {
         // "already promoted" from "still waiting as a steer".
         self.active
             .set_seed_input(session_id, seed_input_id.clone());
-        let kind = seed_input_id.as_ref().map(|_| UiMessageKind::PendingInput);
+        let kind = if matches!(origin, TranscriptOrigin::DomainNotice { .. }) {
+            Some(UiMessageKind::RuntimeNotice)
+        } else {
+            seed_input_id.as_ref().map(|_| UiMessageKind::PendingInput)
+        };
         let _ = self
             .events_for(session_id)
             .send(RuntimeEvent::UserMessageAdded {
                 message: UiMessage {
-                    id: message_id
+                    id: seed_input_id
+                        .map(MessageId::new)
                         .unwrap_or_else(|| MessageId::new(leveler_core::new_uuid_string())),
                     role: UiRole::User,
                     text: text.to_string(),
@@ -6820,7 +6839,11 @@ impl InProcessRuntimeClient {
         let bot_id = self.bot_sessions.lock().ok()?.get(session_id).cloned()?;
         let store = self.app.bot_store().ok()?;
         Some(Arc::new(
-            crate::bot::service::StoreInteractionRecorder::new(store, bot_id),
+            crate::bot::service::StoreInteractionRecorder::new(
+                store,
+                bot_id,
+                self.app.bot_work_notify(),
+            ),
         ))
     }
 
@@ -6849,6 +6872,7 @@ impl InProcessRuntimeClient {
         session_id: SessionId,
         content: String,
         attachments: Vec<AttachmentRef>,
+        origin: TranscriptOrigin,
         admission: crate::active_turns::TurnLease,
         config: SessionRuntimeConfig,
         model: ModelRef,
@@ -6864,14 +6888,7 @@ impl InProcessRuntimeClient {
                 return rx;
             }
         };
-        self.spawn_content_turn(
-            session_id,
-            parts,
-            TranscriptOrigin::UserInput,
-            admission,
-            config,
-            model,
-        )
+        self.spawn_content_turn(session_id, parts, origin, admission, config, model)
     }
 
     fn spawn_goal_turn(
@@ -7364,7 +7381,7 @@ impl InProcessRuntimeClient {
                 &content,
                 true,
                 attachment_image_refs(&attachments),
-                None,
+                &TranscriptOrigin::UserInput,
                 None,
             )
             .await
@@ -7379,7 +7396,15 @@ impl InProcessRuntimeClient {
         let accepted = if attachments.is_empty() {
             self.spawn_goal_turn(session_id, content, cancel, config, model)
         } else {
-            self.spawn_turn(session_id, content, attachments, cancel, config, model)
+            self.spawn_turn(
+                session_id,
+                content,
+                attachments,
+                TranscriptOrigin::UserInput,
+                cancel,
+                config,
+                model,
+            )
         };
         let outcome = await_turn_acceptance(accepted).await;
         if outcome.is_err() {
@@ -7710,6 +7735,30 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
+        self.submit_content_with_origin(
+            session_id,
+            content,
+            attachments,
+            TranscriptOrigin::UserInput,
+            seed_input_id,
+            secret_captures,
+            plaintext_secret_ack,
+        )
+        .await
+    }
+
+    // Provenance is supplied by the Host. A command id or message body
+    // cannot present a Worker report as human input, or vice versa.
+    async fn submit_content_with_origin(
+        &self,
+        session_id: SessionId,
+        content: String,
+        attachments: Vec<AttachmentRef>,
+        origin: TranscriptOrigin,
+        seed_input_id: Option<String>,
+        secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
+        plaintext_secret_ack: bool,
+    ) -> Result<(), ClientError> {
         if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
             return Err(ClientError::Runtime(reason));
         }
@@ -7721,7 +7770,10 @@ impl InProcessRuntimeClient {
         // does not parse slash commands (Desktop, an older build, a steering
         // message) still reaches the same durable axis and the same executor
         // profile through this one parse.
-        if !promoted && let Some(command) = leveler_client_protocol::parse_goal_command(&content) {
+        if origin == TranscriptOrigin::UserInput
+            && !promoted
+            && let Some(command) = leveler_client_protocol::parse_goal_command(&content)
+        {
             use leveler_client_protocol::GoalCommand;
             if !attachments.is_empty() && !matches!(&command, GoalCommand::Run(_)) {
                 return Err(ClientError::Runtime(
@@ -7818,14 +7870,13 @@ impl InProcessRuntimeClient {
             .await
             .map_err(ClientError::Runtime)
             .map_err(refused)?;
-        let seed_message_id = seed_input_id.as_deref().map(MessageId::new);
         let cancel = self
             .stage_turn(
                 &session_id,
                 &content,
                 true,
                 attachment_image_refs(&attachments),
-                seed_message_id,
+                &origin,
                 seed_input_id,
             )
             .await
@@ -7837,16 +7888,23 @@ impl InProcessRuntimeClient {
         // goal → goal_mode / update_goal path; chat|plan → content turn.
         // Plan read_only is applied inside engine from session.collaboration.
         let session_for_revoke = session_id.clone();
-        let accepted = if collaboration_routes_submit_to_goal(&config.collaboration) {
-            if !attachments.is_empty() {
-                // The content entry resolves the same session-owned Goal
-                // profile while preserving every attachment.
-                self.spawn_turn(session_id, content, attachments, cancel, config, model)
-            } else {
-                self.spawn_goal_turn(session_id, content, cancel, config, model)
-            }
+        let accepted = if collaboration_routes_submit_to_goal(&config.collaboration)
+            && attachments.is_empty()
+            && origin == TranscriptOrigin::UserInput
+        {
+            self.spawn_goal_turn(session_id, content, cancel, config, model)
         } else {
-            self.spawn_turn(session_id, content, attachments, cancel, config, model)
+            // The content entry preserves both provenance and attachments
+            // while resolving the same session-owned Goal profile.
+            self.spawn_turn(
+                session_id,
+                content,
+                attachments,
+                origin,
+                cancel,
+                config,
+                model,
+            )
         };
         let outcome = await_turn_acceptance(accepted).await;
         if outcome.is_err() {
@@ -7936,7 +7994,14 @@ impl InProcessRuntimeClient {
             .as_str()
             .to_string();
         let cancel = self
-            .stage_turn(&session_id, &content, false, Vec::new(), None, None)
+            .stage_turn(
+                &session_id,
+                &content,
+                false,
+                Vec::new(),
+                &TranscriptOrigin::UserInput,
+                None,
+            )
             .await?;
         // A resume continues the execution whose model is on the session row,
         // not the current default: a configuration reload must not silently
@@ -11365,7 +11430,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         .ensure_for_write(session_id.as_str(), false)
                         .await
                 };
-                let bot_membership = self.app.session_bot_record(&session_id).await;
+                let bot_membership = self.app.bot_runtime_context(&session_id).await;
                 let bot_lane = !matches!(bot_membership, Ok(None));
                 if bot_lane && !matches!(target, Ok(true)) {
                     let message = match (&bot_membership, &target) {
@@ -11398,42 +11463,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     return Ok(());
                 }
                 if !matches!(target, Ok(false)) {
-                    let bot_principal = match self.app.session_bot_record(&session_id).await {
-                        Ok(Some(record)) => {
-                            if record.lifecycle
-                                != leveler_client_protocol::bot::BotLifecycle::Active
-                            {
-                                Some(Err(mindspace_failed_action(
-                                    "remember_note",
-                                    &format!(
-                                        "Bot {} is {}; resume it before contributing knowledge",
-                                        record.name,
-                                        record.lifecycle.as_str()
-                                    ),
-                                )))
-                            } else {
-                                let verification = (|| -> Result<String, String> {
-                                    if let Ok(store) = self.app.bot_store() {
-                                        store
-                                            .read_soul(&record)
-                                            .map_err(|error| error.to_string())?;
-                                    }
-                                    self.app.bot_workspace_matches(&record)?;
-                                    self.app.sync_bot_mindspace_policy(&record).map_err(|error| {
-                                        format!(
-                                            "knowledge access policy cannot be verified: {error}"
-                                        )
-                                    })?;
-                                    Ok(crate::bot::policy::BotRuntimeContext::principal_id(&record))
-                                })();
-                                match verification {
-                                    Ok(principal) => Some(Ok(principal)),
-                                    Err(error) => {
-                                        Some(Err(mindspace_failed_action("remember_note", &error)))
-                                    }
-                                }
-                            }
-                        }
+                    let bot_principal = match bot_membership {
+                        Ok(Some(context)) => Some(Ok((
+                            context.principal,
+                            context.effective_config.knowledge_write,
+                        ))),
                         Ok(None) => None,
                         Err(error) => Some(Err(mindspace_failed_action(
                             "remember_note",
@@ -11472,11 +11506,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             let task_session = session_id.clone();
                             let principal = bot_principal;
                             tokio::task::spawn_blocking(move || match principal {
-                                Some(principal) => app.mindspace().remember_active_as(
-                                    &principal,
-                                    Some(task_session.as_str()),
-                                    &content,
-                                ),
+                                Some((principal, write_scope)) => {
+                                    app.mindspace().remember_active_as(
+                                        &principal,
+                                        &write_scope,
+                                        Some(task_session.as_str()),
+                                        &content,
+                                    )
+                                }
                                 None => app
                                     .mindspace()
                                     .remember_active(Some(task_session.as_str()), &content),
@@ -17313,13 +17350,14 @@ fn ui_message_at(payload: &str, ordinal: Option<u64>, input_id: Option<&str>) ->
     // with a notice origin; the header list still covers legacy rows written
     // before origins were recorded.
     let kind = (role == UiRole::User
-        && (message
-            .origin
-            .as_ref()
-            .is_some_and(|origin| matches!(origin, TranscriptOrigin::RuntimeNotice { .. }))
-            || text.lines().next().is_some_and(|first| {
-                leveler_agent::RUNTIME_NOTICE_HEADERS.contains(&first.trim_end())
-            })))
+        && (message.origin.as_ref().is_some_and(|origin| {
+            matches!(
+                origin,
+                TranscriptOrigin::RuntimeNotice { .. } | TranscriptOrigin::DomainNotice { .. }
+            )
+        }) || text.lines().next().is_some_and(|first| {
+            leveler_agent::RUNTIME_NOTICE_HEADERS.contains(&first.trim_end())
+        })))
     .then_some(leveler_client_protocol::UiMessageKind::RuntimeNotice);
     // A row written from the accepted-input journal keeps the identity the
     // client saw at admission. That is what makes a Resumed row the same row,

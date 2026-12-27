@@ -88,7 +88,7 @@ function fallbackCopy(text, done) {
 function writeHighlighted(parent, html, document) {
   const source = String(html ?? '');
   const tagPattern = /<span class="([^"]+)">|<\/span>/gi;
-  const safeClasses = /^(?:hljs-[a-z0-9_-]+|language[-_][a-z0-9_-]*)(?: (?:hljs-[a-z0-9_-]+|language[-_][a-z0-9_-]*))*$/;
+  const safeClass = /^(?:hljs-[a-z0-9_-]+|language[-_][a-z0-9_-]*)$/;
   let cursor = 0;
   let current = parent;
   let match;
@@ -101,15 +101,12 @@ function writeHighlighted(parent, html, document) {
       if (current !== parent) current = current.parentNode;
       else appendText(current, match[0]);
     } else {
-      const classes = match[1];
-      if (!safeClasses.test(classes)) {
-        appendText(current, match[0]);
-      } else {
-        const span = document.createElement('span');
-        span.className = classes;
-        current.append(span);
-        current = span;
-      }
+      // A qualified scope can produce "hljs-title function_". Drop
+      // unsupported class names but keep the pair of delimiters balanced.
+      const span = document.createElement('span');
+      span.className = match[1].split(' ').filter(name => safeClass.test(name)).join(' ');
+      current.append(span);
+      current = span;
     }
     cursor = match.index + match[0].length;
   }

@@ -716,6 +716,10 @@ pub struct SkillsText {
 /// already the command (`Agents`, `Skills`, `MCP`, `Trust`) stay as written.
 #[derive(Debug)]
 pub struct WorkspaceText {
+    pub bots: &'static str,
+    pub bot_tasks: &'static str,
+    pub bot_workers: &'static str,
+    pub bot_automations: &'static str,
     pub skills: &'static str,
     pub mcp: &'static str,
     pub trust: &'static str,
@@ -5004,6 +5008,10 @@ static ZH: UiText = UiText {
         goal: "目标",
         plan: "计划",
         schedules: "日程",
+        bots: "持久 Bot",
+        bot_tasks: "Bot 任务",
+        bot_workers: "Bot 工作代理",
+        bot_automations: "Bot 自动化",
         trace: "追踪",
         diff: "差异",
         review: "审查",
@@ -7102,6 +7110,10 @@ static EN: UiText = UiText {
         goal: "Goal",
         plan: "Plan",
         schedules: "Schedules",
+        bots: "Bots",
+        bot_tasks: "Bot Tasks",
+        bot_workers: "Bot Workers",
+        bot_automations: "Bot Automations",
         trace: "Trace",
         diff: "Diff",
         review: "Review",

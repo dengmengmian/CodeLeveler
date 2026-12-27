@@ -7,8 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use leveler_client_protocol::{bot::BotId, bot_work::BotWorkerId};
 use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
+use super::{BotError, BotStore};
 use crate::mindspace::access::canonical_best;
 
 #[derive(Debug)]
@@ -16,6 +18,9 @@ pub(crate) struct BotFileAccess {
     workspace: PathBuf,
     vault: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
+    store: Arc<BotStore>,
+    bot_id: BotId,
+    worker_id: Option<BotWorkerId>,
 }
 
 impl BotFileAccess {
@@ -23,18 +28,46 @@ impl BotFileAccess {
         workspace: PathBuf,
         vault: Option<PathBuf>,
         allowed_roots: Vec<PathBuf>,
+        store: Arc<BotStore>,
+        bot_id: BotId,
+        worker_id: Option<BotWorkerId>,
     ) -> MemoryAccessResource {
         let workspace = canonical_best(&workspace);
-        let vault = vault.map(|path| canonical_best(&path));
-        let allowed_roots = allowed_roots
-            .into_iter()
-            .map(|path| canonical_best(&path))
-            .collect();
         MemoryAccessResource(Arc::new(Self {
             workspace,
             vault,
             allowed_roots,
+            store,
+            bot_id,
+            worker_id,
         }))
+    }
+
+    fn still_authorized(&self, vault: &Path, resolved: &Path) -> Result<bool, BotError> {
+        let permits = |prefixes: &[String]| {
+            prefixes
+                .iter()
+                .any(|prefix| prefix == "*" || resolved.starts_with(vault.join(prefix)))
+        };
+        let Some(owner) = self.store.get(&self.bot_id)? else {
+            return Ok(false);
+        };
+        if !permits(&owner.config.knowledge_read) {
+            return Ok(false);
+        }
+        if let Some(worker) = &self.worker_id
+            && let Some((id, source, target)) = self.store.delegated_worker(worker)?
+        {
+            let Some(group) = self.store.groups(&owner.config.workspace, Some(&id))?.pop() else {
+                return Ok(false);
+            };
+            let member = self
+                .store
+                .current_recipient(&group, &source, &owner.id, &target)?;
+            return Ok(member.config.workspace == owner.config.workspace
+                && permits(&member.config.knowledge_read));
+        }
+        Ok(true)
     }
 
     fn knowledge_read_denial(&self, resolved: &Path) -> Option<String> {
@@ -42,10 +75,13 @@ impl BotFileAccess {
         if !resolved.starts_with(vault) {
             return None;
         }
+        // Retain the turn's ceiling (including any Worker snapshot), but
+        // honor a revocation while a provider or approval was in flight.
         if self
             .allowed_roots
             .iter()
             .any(|root| resolved.starts_with(root))
+            && matches!(self.still_authorized(vault, resolved), Ok(true))
         {
             return None;
         }
@@ -66,9 +102,6 @@ impl BotFileAccess {
 impl MemoryAccess for BotFileAccess {
     fn validate_read(&self, path: &Path) -> Result<bool, String> {
         let resolved = canonical_best(path);
-        if resolved.starts_with(&self.workspace) {
-            return Ok(false);
-        }
         if let Some(denial) = self.knowledge_read_denial(&resolved) {
             return Err(denial);
         }
@@ -79,11 +112,14 @@ impl MemoryAccess for BotFileAccess {
         {
             return Ok(true);
         }
+        if resolved.starts_with(&self.workspace) {
+            return Ok(false);
+        }
         Err(self.outside_denial(&resolved))
     }
 
-    fn record_read(&self, _path: &Path, _contents: &[u8]) -> Result<(), String> {
-        Ok(())
+    fn record_read(&self, path: &Path, _contents: &[u8]) -> Result<(), String> {
+        self.validate_read(path).map(|_| ())
     }
 
     fn preflight_write(&self, path: &Path, _contents: &[u8]) -> Result<bool, String> {

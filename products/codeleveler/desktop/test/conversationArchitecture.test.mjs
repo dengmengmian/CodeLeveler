@@ -481,6 +481,21 @@ test('an interrupted partial and its resumed answer are not duplicated after a r
   assert.deepEqual(merged.messages.map(message => message.id), ['replay-u1', 's-partial-1', 'replay-u2', 'replay-m2']);
 });
 
+test('a live coordination notice omitted from history does not duplicate the following answer', () => {
+  let live = send(state(), 'user_message_added', { message: { id: 'notice', role: 'user', kind: 'runtime_notice', text: 'Worker result' } });
+  live = assistant(live, 'live', 'Reviewed');
+  live = send(live, 'turn_answered');
+  live = send(live, 'user_message_added', { message: { id: 'next', role: 'user', text: 'Worker result' } });
+  const replay = projectSnapshot({ id: 's1', messages: [] }, [
+    { event: { type: 'assistant_message_started', message_id: 'persisted' } },
+    { event: { type: 'assistant_text_delta', message_id: 'persisted', delta: 'Reviewed' } },
+    { event: { type: 'turn_answered' } },
+  ]);
+  const items = conversationItems(mergeRestoredConversation(replay, live));
+  assert.deepEqual(items.filter(i => i.kind === 'final' || i.kind === 'narration').map(i => i.text), ['Reviewed']);
+  assert.deepEqual(items.filter(i => i.kind === 'user').map(i => i.message.id), ['next']);
+});
+
 test('a snapshot active context is not promoted into the transcript once history exists', () => {
   const restored = projectSnapshot({ id: 's', messages: [], task_status: 'answered' }, [
     { turn_elapsed_ms: 0, turn_start: true, event: { type: 'user_message_added', message: { id: 'u1', role: 'user', text: '真正的问题' } } },

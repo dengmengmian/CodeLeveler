@@ -551,8 +551,31 @@ async fn manual_trigger_runs_once_and_projects_task_without_false_done() {
 
     // Replay of the same command identity returns the same run and never
     // starts a second turn.
-    let replay = trigger_manual(&h, &bot_id, &automation.id, request_id).await;
+    let replay = trigger_manual(&h, &bot_id, &automation.id, request_id.clone()).await;
     assert_eq!(replay.id, queued.id);
+    let other_bot = create_bot(&h, "Other owner").await.id.to_string();
+    let other = create_automation(
+        &h,
+        &other_bot,
+        "Other rule",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Other rule.",
+        false,
+    )
+    .await;
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: other_bot,
+                automation_id: other.id,
+                request_id,
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(h.main_server.request_count(), 1);
     assert_eq!(runs_for(&h, &bot_id, Some(&automation.id)).await.len(), 1);
@@ -891,6 +914,47 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     ));
     assert!(view.grant.granted && !view.grant.requires_regrant);
     assert!(view.grant.external_side_effects);
+    // A valid grant is not an occurrence claim. An unrecognised delivery
+    // must not create a BotTask or reserve a run in the source-key ledger.
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Schedule {
+                    schedule_id: schedule_id.clone(),
+                    occurrence_id: "missing-occurrence".into(),
+                    schedule_run_id: "missing-run".into(),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    let store = manager.store();
+    let definition = store
+        .definition(&leveler_schedule::ScheduleId::from(schedule_id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let slot = store.create_run_now(&definition).await.unwrap();
+    let claim = store
+        .claim_run_now(&slot.id, leveler_core::now(), Duration::from_secs(120))
+        .await
+        .unwrap()
+        .unwrap();
+    let delayed_trigger = BotRequest::AutomationTrigger {
+        bot_ref: bot_id.clone(),
+        automation_id: automation.id.clone(),
+        request_id: CommandId::generate(),
+        origin: BotAutomationTriggerInput::Schedule {
+            schedule_id: schedule_id.clone(),
+            occurrence_id: claim.occurrence.id.to_string(),
+            schedule_run_id: claim.run_id.to_string(),
+        },
+    };
     // Editing the rule changes the definition revision, so the old grant no
     // longer covers it: enabling the edited rule requires a fresh grant.
     let edited = ask_bots(
@@ -930,6 +994,66 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     assert_eq!(regranted.grant_valid, Some(true));
     assert_eq!(regranted.state, "active");
     assert_ne!(regranted.revision, automation.revision);
+    // The new grant is not retroactive to a claim from the old revision.
+    let (code, _) = expect_error(ask_bots(&h.client, delayed_trigger).await);
+    assert_eq!(code, "blocked");
+    assert_eq!(h.main_server.request_count(), 0);
+    let mut config = bot.config.clone();
+    config.knowledge_read = vec!["00-Inbox/".into()];
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: bot_id.clone(),
+                expected_version: bot.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: bot.name,
+                    description: bot.description,
+                    config,
+                },
+            },
+        )
+        .await,
+    );
+    let stale = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(stale.grant_valid, Some(false));
+    assert_eq!(stale.state, "needs_grant");
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    let updated = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGrant {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+                allow_external_side_effects: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(updated.grant_valid, Some(true));
+    assert_ne!(updated.revision, regranted.revision);
+    assert_eq!(h.main_server.request_count(), 0);
 }
 fn expect_bot(response: BotResponse) -> BotView {
     match response {
@@ -1410,15 +1534,25 @@ async fn run_cancel_settles_live_and_queued_runs_truthfully() {
     wait_run_state(&h, &bot_id, &run1.id, BotAutomationRunState::Running).await;
     let run2 = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
     wait_run_state(&h, &bot_id, &run2.id, BotAutomationRunState::Running).await;
+    // A Runtime turn may be admitted before it reaches the Provider. The
+    // live-cancel case specifically targets two in-flight requests.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while h.main_server.request_count() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both gated provider requests should have started");
     // A third trigger waits in the queue and is cancelled before it executes.
     let queued = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let cancellation = CommandId::generate();
     let queued_cancelled = expect_run(
         ask_bots(
             &h.client,
             BotRequest::AutomationCancelRun {
                 bot_ref: bot_id.clone(),
                 run_id: queued.id.clone(),
-                request_id: Some(CommandId::generate()),
+                request_id: Some(cancellation.clone()),
                 reason: Some("no longer needed".into()),
             },
         )
@@ -1429,6 +1563,19 @@ async fn run_cancel_settles_live_and_queued_runs_truthfully() {
         BotAutomationRunState::Cancelled,
         "{queued_cancelled:?}"
     );
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCancelRun {
+                bot_ref: bot_id.clone(),
+                run_id: queued.id.clone(),
+                request_id: Some(cancellation),
+                reason: Some("changed".into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict");
     let queued_task = queued.task_id.clone().expect("queued task");
     wait_task_state(&h, &bot_id, &queued_task, BotTaskState::Cancelled).await;
     // A live run cancel propagates through the Runtime cancellation path.
@@ -1600,7 +1747,7 @@ async fn pause_holds_events_and_queued_runs_while_active_run_finishes_and_resume
         )
         .await,
     );
-    let events = wait_for_events(&h, &bot_id, |events| {
+    wait_for_events(&h, &bot_id, |events| {
         events.iter().any(|event| {
             event.kind == BotEventKind::TaskStateChanged
                 && event.state == "held"
@@ -2571,7 +2718,8 @@ async fn waiting_workers_budget_counts_worker_requests_and_stops_dispatch() {
     // run must stay active as WaitingWorkers, not complete early.
     release_main.notify_waiters();
     let waiting = wait_run_state(&h, &bot_id, &run.id, BotAutomationRunState::WaitingWorkers).await;
-    assert!(waiting.usage.is_none() || waiting.usage.as_ref().unwrap().requests < 4);
+    let active_usage = waiting.usage.expect("active aggregate usage");
+    assert!((1..4).contains(&active_usage.requests), "{active_usage:?}");
 
     // Release the Worker: its requests now aggregate into the run budget.
     release_worker.notify_waiters();
@@ -2609,4 +2757,122 @@ async fn waiting_workers_budget_counts_worker_requests_and_stops_dispatch() {
         !worker_after.state.is_active(),
         "Worker settled after budget cancel: {worker_after:?}"
     );
+}
+
+#[tokio::test]
+async fn cumulative_worker_cap_survives_settlement_concurrent_creation_and_replay() {
+    use leveler_client_protocol::bot_work::{BotWorkerCreate, BotWorkerWorkspaceRequest};
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let workers = MockServer::start(
+        (0..8)
+            .flat_map(|_| {
+                [
+                    goal_complete_response("Read-only review finished"),
+                    text_response("Done"),
+                ]
+            })
+            .collect(),
+    )
+    .await;
+    let h = harness_with_extra_models(
+        vec![gated_plain_response("Done", release.clone())],
+        vec![("mockw", "m2", &workers)],
+    )
+    .await;
+    let bot_id = create_bot(&h, "Capacity").await.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Cumulative cap",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Coordinate workers.",
+        true,
+        BotAutomationBudget {
+            max_model_requests: 64,
+            ..Default::default()
+        },
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let running = wait_run_state(&h, &bot_id, &run.id, BotAutomationRunState::Running).await;
+    let task_id = running.task_id.unwrap();
+    let request = |index| BotRequest::WorkerCreate {
+        bot_ref: bot_id.clone(),
+        request_id: Some(CommandId::new(format!("capacity-{index}"))),
+        create: BotWorkerCreate {
+            task_id: task_id.clone(),
+            title: format!("Worker {index}"),
+            brief: "Report ready.".into(),
+            workspace: BotWorkerWorkspaceRequest::Default,
+            model: Some(ModelRef::parse("mockw/m2").unwrap()),
+            read_only: true,
+            timeout_secs: None,
+        },
+    };
+    let mut first = None;
+    for index in 1..=7 {
+        let worker = match ask_bots(&h.client, request(index)).await {
+            BotResponse::Worker { worker } => worker,
+            other => panic!("dispatch {index}: {other:?}"),
+        };
+        first.get_or_insert(worker.id.clone());
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match ask_bots(
+                    &h.client,
+                    BotRequest::WorkerGet {
+                        bot_ref: bot_id.clone(),
+                        worker_id: worker.id.clone(),
+                    },
+                )
+                .await
+                {
+                    BotResponse::Worker { worker } if worker.state.is_active() => {
+                        tokio::time::sleep(Duration::from_millis(30)).await
+                    }
+                    BotResponse::Worker { .. } => break,
+                    other => panic!("get Worker: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("Worker should settle");
+    }
+    let (a, b) = tokio::join!(
+        ask_bots(&h.client, request(8)),
+        ask_bots(&h.client, request(9))
+    );
+    let denied = match (a, b) {
+        (BotResponse::Worker { .. }, other) | (other, BotResponse::Worker { .. }) => {
+            expect_error(other)
+        }
+        other => panic!("expected exactly one new Worker: {other:?}"),
+    };
+    assert!(denied.1.contains("cumulative"), "{denied:?}");
+    let BotResponse::Worker { worker } = ask_bots(&h.client, request(1)).await else {
+        panic!("receipt replay failed")
+    };
+    assert_eq!(Some(worker.id.clone()), first);
+    release.notify_one();
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    let task = task_get(&h, &bot_id, &task_id).await;
+    assert_eq!(task.workers.len(), 8);
+    assert!(
+        task.workers
+            .iter()
+            .all(|w| !w.state.is_active() && w.attempt == 1)
+    );
+    let attributed = task
+        .workers
+        .iter()
+        .map(|w| w.attributed_usage.as_ref().unwrap().requests)
+        .sum::<u64>();
+    assert_eq!(done.usage.unwrap().requests, 1 + attributed);
+    assert_eq!(workers.request_count() as u64, attributed);
+    let BotResponse::Worker { worker } = ask_bots(&h.client, request(1)).await else {
+        panic!("settled receipt replay failed")
+    };
+    assert_eq!(Some(worker.id.clone()), first);
+    assert_eq!(workers.request_count() as u64, attributed);
 }

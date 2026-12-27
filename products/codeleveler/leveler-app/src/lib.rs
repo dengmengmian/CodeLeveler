@@ -2730,15 +2730,9 @@ impl Application {
         plan_mode: bool,
         session_scope: Option<&str>,
         recall_query: Option<&str>,
+        bot_context: Option<&crate::bot::policy::BotRuntimeContext>,
     ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
-        let bot_context = match session_scope {
-            Some(scope) => {
-                self.bot_runtime_context(&leveler_core::SessionId::new(scope.to_owned()))
-                    .await?
-            }
-            None => None,
-        };
-        if let Some(bot) = &bot_context
+        if let Some(bot) = bot_context
             && self.layout.primary_workspace().is_none()
         {
             return Err(AppError::Bot(format!(
@@ -2748,10 +2742,9 @@ impl Application {
         }
         let read_only = read_only
             || bot_context
-                .as_ref()
                 .and_then(|bot| bot.worker.as_ref())
                 .is_some_and(|worker| worker.read_only);
-        let bot_knowledge = bot_context.as_ref().and_then(|bot| {
+        let bot_knowledge = bot_context.and_then(|bot| {
             self.mindspace
                 .bot_knowledge_roots(&bot.effective_config.knowledge_read)
         });
@@ -2759,7 +2752,7 @@ impl Application {
         let managed_workspace = managed.is_some();
         let workspace = match managed {
             Some(workspace) => Some(workspace),
-            None => match &bot_context {
+            None => match bot_context {
                 Some(bot) => Some(Workspace::new(bot.execution_root.as_path())?),
                 None => self
                     .layout
@@ -2833,7 +2826,7 @@ impl Application {
                 .with_session_definition_trust(self.definition_trust_for_session(scope, live_mode)),
             None => tool_context,
         };
-        if let Some(bot) = &bot_context {
+        if let Some(bot) = bot_context {
             // Instance constraints: workspace write ceiling, command read
             // horizon and the file-tool policy all remain in force under Full
             // or an exact-call approval. A Worker session replaces the working
@@ -2855,6 +2848,9 @@ impl Application {
                     .as_ref()
                     .map(|(_, roots, _)| roots.clone())
                     .unwrap_or_default(),
+                self.bot_store().map_err(|e| AppError::Bot(e.to_string()))?,
+                bot.record.id.clone(),
+                bot.worker.as_ref().map(|worker| worker.worker_id.clone()),
             ));
             tool_context = tool_context.with_tool_allowlists(
                 crate::bot::policy::effective_allowed_tools(&bot.effective_config),
@@ -2866,7 +2862,7 @@ impl Application {
         // MindSpace is enabled (even if fail-closed disabled due to missing
         // initialization), legacy memory files/index are never injected.
         let mindspace_enabled = self.mindspace.enabled();
-        let tool_context = if let Some(bot) = &bot_context {
+        let tool_context = if let Some(bot) = bot_context {
             // Bot knowledge access is principal-scoped in the shared MindSpace
             // and bounded to explicitly configured path prefixes. Legacy memory
             // injection is never used for a Bot.
@@ -2874,18 +2870,12 @@ impl Application {
                 // The access policy was synchronized when this turn resolved
                 // its Bot context; an unsynchronizable policy already failed
                 // that step closed before any knowledge was read.
-                let include_assets = bot
-                    .effective_config
-                    .knowledge_read
-                    .iter()
-                    .any(|prefix| prefix == "*");
                 match self
                     .mindspace
                     .prompt_brief_as(
                         session_scope,
-                        Some(&bot.principal),
+                        Some((&bot.principal, &bot.effective_config.knowledge_read)),
                         recall_query,
-                        include_assets,
                     )
                     .await
                 {
@@ -2976,18 +2966,7 @@ impl Application {
                 leveler_core::SessionId::new(scope.to_string()),
             )));
         }
-        // Bot business task/worker tools are host-domain adapters over the
-        // existing Runtime session/turn paths. They exist only for a Bot's
-        // main conversation, never for a Worker session (whose effective tool
-        // allowlist already strips them) and only when this process has an
-        // interactive host serving Bot sessions.
-        if let Some(bot) = &bot_context
-            && bot.worker.is_none()
-            && let Some(host) = self.bot_work_host_client()
-        {
-            crate::bot::tools::register_bot_work_tools(&mut registry, host, &bot.record.id);
-        }
-        let registry = if let Some(bot) = &bot_context {
+        let registry = if let Some(bot) = bot_context {
             registry.filtered_subset(|name| {
                 crate::bot::policy::tool_in_scope(name, &bot.effective_config)
             })
@@ -3028,6 +3007,13 @@ impl Application {
         session_scope: Option<&str>,
     ) -> Result<(leveler_tools::ToolRegistry, ToolContext), AppError> {
         let snapshot = self.config.snapshot();
+        let bot_context = match session_scope {
+            Some(scope) => {
+                self.bot_runtime_context(&leveler_core::SessionId::new(scope.to_owned()))
+                    .await?
+            }
+            None => None,
+        };
         let (_available, tool_context, registry) = self
             .compose_tool_surface(
                 &snapshot,
@@ -3038,6 +3024,7 @@ impl Application {
                 false,
                 session_scope,
                 None,
+                bot_context.as_ref(),
             )
             .await?;
         // A bounded side question has no goal or capability loading protocol.
@@ -3269,6 +3256,7 @@ impl Application {
                 read_only,
                 session_scope,
                 recall_query,
+                bot_context.as_ref(),
             )
             .await?;
         // Observations belong to the session window across its turns, not to
@@ -3289,12 +3277,28 @@ impl Application {
         for tool in self.mcp_tools(&snapshot, tool_context.policy.mode()).await {
             registry.register(tool);
         }
+        // Resolve the roster and tool targets from the same turn snapshot.
+        let (group_context, group_route) = match &bot_context {
+            Some(bot) if bot.group.is_some() => self.group_brief(bot, &registry).await?,
+            _ => (None, None),
+        };
+        // Bot business task/worker tools are host-domain adapters over the
+        // existing Runtime session/turn paths. They exist only for a Bot's
+        // main conversation, never for a Worker session (whose effective tool
+        // allowlist already strips them) and only when this process has an
+        // interactive host serving Bot sessions.
+        if let Some(bot) = &bot_context
+            && bot.worker.is_none()
+            && let Some(host) = self.bot_work_host_client()
+        {
+            crate::bot::tools::register_bot_work_tools(&mut registry, host, bot, group_route);
+        }
         if let Some(bot) = &bot_context {
             // Harness controls and MCP tools are attached after the base
             // surface; apply the Bot scope once more to the final registry.
             // Admission enforces the same allowlists for late-discovered tools.
             registry = registry.filtered_subset(|name| {
-                crate::bot::policy::tool_in_scope(name, &bot.record.config)
+                crate::bot::policy::tool_in_scope(name, &bot.effective_config)
             });
         }
         use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
@@ -3523,23 +3527,25 @@ impl Application {
                     }))
                 },
                 session_brief: bot_context.as_ref().map(|bot| {
+                    let performer = bot.performer();
                     let identity = crate::bot::policy::identity_brief(
-                        &bot.record,
-                        bot.record.soul_version,
+                        performer,
+                        performer.soul_version,
                         &bot.soul,
                     );
                     match &bot.worker {
                         Some(worker) => format!(
                             "{identity}\n\n{}",
-                            crate::bot::policy::worker_assignment_brief(&bot.record, worker)
+                            crate::bot::policy::worker_assignment_brief(performer, worker)
                         ),
                         None => identity,
                     }
                 }),
                 session_reminder: bot_context.as_ref().map(|bot| {
+                    let performer = bot.performer();
                     let identity = crate::bot::policy::identity_reminder(
-                        &bot.record,
-                        bot.record.soul_version,
+                        performer,
+                        performer.soul_version,
                         &bot.soul,
                     );
                     match &bot.worker {
@@ -3547,7 +3553,10 @@ impl Application {
                             "{identity}\n\n{}",
                             crate::bot::policy::worker_assignment_reminder(worker)
                         ),
-                        None => identity,
+                        None => match &group_context {
+                            Some(group) => format!("{identity}\n\n{group}"),
+                            None => identity,
+                        },
                     }
                 }),
             },

@@ -27,7 +27,12 @@
     </button>
     <nav class="sidebar-panels" aria-label="全局面板">
       <button id="nav-knowledge" class="panel-row" type="button" data-panel="knowledge" aria-label="知识空间"></button>
-      <button id="nav-bots" class="panel-row" type="button" data-panel="bots" aria-label="Bots"></button>
+      <div class="bot-nav">
+        <button id="bot-fold" class="panel-row" type="button" aria-controls="bot-shortcuts"></button>
+        <button id="nav-bots" class="icon-button" type="button" data-panel="bots" aria-label="Bots" data-tooltip="管理 Bots"></button>
+        <button id="bot-add" class="icon-button" type="button" aria-label="新建" data-tooltip="新建" aria-haspopup="menu"></button>
+      </div>
+      <div id="bot-shortcuts"></div>
       <button id="nav-automation" class="panel-row" type="button" data-panel="automation"></button>
     </nav>
     <div class="sidebar-workspaces">
@@ -153,6 +158,7 @@
             <span class="drop-hint-title">松开以添加图片</span>
             <span class="drop-hint-detail">PNG、JPEG、GIF 或 WebP</span>
           </div>
+          <button id="group-recipient" type="button" class="composer-trigger" aria-haspopup="menu" hidden></button>
           <div class="composer-input-wrap">
             <div id="composer-highlight" class="composer-highlight" aria-hidden="true"></div>
             <textarea id="message" class="composer-input" rows="1" placeholder="描述任务，/ 调用指令" aria-label="消息"></textarea>

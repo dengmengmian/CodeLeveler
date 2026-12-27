@@ -1683,6 +1683,7 @@ struct Bridge {
     knowledge: Option<Arc<LocalSocketRuntimeClient>>,
     terminal_clients: std::collections::HashMap<(SessionId, String), Arc<LocalSocketRuntimeClient>>,
     subscription: Option<JoinHandle<()>>,
+    bot_subscription: Option<JoinHandle<()>>,
     /// The identity the attached runtime reported at install time. It is a
     /// diagnostic snapshot, not liveness: readiness is re-proven by the
     /// request or snapshot that follows the attach.
@@ -1696,6 +1697,7 @@ struct Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.clear_subscription();
+        self.clear_bot_subscription();
         // Cancel in-flight test connections; dropping their futures reaps the
         // probe process group and removes the temporary isolated profile.
         for (_, token) in self
@@ -1793,8 +1795,67 @@ impl Bridge {
         self.client = Some(Arc::new(client));
         self.layout = Some(layout.clone());
         self.runtime_info = Some(info.clone());
+        if self.bot_subscription.is_some() {
+            self.clear_bot_subscription();
+            let reason = match self.subscribe_bots().await {
+                Ok(()) => "resync",
+                Err(_) => "disconnected",
+            };
+            let _ = self
+                .output
+                .send(json!({"event":"bots_changed","data":{"reason":reason}}))
+                .await;
+        }
         Ok(json!({"runtime_info": info, "source_id": layout.database_path().display().to_string()}))
     }
+    fn clear_bot_subscription(&mut self) {
+        if let Some(task) = self.bot_subscription.take() {
+            task.abort();
+        }
+    }
+
+    async fn subscribe_bots(&mut self) -> anyhow::Result<()> {
+        if self
+            .bot_subscription
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Ok(());
+        }
+        let client = match self.client() {
+            Ok(client) => client,
+            Err(_) => self.knowledge_client().await?,
+        };
+        let mut events = client.subscribe_bots().await?;
+        let output = self.output.clone();
+        self.bot_subscription = Some(tokio::spawn(async move {
+            use leveler_client_protocol::RuntimeEvent;
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let event = events.recv().await;
+                let closed = matches!(event, Err(RecvError::Closed));
+                let reason = match event {
+                    Ok(RuntimeEvent::BotProjectionChanged { .. }) => "changed",
+                    Ok(RuntimeEvent::RuntimeReconnected { .. }) => "reconnected",
+                    Ok(RuntimeEvent::RuntimeLinkChanged { .. }) | Err(RecvError::Closed) => {
+                        "disconnected"
+                    }
+                    Err(RecvError::Lagged(_)) => "resync",
+                    _ => continue,
+                };
+                if output
+                    .send(json!({"event":"bots_changed","data":{"reason":reason}}))
+                    .await
+                    .is_err()
+                    || closed
+                {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
     /// Forward one typed `ManageBots` request and wait for the matching
     /// `BotManaged` answer on the trusted-local Bot stream. No Bot state is
     /// cached or interpreted in the bridge; domain validation stays in Host.
@@ -2110,6 +2171,14 @@ impl Bridge {
             // bridge is a local socket peer of the Runtime; host-side handlers
             // still enforce trusted-local, workspace and human-only gates.
             "bots" => self.bot_manage(params).await,
+            "bots_subscribe" => {
+                self.subscribe_bots().await?;
+                Ok(json!({"subscribed":true}))
+            }
+            "bots_unsubscribe" => {
+                self.clear_bot_subscription();
+                Ok(json!({"subscribed":false}))
+            }
             // Transport liveness only. Desktop uses it to prove a respawned
             // bridge answers before announcing a connection; it touches no
             // runtime, session or durable state.
@@ -2734,6 +2803,7 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         knowledge: None,
         terminal_clients: Default::default(),
         subscription: None,
+        bot_subscription: None,
         runtime_info: None,
         output: output.clone(),
         storage: Default::default(),
@@ -3088,6 +3158,7 @@ mod tests {
             knowledge: None,
             terminal_clients: Default::default(),
             subscription: None,
+            bot_subscription: None,
             runtime_info: None,
             output,
             storage: Default::default(),

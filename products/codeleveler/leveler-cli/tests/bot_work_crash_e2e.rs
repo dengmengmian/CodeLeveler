@@ -291,6 +291,7 @@ async fn create_bot_and_task(env: &Env, client: &LocalSocketRuntimeClient) -> (S
                         check: None,
                     }],
                     workspace: None,
+                    session_id: None,
                 },
             },
         )

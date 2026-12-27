@@ -4,7 +4,7 @@
 //! non-Full agent sandbox masks), is mode 0600, and belongs to the current
 //! user. Values are never logged or returned in errors.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
@@ -55,6 +55,7 @@ struct TokenEntry {
     name: String,
     scope: Scope,
     digest: [u8; 32],
+    bot_workspace: Option<PathBuf>,
 }
 
 /// A validated set of API tokens.
@@ -141,7 +142,21 @@ impl TokenStore {
         }
 
         let bytes = std::fs::read(path).map_err(|_| AuthError::NotRegularFile)?;
-        Self::from_json(&bytes)
+        let mut store = Self::from_json(&bytes)?;
+        for token in &mut store.entries {
+            if let Some(path) = &mut token.bot_workspace {
+                *path = path
+                    .canonicalize()
+                    .ok()
+                    .filter(|p| p.is_dir())
+                    .ok_or_else(|| {
+                        AuthError::InvalidScopes(
+                            "bot_workspace must be an existing directory".into(),
+                        )
+                    })?;
+            }
+        }
+        Ok(store)
     }
 
     /// Parse and validate the JSON document without touching the filesystem.
@@ -157,6 +172,7 @@ impl TokenStore {
             name: String,
             scopes: Vec<String>,
             token: String,
+            bot_workspace: Option<PathBuf>,
         }
 
         let raw: RawTokenFile = serde_json::from_slice(bytes).map_err(|error| {
@@ -202,6 +218,15 @@ impl TokenStore {
                 }
             }
             validate_token_value(&entry.token)?;
+            if entry
+                .bot_workspace
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute())
+            {
+                return Err(AuthError::InvalidScopes(
+                    "bot_workspace must be absolute".into(),
+                ));
+            }
             if !token_values.insert(entry.token.clone()) {
                 return Err(AuthError::InvalidToken("duplicate token value".into()));
             }
@@ -210,6 +235,7 @@ impl TokenStore {
                 name: entry.name,
                 scope,
                 digest,
+                bot_workspace: entry.bot_workspace,
             });
         }
         Ok(Self { entries })
@@ -236,6 +262,13 @@ impl TokenStore {
         matched.map(|entry| TokenPrincipal {
             name: entry.name.clone(),
             scope: entry.scope,
+        })
+    }
+
+    /// Names are unique within this immutable store and come only from authentication.
+    pub(crate) fn permits_bot_reads(&self, principal: &str, workspace: &Path) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.name == principal && entry.bot_workspace.as_deref() == Some(workspace)
         })
     }
 
@@ -290,6 +323,26 @@ mod tests {
     const TOKEN_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const TOKEN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const TOKEN_C: &str = "cccccccccccccccccccccccccccccccccccc";
+
+    #[test]
+    fn bot_reads_require_an_explicit_absolute_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let tokens = |path: &Path| {
+            serde_json::json!({"tokens": [
+                {"name": "reader", "scopes": ["read"], "token": TOKEN_A, "bot_workspace": path},
+                {"name": "admin", "scopes": ["admin"], "token": TOKEN_B}
+            ]})
+            .to_string()
+        };
+        let workspace = root.path().canonicalize().unwrap();
+        let store = TokenStore::from_json(tokens(&workspace).as_bytes()).unwrap();
+        assert!(store.permits_bot_reads("reader", &workspace));
+        assert!(!store.permits_bot_reads("reader", &workspace.join("nested")));
+        assert!(!store.permits_bot_reads("admin", &workspace));
+        for invalid in ["", ".", "../project", "*"] {
+            assert!(TokenStore::from_json(tokens(Path::new(invalid)).as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn parses_tokens_and_reports_the_highest_scope() {

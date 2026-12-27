@@ -138,6 +138,25 @@
       }
     },
     {
+      "description": "A trusted-local Bot projection changed. Re-read the authorized snapshot.",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "bot_projection_changed"
+          ]
+        }
+      }
+    },
+    {
       "description": "The answer to [`crate::ClientCommand::ManageBots`]. Domain failures are carried inside the response; only a transport failure leaves no answer.",
       "type": "object",
       "required": [
@@ -5576,6 +5595,232 @@
         }
       }
     },
+    "BotGroup": {
+      "description": "Workspace-local membership. Each recipient has a dedicated ordinary Bot session. Only the Runtime transcript owns user messages and replies.",
+      "type": "object",
+      "required": [
+        "created_at",
+        "dissolved",
+        "id",
+        "members",
+        "mode",
+        "name",
+        "roles",
+        "sessions",
+        "version"
+      ],
+      "properties": {
+        "budget": {
+          "description": "Defaults for future tasks. Existing tasks keep their original limits.",
+          "default": {
+            "max_duration_secs": 900,
+            "max_model_requests": 40,
+            "max_model_tokens": 1500000
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotAutomationBudget"
+            }
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "dissolved": {
+          "type": "boolean"
+        },
+        "handoffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupHandoff"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "leader": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "messages": {
+          "description": "Recent visible text only. Omitted on list projections.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupMessage"
+          }
+        },
+        "mode": {
+          "$ref": "#/definitions/BotGroupMode"
+        },
+        "name": {
+          "type": "string"
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "sessions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/SessionId"
+          }
+        },
+        "task_usage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupTaskUsage"
+          }
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "BotGroupHandoff": {
+      "description": "A projection of a group-scoped Worker. Worker state remains authoritative.",
+      "type": "object",
+      "required": [
+        "recipient",
+        "sender",
+        "state",
+        "task_id",
+        "worker_id"
+      ],
+      "properties": {
+        "base_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sender": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/BotWorkerState"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "worker_id": {
+          "type": "string"
+        }
+      }
+    },
+    "BotGroupMessage": {
+      "type": "object",
+      "required": [
+        "created_at",
+        "from_user",
+        "member",
+        "ordinal",
+        "text"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "from_user": {
+          "type": "boolean"
+        },
+        "member": {
+          "type": "string"
+        },
+        "ordinal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "BotGroupMode": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "collaborative",
+        "leader"
+      ]
+    },
+    "BotGroupTaskUsage": {
+      "description": "One aggregate per root task, independent of the number of handoffs.",
+      "type": "object",
+      "required": [
+        "active_workers",
+        "budget",
+        "elapsed_secs",
+        "exhausted",
+        "handoffs",
+        "task_id",
+        "usage",
+        "workers"
+      ],
+      "properties": {
+        "active_workers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "budget": {
+          "$ref": "#/definitions/BotAutomationBudget"
+        },
+        "elapsed_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "exhausted": {
+          "type": "boolean"
+        },
+        "handoffs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/definitions/BotAutomationUsage"
+        },
+        "workers": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "BotInteractionKind": {
       "type": "string",
       "enum": [
@@ -5728,6 +5973,45 @@
     },
     "BotResponse": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "groups",
+            "type"
+          ],
+          "properties": {
+            "groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BotGroup"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "groups"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "group",
+            "type"
+          ],
+          "properties": {
+            "group": {
+              "$ref": "#/definitions/BotGroup"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group"
+              ]
+            }
+          }
+        },
         {
           "type": "object",
           "required": [
@@ -6699,6 +6983,13 @@
             "type": "string"
           }
         },
+        "delivery_sha256": {
+          "description": "Declared delivery paths observed in the specialist workspace at settlement. A missing digest cannot attest a later revision.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "error": {
           "type": [
             "string",
@@ -6903,6 +7194,17 @@
           "format": "uint32",
           "minimum": 0.0
         },
+        "attributed_usage": {
+          "description": "Usage charged to the originating run, frozen at a settled takeover.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotAutomationUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "bot_id": {
           "type": "string"
         },
@@ -7021,6 +7323,17 @@
         },
         "updated_at": {
           "type": "string"
+        },
+        "usage": {
+          "description": "Recorded Runtime usage across attempts of this Worker session.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotAutomationUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "version": {
           "type": "integer",
@@ -8941,6 +9254,25 @@
               "type": "string",
               "enum": [
                 "settings_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A trusted-local Bot projection changed. Re-read the authorized snapshot.",
+          "type": "object",
+          "required": [
+            "session_id",
+            "type"
+          ],
+          "properties": {
+            "session_id": {
+              "$ref": "#/definitions/SessionId"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "bot_projection_changed"
               ]
             }
           }

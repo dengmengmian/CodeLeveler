@@ -712,7 +712,7 @@ fn join_rest(mut parts: std::str::SplitWhitespace<'_>) -> Option<String> {
 
 /// A rule in the UI's language, built from the structured trigger — never from
 /// the manager's English `trigger_text`.
-fn trigger_label(trigger: &ScheduleTriggerWire, t: &SchedulesText) -> String {
+pub(crate) fn trigger_label(trigger: &ScheduleTriggerWire, t: &SchedulesText) -> String {
     let zone = |timezone: &Option<String>| match timezone {
         Some(zone) => format!(" ({zone})"),
         None => String::new(),

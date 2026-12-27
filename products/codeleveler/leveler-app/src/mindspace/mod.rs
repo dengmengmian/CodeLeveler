@@ -2160,7 +2160,7 @@ impl MindSpaceRuntime {
         session_scope: Option<&str>,
         recall_query: Option<&str>,
     ) -> Option<Arc<str>> {
-        self.prompt_brief_as(session_scope, None, recall_query, true)
+        self.prompt_brief_as(session_scope, None, recall_query)
             .await
     }
 
@@ -2169,11 +2169,20 @@ impl MindSpaceRuntime {
     pub(crate) async fn prompt_brief_as(
         &self,
         session_scope: Option<&str>,
-        principal_id: Option<&str>,
+        principal_scope: Option<(&str, &[String])>,
         recall_query: Option<&str>,
-        include_assets: bool,
     ) -> Option<Arc<str>> {
         let session_scope = session_scope?;
+        // The persistent principal is shared with the parent. A Worker can
+        // narrow that grant, never replace it for other concurrent sessions.
+        let (principal, prefixes) = match principal_scope {
+            None => (None, None),
+            Some((_, [])) => return None,
+            Some((id, paths)) => (
+                Some(id.to_owned()),
+                (!paths.iter().any(|path| path == "*")).then(|| paths.to_vec()),
+            ),
+        };
         let binding = self.resolve_binding().ok().flatten()?;
         let settings = self.settings();
         let mut query = recall_query
@@ -2193,7 +2202,6 @@ impl MindSpaceRuntime {
         }
         let query = query?;
         let session_for_blocking = session_scope.to_owned();
-        let principal = principal_id.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
             let service = MindSpaceService::open_existing_as(
                 &binding.config,
@@ -2207,7 +2215,7 @@ impl MindSpaceRuntime {
                 &query,
                 settings.recall_limit,
                 settings.recall_max_bytes,
-                include_assets,
+                prefixes.as_deref(),
             ) {
                 Ok(brief) => Ok(brief),
                 Err(first_error) if first_error.contains("index") => {
@@ -2222,7 +2230,7 @@ impl MindSpaceRuntime {
                         &query,
                         settings.recall_limit,
                         settings.recall_max_bytes,
-                        include_assets,
+                        prefixes.as_deref(),
                     )
                 }
                 Err(error) => Err(error),
@@ -2309,8 +2317,7 @@ impl MindSpaceRuntime {
         read_prefixes: &[String],
     ) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
         let binding = self.resolve_binding().ok().flatten()?;
-        let vault = dunce::canonicalize(&binding.config.vault_path)
-            .unwrap_or_else(|_| binding.config.vault_path.clone());
+        let vault = dunce::canonicalize(&binding.config.vault_path).ok()?;
         if read_prefixes.iter().any(|prefix| prefix == "*") {
             return Some((vault.clone(), vec![vault], true));
         }
@@ -2318,17 +2325,16 @@ impl MindSpaceRuntime {
         for prefix in read_prefixes {
             let relative = prefix.trim_end_matches('/');
             let candidate = vault.join(relative);
-            let resolved = dunce::canonicalize(&candidate).unwrap_or(candidate);
-            if !resolved.starts_with(&vault) {
+            // A grant names a directory, never the parent of a file or
+            // the target of a redirect into another Vault subtree.
+            if !candidate.starts_with(&vault)
+                || !candidate.is_dir()
+                || !dunce::canonicalize(&candidate).is_ok_and(|path| path == candidate)
+            {
                 continue;
             }
-            let root = if resolved.is_file() {
-                resolved.parent().map(Path::to_path_buf).unwrap_or(resolved)
-            } else {
-                resolved
-            };
-            if !roots.iter().any(|existing| existing == &root) {
-                roots.push(root);
+            if !roots.contains(&candidate) {
+                roots.push(candidate);
             }
         }
         Some((vault, roots, false))
@@ -2339,6 +2345,7 @@ impl MindSpaceRuntime {
     pub(crate) fn remember_active_as(
         &self,
         principal_id: &str,
+        write_scope: &[String],
         session_id: Option<&str>,
         content: &str,
     ) -> leveler_client_protocol::UiMindSpaceActionResult {
@@ -2352,6 +2359,19 @@ impl MindSpaceRuntime {
         };
         use leveler_mindspace::user::{UserNoteDraft, create_user_note};
 
+        // The default destination of a remembered note is the Vault Inbox.
+        // Apply the session ceiling before the existing principal write gate.
+        let inbox =
+            leveler_mindspace::layout::VaultSystemDir::Inbox.dir_name(opened.service.layout());
+        if !write_scope
+            .iter()
+            .any(|p| p == "*" || p.strip_suffix('/') == Some(inbox))
+        {
+            return projection::action_failed(
+                "remember_note",
+                "forbidden: the Inbox is outside this session's knowledge write scope",
+            );
+        }
         let now = now_utc_rfc3339();
         let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
         let (title, filename) = r3::remember_title_and_filename(body, language, &now);

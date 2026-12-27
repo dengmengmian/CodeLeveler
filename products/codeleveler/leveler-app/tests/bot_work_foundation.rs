@@ -1810,6 +1810,252 @@ async fn read_only_worker_cannot_write_or_create_workers_and_fake_done_is_blocke
 }
 
 #[tokio::test]
+async fn worker_wakes_stay_in_the_origin_group_and_skip_retired_memberships() {
+    let _guard = ENV_LOCK.lock().await;
+    let releases: Vec<_> = (0..4)
+        .map(|_| Arc::new(tokio::sync::Notify::new()))
+        .collect();
+    let mut replies: Vec<_> = releases
+        .iter()
+        .map(|gate| {
+            gated_tool_response(
+                "goal",
+                "update_goal",
+                serde_json::json!({"status":"complete", "summary":"Group report"}),
+                gate.clone(),
+            )
+        })
+        .collect();
+    replies.extend((0..4).map(|_| text_response("Ready.")));
+    let workers = MockServer::start(replies).await;
+    let main =
+        MockServer::start(vec![text_response("Reviewed."), text_response("Reviewed.")]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main,
+        vec![("mockw", "m2", &workers)],
+    )
+    .await;
+    let bot = create_bot(&h, "Reporter").await.id;
+    let peer = create_bot(&h, "Analyst").await.id;
+    let other = create_bot(&h, "Reviewer").await.id;
+    let home = open_chat(&h, bot.as_str()).await;
+    let mut tasks = Vec::new();
+    for name in ["Team A", "Team B", "Removed", "Dissolved"] {
+        let BotResponse::Group { group } = ask_bots(
+            &h.client,
+            BotRequest::GroupCreate {
+                request_id: CommandId::generate(),
+                name: name.into(),
+                members: vec![bot.clone(), peer.clone()],
+            },
+        )
+        .await
+        else {
+            panic!("could not create group")
+        };
+        let BotResponse::Group { group } = ask_bots(
+            &h.client,
+            BotRequest::GroupOpen {
+                group_id: group.id,
+                member: bot.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("could not open group")
+        };
+        let session = group.sessions[&bot].clone();
+        let task = expect_task(
+            ask_bots(
+                &h.client,
+                BotRequest::TaskCreate {
+                    bot_ref: bot.to_string(),
+                    request_id: Some(CommandId::generate()),
+                    create: BotTaskCreate {
+                        title: name.into(),
+                        description: "Report status.".into(),
+                        acceptance: vec![],
+                        workspace: None,
+                        session_id: Some(session.clone()),
+                    },
+                },
+            )
+            .await,
+        );
+        let worker = expect_worker(
+            create_worker_via_request(
+                &h,
+                bot.as_str(),
+                &task.id,
+                name,
+                "Report status.",
+                Some(CommandId::generate()),
+                Some(ModelRef::parse("mockw/m2").unwrap()),
+                BotWorkerWorkspaceRequest::Default,
+                true,
+            )
+            .await,
+        );
+        tasks.push((group, session, worker.id));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while workers.request_count() < 4 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::task::yield_now().await;
+    }
+    // Accumulate one pending batch for four independent execution sessions.
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: bot.to_string(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    for gate in releases {
+        gate.notify_one();
+    }
+    for (_, _, worker) in &tasks {
+        wait_worker_state(&h, bot.as_str(), worker, BotWorkerState::Completed).await;
+    }
+    let removed = &tasks[2].0;
+    assert!(matches!(
+        ask_bots(
+            &h.client,
+            BotRequest::GroupUpdate {
+                budget: None,
+                group_id: removed.id.clone(),
+                expected_version: removed.version,
+                name: removed.name.clone(),
+                members: vec![peer, other],
+                mode: removed.mode,
+                leader: None,
+                roles: Default::default(),
+            }
+        )
+        .await,
+        BotResponse::Group { .. }
+    ));
+    let dissolved = &tasks[3].0;
+    assert!(matches!(
+        ask_bots(
+            &h.client,
+            BotRequest::GroupDissolve {
+                group_id: dissolved.id.clone(),
+                expected_version: dissolved.version
+            }
+        )
+        .await,
+        BotResponse::Group { .. }
+    ));
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Resume {
+                bot_ref: bot.to_string(),
+            },
+        )
+        .await,
+    );
+    let db = rusqlite::Connection::open_with_flags(
+        h._home.path().join("bots/bots.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let pending: usize = db
+            .query_row(
+                "SELECT COUNT(*) FROM bot_events WHERE state IN ('pending','delivering')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if pending == 0 && h.main_server.request_count() > 0 {
+            assert!(
+                h.client.snapshot(&home).await.unwrap().messages.is_empty(),
+                "group wake leaked into private Home"
+            );
+        }
+        if pending == 0 && h.main_server.request_count() >= 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "group wakes did not settle"
+        );
+        tokio::task::yield_now().await;
+    }
+    for (i, (team, session, id)) in tasks.iter().enumerate() {
+        let state: String = db
+            .query_row(
+                "SELECT state FROM bot_events WHERE worker_id=?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, if i < 2 { "delivered" } else { "ignored" });
+        if i < 2 {
+            let messages = loop {
+                let snapshot = h.client.snapshot(session).await.unwrap();
+                if snapshot.task_terminal.is_some() {
+                    break snapshot.messages;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "missing group terminal"
+                );
+                tokio::task::yield_now().await;
+            };
+            let wake = messages
+                .iter()
+                .find(|m| m.text.contains("[BOT INTERNAL EVENT]"))
+                .unwrap();
+            assert_eq!(
+                wake.kind,
+                Some(leveler_client_protocol::UiMessageKind::RuntimeNotice)
+            );
+            for (_, _, worker) in &tasks {
+                assert_eq!(wake.text.contains(worker.as_str()), worker == id);
+            }
+            let BotResponse::Group { group } = ask_bots(
+                &h.client,
+                BotRequest::GroupGet {
+                    group_id: team.id.clone(),
+                },
+            )
+            .await
+            else {
+                panic!("active group unavailable")
+            };
+            assert!(
+                group.messages.len() == 1 && group.messages.iter().all(|m| !m.from_user),
+                "the internal wake was displayed as a group member's user input"
+            );
+        }
+    }
+    assert_eq!(h.main_server.request_count(), 2);
+    // An identical marker typed by the user retains its user provenance.
+    h.main_server.push(text_response("Received.")).await;
+    let body = "[BOT INTERNAL EVENT] user quotation";
+    submit_main_turn(&h.client, &tasks[0].1, body).await;
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupGet {
+            group_id: tasks[0].0.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable")
+    };
+    assert!(group.messages.iter().any(|m| m.from_user && m.text == body));
+}
+
+#[tokio::test]
 async fn pause_blocks_dispatch_and_wake_until_resume() {
     let _guard = ENV_LOCK.lock().await;
     let release = Arc::new(tokio::sync::Notify::new());
@@ -2115,6 +2361,79 @@ async fn worker_approval_is_human_only_and_task_waits_for_the_human() {
         );
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
+}
+
+#[tokio::test]
+async fn bot_task_cancel_respects_active_worker_takeover_but_user_can_cancel() {
+    let _guard = ENV_LOCK.lock().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let worker_server =
+        MockServer::start(vec![gated_plain_response("late", release.clone())]).await;
+    let h = harness_with_server(MockServer::start(vec![]).await, &worker_server).await;
+    let bot_id = create_bot(&h, "Task takeover").await.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Review", "Check the report", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Review",
+            "Inspect the report.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Running).await;
+    let taken = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerTakeover {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+                release: false,
+                expected_version: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(taken.controlled_by, "user:local");
+    let before = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Working).await;
+    h.main_server
+        .push(tool_call_response(
+            "cancel-task",
+            "task_manage",
+            serde_json::json!({"action":"cancel","task_id":task.id,"expected_version":before.version}),
+        ))
+        .await;
+    h.main_server.push(text_response("Checked.")).await;
+    submit_main_turn(&h.client, &chat, "Cancel the review.").await;
+    let after = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(after.version, before.version);
+    assert!(!after.cancel_requested);
+    let live = worker_get(&h, &bot_id, &worker.id).await;
+    assert_eq!(live.state, BotWorkerState::Running);
+    assert!(!live.cancel_requested);
+    assert!(h.main_server.request_bodies().await[1].contains("under user control"));
+
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCancel {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: before.version,
+                reason: None,
+            },
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Cancelled).await;
+    wait_task_state(&h, &bot_id, &task.id, BotTaskState::Cancelled).await;
+    release.notify_waiters();
 }
 
 #[tokio::test]
@@ -2994,6 +3313,67 @@ async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::
 }
 
 #[tokio::test]
+async fn editing_or_rejecting_a_task_command_never_claims_execution() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot_id = create_direct_bot(&h, "Task ownership").await.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = create_task(&h, &bot_id, "Report", "Write a report", vec![]).await;
+    let edit = |version| BotRequest::TaskUpdate {
+        bot_ref: bot_id.clone(),
+        task_id: task.id.clone(),
+        expected_version: version,
+        update: BotTaskUpdate {
+            title: Some("Revised report".into()),
+            ..Default::default()
+        },
+        session_id: Some(chat.clone()),
+    };
+    expect_error(ask_bots(&h.client, edit(task.version + 1)).await);
+    assert!(
+        task_get(&h, &bot_id, &task.id)
+            .await
+            .execution_session_id
+            .is_none()
+    );
+    let updated = expect_task(ask_bots(&h.client, edit(task.version)).await);
+    assert!(updated.execution_session_id.is_none());
+    expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: updated.version,
+                state: BotTaskState::Working,
+                reason: None,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    assert!(
+        task_get(&h, &bot_id, &task.id)
+            .await
+            .execution_session_id
+            .is_none()
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: updated.version,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(started.execution_session_id, Some(chat));
+}
+
+#[tokio::test]
 async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
@@ -3114,6 +3494,56 @@ async fn direct_task_creation_rejects_an_unowned_session() {
         message.contains("Bot identity") || message.contains("session"),
         "{message}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_evidence_rejects_a_redirected_workspace_root() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let bot = create_direct_bot(&h, "Workspace Guard").await;
+    let id = bot.id.to_string();
+    let chat = open_chat(&h, &id).await;
+    let task = create_task(&h, &id, "Report", "Deliver a file", vec![]).await;
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(chat.clone()),
+            },
+        )
+        .await,
+    );
+    let replacement = tempfile::tempdir().unwrap();
+    std::fs::write(replacement.path().join("report.md"), "outside").unwrap();
+    let original = replacement.path().join("original");
+    std::fs::rename(&h.workspace_path, &original).unwrap();
+    std::os::unix::fs::symlink(replacement.path(), &h.workspace_path).unwrap();
+    let response = ask_bots(
+        &h.client,
+        BotRequest::TaskComplete {
+            bot_ref: id.clone(),
+            task_id: task.id.clone(),
+            expected_version: started.version,
+            evidence: vec![BotTaskEvidence::WorkspaceFile {
+                path: "report.md".into(),
+            }],
+            user_acceptance: false,
+            session_id: Some(chat),
+        },
+    )
+    .await;
+    std::fs::remove_file(&h.workspace_path).unwrap();
+    std::fs::rename(original, &h.workspace_path).unwrap();
+    let (code, reason) = expect_error(response);
+    assert_eq!(code, "blocked", "{reason}");
+    assert!(reason.contains("workspace"), "{reason}");
+    let after = task_get(&h, &id, &task.id).await;
+    assert_eq!(after.state, started.state);
+    assert!(after.completion.is_none());
 }
 
 #[cfg(unix)]

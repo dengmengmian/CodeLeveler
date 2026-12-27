@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use leveler_core::{SessionId, TurnId};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::task_tracker::{TaskTracker, TaskTrackerToken};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum TurnAdmissionError {
@@ -24,6 +25,9 @@ pub(crate) enum TurnAdmissionError {
 
 #[derive(Clone)]
 pub(crate) struct TurnLease {
+    // A blocking driver may still use Tokio after publishing the terminal
+    // and releasing its slot. Keep that lifetime separate from admission.
+    _driver: TaskTrackerToken,
     session_id: SessionId,
     generation: u64,
     cancellation: CancellationToken,
@@ -136,6 +140,7 @@ pub(crate) struct ActiveTurnSnapshot {
 
 pub(crate) struct ActiveTurns {
     active: Mutex<HashMap<SessionId, ActiveTurn>>,
+    drivers: TaskTracker,
     next_generation: AtomicU64,
     capacity: usize,
     /// Shared with the runtime's shutdown flag: admission is where retiring
@@ -148,6 +153,7 @@ impl Default for ActiveTurns {
     fn default() -> Self {
         Self {
             active: Mutex::new(HashMap::new()),
+            drivers: TaskTracker::new(),
             next_generation: AtomicU64::new(0),
             capacity: 4,
             retiring: Arc::new(AtomicBool::new(false)),
@@ -229,6 +235,7 @@ impl ActiveTurns {
             },
         );
         Ok(TurnLease {
+            _driver: self.drivers.token(),
             session_id: session_id.clone(),
             generation,
             cancellation: token,
@@ -567,11 +574,39 @@ impl ActiveTurns {
             turn.cancellation.cancel();
         }
     }
+
+    /// Called after admission closes. Even cancelled slots have to drop
+    /// their last driver lease before the host can tear down Tokio.
+    pub(crate) async fn drain_drivers(&self) {
+        self.drivers.close();
+        self.drivers.wait().await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retirement_waits_for_driver_cleanup_after_a_slot_is_released() {
+        let turns = ActiveTurns::default();
+        let lease = turns.admit(&SessionId::new("s")).unwrap();
+        let cleanup = lease.clone();
+        turns.retiring.store(true, Ordering::SeqCst);
+        turns.cancel_all();
+        assert!(lease.cancellation().is_cancelled());
+        assert_eq!(turns.load().0, 0);
+        drop(lease);
+        let drain = turns.drain_drivers();
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            _ = &mut drain => panic!("driver still owns a cleanup lease"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(cleanup);
+        drain.await;
+    }
 
     /// The defect this test exists for: `accepting_work: false` was reported
     /// while admission still said yes. A runtime that keeps taking work never

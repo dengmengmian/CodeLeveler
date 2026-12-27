@@ -344,6 +344,31 @@ impl BotStore {
                 execution_session_id.map(SessionId::as_str)
             ],
         )?;
+        if let Some(session) = execution_session_id {
+            tx.execute(
+                "UPDATE bot_tasks SET group_budget_json=(
+                  SELECT coalesce(s.budget_json,'{}') FROM bot_group_members m
+                  LEFT JOIN bot_group_settings s ON m.group_id=s.group_id
+                  WHERE m.session_id=?2 AND m.bot_id=?3 AND m.position>=0)
+                WHERE id=?1",
+                params![id.as_str(), session.as_str(), bot_id.as_str()],
+            )?;
+            let (chain, depth, origin, automation) =
+                super::automation_store::session_chain(&tx, session)?;
+            if let Some(run_id) = origin {
+                tx.execute(
+                    "UPDATE bot_tasks SET origin_run_id = ?2, origin_automation_id = ?3,
+                     chain_json = ?4, chain_depth = ?5 WHERE id = ?1",
+                    params![
+                        id.as_str(),
+                        run_id,
+                        automation,
+                        serde_json::json!(chain).to_string(),
+                        depth
+                    ],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
              VALUES (?1, ?2, 'task_created', ?3, ?4)",
@@ -377,38 +402,24 @@ impl BotStore {
         Ok((record, true))
     }
 
-    /// Bind the task's direct-execution session exactly once. The caller must
-    /// verify the session belongs to this Bot and is not a Worker session.
-    pub fn bind_task_execution_session(
+    pub fn start_task(
         &self,
         id: &BotTaskId,
-        session_id: &SessionId,
+        expected_version: u64,
+        session: Option<&SessionId>,
         actor: &str,
     ) -> Result<BotTaskRecord, BotError> {
-        let now = now_rfc3339();
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
-            "UPDATE bot_tasks SET execution_session_id = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND execution_session_id IS NULL",
-            params![id.as_str(), session_id.as_str(), now],
-        )?;
-        conn.execute(
-            "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
-             SELECT bot_id, ?2, 'task_execution_session_bound', ?3, ?4 FROM bot_tasks WHERE id = ?1",
-            params![
-                id.as_str(),
-                actor,
-                serde_json::json!({"task_id": id, "session_id": session_id.as_str()}).to_string(),
-                now
-            ],
-        )?;
-        drop(conn);
-        self.task(id)?
-            .ok_or_else(|| BotError::internal("bound task row disappeared"))
+        self.transition_task_with_session(
+            id,
+            expected_version,
+            BotTaskState::Working,
+            None,
+            None,
+            None,
+            actor,
+            "task_started",
+            session,
+        )
     }
 
     pub fn update_task(
@@ -501,6 +512,32 @@ impl BotStore {
         actor: &str,
         action: &str,
     ) -> Result<BotTaskRecord, BotError> {
+        self.transition_task_with_session(
+            id,
+            expected_version,
+            to,
+            reason,
+            cancel_requested,
+            completion,
+            actor,
+            action,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transition_task_with_session(
+        &self,
+        id: &BotTaskId,
+        expected_version: u64,
+        to: BotTaskState,
+        reason: Option<&str>,
+        cancel_requested: Option<bool>,
+        completion: Option<&BotTaskCompletionView>,
+        actor: &str,
+        action: &str,
+        execution_session: Option<&SessionId>,
+    ) -> Result<BotTaskRecord, BotError> {
         let now = now_rfc3339();
         let mut conn = self
             .inner
@@ -528,6 +565,22 @@ impl BotStore {
         }
         let old_state = BotTaskState::parse(&state)
             .ok_or_else(|| BotError::internal(format!("task {id} has invalid state `{state}`")))?;
+        if let Some(session) = execution_session {
+            let claimed = tx.execute(
+                "UPDATE bot_tasks SET execution_session_id = ?2 WHERE id = ?1
+                 AND (execution_session_id IS NULL OR execution_session_id = ?2)
+                 AND (origin_run_id IS NULL OR EXISTS (
+                    SELECT 1 FROM bot_automation_runs WHERE id = bot_tasks.origin_run_id AND session_id = ?2
+                 ))",
+                params![id.as_str(), session.as_str()],
+            )?;
+            if claimed != 1 {
+                return Err(BotError::conflict(
+                    "task is owned by a different execution session",
+                    Some(expected_version),
+                ));
+            }
+        }
         let started =
             started_at.or_else(|| matches!(to, BotTaskState::Working).then(|| now.clone()));
         let completed = to.is_terminal().then(|| now.clone());
@@ -607,13 +660,25 @@ impl BotStore {
         to: BotTaskState,
         reason: Option<&str>,
     ) -> Result<Option<BotTaskRecord>, BotError> {
-        let now = now_rfc3339();
         let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let available = Self::project_task_in_transaction(&tx, id, |_| Some((to, reason)))?;
+        tx.commit()?;
+        drop(conn);
+        if available { self.task(id) } else { Ok(None) }
+    }
+
+    /// Select the target under the same write lock as its triggering event.
+    pub(super) fn project_task_in_transaction<'a>(
+        tx: &rusqlite::Transaction<'_>,
+        id: &BotTaskId,
+        target: impl FnOnce(BotTaskState) -> Option<(BotTaskState, Option<&'a str>)>,
+    ) -> Result<bool, BotError> {
+        let now = now_rfc3339();
         let current: Option<(i64, String, Option<String>)> = tx
             .query_row(
                 "SELECT version, state, started_at FROM bot_tasks WHERE id = ?1",
@@ -622,14 +687,16 @@ impl BotStore {
             )
             .optional()?;
         let Some((version, state, started_at)) = current else {
-            return Ok(None);
+            return Ok(false);
         };
         let old_state = BotTaskState::parse(&state)
             .ok_or_else(|| BotError::internal(format!("task {id} has invalid state `{state}`")))?;
+        let Some((to, reason)) = target(old_state) else {
+            return Ok(false);
+        };
         if old_state != to {
             if old_state.is_terminal() && to != BotTaskState::Done {
-                tx.commit()?;
-                return Ok(None);
+                return Ok(false);
             }
             let started =
                 started_at.or_else(|| matches!(to, BotTaskState::Working).then(|| now.clone()));
@@ -669,7 +736,7 @@ impl BotStore {
                 |row| row.get(0),
             )?;
             super::automation_store::append_task_state_event(
-                &tx,
+                tx,
                 id,
                 &BotId::new(bot_id),
                 old_state,
@@ -679,10 +746,9 @@ impl BotStore {
                 &now,
             )?;
         }
-        tx.commit()?;
-        drop(conn);
-        self.task(id)
+        Ok(true)
     }
+
     // ---- Workers ----
 
     const WORKER_COLUMNS: &'static str = "id, bot_id, task_id, title, brief, session_id, \
@@ -870,21 +936,34 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    /// Cumulative Worker creations linked to a run's originated task (human
-    /// or Bot created) for the per-run dispatch bound.
-    pub fn automation_worker_create_count(&self, run_id: &str) -> Result<usize, BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id \
-             WHERE t.origin_run_id = ?1",
-            params![run_id],
+    // Admission and insertion share the immediate transaction. Completed
+    // receipts must be checked first, including when the last slot was used.
+    fn check_run_capacity(conn: &rusqlite::Connection, task: &BotTaskId) -> Result<(), BotError> {
+        let origin: Option<String> = conn.query_row(
+            "SELECT origin_run_id FROM bot_tasks WHERE id = ?1",
+            params![task.as_str()],
             |row| row.get(0),
         )?;
-        Ok(count.max(0) as usize)
+        let Some(run) = origin else { return Ok(()) };
+        let active: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_automation_runs WHERE id = ?1 AND cancel_requested = 0
+             AND state IN ('running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'))",
+            params![run], |row| row.get(0))?;
+        if !active {
+            return Err(BotError::blocked(
+                "automation is cancelled or no longer active",
+            ));
+        }
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_workers w JOIN bot_tasks t ON w.task_id = t.id WHERE t.origin_run_id = ?1",
+            params![run], |row| row.get(0))?;
+        let limit = leveler_client_protocol::bot_automation::BOT_AUTOMATION_MAX_WORKERS_PER_RUN;
+        if count as usize >= limit {
+            return Err(BotError::blocked(format!(
+                "automation run reached its cumulative Worker limit ({limit})"
+            )));
+        }
+        Ok(())
     }
 
     pub fn automation_worker_usage_snapshot(
@@ -980,37 +1059,30 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    pub fn active_worker_counts(
-        &self,
-        bot_id: &BotId,
-        task_id: &BotTaskId,
-    ) -> Result<(usize, usize, usize), BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = "state IN ('created', 'preparing', 'running', 'waiting_user')";
-        let for_bot: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE bot_id = ?1 AND {active}"),
-            params![bot_id.as_str()],
-            |row| row.get(0),
+    fn check_worker_concurrency(
+        conn: &rusqlite::Connection,
+        bot: &BotId,
+        task: &BotTaskId,
+    ) -> Result<(), BotError> {
+        use leveler_client_protocol::bot_work::{
+            BOT_WORKER_MAX_ACTIVE_GLOBAL, BOT_WORKER_MAX_ACTIVE_PER_BOT,
+            BOT_WORKER_MAX_ACTIVE_PER_TASK,
+        };
+        let (global, owner, root): (usize, usize, usize) = conn.query_row(
+            "SELECT count(*),count(*) FILTER(WHERE bot_id=?1),count(*) FILTER(WHERE task_id=?2)
+               FROM bot_workers WHERE state IN ('created','preparing','running','waiting_user')",
+            params![bot.as_str(), task.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let for_task: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE task_id = ?1 AND {active}"),
-            params![task_id.as_str()],
-            |row| row.get(0),
-        )?;
-        let global: i64 = conn.query_row(
-            &format!("SELECT COUNT(*) FROM bot_workers WHERE {active}"),
-            [],
-            |row| row.get(0),
-        )?;
-        Ok((
-            for_bot.max(0) as usize,
-            for_task.max(0) as usize,
-            global.max(0) as usize,
-        ))
+        if global >= BOT_WORKER_MAX_ACTIVE_GLOBAL
+            || owner >= BOT_WORKER_MAX_ACTIVE_PER_BOT
+            || root >= BOT_WORKER_MAX_ACTIVE_PER_TASK
+        {
+            return Err(BotError::blocked(format!(
+                "Worker concurrency limit reached (Bot {owner}/{BOT_WORKER_MAX_ACTIVE_PER_BOT}, task {root}/{BOT_WORKER_MAX_ACTIVE_PER_TASK}, host {global}/{BOT_WORKER_MAX_ACTIVE_GLOBAL}); wait for a Worker to settle or cancel one first"
+            )));
+        }
+        Ok(())
     }
 
     pub fn has_active_shared_worker(&self, bot_id: &BotId) -> Result<bool, BotError> {
@@ -1092,9 +1164,10 @@ impl BotStore {
     /// Insert a Worker intent and bind `request_id` to its id in the same
     /// transaction. On replay, validate the binding and return the recorded
     /// Worker (its durable state tells the caller which recovery step runs).
-    pub fn insert_worker_with_receipt(
+    pub(crate) fn insert_worker_with_receipt(
         &self,
         new: &NewBotWorker,
+        delegation: Option<&super::groups::Delegation>,
         receipt: Option<(&str, &str)>,
     ) -> Result<(BotWorkerRecord, bool), BotError> {
         let now = now_rfc3339();
@@ -1153,6 +1226,9 @@ impl BotStore {
                 return Ok((record, false));
             }
         }
+        Self::check_run_capacity(&tx, &new.task_id)?;
+        Self::check_group_capacity(&tx, &new.task_id, None)?;
+        Self::check_worker_concurrency(&tx, &new.bot_id, &new.task_id)?;
         tx.execute(
             "INSERT INTO bot_workers(id, bot_id, task_id, title, brief, session_id, \
              session_request_id, workspace_kind, workspace_path, workspace_branch, \
@@ -1190,6 +1266,9 @@ impl BotStore {
                 new.create_fingerprint
             ],
         )?;
+        if let Some(delegation) = delegation {
+            delegation.record(&tx, new)?;
+        }
         tx.execute(
             "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
              VALUES (?1, ?2, 'worker_created', ?3, ?4)",
@@ -1334,6 +1413,14 @@ impl BotStore {
             ));
         }
         let next_state = patch.state.unwrap_or(old_state);
+        if old_state.is_settled() && next_state.is_active() {
+            let (bot, task): (String, String) = tx.query_row(
+                "SELECT bot_id,task_id FROM bot_workers WHERE id=?1",
+                [id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Self::check_worker_concurrency(&tx, &BotId::new(bot), &BotTaskId::new(task))?;
+        }
         let next_started = patch
             .started
             .then(|| started_at.clone().unwrap_or_else(|| now.clone()))
@@ -1408,6 +1495,10 @@ impl BotStore {
                 i64::from(patch.clear_cancel_reason),
             ],
         )?;
+        if patch.takeover.as_ref().is_some_and(Option::is_some) && old_state.is_settled() {
+            tx.execute("UPDATE bot_workers SET group_usage_until=coalesce(group_usage_until,?2) WHERE id=?1
+             AND task_id IN (SELECT id FROM bot_tasks WHERE group_budget_json IS NOT NULL)",params![id.as_str(),now])?;
+        }
         if let Some((actor, action, detail)) = audit {
             tx.execute(
                 "INSERT INTO bot_audit(bot_id, actor, action, detail_json, at) \
@@ -1482,6 +1573,9 @@ impl BotStore {
         }
         tx.execute(
             "UPDATE bot_workers SET state = ?2, result_json = ?3, version = version + 1, \
+             group_usage_until = CASE WHEN takeover_by IS NOT NULL AND task_id IN
+                (SELECT id FROM bot_tasks WHERE group_budget_json IS NOT NULL) THEN coalesce(group_usage_until,?4)
+                ELSE group_usage_until END,
              updated_at = ?4, started_at = COALESCE(started_at, ?4), finished_at = ?4 \
              WHERE id = ?1 AND version = ?5",
             params![
@@ -1566,12 +1660,21 @@ impl BotStore {
         command_request_id: Option<&str>,
     ) -> Result<BotWorkerAttemptRecord, BotError> {
         let attempt_id = format!("{}-a{attempt}", worker_id.as_str());
-        let conn = self
+        let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute(
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if attempt > 1 {
+            let (task,controlled,existing):(String,bool,bool)=tx.query_row(
+                "SELECT task_id,takeover_by IS NOT NULL, EXISTS(SELECT 1 FROM bot_worker_attempts WHERE attempt_id=?2)
+                 FROM bot_workers WHERE id=?1",params![worker_id.as_str(),attempt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            if !controlled && !existing {
+                Self::check_group_capacity(&tx, &BotTaskId::new(task), Some(worker_id))?;
+            }
+        }
+        tx.execute(
             "INSERT INTO bot_worker_attempts(attempt_id, worker_id, attempt, request_id, state, \
              outcome, baseline_sequence, baseline_turn_ordinal, turn_ordinal, \
              baseline_message_count, instruction, submitted_at, settled_at, error, result_json, \
@@ -1589,6 +1692,7 @@ impl BotStore {
                 command_request_id
             ],
         )?;
+        tx.commit()?;
         drop(conn);
         self.worker_attempt(&attempt_id)?
             .ok_or_else(|| BotError::internal("attempt row disappeared after insert"))
@@ -1801,7 +1905,7 @@ impl BotStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
-    pub fn pending_event_bots(&self) -> Result<Vec<BotId>, BotError> {
+    pub fn pending_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1810,9 +1914,11 @@ impl BotStore {
         let now = now_rfc3339();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering') \
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)",
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_events.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?2)",
         )?;
-        let rows = stmt.query_map(params![now], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![now, workspace], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(BotId::new(row?));
@@ -1857,7 +1963,11 @@ impl BotStore {
         for id in ids {
             changed += tx.execute(
                 "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?2, \
-                 updated_at = ?3 WHERE id = ?1 AND state = 'pending'",
+                 updated_at = ?3 WHERE id = ?1 AND state = 'pending' AND NOT EXISTS (
+                  SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id=w.task_id
+                  JOIN bot_group_members m ON m.session_id=t.execution_session_id
+                  WHERE w.id=bot_events.worker_id AND (w.takeover_by IS NOT NULL
+                  OR t.cancel_requested=1 OR t.group_exhausted_at IS NOT NULL OR m.position<0))",
                 params![id, request_id, now],
             )?;
         }
@@ -1919,8 +2029,8 @@ impl BotStore {
         )?;
         Ok(changed)
     }
-    /// Every Worker whose state is still active, for startup reconciliation.
-    pub fn active_workers(&self) -> Result<Vec<BotWorkerRecord>, BotError> {
+    /// Use the owning Bot workspace, never the Worker's private execution directory.
+    pub fn active_workers(&self, workspace: &str) -> Result<Vec<BotWorkerRecord>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1928,11 +2038,15 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sql = format!(
             "SELECT {} FROM bot_workers WHERE state IN \
-             ('created', 'preparing', 'running', 'waiting_user') ORDER BY created_at ASC, id",
+             ('created', 'preparing', 'running', 'waiting_user') \
+             AND json_extract(config_snapshot_json, '$.workspace') = ?1 \
+             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_workers.bot_id \
+                         AND json_extract(b.config_json, '$.workspace') = ?1) \
+             ORDER BY created_at ASC, id",
             Self::WORKER_COLUMNS
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], Self::worker_from_row)?;
+        let rows = stmt.query_map([workspace], Self::worker_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 }

@@ -131,6 +131,8 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
 
 fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
     BotWorkerView {
+        usage: None,
+        attributed_usage: None,
         id: BotWorkerId::new("bworker_1"),
         bot_id: BotId::new("bot_alpha"),
         task_id: BotTaskId::new("btask_1"),
@@ -163,6 +165,7 @@ fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
         pending_count: 0,
         runtime_state: BotRuntimeState::Running,
         result: Some(Box::new(BotWorkerResultView {
+            delivery_sha256: Default::default(),
             worker_id: BotWorkerId::new("bworker_1"),
             task_id: BotTaskId::new("btask_1"),
             attempt: 2,
@@ -448,4 +451,178 @@ fn slash_bot_workers_without_a_bot_reports_usage() {
     assert_eq!(state.active_screen, Screen::Conversation);
     let notice = state.notification.expect("usage notification");
     assert!(notice.message.contains("Usage"), "{}", notice.message);
+}
+
+#[test]
+fn create_task_with_workspace_check_and_submit_evidence() {
+    let mut state = fresh_state();
+    let request = submit_slash(&mut state, "/bot-tasks bot_alpha");
+    let (id, _) = manage_request(&request).unwrap();
+    apply_response(&mut state, id, BotResponse::Tasks { tasks: vec![] });
+    press(&mut state, KeyCode::Char('n'));
+    type_text(&mut state, "Write report");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "Document findings");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "report.md");
+    let submitted = press(&mut state, KeyCode::Enter);
+    let (query, request) = manage_request(&submitted).expect("create task");
+    let BotRequest::TaskCreate {
+        create, request_id, ..
+    } = request
+    else {
+        panic!()
+    };
+    assert!(request_id.is_some());
+    assert_eq!(create.title, "Write report");
+    assert!(
+        matches!(&create.acceptance[0].check,Some(BotTaskCheck::WorkspaceFile{path,min_bytes:1}) if path == "report.md")
+    );
+    let mut working = task("btask_a", BotTaskState::Working, 4);
+    working.acceptance = create.acceptance.clone();
+    working.execution_session_id = Some(SessionId::new("owner"));
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Task {
+            task: Box::new(working),
+        },
+    );
+    press(&mut state, KeyCode::Char('v'));
+    let submitted = press(&mut state, KeyCode::Enter);
+    let (_, request) = manage_request(&submitted).expect("submit for verification");
+    let BotRequest::TaskComplete {
+        evidence,
+        expected_version,
+        user_acceptance,
+        ..
+    } = request
+    else {
+        panic!()
+    };
+    assert_eq!(expected_version, 4);
+    assert!(!user_acceptance);
+    assert!(
+        matches!(&evidence[0], leveler_client_protocol::bot_work::BotTaskEvidence::WorkspaceFile{path} if path == "report.md")
+    );
+}
+
+#[test]
+fn task_dispatch_confirms_scope_and_retries_same_worker_after_transport_loss() {
+    use leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest;
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Tasks {
+            tasks: vec![task("btask_1", BotTaskState::Working, 2)],
+        },
+    );
+    press(&mut state, KeyCode::Char('W'));
+    assert!(render_text(&mut state, 110, 24).contains("New Worker"));
+    type_text(&mut state, "Review");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "Review README");
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+    assert!(render_text(&mut state, 110, 24).contains("Confirm dispatch"));
+    let (_, first) = manage_request(&press(&mut state, KeyCode::Char('y'))).expect("dispatch");
+    let BotRequest::WorkerCreate {
+        request_id: Some(ref id),
+        ref create,
+        ..
+    } = first
+    else {
+        panic!()
+    };
+    assert_eq!(create.task_id.as_str(), "btask_1");
+    assert_eq!(create.brief, "Review README");
+    assert_eq!(
+        create.workspace,
+        BotWorkerWorkspaceRequest::Worktree { base_ref: None }
+    );
+    assert!(create.read_only);
+    assert!(press(&mut state, KeyCode::Char('y')).is_empty());
+    leveler_tui::bot_work::observe_failure(&mut state, None);
+    let (q, retried) = manage_request(&press(&mut state, KeyCode::Char('y'))).expect("retry");
+    assert!(matches!(retried,BotRequest::WorkerCreate{request_id:Some(retry),..} if retry==*id));
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Worker {
+            worker: Box::new(worker(BotWorkerState::Running, "bot")),
+        },
+    );
+    assert!(!render_text(&mut state, 110, 24).contains("Confirm dispatch"));
+    assert!(state.bot_tasks.action_query.is_none());
+}
+
+#[test]
+fn worker_scope_rejects_invalid_directory_and_requires_confirmation() {
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Tasks {
+            tasks: vec![task("btask_1", BotTaskState::Working, 2)],
+        },
+    );
+    press(&mut state, KeyCode::Char('W'));
+    type_text(&mut state, "Title");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "Description");
+    press(&mut state, KeyCode::Tab);
+    for _ in 0..2 {
+        press(&mut state, KeyCode::Right);
+    }
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    assert!(render_text(&mut state, 120, 24).contains("absolute path"));
+    type_text(&mut state, "/tmp/selected");
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    assert!(press(&mut state, KeyCode::Esc).is_empty());
+    assert!(render_text(&mut state, 120, 24).contains("New Worker"));
+    press(&mut state, KeyCode::Enter);
+    let (_, req) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    let BotRequest::WorkerCreate { create, .. } = req else {
+        panic!()
+    };
+    assert!(!create.read_only);
+    assert!(
+        matches!(create.workspace,leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Directory{path} if path=="/tmp/selected")
+    );
+}
+
+#[test]
+fn refresh_cannot_retarget_a_pending_worker_cancellation() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-workers bot_alpha");
+    let (query, _) = manage_request(&effects).unwrap();
+    let first = worker(BotWorkerState::Running, "bot");
+    let mut second = first.clone();
+    second.id = "bworker_2".into();
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Workers {
+            workers: vec![first.clone(), second.clone()],
+        },
+    );
+    let (refresh, _) = manage_request(&press(&mut state, KeyCode::Char('r'))).unwrap();
+    press(&mut state, KeyCode::Char('c'));
+    apply_response(
+        &mut state,
+        refresh,
+        BotResponse::Workers {
+            workers: vec![second, first],
+        },
+    );
+    let (_, request) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    assert!(
+        matches!(request,BotRequest::WorkerCancel {worker_id,..} if worker_id.as_str()=="bworker_1")
+    );
 }

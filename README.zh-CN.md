@@ -57,6 +57,42 @@ leveler
 | 在终端界面运行带验收条件的目标 | `/goal <任务>` |
 | 使用隔离环境自动化网页 | 内置浏览器工具（默认每个 Agent 会话临时环境）或 `leveler browser profiles` |
 
+## 持久 Bot
+
+从桌面端的 Bots 或终端的 `/bots` 打开 Bot。任务、Worker 和自动化共用本地运行状态。新建 Bot 默认不读取知识库，修改已有 Bot 不会自动增加授权。
+
+桌面端在 Bots 下混排单个 Bot 和群组。点「+」创建群组，选择同一项目的 2–12 个活跃 Bot。点输入框上方的成员，或在空输入框键入 `@` 指定本次收件人。终端在 `/bots` 里选群，用左右键选成员，按 Enter 打开，按 `h` 查看近期群消息。每个成员在每个群都有独立会话和草稿。其他成员可以看到近期群聊文本，图片和私聊记录留在原会话。
+
+新群默认手动指定。点群名可编辑成员职责和协作模式，职责留空时沿用 Bot 说明。自主协作允许成员发起任务交接，负责人协调仅允许选定的负责人发起。改名不改变身份。交接只在本群生效，由原任务的隔离 Worker 按所选成员的职责、模型和双方权限交集执行。需要检查具体代码时指定已提交的版本，未提交的修改不会自动进入隔离工作区。Worker 执行结束后仍需核验任务证据。
+
+在 `/bots` 选群后按 `w` 查看协作，用 ↑/↓ 选择交接，`r` 刷新，`t` 查看关联任务，`w` 查看对应 Worker。在任务或 Worker 详情按 `c` 并确认可请求取消。回到群组行按 `p` 再按 `y` 会切换到手动模式并清除负责人。修改模式、成员、职责或负责人会请求取消仍在执行的交接任务，用户已接管的 Worker 除外。
+
+模型可以在群会话中用 `group_inspect` 查询本群成员、职责和权限上限。指定 `member_id` 可查看某位成员，设置 `history=true` 可附带本群近期公开消息。
+
+在当前项目里用 `leveler bot list --json` 查到两个 Bot ID，分别设置 `DEV` 和 `QA`。创建群组后将返回的 `id` 和 `version` 分别赋给 `GROUP` 和 `VERSION`。下面的示例指定开发成员为负责人，并为新任务设置请求数阈值。
+
+```sh
+leveler bot group create Release --member "$DEV" --member "$QA" --json
+leveler bot group update "$GROUP" --expected-version "$VERSION" --mode leader --leader "$DEV" --role "$QA=Review" --max-model-requests 20
+leveler bot group chat "$GROUP" --member "$DEV"
+leveler bot group handoffs "$GROUP" --json
+leveler bot group show "$GROUP" --json
+```
+
+`group show` 的 `task_usage` 按根任务汇总用量。`group update` 还可通过 `--max-model-tokens` 和 `--max-duration-secs` 设置 Token 和时长阈值。已有任务沿用原预算。预算按已观测用量结算，在途请求可能超出阈值。
+
+Worker 只能访问创建时和当前 Bot 授权范围的交集。扩大 Bot 的知识权限不会给已有 Worker 增加权限。只读 Worker 不能写入知识库。
+
+在项目目录运行 `leveler bot list --json` 查看 Bot ID。把 `BOT` 设为该 ID，执行第一条命令后把 `TASK` 设为返回的任务 ID。第二条命令将任务关联到该 Bot 的主会话。等会话写出文件后再提交验收。
+
+```sh
+leveler bot task create "$BOT" --title "Report" --accept-workspace-file report.md --min-bytes 6 --json
+leveler bot task start "$BOT" "$TASK" --bind-home --json
+leveler bot task complete "$BOT" "$TASK" --evidence workspace_file:report.md --json
+```
+
+用 `leveler bot worker show --help` 和 `leveler bot automation run --help` 查看用量与终态的查询参数。自动化每次运行最多累计创建 8 个 Worker。需要远程查看时，请参阅 [Server 只读查询](docs/SERVER_MODE.zh-CN.md#65-bot-只读查询与订阅)。
+
 ## 权限与隐私
 
 默认 Auto 模式允许日常开发操作，危险操作需要批准。Restricted 采用更严格的资源与授权边界。Full 在 CodeLeveler 层开放文件和网络访问。

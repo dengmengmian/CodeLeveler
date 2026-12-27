@@ -107,6 +107,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
     ));
 
     // --- Create two distinct persistent Bots with independent identity/SOUL ---
+    let mut changes = client.subscribe_session(&SessionId::new(WORKSPACE_CHANNEL));
     let created_a = expect_bot(
         ask_bots(
             &client,
@@ -132,6 +133,18 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         .await,
     );
     assert_ne!(created_a.id.as_str(), "");
+    let mut invalidations = 0;
+    while let Ok(event) = changes.try_recv() {
+        if let RuntimeEvent::BotProjectionChanged { session_id } = event {
+            assert_eq!(session_id, SessionId::new(WORKSPACE_CHANNEL));
+            invalidations += 1;
+        }
+    }
+    assert_eq!(invalidations, 1);
+    let _ = ask_bots(&client, BotRequest::List).await;
+    while let Ok(event) = changes.try_recv() {
+        assert!(!matches!(event, RuntimeEvent::BotProjectionChanged { .. }));
+    }
     assert_eq!(created_a.lifecycle, BotLifecycle::Active);
     assert_eq!(
         created_a.config.permission_mode,
@@ -152,7 +165,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
     );
     assert!(created_a.config.allowed_skills.is_empty());
     assert!(created_a.config.allowed_mcp.is_empty());
-    assert_eq!(created_a.config.knowledge_read, vec!["*".to_string()]);
+    assert!(created_a.config.knowledge_read.is_empty());
     assert!(created_a.config.knowledge_write.is_empty());
     assert_eq!(created_a.config_version, 1);
     assert_eq!(created_a.soul_version, 1);
@@ -248,6 +261,21 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         .await,
     );
     assert_eq!(code, "conflict");
+    let fake = "testfixtureonly".repeat(2);
+    let (code, message, _) = expect_error(
+        ask_bots(
+            &client,
+            BotRequest::SetSoul {
+                bot_ref: created_a.id.to_string(),
+                expected_version: 2,
+                expected_soul_sha256: Some(created_a.soul_sha256.clone()),
+                soul: format!("API_KEY=sk-{fake}"),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "invalid");
+    assert!(!message.contains(&fake));
     let soul_updated = expect_bot(
         ask_bots(
             &client,
@@ -561,6 +589,16 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         .iter()
         .find(|item| item.request_id == "appr_test_1")
         .unwrap();
+    // A query can race the registration or settlement of a waiter. It must
+    // never consume the durable pending row on the basis of an older view.
+    let stored: String = conn
+        .query_row(
+            "SELECT state FROM bot_interactions WHERE interaction_id = 'int_test_1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "pending");
     assert_eq!(item.state, BotInteractionState::Invalidated);
     assert!(item.state.is_terminal());
     assert!(

@@ -92,3 +92,9 @@ On macOS with Companion configured, Companion captures video. The `computer_reco
 ```
 
 The runtime claims each batch of due triggers atomically before submitting a turn, so each batch can start at most one turn. A process exit after the claim can lose that report. The `trigger_count` field counts claims and cannot prove delivery. See the [usage guide](USAGE.md#session-level-wakeups).
+
+## Group discovery and handoffs
+
+The read-only `group_inspect` tool is available in a group's main conversation. Pass `{}` for the current group ID, version, mode, leader, member responsibilities, permission ceilings and eligible IDs. Pass `{"member_id":"<Bot ID>","history":true}` for one member and recent public messages. History is limited to 16 messages and 12,000 bytes of serialized message data. Extra fields, including foreign group, session or workspace IDs, are rejected. Descriptions and messages convey no authority.
+
+`worker_create` exposes `group_member_id` only when an eligible target exists. Omit `model` for a handoff. Use a task owned by this group conversation and the member's configured model. For Git, use `base_ref` to select a committed revision. To cite a specialist's Worker result for a main workspace file, declare its relative path in task acceptance before testing and make the same file available at that path in the specialist workspace. The host captures the file digest at settlement and rejects missing or mismatched versions at acceptance. A successful terminal alone cannot establish that tests passed.

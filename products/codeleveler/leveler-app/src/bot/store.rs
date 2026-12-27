@@ -466,6 +466,11 @@ pub fn validate_soul(raw: &str) -> Result<String, BotError> {
     if raw.contains('\0') {
         return Err(BotError::invalid("SOUL must not contain NUL"));
     }
+    if !leveler_core::detect_secrets(raw).is_empty() {
+        return Err(BotError::invalid(
+            "remove credentials from SOUL before saving",
+        ));
+    }
     Ok(raw.to_owned())
 }
 
@@ -654,6 +659,21 @@ pub fn default_allowed_tools() -> Vec<String> {
 }
 
 impl BotStore {
+    /// Local commits and changes by other hosts use separate SQLite counters.
+    /// Compare only on this connection, as a hint to re-read authoritative rows.
+    pub(crate) fn projection_version(&self) -> Result<(i64, i64), BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(conn.query_row(
+            "SELECT total_changes(), data_version FROM pragma_data_version",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// Open (or initialize) the Bot store under `<home>/bots/`.
     pub fn open(home_root: &Path) -> Result<Self, BotError> {
         let root = home_root.join("bots");
@@ -694,6 +714,39 @@ impl BotStore {
                 updated_at TEXT NOT NULL,
                 archived_at TEXT
              );
+             CREATE TABLE IF NOT EXISTS bot_groups (
+                id TEXT PRIMARY KEY NOT NULL,
+                workspace TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                request_id TEXT UNIQUE NOT NULL,
+                fingerprint TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS bot_group_settings (
+                group_id TEXT PRIMARY KEY REFERENCES bot_groups(id),
+                version INTEGER NOT NULL,
+                dissolved INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                leader TEXT,
+                roles TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS bot_group_members (
+                group_id TEXT NOT NULL REFERENCES bot_groups(id),
+                bot_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                creation_id TEXT UNIQUE NOT NULL,
+                session_id TEXT UNIQUE,
+                PRIMARY KEY(group_id,bot_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_bot ON bot_group_members(bot_id);
+             CREATE TABLE IF NOT EXISTS bot_group_delegations (
+                worker_id TEXT PRIMARY KEY REFERENCES bot_workers(id),
+                group_id TEXT NOT NULL REFERENCES bot_groups(id),
+                source_session TEXT NOT NULL REFERENCES bot_group_members(session_id),
+                recipient TEXT NOT NULL,
+                FOREIGN KEY(group_id, recipient) REFERENCES bot_group_members(group_id, bot_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_delegations ON bot_group_delegations(group_id);
              CREATE TABLE IF NOT EXISTS bot_interactions (
                 interaction_id TEXT PRIMARY KEY NOT NULL,
                 bot_id TEXT NOT NULL,
@@ -832,6 +885,7 @@ impl BotStore {
         )?;
         ensure_bot_command_columns(&conn)?;
         ensure_automation_schema(&conn)?;
+        super::groups::ensure_group_columns(&conn)?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
@@ -1024,7 +1078,7 @@ impl BotStore {
         }
         let soul_text = match soul {
             Some(raw) => validate_soul(raw)?,
-            None => default_soul(&name, &description),
+            None => validate_soul(&default_soul(&name, &description))?,
         };
         let id = BotId::generate();
         let dir = ensure_bot_dir(&self.inner.root, id.as_str())?;

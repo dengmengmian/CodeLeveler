@@ -57,6 +57,42 @@ Try asking “Find the test entry points for this project and run the smallest r
 | Run a goal with acceptance criteria in the terminal UI | `/goal <task>` |
 | Automate pages with isolated environments | built-in browser tools (temporary per Agent session by default) or `leveler browser profiles` |
 
+## Persistent Bots
+
+Open Bots on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
+
+On Desktop, use **+** under Bots to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
+
+Groups start in manual mode. Open group settings to assign responsibilities or use Bot descriptions. Collaborative mode lets members delegate tasks. Leader mode limits delegation to one chosen member. Routing uses persistent member IDs and stays in the group. The originating task owns the isolated Worker, which uses the selected member’s role and model and the intersection of both Bots’ permissions. Supply a committed revision for code review. Local edits do not automatically reach the Worker. Verify task evidence after the Worker finishes.
+
+In `/bots`, select a group and press `w` to inspect handoffs. Use ↑/↓ to select one, `r` to refresh, `t` to inspect its task or `w` to inspect its Worker. Press `c` in either detail view to request cancellation after confirmation. From the group row, `p` then `y` switches to manual mode and clears the leader. Changes to the mode, membership, roles or leader trigger cancellation requests for active handoffs, except Workers under user control.
+
+In a group session the model can use `group_inspect` to see the roster, responsibilities and permission limits. An optional `member_id` selects one member and `history=true` includes recent public messages from this group.
+
+Set `DEV` and `QA` to two IDs from `leveler bot list --json`. After creating the group, set `GROUP` and `VERSION` to the returned `id` and `version`. This example makes the developer the leader and sets a request threshold for new tasks.
+
+```sh
+leveler bot group create Release --member "$DEV" --member "$QA" --json
+leveler bot group update "$GROUP" --expected-version "$VERSION" --mode leader --leader "$DEV" --role "$QA=Review" --max-model-requests 20
+leveler bot group chat "$GROUP" --member "$DEV"
+leveler bot group handoffs "$GROUP" --json
+leveler bot group show "$GROUP" --json
+```
+
+`group show` reports usage by root task in `task_usage`. Use `--max-model-tokens` and `--max-duration-secs` on `group update` to adjust token and time thresholds. Existing tasks retain their budgets. Limits use observed usage, so in-flight calls can exceed a threshold.
+
+Workers can only access knowledge allowed by both their original grants and the Bot's current grants. Expanding a Bot's knowledge access does not expand existing Workers' access. Read-only Workers cannot write to the knowledge base.
+
+Run `leveler bot list --json` in the project and set `BOT` to the desired ID. Set `TASK` to the task ID returned by the first command. The second command binds the task to the Bot’s home session. Submit evidence after that session produces the file.
+
+```sh
+leveler bot task create "$BOT" --title "Report" --accept-workspace-file report.md --min-bytes 6 --json
+leveler bot task start "$BOT" "$TASK" --bind-home --json
+leveler bot task complete "$BOT" "$TASK" --evidence workspace_file:report.md --json
+```
+
+See `leveler bot worker show --help` and `leveler bot automation run --help` to inspect usage and outcomes. Each automation run can create up to eight Workers in total. For read-only remote access, see [Server mode](docs/SERVER_MODE.md).
+
 ## Permissions and privacy
 
 The default Auto mode allows ordinary development actions and asks for approval for risky operations. Restricted applies tighter resource and approval boundaries. Full permits unrestricted filesystem and network access at the CodeLeveler layer.

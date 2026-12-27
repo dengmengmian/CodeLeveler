@@ -21,6 +21,9 @@ use crate::action::Effect;
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
+mod group;
+use group::{GroupState, Row};
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -70,7 +73,7 @@ impl BotForm {
                 field(
                     "knowledge_read",
                     "Knowledge read prefixes (comma separated)",
-                    "*",
+                    "",
                 ),
                 field(
                     "knowledge_write",
@@ -155,6 +158,7 @@ fn field(key: &'static str, label: &'static str, value: &str) -> FormField {
 #[derive(Debug, Default)]
 pub struct BotsState {
     pub list: Vec<BotView>,
+    groups: GroupState,
     pub selected: usize,
     pub session_selected: usize,
     pub form: Option<BotForm>,
@@ -175,7 +179,10 @@ impl BotsState {
     }
 
     fn selected_bot(&self) -> Option<&BotView> {
-        self.list.get(self.selected)
+        match self.row(self.selected) {
+            Row::Bot(index) => self.list.get(index),
+            Row::Group(_) => None,
+        }
     }
 }
 
@@ -224,13 +231,14 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     }
     state.bots.form = None;
+    state.bots.groups.dialog = None;
     state.bots.confirm_delete = None;
     state.bots.error = None;
     state.bots.notice = None;
     state.active_screen = Screen::Bots;
     state.screen_scroll = 0;
     state.bots.last_refresh = Some(Instant::now());
-    vec![list_effect(state)]
+    list_effects(state)
 }
 
 /// `/bot <name-or-id>`: enter the Bot's Home conversation. Duplicate names
@@ -285,24 +293,19 @@ fn upsert_bot(state: &mut AppState, bot: BotView) {
 }
 
 fn select_by_id(state: &mut AppState, id: &str) {
-    if let Some(index) = state.bots.list.iter().position(|bot| bot.id.as_str() == id) {
+    if let Some(index) = (0..state.bots.len()).find(|&i| state.bots.row_id(i) == Some(id)) {
         state.bots.selected = index;
     }
 }
 
 fn clamp_selection(state: &mut AppState) {
-    if state.bots.list.is_empty() {
+    if state.bots.len() == 0 {
         state.bots.selected = 0;
         state.bots.session_selected = 0;
         return;
     }
-    state.bots.selected = state.bots.selected.min(state.bots.list.len() - 1);
-    let sessions = state
-        .bots
-        .list
-        .get(state.bots.selected)
-        .map(|bot| bot.sessions.len())
-        .unwrap_or(0);
+    state.bots.selected = state.bots.selected.min(state.bots.len() - 1);
+    let sessions = state.bots.session_count();
     state.bots.session_selected = state.bots.session_selected.min(sessions.saturating_sub(1));
 }
 
@@ -313,13 +316,16 @@ pub fn apply_response(
     response: BotResponse,
 ) {
     let ours = state.bots.list_query.as_ref() == Some(query_id)
+        || state.bots.groups.query.as_ref() == Some(query_id)
         || state.bots.chat_query.as_ref() == Some(query_id)
         || state.bots.action_query.as_ref() == Some(query_id);
     if !ours {
         return;
     }
-    if requester_session_id != &state.session_id && state.bots.chat_query.as_ref() != Some(query_id)
+    if requester_session_id != &state.session_id
+        && (state.bots.chat_query.as_ref() != Some(query_id) || state.bots.groups.opening.is_some())
     {
+        state.bots.clear_group_request(query_id);
         // The requester session switched while a page query was in flight.
         if state.bots.list_query.as_ref() == Some(query_id) {
             state.bots.list_query = None;
@@ -330,11 +336,18 @@ pub fn apply_response(
         return;
     }
     match response {
+        BotResponse::Groups { groups } if state.bots.groups.query.as_ref() == Some(query_id) => {
+            group::apply_list(state, groups);
+        }
+        BotResponse::Group { group } => {
+            group::apply(state, query_id, group);
+        }
         BotResponse::List { bots } => {
-            let selected_id = state.bots.selected_bot().map(|bot| bot.id.clone());
+            let selected_id = state.bots.row_id(state.bots.selected).map(str::to_owned);
             state.bots.list = bots;
+            state.bots.reorder();
             if let Some(id) = selected_id {
-                select_by_id(state, id.as_str());
+                select_by_id(state, &id);
             }
             clamp_selection(state);
             state.bots.list_query = None;
@@ -350,6 +363,7 @@ pub fn apply_response(
             let id = bot.id.to_string();
             let name = bot.name.clone();
             upsert_bot(state, *bot);
+            state.bots.reorder();
             select_by_id(state, &id);
             clamp_selection(state);
             state.bots.action_query = None;
@@ -370,6 +384,7 @@ pub fn apply_response(
         } => {
             let name = bot.name.clone();
             upsert_bot(state, *bot);
+            state.bots.reorder();
             select_by_id(state, bot_id.as_str());
             clamp_selection(state);
             state.bots.chat_query = None;
@@ -391,6 +406,7 @@ pub fn apply_response(
                 .bots
                 .list
                 .retain(|bot| bot.id.as_str() != bot_id.as_str());
+            state.bots.reorder();
             clamp_selection(state);
             state.bots.action_query = None;
             state.bots.confirm_delete = None;
@@ -419,6 +435,7 @@ pub fn apply_response(
             // (which already names candidate ids for ambiguity). The full
             // candidate table stays on the page and for CLI/JSON callers.
             let notice = message.clone();
+            state.bots.clear_group_request(query_id);
             let mut text = message;
             for candidate in candidates {
                 text.push_str(&format!(
@@ -447,7 +464,8 @@ pub fn apply_response(
                 message: notice,
             });
         }
-        BotResponse::Task { .. }
+        BotResponse::Groups { .. }
+        | BotResponse::Task { .. }
         | BotResponse::Tasks { .. }
         | BotResponse::Worker { .. }
         | BotResponse::Workers { .. }
@@ -470,6 +488,8 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         }));
     }
     if state.active_screen == Screen::Bots
+        && state.bots.groups.dialog.is_none()
+        && state.bots.groups.query.is_none()
         && state.bots.list_query.is_none()
         && state.bots.action_query.is_none()
         && state.bots.chat_query.is_none()
@@ -478,7 +498,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
             .last_refresh
             .is_none_or(|last| now.duration_since(last) >= REFRESH_INTERVAL)
     {
-        effects.push(list_effect(state));
+        effects.extend(list_effects(state));
     }
     effects
 }
@@ -490,6 +510,8 @@ pub fn observe_command_failure(state: &mut AppState, message: Option<&str>) {
         tr(state, "Bot request outcome is unknown", "Bot 请求结果未知").to_owned()
     });
     state.bots.list_query = None;
+    state.bots.groups.query = None;
+    state.bots.groups.opening = None;
     state.bots.chat_query = None;
     state.bots.action_query = None;
     if let Some(form) = state.bots.form.as_mut() {
@@ -659,32 +681,28 @@ pub fn finish_soul_edit(state: &mut AppState, result: Result<String, String>) ->
 }
 
 pub fn wheel(state: &mut AppState, notches: isize) {
-    if state.bots.form.is_some() || state.bots.list.is_empty() {
+    if state.bots.form.is_some() || state.bots.groups.dialog.is_some() || state.bots.len() == 0 {
         return;
     }
     if notches < 0 {
         state.bots.selected = state.bots.selected.saturating_sub(notches.unsigned_abs());
-    } else if state.bots.selected + notches as usize >= state.bots.list.len() {
-        state.bots.selected = state.bots.list.len() - 1;
+    } else if state.bots.selected + notches as usize >= state.bots.len() {
+        state.bots.selected = state.bots.len() - 1;
     } else {
         state.bots.selected += notches as usize;
     }
-    state.bots.session_selected = 0;
+    state.bots.select_default_recipient();
 }
 
 pub fn select_row(state: &mut AppState, key: &str) {
-    if let Some(index) = state
-        .bots
-        .list
-        .iter()
-        .position(|bot| bot.id.as_str() == key)
-    {
-        state.bots.selected = index;
-        state.bots.session_selected = 0;
-    }
+    select_by_id(state, key);
+    state.bots.select_default_recipient();
 }
 
 pub fn back(state: &mut AppState) {
+    if state.bots.groups.dialog.take().is_some() {
+        return;
+    }
     if state.bots.confirm_delete.take().is_some() {
         return;
     }
@@ -697,6 +715,9 @@ pub fn back(state: &mut AppState) {
 }
 
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bots.groups.dialog.is_some() {
+        return group::handle_dialog(state, key);
+    }
     if state.bots.form.is_some() {
         return handle_form_key(state, key);
     }
@@ -716,6 +737,9 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             _ => return Vec::new(),
         }
     }
+    if let Some(effects) = group::handle_key(state, key) {
+        return effects;
+    }
     match key.code {
         KeyCode::Esc => {
             back(state);
@@ -723,13 +747,13 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         KeyCode::Up | KeyCode::Char('k') => {
             state.bots.selected = state.bots.selected.saturating_sub(1);
-            state.bots.session_selected = 0;
+            state.bots.select_default_recipient();
             Vec::new()
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if state.bots.selected + 1 < state.bots.list.len() {
+            if state.bots.selected + 1 < state.bots.len() {
                 state.bots.selected += 1;
-                state.bots.session_selected = 0;
+                state.bots.select_default_recipient();
             }
             Vec::new()
         }
@@ -738,11 +762,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             Vec::new()
         }
         KeyCode::Right => {
-            let sessions = state
-                .bots
-                .selected_bot()
-                .map(|bot| bot.sessions.len())
-                .unwrap_or(0);
+            let sessions = state.bots.session_count();
             if state.bots.session_selected + 1 < sessions {
                 state.bots.session_selected += 1;
             }
@@ -751,10 +771,41 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('r') => {
             state.bots.error = None;
             if state.bots.list_query.is_none() {
-                vec![list_effect(state)]
+                list_effects(state)
             } else {
                 Vec::new()
             }
+        }
+        KeyCode::Char('!') => {
+            let Some(bot) = state.bots.selected_bot() else {
+                return vec![];
+            };
+            if !bot.accessible_here {
+                state.bots.notice = Some(
+                    tr(
+                        state,
+                        "Open this Bot in its workspace",
+                        "请在此 Bot 所属工作区打开",
+                    )
+                    .into(),
+                );
+                return vec![];
+            }
+            let Some(item) = bot
+                .pending
+                .iter()
+                .find(|item| item.state == BotInteractionState::Pending)
+            else {
+                state.bots.notice = Some(tr(state, "No pending requests", "暂无待处理事项").into());
+                return vec![];
+            };
+            let session_id = item.session_id.clone();
+            state.active_screen = Screen::Conversation;
+            state.screen_scroll = 0;
+            vec![Effect::Send(ClientCommand::OpenSessionFor {
+                requester_session_id: state.session_id.clone(),
+                session_id,
+            })]
         }
         KeyCode::Char('n') => open_chat_selected(state, true),
         KeyCode::Enter => open_chat_selected(state, false),
@@ -973,8 +1024,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         status: crate::secondary::main_status_spans(state, area.width as usize),
         hint: tr(
             state,
-            "↑↓ select · Enter chat · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
-            "↑↓ 选择 · Enter 对话 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
+            "↑↓ select · Enter chat · ! Needs You · A automations · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
+            "↑↓ 选择 · Enter 对话 · ! 待处理 · A 自动化 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
         ),
     };
     let layout = crate::secondary::page_layout(state, area, 0);
@@ -982,6 +1033,10 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     crate::secondary::draw_footer(frame, state, &layout, &page);
     let body = layout.content;
     if body.width == 0 || body.height == 0 {
+        return;
+    }
+    if state.bots.group_dialog() {
+        group::render_dialog(frame, body, state);
         return;
     }
     if state.bots.confirm_delete.is_some() {
@@ -1039,21 +1094,21 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits = Vec::new();
     let mut focus = 0;
-    if state.bots.list.is_empty() {
+    if state.bots.len() == 0 {
         lines.push(Line::from(Span::styled(
             if state.bots.list_query.is_some() {
                 tr(state, "Loading Bots…", "正在读取 Bot…")
             } else {
                 tr(
                     state,
-                    "No persistent Bots yet. Press n to create one.",
-                    "暂无持久 Bot，按 n 新建。",
+                    "No persistent Bots yet. Press c to create one.",
+                    "暂无持久 Bot，按 c 新建。",
                 )
             },
             Style::default().fg(theme.text.muted),
         )));
     }
-    for (index, bot) in state.bots.list.iter().enumerate() {
+    for index in 0..state.bots.len() {
         let selected = index == state.bots.selected;
         if selected {
             focus = lines.len();
@@ -1064,6 +1119,31 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                 .add_modifier(Modifier::REVERSED | Modifier::BOLD)
         } else {
             Style::default().fg(theme.text.secondary)
+        };
+        let bot = match state.bots.row(index) {
+            Row::Bot(i) => &state.bots.list[i],
+            Row::Group(i) => {
+                let group = &state.bots.groups.list[i];
+                hits.push(crate::render::RowHitSpec {
+                    line: lines.len(),
+                    height: 2,
+                    key: group.id.clone(),
+                });
+                lines.push(Line::styled(
+                    format!(
+                        " {}  [{} · {}]",
+                        group.name,
+                        tr(state, "Group", "群组"),
+                        group.members.len()
+                    ),
+                    style,
+                ));
+                lines.push(Line::styled(
+                    format!("    {}", group.id),
+                    Style::default().fg(theme.text.muted),
+                ));
+                continue;
+            }
         };
         let pending = bot
             .pending
@@ -1085,8 +1165,8 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             format!(
                 " {}  {}  {}{}",
                 bot.name,
-                bot.lifecycle.as_str(),
-                runtime_state_label(bot.runtime_state),
+                lifecycle_label(state, bot.lifecycle),
+                runtime_state_label(state, bot.runtime_state),
                 marker
             ),
             style,
@@ -1127,6 +1207,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate::theme::Theme) {
+    if let Some(group) = state.bots.selected_group() {
+        group::render_detail(frame, area, state, group);
+        return;
+    }
     let Some(bot) = state.bots.selected_bot() else {
         frame.render_widget(Paragraph::new(""), area);
         return;
@@ -1161,8 +1245,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
     )));
     let lifecycle = format!(
         "{} / {}",
-        bot.lifecycle.as_str(),
-        runtime_state_label(bot.runtime_state)
+        lifecycle_label(state, bot.lifecycle),
+        runtime_state_label(state, bot.runtime_state)
     );
     lines.push(Line::from(format!(
         "{}: {lifecycle}",
@@ -1237,7 +1321,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             format!(
                 "  {} {} {} pending={} archived={}{}",
                 session.session_id,
-                runtime_state_label(session.runtime_state),
+                runtime_state_label(state, session.runtime_state),
                 session.status,
                 session.pending_count,
                 session.archived,
@@ -1260,19 +1344,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             BotInteractionKind::Approval => tr(state, "approval", "审批"),
             BotInteractionKind::Clarification => tr(state, "question", "提问"),
         };
-        let state_label = match item.state {
-            BotInteractionState::Pending => tr(state, "pending", "待处理"),
-            BotInteractionState::Invalidated => tr(
-                state,
-                "invalidated · needs reconfirmation",
-                "已失效 · 需重新确认",
-            ),
-            BotInteractionState::Approved => tr(state, "approved", "已批准"),
-            BotInteractionState::Denied => tr(state, "denied", "已拒绝"),
-            BotInteractionState::Answered => tr(state, "answered", "已回答"),
-            BotInteractionState::Skipped => tr(state, "skipped", "已跳过"),
-            BotInteractionState::Cancelled => tr(state, "cancelled", "已取消"),
-        };
+        let state_label = interaction_label(state, item.state);
         lines.push(Line::from(format!(
             "  [{kind}] {state_label} · {} · {}",
             item.session_id,
@@ -1341,7 +1413,24 @@ fn render_form(frame: &mut Frame, area: Rect, state: &mut AppState) {
         lines.push(Line::from(Span::styled(
             format!(
                 "{marker} {}: {}{}",
-                field.label,
+                tr(
+                    state,
+                    field.label,
+                    match field.key {
+                        "name" => "名称",
+                        "description" => "职责",
+                        "workspace" => "工作区（留空使用当前目录）",
+                        "model" => "模型（留空沿用默认模型）",
+                        "permission" => "权限（request_approval | assisted | full_access）",
+                        "tools" => "可用工具（逗号分隔）",
+                        "skills" => "可用技能（逗号分隔）",
+                        "mcp" => "可用 MCP（逗号分隔）",
+                        "knowledge_read" => "知识可读前缀（逗号分隔）",
+                        "knowledge_write" => "知识可写前缀（逗号分隔）",
+                        "soul" => "初始 SOUL（可选单行）",
+                        _ => field.label,
+                    }
+                ),
                 field.value,
                 if focused { "▌" } else { "" }
             ),
@@ -1373,15 +1462,49 @@ fn list_text(items: &[String]) -> String {
     }
 }
 
-fn runtime_state_label(state: BotRuntimeState) -> &'static str {
-    match state {
-        BotRuntimeState::Idle => "idle",
-        BotRuntimeState::Running => "running",
-        BotRuntimeState::NeedsUser => "needs user",
-        BotRuntimeState::Unknown => "unknown",
+pub(crate) fn interaction_label(
+    state: &AppState,
+    interaction: BotInteractionState,
+) -> &'static str {
+    match interaction {
+        BotInteractionState::Pending => tr(state, "pending", "待处理"),
+        BotInteractionState::Invalidated => tr(
+            state,
+            "invalidated · needs reconfirmation",
+            "已失效 · 需重新确认",
+        ),
+        BotInteractionState::Approved => tr(state, "approved", "已批准"),
+        BotInteractionState::Denied => tr(state, "denied", "已拒绝"),
+        BotInteractionState::Answered => tr(state, "answered", "已回答"),
+        BotInteractionState::Skipped => tr(state, "skipped", "已跳过"),
+        BotInteractionState::Cancelled => tr(state, "cancelled", "已取消"),
+    }
+}
+fn lifecycle_label(state: &AppState, lifecycle: BotLifecycle) -> &'static str {
+    match lifecycle {
+        BotLifecycle::Active => tr(state, "active", "已启用"),
+        BotLifecycle::Paused => tr(state, "paused", "已暂停"),
+        BotLifecycle::Archived => tr(state, "archived", "已归档"),
+    }
+}
+pub(crate) fn runtime_state_label(state: &AppState, runtime: BotRuntimeState) -> &'static str {
+    match runtime {
+        BotRuntimeState::Idle => tr(state, "idle", "空闲"),
+        BotRuntimeState::Running => tr(state, "running", "运行中"),
+        BotRuntimeState::NeedsUser => tr(state, "Needs You", "需要处理"),
+        BotRuntimeState::Unknown => tr(state, "unknown", "未知"),
     }
 }
 
-pub(crate) fn list_effect_public(state: &mut AppState) -> Effect {
-    list_effect(state)
+pub(crate) fn list_effects(state: &mut AppState) -> Vec<Effect> {
+    let query_id = CommandId::generate();
+    state.bots.groups.query = Some(query_id.clone());
+    vec![
+        list_effect(state),
+        Effect::Send(ClientCommand::ManageBots {
+            requester_session_id: state.session_id.clone(),
+            query_id,
+            request: Box::new(BotRequest::GroupList),
+        }),
+    ]
 }

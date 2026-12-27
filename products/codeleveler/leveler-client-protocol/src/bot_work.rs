@@ -489,6 +489,10 @@ pub struct BotWorkerWorkspaceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotWorkerResultView {
+    /// Declared delivery paths observed in the specialist workspace at
+    /// settlement. A missing digest cannot attest a later revision.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub delivery_sha256: std::collections::BTreeMap<String, String>,
     pub worker_id: BotWorkerId,
     pub task_id: BotTaskId,
     pub attempt: u32,
@@ -539,6 +543,12 @@ pub struct BotWorkerResultView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotWorkerView {
+    /// Recorded Runtime usage across attempts of this Worker session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::bot_automation::BotAutomationUsage>,
+    /// Usage charged to the originating run, frozen at a settled takeover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributed_usage: Option<crate::bot_automation::BotAutomationUsage>,
     pub id: BotWorkerId,
     pub bot_id: BotId,
     pub task_id: BotTaskId,

@@ -5324,6 +5324,14 @@
         }
       }
     },
+    "BotGroupMode": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "collaborative",
+        "leader"
+      ]
+    },
     "BotInteractionKind": {
       "type": "string",
       "enum": [
@@ -5361,6 +5369,176 @@
     },
     "BotRequest": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_list"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "members",
+            "name",
+            "request_id",
+            "type"
+          ],
+          "properties": {
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "name": {
+              "type": "string"
+            },
+            "request_id": {
+              "$ref": "#/definitions/CommandId"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_create"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "expected_version",
+            "group_id",
+            "members",
+            "mode",
+            "name",
+            "roles",
+            "type"
+          ],
+          "properties": {
+            "budget": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BotAutomationBudget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "leader": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "$ref": "#/definitions/BotGroupMode"
+            },
+            "name": {
+              "type": "string"
+            },
+            "roles": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_update"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "expected_version",
+            "group_id",
+            "type"
+          ],
+          "properties": {
+            "expected_version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_dissolve"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "group_id",
+            "type"
+          ],
+          "properties": {
+            "group_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_get"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Resolve one explicit mention. Opening never submits a turn.",
+          "type": "object",
+          "required": [
+            "group_id",
+            "member",
+            "type"
+          ],
+          "properties": {
+            "group_id": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_open"
+              ]
+            }
+          }
+        },
         {
           "type": "object",
           "required": [

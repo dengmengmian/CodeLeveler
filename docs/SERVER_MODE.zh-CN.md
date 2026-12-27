@@ -44,6 +44,7 @@
 - `name` 非空、去除首尾空白非空、≤128 字节、无控制字符且唯一；
 - `token` 32..=4096 字节可见 ASCII（0x21..=0x7e）且唯一；
 - `scopes` 非空，取值仅 `read`、`write`、`admin`；
+- 可选的 `bot_workspace` 是已有目录的绝对路径。启动时解析为规范路径，示例为 `"bot_workspace": "/srv/project"`。只有与实例绑定工作区完全相同时才开放该工作区的 Bot 查询和订阅。旧令牌保持原权限。
 - 认证使用 SHA-256 摘要比较，不短路遍历全部 token；令牌永不写入日志、响应或 ready 文件；
 - 轮换 = 替换文件并重启；SIGHUP 仅记录日志并忽略。
 
@@ -56,7 +57,7 @@
 
 | 作用域 | 允许 |
 | --- | --- |
-| `read` | 所有 GET、SSE 订阅、读取附件、模型/工作区/能力/信息 |
+| `read` | 会话 GET、会话 SSE、读取附件、模型/工作区/能力/信息。Bot 查询和订阅还需匹配的 `bot_workspace` |
 | `write` | `read` + 会话创建、消息/Goal/Resume、steer/取消/中断/任务取消、审批与澄清（`approve_once`/`approve_session`/`deny`）、定义信任（`allow_once`/`deny`）、模型/思考/权限（策略内）/协作轴、计划确认、Compaction、恢复确认、重命名/归档/分叉/删除、检查点恢复、取消子 Agent/工具调用/后台任务、附件上传 |
 | `admin` | `write` + 持久化审批决定（`approve_always`/`approve_project`）+ 持久化定义信任（`trust_current_version`）+ 后续 admin 管理面（当前未开放） |
 
@@ -173,6 +174,27 @@
 ### 6.4 未暴露能力
 
 历史/上下文/用量/预算/可观测性查询、`ManageSteer` 队列编辑接口、Review 系列、Agent/Skill/Memory 发现与管理、调度/MCP/设置/诊断管理面、直连 shell/终端、进程生命周期控制、全局任务/原始工具输出、任意 ClientCommand 透传均未在 HTTP 暴露。需要时按兼容规则在后续版本新增。
+
+### 6.5 Bot 只读查询与订阅
+
+在令牌文件中为已有 `read` 或更高权限的令牌单独配置 `bot_workspace`。通过 `GET /v1/capabilities` 的 `features.bot_read` 和 `features.bot_events_sse` 检查本令牌的访问权。缺少授权或工作区不匹配时返回 `403`，越界资源和不存在的资源统一返回 `404`。请求头、客户端自报来源或查询参数无法授予权限。
+
+| GET 路径 | 返回内容 |
+| --- | --- |
+| `/v1/bots`、`/v1/bots/{bot_id}` | 列表 `{bots,has_more}` 或单项 `{bot}`，含生命周期、配置和 SOUL 版本 |
+| `/v1/bots/{bot_id}/{collection}`、`/v1/bots/{bot_id}/{collection}/{id}` | `collection` 取 `tasks`、`workers`、`automations`、`runs`。列表用复数键并返回 `has_more`，单项用单数键，例如 `{task}` |
+| `/v1/bots/{bot_id}/events` | SSE，每次连接先发送 `snapshot`，含 `bot`、四个子列表的第一页和各自的 `has_more`。变化时发送新的完整快照 |
+
+使用持久 ID 查询。列表按更新时间和 ID 降序排列，每页最多 100 条，可传 `?offset=100`。显式指定其他工作区的任务和外部目录 Worker 不可见。响应只含状态摘要和经过脱敏的名称或标题，省略 SOUL 正文、提示词、路径、执行结果、审批内容和会话 ID。订阅与会话 SSE 共用连接上限。通知积压或每 15 秒复核时重新读取授权范围，内容未变时不发送新数据。资源移出授权范围或读取失败时断开，重连重新获取快照。
+
+HTTP 不提供 Bot 创建、修改、触发、授权和人工审批。管理操作使用本地 `leveler bot --help` 所列入口或受信任的本地客户端。只读查询无写入凭证和 CAS 副作用，原会话写入仍遵循第 5 节。
+
+在默认监听地址查询并订阅。将已授权的令牌放入当前 Shell 变量 `TOKEN`，从查询结果取出一个 `BOT_ID`。
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -H @- http://127.0.0.1:8787/v1/bots
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsSN -H @- "http://127.0.0.1:8787/v1/bots/$BOT_ID/events"
+```
 
 ## 7. SSE 契约
 

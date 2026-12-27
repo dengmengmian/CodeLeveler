@@ -217,3 +217,11 @@ test('heading helper scrolls to matched anchors', () => {
   assert.deepEqual(scrolled, { block: 'start', behavior: 'smooth' });
   assert.equal(scrollToHeading(container, 'missing'), false);
 });
+
+test('qualified highlight scopes keep the original code literal without exposing span markup', () => {
+  const source = 'const x = "<script>";\nconsole.log(x);';
+  const { container } = render('```js\n' + source + '\n```');
+  assert.equal(tags(container, 'code')[0].textContent, source);
+  assert.equal(tags(container, 'script').length, 0);
+  assert.ok(byClass(container, 'hljs-title').length);
+});

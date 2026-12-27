@@ -44,6 +44,7 @@ Validation (any failure aborts startup; errors never include token values):
 - `name` non-empty after trim, ≤128 bytes, no control characters, unique;
 - `token` 32..=4096 visible ASCII bytes (0x21..=0x7e), unique;
 - `scopes` non-empty, only `read`, `write`, `admin`;
+- optional `bot_workspace` is an existing absolute directory, e.g. `"bot_workspace": "/srv/project"`. Its canonical path at startup must match the bound workspace exactly for Bot reads and subscriptions. Existing tokens retain their original access.
 - authentication compares SHA-256 digests without short-circuiting; tokens are never logged, returned or written to the ready file;
 - rotation = replace the file and restart; SIGHUP is logged and ignored.
 
@@ -54,7 +55,7 @@ Validation (any failure aborts startup; errors never include token values):
 
 | Scope | Permits |
 | --- | --- |
-| `read` | all GET routes, SSE subscriptions, attachment downloads, models/workspace/capabilities/info |
+| `read` | session GETs and SSE, attachment downloads, models/workspace/capabilities/info. Bot reads and subscriptions additionally require a matching `bot_workspace` |
 | `write` | `read` + session creation, messages/goals/resume, steer/cancel/interrupt/task cancel, approvals (`approve_once`/`approve_session`/`deny`), clarifications, definition trust (`allow_once`/`deny`), model/thinking/permission (within policy)/collaboration, plan confirm, compaction, recovery acknowledgement, rename/archive/fork/delete, checkpoint restore, cancel child/tool call/background task, attachment upload |
 | `admin` | `write` + persistent approvals (`approve_always`/`approve_project`) + persistent definition trust (`trust_current_version`) + future admin management surfaces (not exposed yet) |
 
@@ -169,6 +170,27 @@ Known home/workspace/config/state absolute paths in messages are replaced with p
 ### 6.4 Not exposed
 
 History/context/usage/budget/observability queries, `ManageSteer` queue editing endpoints, Reviews, Agent/Skill/Memory discovery and management, schedule/MCP/settings/diagnostics admin, direct shell/terminal, process lifecycle control, global tasks/raw tool output and arbitrary ClientCommand passthrough are not exposed over HTTP. They may be added later under the compatibility rules.
+
+### 6.5 Read-only Bot queries and subscriptions
+
+Set `bot_workspace` on an individual token with at least `read` scope. Check `features.bot_read` and `features.bot_events_sse` in `GET /v1/capabilities` for the authenticated token. A missing or mismatched grant returns `403`. Unknown and out-of-scope resources both return `404`. Headers, client-provided source claims and query parameters cannot confer authority.
+
+| GET path | Response |
+| --- | --- |
+| `/v1/bots`, `/v1/bots/{bot_id}` | `{bots,has_more}` or `{bot}`, including lifecycle, config and SOUL versions |
+| `/v1/bots/{bot_id}/{collection}`, `/v1/bots/{bot_id}/{collection}/{id}` | `collection` is one of `tasks`, `workers`, `automations`, `runs`. Lists use the plural key and `has_more`. Single items use the singular key, e.g. `{task}` |
+| `/v1/bots/{bot_id}/events` | SSE starts each connection with a `snapshot` of `bot`, the first page of each child collection and per-collection `has_more`. Changes send a fresh full snapshot |
+
+Use persistent IDs. Lists return up to 100 records ordered by update time and ID descending. Request the next page with `?offset=100`. Tasks explicitly bound to another workspace and workers in external user-selected directories are excluded. Responses contain status metadata and sanitized labels. SOUL text, prompts, paths, execution results, approvals and session IDs are excluded. Subscriptions share the session SSE connection limit. On lag and every 15 seconds the server rechecks the authorized projection, sending data only on change. If the resource leaves scope or a read fails the stream closes. Reconnect to obtain a fresh snapshot.
+
+Bot creation, changes, triggering, grants and human consent are local operations. See `leveler bot --help` or use a trusted local client. These reads create no write receipts and perform no CAS updates. Existing session writes still follow section 5.
+
+For the default listener, use the authorized token in the shell variable `TOKEN` and set `BOT_ID` to an ID returned by the first request.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -H @- http://127.0.0.1:8787/v1/bots
+printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsSN -H @- "http://127.0.0.1:8787/v1/bots/$BOT_ID/events"
+```
 
 ## 7. SSE contract
 

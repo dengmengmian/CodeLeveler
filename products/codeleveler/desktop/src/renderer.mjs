@@ -6,7 +6,8 @@ import {
 import { DesktopTerminals } from './terminal.mjs';
 import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
-import { createBotsPage } from './bots.mjs';
+import { botSidebar } from './bot-sidebar.mjs';
+import { botMessageText, botSessionTitle, createBotsPage } from './bots.mjs';
 
 let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
@@ -209,7 +210,34 @@ let thinkingDraft = null;
 let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
-const botsPage = createBotsPage({ api, locale: () => browserSettingsState?.data?.language || 'zh', openSession: openBotSession, close: closePage });
+let botReturn = null;
+let botLanguage;
+const botNav = botSidebar({
+  api, locale: () => botLanguage || browserSettingsState?.data?.language || 'zh',
+  session: () => current?.session.id, openSession: openBotSession,
+  busy: () => !!openingTask || composerSubmitting || uploadPending(),
+  manage(route) {
+    if (route.modal) route.modal.workspace = sessionFileRoot() || selection?.path || '';
+    if (entryPage === 'bots') closePage();
+    openPage('bots', route);
+  },
+  directoryChanged: renderSidebar,
+  consumeMention() {
+    if ($('message').value === '@') {
+      $('message').value = '';
+      syncComposerDraft();
+    }
+  },
+  repaint() { renderHeader(); renderConversation(); },
+});
+const botsPage = createBotsPage({
+  sharedSubscription: true,
+  onLanguage(value) { botLanguage = value; botNav.draw(); },
+  api, locale: () => browserSettingsState?.data?.language || 'zh',
+  workspace: () => sessionFileRoot() || selection?.path,
+  models: () => providerState.data?.models,
+  openSession: openBotSession, close: closePage,
+});
 let browserDraft = null;
 let browserSaving = false;
 let browserNote = null;
@@ -564,7 +592,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 /* --------------------------------------------------------------- app state */
 
 function isHome() {
-  return !current || (!current.messages.length && !current.tools.length
+  return !current || (!botNav.active() && !current.messages.length && !current.tools.length
     && !current.approvals.length && !current.clarifications.length && !current.plan?.steps.length);
 }
 function hasWorkspace() {
@@ -942,10 +970,11 @@ function sortedTasks() {
 function visibleTasks() {
   const archived = settings.archivedFilter ?? 'default';
   return sortedTasks().filter(task => {
+    if (botNav.isGroupSession(task.id)) return false;
     const isArchived = task.archived === true || !!task.archived_at;
     if (archived === 'default' && isArchived) return false;
     if (archived === 'only' && !isArchived) return false;
-    if (sidebarQuery && !`${task.title ?? ''} ${task.primary_workspace ?? ''} ${task.primary_workspace ? workspaceDisplayName(task.primary_workspace) : ''}`.toLowerCase().includes(sidebarQuery.toLowerCase())) return false;
+    if (sidebarQuery && !`${botSessionTitle(task.title) ?? ''} ${task.primary_workspace ?? ''} ${task.primary_workspace ? workspaceDisplayName(task.primary_workspace) : ''}`.toLowerCase().includes(sidebarQuery.toLowerCase())) return false;
     return true;
   });
 }
@@ -1391,7 +1420,8 @@ function sessionRow(task, group = null) {
   const dot = el('span', 'session-status-dot');
   dot.dataset.status = task.status ?? 'unknown';
   dot.title = sessionStatusLabels[task.status] ?? sessionStatusLabels.unknown;
-  const title = el('span', 'session-title', task.title || '未命名会话');
+  const displayName = botSessionTitle(task.title);
+  const title = el('span', 'session-title', displayName || '未命名会话');
   if (archived) title.style.color = 'var(--text-caption)';
   const meta = el('span', 'session-meta', archived ? '已归档' : relativeActivity(task.last_activity_at ?? task.updated_at));
   const pinned = settings.pinnedSessions.includes(task.id);
@@ -1406,14 +1436,14 @@ function sessionRow(task, group = null) {
   pin.setAttribute('aria-pressed', String(pinned));
   const archive = el('button', 'icon-button session-action');
   archive.type = 'button';
-  archive.setAttribute('aria-label', `${archived ? '取消归档' : '归档'} ${task.title || '未命名会话'}`);
+  archive.setAttribute('aria-label', `${archived ? '取消归档' : '归档'} ${displayName || '未命名会话'}`);
   archive.title = archived ? '取消归档' : '归档会话';
   archive.append(iconNode('archive', { size: 14 }));
   archive.addEventListener('click', event => { event.stopPropagation(); archived ? unarchiveTask(task) : archiveTask(task); });
   actions.append(pin, archive);
   const more = el('button', 'icon-button session-more');
   more.type = 'button';
-  more.setAttribute('aria-label', `会话操作：${task.title || '未命名会话'}`);
+  more.setAttribute('aria-label', `会话操作：${displayName || '未命名会话'}`);
   more.append(iconNode('more', { size: 16 }));
   more.addEventListener('click', event => { event.stopPropagation(); openSessionMenu(task, more); });
   const copy = el('span', 'session-copy');
@@ -1448,13 +1478,13 @@ function sessionRow(task, group = null) {
   });
   row.addEventListener('contextmenu', event => { event.preventDefault(); openSessionMenu(task, more); });
   row.addEventListener('mouseenter', () => showHoverCard(row, () => ({
-    title: task.title || '未命名会话',
+    title: displayName || '未命名会话',
     lines: [
       relativeActivity(task.last_activity_at ?? task.updated_at),
       task.status === 'running' ? '进行中' : task.status === 'waiting_user' ? '等待你处理' : '',
       archived ? '已归档' : '',
     ].filter(Boolean),
-    copy: task.title || '',
+    copy: displayName || '',
   })));
   row.addEventListener('mouseleave', hideHoverCard);
   row.addEventListener('dragstart', event => {
@@ -1485,7 +1515,7 @@ function sessionRow(task, group = null) {
 function beginSidebarRename(task, titleNode) {
   if (document.querySelector('.sidebar-rename-input')) return;
   const input = el('input', 'sidebar-rename-input');
-  input.value = task.title || '';
+  input.value = botSessionTitle(task.title) || '';
   input.maxLength = 256;
   input.setAttribute('aria-label', '会话标题');
   titleNode.replaceWith(input);
@@ -1497,7 +1527,7 @@ function beginSidebarRename(task, titleNode) {
     finished = true;
     const name = input.value.trim();
     input.replaceWith(titleNode);
-    if (!commit || !name || name === task.title) { renderSidebar(); return; }
+    if (!commit || !name || name === botSessionTitle(task.title)) { renderSidebar(); return; }
     try {
       await action(async () => {
         const snapshot = await api.snapshot(task.id);
@@ -1615,7 +1645,7 @@ async function deleteTask(task) {
   if (loading || uncertain) return;
   const ok = await confirmDialog({
     title: '删除会话？',
-    body: `将永久删除“${task.title || '未命名会话'}”的会话记录。此操作无法撤销。`,
+    body: `将永久删除“${botSessionTitle(task.title) || '未命名会话'}”的会话记录。此操作无法撤销。`,
     confirm: '删除',
     danger: true,
   });
@@ -2159,7 +2189,8 @@ function beginTitleEdit() {
   titleEditing = true;
   const title = $('conversation-title');
   const input = el('input', 'title-input');
-  input.value = (current.session.title || current.session.goal) ?? '';
+  const initial = botSessionTitle(current.session.title || current.session.goal) ?? '';
+  input.value = initial;
   input.maxLength = 256;
   input.setAttribute('aria-label', '会话标题');
   title.replaceWith(input);
@@ -2168,7 +2199,7 @@ function beginTitleEdit() {
   let finished = false;
   const finish = async commit => {
     if (finished) return;
-    if (commit && !titleComposing) {
+    if (commit && !titleComposing && input.value.trim() !== initial) {
       try {
         const command = renameCommand(current?.session.id, input.value);
         await action(async () => {
@@ -2201,6 +2232,21 @@ function renderHeaderCrumbs(text) {
   for (const node of [...nav.querySelectorAll('.header-crumb:not(#conversation-title)')]) node.remove();
   const title = $('conversation-title');
   title.textContent = text;
+  const binding = botNav.active();
+  if (binding) {
+    const back = el('button', 'header-crumb bot-return', binding.group.name);
+    back.type = 'button';
+    back.addEventListener('click', () => botNav.edit(binding.group));
+    nav.insertBefore(back, title);
+    title.textContent = binding.group.members.length + ' Bots';
+  } else if (botReturn && current?.session.id === botReturn.sessionId) {
+    const route = botReturn;
+    const back = el('button', 'header-crumb bot-return', '‹ ' + route.label);
+    back.type = 'button';
+    back.title = route.label;
+    back.addEventListener('click', () => openPage('bots', route.view));
+    nav.insertBefore(back, title);
+  }
   title.className = 'header-crumb header-crumb-current';
   title.setAttribute('aria-current', 'page');
 }
@@ -2273,7 +2319,7 @@ function renderHeader() {
   renderGoalStatus();
   document.body.classList.toggle('home', home && !pageOpen);
   document.body.classList.toggle('blank-session', home);
-  $('conversation-header').hidden = home || pageOpen;
+  $('conversation-header').hidden = pageOpen || (home && !(botReturn && current?.session.id === botReturn.sessionId));
   $('floating-right-toggle').hidden = !home || pageOpen || rightbarOpen;
   const tabs = $('view-tabs');
   if (tabs) {
@@ -2290,7 +2336,7 @@ function renderHeader() {
     renderOpenInAppControls();
     return;
   }
-  if (!titleEditing) renderHeaderCrumbs(current.session.title || current.session.goal || '新建会话');
+  if (!titleEditing) renderHeaderCrumbs(botSessionTitle(current.session.title || current.session.goal) || '新建会话');
   // The reference header carries no status sentence; runtime state is shown in
   // the transcript and the composer. Keep the element for assistive tech only,
   // except while authoritative state is being resynchronized: then the visible
@@ -2596,9 +2642,6 @@ function renderComposerMeta() {
     ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}${modelState?.waiting ? ' · 将在下一次模型请求时切换' : ''}${modelState?.rejected ? ` · 上一次切换未生效：${modelRejectionLabel(modelState.rejected.rejection)}` : ''}`
     : '选择模型';
   $('model-picker').setAttribute('aria-label', current ? `选择模型，当前：${modelText}` : `选择新会话模型，当前：${modelText}`);
-  $('send').replaceChildren(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
-  // The running button shows a solid stop block, not an outlined icon glyph.
-  $('stop').replaceChildren(el('span', 'stop-glyph'));
   const running = ['running', 'waiting_user'].includes(current?.status);
   const action = running ? (settings.busySend === 'steer' ? '插入当前回合' : '排队发送') : '发送消息';
   $('send').dataset.tooltip = action;
@@ -2815,6 +2858,7 @@ function renderStartupRecovery() {
 }
 
 function render() {
+  botNav.syncSession();
   renderSidebar();
   renderProviderSetup();
   renderHeader();
@@ -2987,7 +3031,7 @@ function userMessageNode(existing, message) {
     renderedSources.set(bubble, source);
     bubble.classList.toggle('markdown', !span);
     // Typed line breaks are kept: a user's single newline is a line break.
-    if (!span) renderMarkdown(bubble, message.text, { onLink: openMessageLink, breaks: true });
+    if (!span) renderMarkdown(bubble, botMessageText(message.text), { onLink: openMessageLink, breaks: true });
     else {
       bubble.replaceChildren();
       if (span.before) bubble.append(span.before);
@@ -4236,7 +4280,7 @@ function renderConversation() {
   }
   if (current?.historyPending) {
     document.body.classList.remove('home', 'blank-session');
-    const status = el('div', 'conversation-loading', `正在加载 ${current.session.title || '会话'}…`);
+    const status = el('div', 'conversation-loading', `正在加载 ${botSessionTitle(current.session.title) || '会话'}…`);
     status.setAttribute('role', 'status');
     list.replaceChildren(status);
     return;
@@ -4259,6 +4303,19 @@ function renderConversation() {
   // The renderer paints the presentation projection; it does not decide what
   // a message is, where a group begins, or whether a turn answered.
   const items = conversationItems({ ...current, approvals: current.approvals ?? [] });
+  const binding = botNav.active();
+  const peers = binding ? botNav.messages().filter(m => m.member !== binding.member) : [];
+  let peer = 0;
+  function appendPeers(until) {
+    while (peer < peers.length && Date.parse(peers[peer].created_at) <= until) {
+      const m = peers[peer++];
+      const node = el('article', m.from_user ? 'message user flow-turn' : 'message assistant final flow-response');
+      const label = botNav.memberName(m.member);
+      if (!m.from_user) nodes.push(el('div', 'group-speaker', label));
+      node.append(el('div', m.from_user ? 'bubble group-text' : 'group-text', (m.from_user ? '@' + label + '  ' : '') + m.text));
+      nodes.push(node);
+    }
+  }
   const trailing = [];
   while (items.at(-1)?.kind === 'live_thought') trailing.unshift(items.pop());
   const approvalIds = new Set((current.approvals ?? []).map(item => String(item.call_id ?? '')));
@@ -4268,11 +4325,16 @@ function renderConversation() {
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item.kind === 'thought') continue;
+    if (binding && item.message) appendPeers(Date.parse(messageTime(item.message)) || Infinity);
     if (item.kind === 'user') {
       const node = userMessageNode(existing, item.message);
+      const bubble = node.querySelector('.bubble');
+      if (binding) bubble.dataset.recipient = '@' + botNav.memberName(binding.member);
+      else delete bubble.dataset.recipient;
       node.classList.add('flow-turn');
       nodes.push(node);
     } else if (item.kind === 'narration' || item.kind === 'final') {
+      if (binding) nodes.push(el('div', 'group-speaker', botNav.memberName(binding.member)));
       const node = assistantTextNode(existing, item);
       node.classList.add('flow-response');
       nodes.push(node);
@@ -4306,6 +4368,8 @@ function renderConversation() {
       nodes.push(turnErrorNode(existing, item.error));
     }
   }
+  appendPeers(Infinity);
+  if (binding) nodes.push(...botNav.handoffs());
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
   const goal = currentGoalStatus();
   const active = current.status === 'running' && !stateSyncing;
@@ -7339,6 +7403,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
       }, { onError: composerError, clearGlobal: false });
       return;
     }
+    if (botNav.needsRecipient()) { botNav.pickRecipient(); return; }
     action(async () => {
       // A goal may open with pictures; they belong to its opening message.
       if (uploadPending()) { composerError('请先等待图片上传完成'); return; }
@@ -7358,6 +7423,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
     }, { onError: composerError, clearGlobal: false });
     return;
   }
+  if (id === 'btw' && botNav.needsRecipient()) { botNav.pickRecipient(); return; }
   if (!preserveDraft) {
     $('message').value = '';
     clearDraft();
@@ -7564,6 +7630,10 @@ function openThinkingMenu(anchor) {
 
 function dismissPage() {
   if (!entryPage) return;
+  if (entryPage === 'bots') {
+    botsPage.close();
+    $('entry-page').classList.remove('bot-entry');
+  }
   entryPage = null;
   $('entry-page').hidden = true;
   stopSchedulePolling();
@@ -9170,6 +9240,8 @@ function openRightbarTab(kind, extra = {}) {
           ? Object.values(rightbarTabs).find(tab => tab.kind === kind && !rightbarFloats.some(float => float.tabId === tab.id)) : null;
   const tab = reusable ?? newTabRecord(kind, extra);
   if (kind === 'changes') {
+    tab.workerSessionId = extra.workerSessionId ?? null;
+    tab.workerFile = extra.workerFile ?? null;
     const previous = { source: tab.source ?? 'workspace', toolIds: JSON.stringify(tab.toolIds ?? []) };
     if (confirmed) {
       tab.source = 'confirmed';
@@ -9203,7 +9275,7 @@ function openRightbarTab(kind, extra = {}) {
   rightbarExpanded = false;
   persistRightbar();
   renderRightbar();
-  if (kind === 'changes' && tab.source !== 'confirmed') requestDiff();
+  if (kind === 'changes' && tab.source !== 'confirmed' && !tab.workerSessionId) requestDiff();
   return tab;
 }
 
@@ -10241,13 +10313,22 @@ function reviewSplit(lines, language = 'text') {
 }
 
 function changesView(tab) {
-  const confirmed = tab.source === 'confirmed';
+  // A Worker may execute outside the parent repository. Only confirmed
+  // changes in this session are evidence, including when history is empty.
+  let toolIds = tab.toolIds ?? [];
+  if (tab.workerSessionId) {
+    if (tab.workerSessionId !== current?.session.id) return el('div', 'review-status', '此 Worker 会话不可用。');
+    if (!historyLoaded) return el('div', 'review-status', '正在读取变更…');
+    toolIds = tab.workerFile ? current.tools.map(tool => tool.id) : turnDelivery(current).confirmedToolIds;
+  }
+  const confirmed = !!tab.workerSessionId || tab.source === 'confirmed';
   if (!confirmed && hasWorkspace() && !current.diff && !current.diffError && current.diffQuery?.status !== 'pending') setTimeout(requestDiff, 0);
   const view = el('div');
   view.style.display = 'flex'; view.style.flexDirection = 'column'; view.style.flex = '1'; view.style.minHeight = '0';
-  const deliveryPanel = turnDeliveryPanel();
+  const deliveryPanel = tab.workerSessionId ? null : turnDeliveryPanel();
   if (deliveryPanel) view.append(deliveryPanel);
-  const files = confirmed ? confirmedChangeFiles(tab.toolIds ?? [], current?.tools ?? []) : current?.diff?.files ?? [];
+  const allFiles = confirmed ? confirmedChangeFiles(toolIds, current?.tools ?? []) : current?.diff?.files ?? [];
+  const files = tab.workerFile ? allFiles.filter(file => file.path === tab.workerFile) : allFiles;
   if (!tab.selected || !files.some(file => file.path === tab.selected)) tab.selected = files[0]?.path ?? null;
   const selected = files.find(file => file.path === tab.selected);
   const mode = tab.mode ?? 'split';
@@ -10282,11 +10363,16 @@ function changesView(tab) {
   refresh.disabled = confirmed || current?.diffQuery?.status === 'pending';
   refresh.addEventListener('click', requestDiff);
   const openApp = el('div', 'open-in-app-pane');
-  tools.append(copyPatch, split, wrap, open, refresh, openApp);
-  if (selected?.path) renderOpenInAppInto(openApp, selected.path, 'file');
+  tools.append(copyPatch, split, wrap);
+  if (!tab.workerSessionId) {
+    tools.append(open, refresh, openApp);
+    if (selected?.path) renderOpenInAppInto(openApp, selected.path, 'file');
+  }
   head.append(tools);
   view.append(head);
-  view.append(el('div', 'review-scope', confirmed
+  view.append(el('div', 'review-scope', tab.workerSessionId
+    ? '仅显示此 Worker 会话已确认的历史补丁。当前文件内容可能已变化。'
+    : confirmed
     ? '运行时已确认的工具改动；这是修改发生时的历史证据，不随当前工作区变化。'
     : '当前工作区 Git 变更；历史轮次快照未提供，不能由当前状态冒充。'));
   const body = el('div', 'review-body');
@@ -10300,7 +10386,7 @@ function changesView(tab) {
     status.append(retry);
     body.append(status);
   } else if (!selected) body.append(el('div', 'review-status',
-    confirmed ? '运行时没有提供已确认的变更。' : hasWorkspace() ? '工作区没有变更' : '当前会话没有工作区'));
+    tab.workerFile ? '此会话没有该文件的已确认补丁。' : confirmed ? '运行时没有提供已确认的变更。' : hasWorkspace() ? '工作区没有变更' : '当前会话没有工作区'));
   else if (!selected.patch) body.append(el('div', 'review-status', '该快照未包含补丁正文。'));
   else {
     const lines = parsePatch(selected.patch);
@@ -11661,7 +11747,7 @@ function renderStorageSessionOverview(content) {
     block.append(el('p', 'settings-lead', `占用最大的 ${storageOverviewSessions.sessions.length} 个会话（估算）`));
     for (const task of storageOverviewSessions.sessions) {
       const row = el('div', 'storage-session-row storage-session-preview');
-      const title = task.title || '未命名会话';
+      const title = botSessionTitle(task.title) || '未命名会话';
       const copy = el('div', 'setting-copy');
       const label = el('div', 'setting-label', title);
       label.title = title;
@@ -11766,7 +11852,7 @@ function renderStorageSessions(content) {
 
   for (const [index, task] of sessions.entries()) {
     const key = storageSessionKey(task);
-    const title = task.title || '未命名会话';
+    const title = botSessionTitle(task.title) || '未命名会话';
     const size = task.logical_bytes == null ? '占用未知' : `约 ${storageSize(task.logical_bytes)}`;
     const details = [size, formatDateTime(task.updated_at), task.primary_workspace ? workspaceDisplayName(task.primary_workspace) : '',
       task.archived_at ? '已归档' : '', task.active ? '运行或等待中' : ''].filter(Boolean);
@@ -14962,7 +15048,7 @@ function skillDetailPanel() {
 
 /* -------------------------------------------------------------- entry pages */
 
-function openPage(kind) {
+function openPage(kind, route) {
   if (kind === 'knowledge') {
     if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
     api.openMindspace?.().catch(error => toast(`无法打开 MindSpace：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 }));
@@ -14979,7 +15065,7 @@ function openPage(kind) {
   if (kind === 'automation') openSchedulesPage();
   if (kind === 'bots') {
     for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === 'bots' ? 'page' : 'false');
-    void botsPage.open(host);
+    void botsPage.open(host, route);
   } else {
     renderEntryPage();
   }
@@ -15009,16 +15095,26 @@ function renderEntryPage() {
   renderAutomationPage(page);
   host.replaceChildren(page);
 }
-async function openBotSession(sessionId, workspace) {
+async function openBotSession(sessionId, workspace, route) {
   if (!sessionId) return;
   try {
     await refreshTasks();
     let task = tasks.find(item => item.id === sessionId);
-    const fallbackWorkspace = workspace || null;
-    if (!task && fallbackWorkspace) task = { id: sessionId, title: 'Bot', source_id: fallbackWorkspace, primary_workspace: fallbackWorkspace };
-    if (!task && current) task = { id: sessionId, title: current.session.title || 'Bot', source_id: currentSource, primary_workspace: null };
+    // source_id identifies the runtime database. A workspace path is never a source.
+    if (!task) {
+      const source = currentSource || (await api.runtimeInfo()).source_id;
+      if (source) task = { id: sessionId, title: route.label, source_id: source, primary_workspace: workspace };
+    }
     if (!task) { toast('无法定位 Bot 会话的来源工作区', { tone: 'error', holdMs: 4000 }); return; }
+    if (route.shortcut ? !route.valid() : entryPage !== 'bots') return;
+    botReturn = { sessionId, label: route.label, view: route.view };
     await openTask(task);
+    if (current?.session.id !== sessionId) return;
+    if (route.preview) openPreviewForPath(route.preview);
+    if (route.diff) openRightbarTab('changes', {
+      source: 'confirmed', workerSessionId: sessionId, workerFile: route.workerFile, title: 'Worker 历史变更',
+    });
+    return true;
   } catch (error) {
     toast(`无法打开 Bot 会话：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 });
   }
@@ -15730,6 +15826,11 @@ function renderScheduleRow(item) {
   for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
   row.append(mark, main, badges);
   row.addEventListener('click', () => selectSchedule(item.id));
+  if (item.action?.kind === 'bot') {
+    badges.append(scheduleChip('Bot', 'muted'));
+    wrap.append(row);
+    return wrap;
+  }
   const more = iconButton('more', '更多操作', { tooltip: '更多操作' });
   more.classList.add('schedule-row-more');
   more.addEventListener('click', event => {
@@ -15772,6 +15873,15 @@ function renderScheduleDetail(item) {
     actions.append(button);
     return button;
   };
+  if (item.action?.kind === 'bot') {
+    actionButton('在 Bots 中管理', () => openPage('bots', {
+      selectedBot: item.action.bot_id, view: 'automations', ruleId: item.action.automation_id,
+    }));
+    card.append(actions, scheduleField('管理方式', 'Bot 自动化（只读）'),
+      scheduleField('执行周期', triggerLabel(item.trigger)),
+      scheduleField('下次执行', formatDateTime(item.next_run_at)));
+    return card;
+  }
   actionButton('编辑', () => openScheduleEditor(item));
   const run = actionButton(isNotify(item) ? '立即提醒' : '立即运行', () => requestScheduleRun(item));
   if (!run.disabled) {
@@ -17186,6 +17296,8 @@ function openMcpEditor(server) {
 /* ------------------------------------------------------------ event stream */
 
 api.onEvent(frame => {
+  if (frame.event === 'bots_changed' || frame.event === 'connection') botNav.invalidate(frame);
+  if (frame.event === 'bots_changed') return;
   if (knowledge.consumeEvent(frame)) return;
   if (frame.event === 'runtime' && frame.session_id === current?.session?.id
     && terminalEvents.has(frame.data?.type)) {
@@ -17863,7 +17975,7 @@ function boot() {
   $('leading-new').append(iconNode('compose', { size: 16 }));
   $('new-session').querySelector('.new-session-content').append(iconNode('compose', { size: 16 }), el('span', undefined, '新会话'));
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
-  $('nav-bots').append(iconNode('bot', { size: 16 }), el('span', undefined, 'Bots'));
+  botNav.init();
   const knowledgeCount = el('span', 'panel-count');
   knowledgeCount.id = 'nav-knowledge-count';
   knowledgeCount.hidden = true;
@@ -17884,6 +17996,10 @@ function boot() {
   $('find-next').append(iconNode('chevronDown', { size: 14 }));
   $('find-close').append(iconNode('close', { size: 14 }));
   $('attachment-add').append(iconNode('plus', { size: 16 }));
+  // Refreshing model metadata between pointerdown and pointerup must not
+  // replace the target and discard a click on either button.
+  $('send').append(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
+  $('stop').append(el('span', 'stop-glyph'));
   installPasteImages();
   installDropImages();
   $('review-entry').append(iconNode('review', { size: 16 }));
@@ -18009,6 +18125,11 @@ function boot() {
   });
   $('message').addEventListener('input', event => {
     if (composingCommand || event.isComposing) return;
+    if (botNav.active() && $('message').value === '@') {
+      syncComposerDraft();
+      botNav.pickRecipient(true);
+      return;
+    }
     syncComposerDraft();
     openSlashMenu();
   });
@@ -18271,6 +18392,7 @@ async function submitComposer(complement = false) {
   if (intent.kind === 'action') { executeCommand(intent.id, intent.argument ?? ''); return; }
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }
   if (intent.kind === 'blocked') { composerError(intent.reason); return; }
+  if (botNav.needsRecipient()) { botNav.pickRecipient(); return; }
   const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
   if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，消息未发送；请重试连接'); return; }
   if ((!content && !refs.length) || loading || uncertain || uploadPending()) return;
@@ -18286,11 +18408,11 @@ async function submitComposer(complement = false) {
   try {
     if (!current) await ensureProviderState();
     if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
-    if (!sameDraftOwner()) return;
+    if (!sameDraftOwner() || botNav.needsRecipient()) return;
     // Review before anything leaves the client. A scan that has not finished
     // is awaited for the exact text taken from the composer.
     const secretScan = content ? await scanForSubmit(content) : null;
-    if (!sameDraftOwner()) return;
+    if (!sameDraftOwner() || botNav.needsRecipient()) return;
     if (secretScan?.findings?.length) {
       const running = ['running', 'waiting_user'].includes(current?.status);
       const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');

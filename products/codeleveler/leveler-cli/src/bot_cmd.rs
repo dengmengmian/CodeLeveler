@@ -9,8 +9,8 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 
 use crate::cli::{
-    BotAutomationCommand, BotCommand, BotSoulCommand, BotTaskCommand, BotTaskStateArg,
-    BotWorkerCommand, BotWorkerWorkspaceArg, RunMode,
+    BotAutomationCommand, BotCommand, BotGroupCommand, BotGroupModeArg, BotSoulCommand,
+    BotTaskCommand, BotTaskStateArg, BotWorkerCommand, BotWorkerWorkspaceArg, RunMode,
 };
 use crate::common::{map_mode, wire_mode};
 use crate::output::Line;
@@ -21,7 +21,89 @@ pub async fn cmd_bot(
     config_dir: Option<PathBuf>,
     command: BotCommand,
 ) -> anyhow::Result<std::process::ExitCode> {
-    imp::run(layout, config_dir, command).await
+    let json = match &command {
+        BotCommand::List { json, .. }
+        | BotCommand::Create { json, .. }
+        | BotCommand::Show { json, .. }
+        | BotCommand::Update { json, .. }
+        | BotCommand::Sessions { json, .. }
+        | BotCommand::Pause { json, .. }
+        | BotCommand::Resume { json, .. }
+        | BotCommand::Archive { json, .. }
+        | BotCommand::Delete { json, .. }
+        | BotCommand::Pending { json, .. }
+        | BotCommand::Remember { json, .. } => *json,
+        BotCommand::Chat { .. } | BotCommand::Open { .. } => false,
+        BotCommand::Group { command } => match command {
+            BotGroupCommand::List { json }
+            | BotGroupCommand::Create { json, .. }
+            | BotGroupCommand::Show { json, .. }
+            | BotGroupCommand::Members { json, .. }
+            | BotGroupCommand::History { json, .. }
+            | BotGroupCommand::Handoffs { json, .. }
+            | BotGroupCommand::Chat { json, .. }
+            | BotGroupCommand::Update { json, .. }
+            | BotGroupCommand::Dissolve { json, .. } => *json,
+        },
+        BotCommand::Worker { command } => match command {
+            BotWorkerCommand::List { json, .. }
+            | BotWorkerCommand::Create { json, .. }
+            | BotWorkerCommand::Show { json, .. }
+            | BotWorkerCommand::Result { json, .. }
+            | BotWorkerCommand::Continue { json, .. }
+            | BotWorkerCommand::Cancel { json, .. }
+            | BotWorkerCommand::Wait { json, .. }
+            | BotWorkerCommand::Takeover { json, .. }
+            | BotWorkerCommand::Dismiss { json, .. }
+            | BotWorkerCommand::Cleanup { json, .. } => *json,
+            BotWorkerCommand::Open { .. } => false,
+        },
+        BotCommand::Task { command } => match command {
+            BotTaskCommand::List { json, .. }
+            | BotTaskCommand::Create { json, .. }
+            | BotTaskCommand::Show { json, .. }
+            | BotTaskCommand::Update { json, .. }
+            | BotTaskCommand::Start { json, .. }
+            | BotTaskCommand::SetState { json, .. }
+            | BotTaskCommand::Complete { json, .. }
+            | BotTaskCommand::Cancel { json, .. }
+            | BotTaskCommand::Reopen { json, .. } => *json,
+        },
+        BotCommand::Automation { command } => match command {
+            BotAutomationCommand::List { json, .. }
+            | BotAutomationCommand::Show { json, .. }
+            | BotAutomationCommand::Create { json, .. }
+            | BotAutomationCommand::Update { json, .. }
+            | BotAutomationCommand::Enable { json, .. }
+            | BotAutomationCommand::Disable { json, .. }
+            | BotAutomationCommand::Grant { json, .. }
+            | BotAutomationCommand::Delete { json, .. }
+            | BotAutomationCommand::Trigger { json, .. }
+            | BotAutomationCommand::Runs { json, .. }
+            | BotAutomationCommand::Run { json, .. }
+            | BotAutomationCommand::Cancel { json, .. }
+            | BotAutomationCommand::Events { json, .. } => *json,
+        },
+        BotCommand::Soul { command } => match command {
+            BotSoulCommand::Show { json, .. } | BotSoulCommand::Set { json, .. } => *json,
+        },
+    };
+    let error = match imp::run(layout, config_dir, command).await {
+        Ok(status) => return Ok(status),
+        Err(error) => error,
+    };
+    if !json {
+        return Err(error);
+    }
+    if let Some(failure) = error.downcast_ref::<imp::BotFailure>() {
+        eprintln!("{}", serde_json::to_string(&failure.0)?);
+    } else {
+        eprintln!(
+            "{}",
+            serde_json::json!({"type":"error","code":"client_error","message":error.to_string()})
+        );
+    }
+    Ok(std::process::ExitCode::FAILURE)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -42,7 +124,8 @@ mod imp {
     use std::time::Duration;
 
     use leveler_client_protocol::bot::{
-        BotInteractionState, BotRequest, BotResponse, BotRuntimeState, BotView, WORKSPACE_CHANNEL,
+        BotGroup, BotGroupMode, BotId, BotInteractionState, BotRequest, BotResponse,
+        BotRuntimeState, BotView, WORKSPACE_CHANNEL,
     };
     use leveler_client_protocol::bot_automation::{
         BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
@@ -73,6 +156,38 @@ mod imp {
         )));
         Ok(client)
     }
+
+    #[derive(Debug)]
+    pub(super) struct BotFailure(pub(super) Box<BotResponse>);
+
+    impl std::fmt::Display for BotFailure {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if let BotResponse::Error {
+                code,
+                message,
+                current_version,
+                candidates,
+            } = self.0.as_ref()
+            {
+                write!(f, "{code}: {message}")?;
+                if let Some(version) = current_version {
+                    write!(f, " (current version {version})")?;
+                }
+                for candidate in candidates {
+                    write!(
+                        f,
+                        "\n  {}  {}  {}  {}",
+                        candidate.id,
+                        candidate.name,
+                        candidate.lifecycle.as_str(),
+                        candidate.workspace
+                    )?;
+                }
+            }
+            Ok(())
+        }
+    }
+    impl std::error::Error for BotFailure {}
 
     async fn send_bot(
         client: &LocalSocketRuntimeClient,
@@ -108,6 +223,9 @@ mod imp {
                     query_id: answered,
                     response,
                 })) if answered == query_id && requester_session_id == requester => {
+                    if matches!(response.as_ref(), BotResponse::Error { .. }) {
+                        return Err(BotFailure(response).into());
+                    }
                     return Ok(*response);
                 }
                 Ok(Ok(_)) => continue,
@@ -132,7 +250,9 @@ mod imp {
             BotResponse::Memory { result, .. } => {
                 anyhow::bail!("unexpected memory response: {}", result.message)
             }
-            BotResponse::Task { .. }
+            BotResponse::Group { .. }
+            | BotResponse::Groups { .. }
+            | BotResponse::Task { .. }
             | BotResponse::Tasks { .. }
             | BotResponse::Worker { .. }
             | BotResponse::Workers { .. }
@@ -146,27 +266,7 @@ mod imp {
                     "unexpected task/Worker/automation response where one Bot was expected"
                 )
             }
-            BotResponse::Error {
-                code,
-                message,
-                current_version,
-                candidates,
-            } => {
-                let mut detail = format!("{code}: {message}");
-                if let Some(version) = current_version {
-                    detail.push_str(&format!(" (current version {version})"));
-                }
-                for candidate in candidates {
-                    detail.push_str(&format!(
-                        "\n  {}  {}  {}  {}",
-                        candidate.id,
-                        candidate.name,
-                        candidate.lifecycle.as_str(),
-                        candidate.workspace
-                    ));
-                }
-                anyhow::bail!(detail)
-            }
+            error @ BotResponse::Error { .. } => Err(BotFailure(Box::new(error)).into()),
         }
     }
 
@@ -233,6 +333,21 @@ mod imp {
             .collect()
     }
 
+    fn workspace_checks(paths: Vec<String>, min_bytes: Option<u64>) -> Vec<BotTaskAcceptance> {
+        paths
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| BotTaskAcceptance {
+                id: format!("workspace-{}", index + 1),
+                description: format!("Verify {path}"),
+                check: Some(BotTaskCheck::WorkspaceFile {
+                    path,
+                    min_bytes: min_bytes.unwrap_or(1),
+                }),
+            })
+            .collect()
+    }
+
     fn parse_evidence_refs(refs: &[String]) -> anyhow::Result<Vec<BotTaskEvidence>> {
         let mut evidence = Vec::with_capacity(refs.len());
         for raw in refs {
@@ -242,6 +357,13 @@ mod imp {
                 }
                 evidence.push(BotTaskEvidence::Worker {
                     worker_id: BotWorkerId::new(worker.trim()),
+                });
+            } else if let Some(path) = raw.strip_prefix("workspace_file:") {
+                if path.trim().is_empty() {
+                    anyhow::bail!("workspace_file evidence requires a relative path");
+                }
+                evidence.push(BotTaskEvidence::WorkspaceFile {
+                    path: path.to_owned(),
                 });
             } else if let Some(rest) = raw.strip_prefix("file:") {
                 let Some((worker, path)) = rest.split_once(':') else {
@@ -256,7 +378,7 @@ mod imp {
                 });
             } else {
                 anyhow::bail!(
-                    "evidence `{raw}` must be `worker:<worker_id>` or `file:<worker_id>:<relative path>`"
+                    "evidence `{raw}` must be worker:ID, file:ID:PATH or workspace_file:PATH"
                 );
             }
         }
@@ -271,6 +393,12 @@ mod imp {
             task.version
         );
         println!("  description: {}", task.description);
+        if let Some(session) = &task.execution_session_id {
+            println!("  execution:   {session}");
+        }
+        if let Some(run) = &task.origin_run_id {
+            println!("  origin run:  {run}");
+        }
         if let Some(workspace) = &task.workspace {
             println!("  workspace:   {workspace}");
         }
@@ -322,6 +450,14 @@ mod imp {
                     "    evidence {} — {} (verified={})",
                     item.kind, item.detail, item.verified
                 );
+                if let Some(path) = &item.path {
+                    println!(
+                        "      {path} bytes={} sha256={}",
+                        item.size_bytes
+                            .map_or_else(|| "-".into(), |n| n.to_string()),
+                        item.sha256.as_deref().unwrap_or("-")
+                    );
+                }
             }
         }
         if !task.pending.is_empty() {
@@ -433,6 +569,24 @@ mod imp {
             );
         }
         println!("  control:     {}", worker.controlled_by);
+        if let Some(at) = &worker.taken_over_at {
+            println!("  taken over:  {at}");
+        }
+        for (name, usage) in [
+            ("usage", &worker.usage),
+            ("attributed to run", &worker.attributed_usage),
+        ] {
+            if let Some(u) = usage {
+                println!(
+                    "  {name}: requests={} input={} cached={} output={} reasoning={}",
+                    u.requests,
+                    u.input_tokens,
+                    u.cached_input_tokens,
+                    u.output_tokens,
+                    u.reasoning_tokens
+                );
+            }
+        }
         if worker.cancel_requested {
             println!(
                 "  cancelling:  requested ({})",
@@ -497,6 +651,308 @@ mod imp {
     fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(value)?);
         Ok(())
+    }
+
+    async fn group_request(
+        client: &LocalSocketRuntimeClient,
+        request: BotRequest,
+    ) -> anyhow::Result<BotGroup> {
+        match send_bot(client, request).await? {
+            BotResponse::Group { group } => Ok(group),
+            _ => anyhow::bail!("expected a group response"),
+        }
+    }
+
+    fn print_handoffs(group: &BotGroup) {
+        for handoff in &group.handoffs {
+            println!(
+                "  {} → {}  {}  task={}  worker={}  base={}",
+                handoff.sender,
+                handoff.recipient,
+                handoff.state.as_str(),
+                handoff.task_id,
+                handoff.worker_id,
+                handoff.base_commit.as_deref().unwrap_or("-")
+            );
+        }
+    }
+
+    async fn run_group(
+        layout: &Layout,
+        command: BotGroupCommand,
+    ) -> anyhow::Result<std::process::ExitCode> {
+        use BotGroupCommand::*;
+        let client = connect(layout).await?;
+        let success = std::process::ExitCode::SUCCESS;
+        let (request, json) = match command {
+            List { json } => {
+                let BotResponse::Groups { groups } =
+                    send_bot(&client, BotRequest::GroupList).await?
+                else {
+                    anyhow::bail!("expected a group list")
+                };
+                if json {
+                    print_json(&groups)?
+                } else {
+                    for group in groups {
+                        println!(
+                            "{}  {}  v{}  {} members",
+                            group.id,
+                            group.name,
+                            group.version,
+                            group.members.len()
+                        );
+                    }
+                }
+                return Ok(success);
+            }
+            Create {
+                name,
+                members,
+                request_id,
+                json,
+            } => (
+                BotRequest::GroupCreate {
+                    request_id: request_id
+                        .map(CommandId::new)
+                        .unwrap_or_else(CommandId::generate),
+                    name,
+                    members: members.into_iter().map(BotId::new).collect(),
+                },
+                json,
+            ),
+            Show { group, json } => (BotRequest::GroupGet { group_id: group }, json),
+            Handoffs { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.handoffs)?
+                } else if group.handoffs.is_empty() {
+                    println!("No handoffs yet.");
+                } else {
+                    print_handoffs(&group);
+                }
+                return Ok(success);
+            }
+            Members { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.members)?
+                } else {
+                    for id in group.members {
+                        println!("{id}");
+                    }
+                }
+                return Ok(success);
+            }
+            History { group, json } => {
+                let group =
+                    group_request(&client, BotRequest::GroupGet { group_id: group }).await?;
+                if json {
+                    print_json(&group.messages)?
+                } else {
+                    for message in group.messages {
+                        let who = if message.from_user { "you → " } else { "" };
+                        let text = message.text.replace(char::is_control, " ");
+                        println!("{}  {who}{}  {text}", message.created_at, message.member);
+                    }
+                }
+                return Ok(success);
+            }
+            Chat {
+                group,
+                member,
+                json,
+            } => {
+                let member = BotId::new(member);
+                let resolved = group_request(
+                    &client,
+                    BotRequest::GroupOpen {
+                        group_id: group.clone(),
+                        member: member.clone(),
+                    },
+                )
+                .await?;
+                anyhow::ensure!(
+                    resolved.id == group
+                        && !resolved.dissolved
+                        && resolved.members.contains(&member),
+                    "group member unavailable"
+                );
+                let Some(session_id) = resolved.sessions.get(&member).cloned() else {
+                    anyhow::bail!("no group session for this member")
+                };
+                if json {
+                    print_json(
+                        &serde_json::json!({"group_id":group,"member":member,"session_id":session_id}),
+                    )?;
+                    return Ok(success);
+                }
+                return crate::run_cmds::launch_tui_session(
+                    layout,
+                    Arc::new(client),
+                    session_id,
+                    None,
+                )
+                .await;
+            }
+            Update {
+                group,
+                expected_version,
+                name,
+                members,
+                roles,
+                mode,
+                leader,
+                max_duration_secs,
+                max_model_requests,
+                max_model_tokens,
+                json,
+            } => {
+                let budget_changed = max_duration_secs.is_some()
+                    || max_model_requests.is_some()
+                    || max_model_tokens.is_some();
+                anyhow::ensure!(
+                    budget_changed
+                        || name.is_some()
+                        || !members.is_empty()
+                        || !roles.is_empty()
+                        || mode.is_some()
+                        || leader.is_some(),
+                    "provide a group setting to change"
+                );
+                let current = group_request(
+                    &client,
+                    BotRequest::GroupGet {
+                        group_id: group.clone(),
+                    },
+                )
+                .await?;
+                let members = if members.is_empty() {
+                    current.members
+                } else {
+                    members.into_iter().map(BotId::new).collect()
+                };
+                let mut assignments = current.roles;
+                assignments.retain(|id, _| members.contains(id));
+                let mut changed = std::collections::HashSet::new();
+                for spec in roles {
+                    let Some((id, text)) = spec.split_once('=') else {
+                        anyhow::bail!("use --role BOT_ID=TEXT")
+                    };
+                    let id = BotId::new(id);
+                    anyhow::ensure!(
+                        members.contains(&id) && changed.insert(id.clone()),
+                        "specify each group member role at most once"
+                    );
+                    if text.is_empty() {
+                        assignments.remove(&id);
+                    } else {
+                        assignments.insert(id, text.to_owned());
+                    }
+                }
+                let mode = match mode {
+                    None => current.mode,
+                    Some(BotGroupModeArg::Manual) => BotGroupMode::Manual,
+                    Some(BotGroupModeArg::Collaborative) => BotGroupMode::Collaborative,
+                    Some(BotGroupModeArg::Leader) => BotGroupMode::Leader,
+                };
+                anyhow::ensure!(
+                    leader.is_none() || mode == BotGroupMode::Leader,
+                    "--leader requires leader mode"
+                );
+                let leader = if mode == BotGroupMode::Leader {
+                    leader.map(BotId::new).or(current.leader)
+                } else {
+                    None
+                };
+                let budget = budget_changed.then(|| {
+                    build_budget(
+                        current.budget,
+                        max_duration_secs,
+                        max_model_requests,
+                        max_model_tokens,
+                    )
+                });
+                (
+                    BotRequest::GroupUpdate {
+                        group_id: group,
+                        expected_version,
+                        name: name.unwrap_or(current.name),
+                        members,
+                        roles: assignments,
+                        mode,
+                        leader,
+                        budget,
+                    },
+                    json,
+                )
+            }
+            Dissolve {
+                group,
+                expected_version,
+                json,
+            } => (
+                BotRequest::GroupDissolve {
+                    group_id: group,
+                    expected_version,
+                },
+                json,
+            ),
+        };
+        let group = group_request(&client, request).await?;
+        if json {
+            print_json(&group)?
+        } else {
+            println!(
+                "{}  {}  v{}  {:?}  dissolved={}",
+                group.id, group.name, group.version, group.mode, group.dissolved
+            );
+            println!(
+                "  per-task thresholds: {} requests  {} tokens  {}s (observed usage, in-flight calls may exceed limits)",
+                group.budget.max_model_requests,
+                group.budget.max_model_tokens,
+                group.budget.max_duration_secs
+            );
+            for member in &group.members {
+                let leader = if group.leader.as_ref() == Some(member) {
+                    " [leader]"
+                } else {
+                    ""
+                };
+                let role = group
+                    .roles
+                    .get(member)
+                    .map(|s| s.replace(char::is_control, " "))
+                    .unwrap_or_default();
+                let session = group
+                    .sessions
+                    .get(member)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                println!("  {member}{leader}  {role}  {session}");
+            }
+            print_handoffs(&group);
+            for task in &group.task_usage {
+                let usage = &task.usage;
+                println!(
+                    "  task={}  requests={}/{}  input={}  cached={}  output={}  elapsed={}s  workers={}  active={}  handoffs={}  exhausted={}",
+                    task.task_id,
+                    usage.requests,
+                    task.budget.max_model_requests,
+                    usage.input_tokens,
+                    usage.cached_input_tokens,
+                    usage.output_tokens,
+                    task.elapsed_secs,
+                    task.workers,
+                    task.active_workers,
+                    task.handoffs,
+                    task.exhausted
+                );
+            }
+        }
+        Ok(success)
     }
 
     fn runtime_state_label(state: BotRuntimeState) -> &'static str {
@@ -974,6 +1430,12 @@ mod imp {
             "  runtime:     {:?} pending={} cancel_requested={}",
             run.runtime_state, run.pending_count, run.cancel_requested
         );
+        println!(
+            "  budget:      requests={} tokens={} seconds={}",
+            run.budget.max_model_requests,
+            run.budget.max_model_tokens,
+            run.budget.max_duration_secs
+        );
         if let Some(usage) = &run.usage {
             println!(
                 "  usage:       requests={} input={} cached={} output={} reasoning={}",
@@ -1116,6 +1578,7 @@ mod imp {
                 disabled,
                 grant_unattended,
                 allow_external_side_effects,
+                request_id,
                 json,
             } => {
                 let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1147,7 +1610,11 @@ mod imp {
                         &client,
                         BotRequest::AutomationCreate {
                             bot_ref: bot.clone(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotAutomationCreate {
                                 name,
                                 description,
@@ -1542,6 +2009,7 @@ mod imp {
                 bot,
                 run,
                 reason,
+                request_id,
                 json,
             } => {
                 let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1551,7 +2019,11 @@ mod imp {
                         BotRequest::AutomationCancelRun {
                             bot_ref: bot.clone(),
                             run_id: BotAutomationRunId::new(run.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             reason: (!reason.is_empty()).then_some(reason),
                         },
                     )
@@ -1636,11 +2108,15 @@ mod imp {
                 description,
                 accept,
                 acceptance_json,
+                request_id,
+                workspace_files,
+                min_bytes,
                 workspace,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
                 let mut acceptance = manual_acceptance(&accept);
+                acceptance.extend(workspace_checks(workspace_files, min_bytes));
                 if let Some(text) = acceptance_json {
                     acceptance.extend(parse_acceptance_json(&text)?);
                 }
@@ -1649,7 +2125,11 @@ mod imp {
                         &client,
                         BotRequest::TaskCreate {
                             bot_ref: view.id.to_string(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotTaskCreate {
                                 title,
                                 description,
@@ -1687,6 +2167,8 @@ mod imp {
                 title,
                 description,
                 acceptance_json,
+                workspace_files,
+                min_bytes,
                 accept_json_file,
                 json,
             } => {
@@ -1696,7 +2178,12 @@ mod imp {
                     Some(version) => version,
                     None => current_task(&client, &bot_ref, &task).await?.version,
                 };
-                let acceptance = read_json_arg(acceptance_json, accept_json_file)?;
+                let mut acceptance = read_json_arg(acceptance_json, accept_json_file)?;
+                if !workspace_files.is_empty() {
+                    acceptance
+                        .get_or_insert_with(Vec::new)
+                        .extend(workspace_checks(workspace_files, min_bytes));
+                }
                 let updated = unwrap_task(
                     send_bot(
                         &client,
@@ -1725,6 +2212,7 @@ mod imp {
                 bot,
                 task,
                 expected_version,
+                bind_home,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1733,6 +2221,28 @@ mod imp {
                     Some(version) => version,
                     None => current_task(&client, &bot_ref, &task).await?.version,
                 };
+                let session_id = if bind_home {
+                    match send_bot(
+                        &client,
+                        BotRequest::OpenChat {
+                            bot_ref: bot_ref.clone(),
+                            session_id: None,
+                            new_session: false,
+                            request_id: Some(CommandId::generate()),
+                        },
+                    )
+                    .await?
+                    {
+                        BotResponse::Chat { session_id, .. } => Some(session_id),
+                        other => {
+                            return Err(unwrap_bot(other)
+                                .err()
+                                .unwrap_or_else(|| anyhow::anyhow!("expected Bot home session")));
+                        }
+                    }
+                } else {
+                    None
+                };
                 let updated = unwrap_task(
                     send_bot(
                         &client,
@@ -1740,7 +2250,7 @@ mod imp {
                             bot_ref,
                             task_id: BotTaskId::new(task.trim()),
                             expected_version: version,
-                            session_id: None,
+                            session_id,
                         },
                     )
                     .await?,
@@ -1952,6 +2462,7 @@ mod imp {
                 model,
                 read_only,
                 timeout_secs,
+                request_id,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -1981,7 +2492,11 @@ mod imp {
                         &client,
                         BotRequest::WorkerCreate {
                             bot_ref: view.id.to_string(),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             create: BotWorkerCreate {
                                 task_id: BotTaskId::new(task.trim()),
                                 title,
@@ -2051,6 +2566,7 @@ mod imp {
                 bot,
                 worker,
                 content,
+                request_id,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2060,7 +2576,11 @@ mod imp {
                         BotRequest::WorkerContinue {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                             content,
                         },
                     )
@@ -2073,7 +2593,12 @@ mod imp {
                 }
                 Ok(std::process::ExitCode::SUCCESS)
             }
-            BotWorkerCommand::Cancel { bot, worker, json } => {
+            BotWorkerCommand::Cancel {
+                bot,
+                worker,
+                request_id,
+                json,
+            } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
                 let worker = unwrap_worker(
                     send_bot(
@@ -2081,7 +2606,11 @@ mod imp {
                         BotRequest::WorkerCancel {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
-                            request_id: Some(CommandId::generate()),
+                            request_id: Some(
+                                request_id
+                                    .map(CommandId::new)
+                                    .unwrap_or_else(CommandId::generate),
+                            ),
                         },
                     )
                     .await?,
@@ -2137,6 +2666,7 @@ mod imp {
                 bot,
                 worker,
                 release,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2147,7 +2677,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             release,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2171,6 +2701,7 @@ mod imp {
                 bot,
                 worker,
                 reason,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2181,7 +2712,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             reason,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2201,6 +2732,7 @@ mod imp {
                 bot,
                 worker,
                 discard_changes,
+                expected_version,
                 json,
             } => {
                 let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
@@ -2211,7 +2743,7 @@ mod imp {
                             bot_ref: view.id.to_string(),
                             worker_id: BotWorkerId::new(worker.trim()),
                             discard_changes,
-                            expected_version: None,
+                            expected_version,
                         },
                     )
                     .await?,
@@ -2277,6 +2809,7 @@ mod imp {
         command: BotCommand,
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
+            BotCommand::Group { command } => run_group(&layout, command).await,
             BotCommand::Task { command } => run_task(&layout, config_dir, command).await,
             BotCommand::Worker { command } => run_worker(&layout, config_dir, command).await,
             BotCommand::Automation { command } => {
@@ -2325,6 +2858,7 @@ mod imp {
                 knowledge_read,
                 knowledge_write,
                 no_knowledge,
+                request_id,
                 json,
             } => {
                 if no_knowledge && !knowledge_read.is_empty() {
@@ -2340,7 +2874,11 @@ mod imp {
                 let workspace = workspace.map(|path| path.to_string_lossy().into_owned());
                 let client = connect(&layout).await?;
                 let request = BotRequest::Create {
-                    request_id: Some(CommandId::generate()),
+                    request_id: Some(
+                        request_id
+                            .map(CommandId::new)
+                            .unwrap_or_else(CommandId::generate),
+                    ),
                     create: leveler_client_protocol::bot::BotCreate {
                         name,
                         description,
@@ -2351,13 +2889,7 @@ mod imp {
                         allowed_tools: (!tools.is_empty()).then_some(tools),
                         allowed_skills: (!skills.is_empty()).then_some(skills),
                         allowed_mcp: (!mcp.is_empty()).then_some(mcp),
-                        knowledge_read: if no_knowledge {
-                            Some(Vec::new())
-                        } else if knowledge_read.is_empty() {
-                            None
-                        } else {
-                            Some(knowledge_read)
-                        },
+                        knowledge_read: Some(knowledge_read),
                         knowledge_write: (!knowledge_write.is_empty()).then_some(knowledge_write),
                     },
                 };

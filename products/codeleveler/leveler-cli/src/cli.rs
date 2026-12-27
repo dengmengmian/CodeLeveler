@@ -3334,6 +3334,11 @@ mod browser_profile_command_tests {
 
 #[derive(Debug, Subcommand)]
 pub enum BotCommand {
+    /// Manage groups in the current workspace. Members are persistent Bot IDs.
+    Group {
+        #[command(subcommand)]
+        command: BotGroupCommand,
+    },
     /// List persistent Bots and their current Runtime state.
     List {
         #[arg(long)]
@@ -3367,7 +3372,7 @@ pub enum BotCommand {
         /// Allowed MCP server name (repeatable). Omitted grants no MCP.
         #[arg(long = "mcp", value_name = "NAME")]
         mcp: Vec<String>,
-        /// MindSpace read prefix, relative to the Vault (repeatable). Default `*`.
+        /// MindSpace read prefix, relative to the Vault (repeatable). Default none.
         #[arg(long = "knowledge-read", value_name = "PREFIX")]
         knowledge_read: Vec<String>,
         /// MindSpace write prefix, relative to the Vault (repeatable). Default none.
@@ -3378,6 +3383,9 @@ pub enum BotCommand {
         no_knowledge: bool,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Show one Bot by id or exact name.
     Show {
@@ -3602,6 +3610,9 @@ pub enum BotAutomationCommand {
         allow_external_side_effects: bool,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Update an automation rule under its observed version.
     Update {
@@ -3746,6 +3757,9 @@ pub enum BotAutomationCommand {
         reason: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// List recent entries of the Bot's durable event inbox.
     Events {
@@ -3755,6 +3769,104 @@ pub enum BotAutomationCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BotGroupCommand {
+    /// List local groups and versions.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a group with 2–12 distinct active Bots. Repeat --member.
+    Create {
+        name: String,
+        #[arg(long = "member", required = true, value_name = "BOT_ID")]
+        members: Vec<String>,
+        /// Reuse the same ID to retry the exact same creation.
+        #[arg(long,value_parser=clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a group, including mode, roles, member session IDs and recent handoffs.
+    Show {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the member IDs.
+    Members {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Display recent visible group messages.
+    History {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent handoffs. Use `bot worker result SENDER WORKER` for the result
+    /// or `bot worker cancel SENDER WORKER` to request cancellation.
+    Handoffs {
+        group: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open one member's group conversation. --json resolves the session without starting the TUI.
+    Chat {
+        group: String,
+        #[arg(long, value_name = "BOT_ID")]
+        member: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change group settings. Omitted fields are preserved.
+    Update {
+        group: String,
+        #[arg(long)]
+        expected_version: u64,
+        #[arg(long)]
+        name: Option<String>,
+        /// Replace membership. Repeat for every desired member.
+        #[arg(long = "member", value_name = "BOT_ID")]
+        members: Vec<String>,
+        /// Set a role, or use BOT_ID= to clear it.
+        #[arg(long = "role", value_name = "BOT_ID=TEXT")]
+        roles: Vec<String>,
+        /// Manual stops new handoffs and requests cancellation of active handoffs except user takeovers.
+        #[arg(long, value_enum)]
+        mode: Option<BotGroupModeArg>,
+        #[arg(long, value_name = "BOT_ID")]
+        leader: Option<String>,
+        /// Elapsed time threshold for a group task.
+        #[arg(long)]
+        max_duration_secs: Option<u64>,
+        /// Observed requests per group task. In-flight calls can exceed this threshold.
+        #[arg(long)]
+        max_model_requests: Option<u32>,
+        /// Observed model token threshold per group task.
+        #[arg(long)]
+        max_model_tokens: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dissolve the specified version of a group. Does not delete its Bots.
+    Dissolve {
+        group: String,
+        #[arg(long)]
+        expected_version: u64,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BotGroupModeArg {
+    Manual,
+    Collaborative,
+    Leader,
 }
 
 /// Workspace selection for `leveler bot worker create`.
@@ -3810,6 +3922,15 @@ pub enum BotTaskCommand {
         workspace: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
+        /// Require a relative file in the bound task workspace (repeatable).
+        #[arg(long = "accept-workspace-file", value_name = "PATH")]
+        workspace_files: Vec<String>,
+        /// Minimum size for each required workspace file, in bytes (default 1).
+        #[arg(long, requires = "workspace_files")]
+        min_bytes: Option<u64>,
     },
     /// Show one task with its Workers, pending items and completion record.
     Show {
@@ -3835,6 +3956,12 @@ pub enum BotTaskCommand {
         accept_json_file: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Require a relative file in the bound task workspace (repeatable).
+        #[arg(long = "accept-workspace-file", value_name = "PATH")]
+        workspace_files: Vec<String>,
+        /// Minimum size for each required workspace file, in bytes (default 1).
+        #[arg(long, requires = "workspace_files")]
+        min_bytes: Option<u64>,
     },
     /// Start a Planned task.
     Start {
@@ -3844,6 +3971,9 @@ pub enum BotTaskCommand {
         expected_version: Option<u64>,
         #[arg(long)]
         json: bool,
+        /// Bind to the Bot's own home chat, opening it through the Runtime.
+        #[arg(long)]
+        bind_home: bool,
     },
     /// Apply a typed non-terminal state transition.
     SetState {
@@ -3862,7 +3992,7 @@ pub enum BotTaskCommand {
     Complete {
         bot: String,
         task: String,
-        /// `worker:<worker_id>` or `file:<worker_id>:<relative path>` (repeatable).
+        /// worker:ID, file:ID:PATH or workspace_file:PATH (repeatable).
         #[arg(long = "evidence", value_name = "REF")]
         evidence: Vec<String>,
         /// Explicit trusted-user acceptance of manual requirements.
@@ -3934,6 +4064,9 @@ pub enum BotWorkerCommand {
         timeout_secs: Option<u64>,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Show one Worker (state, workspace, result).
     Show {
@@ -3956,6 +4089,9 @@ pub enum BotWorkerCommand {
         content: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Request Runtime cancellation of an active Worker.
     Cancel {
@@ -3963,6 +4099,9 @@ pub enum BotWorkerCommand {
         worker: String,
         #[arg(long)]
         json: bool,
+        /// Stable id for retrying this command after a lost response.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        request_id: Option<String>,
     },
     /// Bounded wait until any listed Worker settles or the timeout elapses.
     Wait {
@@ -3982,6 +4121,9 @@ pub enum BotWorkerCommand {
         release: bool,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Exclude a settled Worker from task completion requirements.
     Dismiss {
@@ -3991,6 +4133,9 @@ pub enum BotWorkerCommand {
         reason: String,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Release a Worker's host-owned workspace (refuses uncommitted/unmerged work).
     Cleanup {
@@ -4000,6 +4145,9 @@ pub enum BotWorkerCommand {
         discard_changes: bool,
         #[arg(long)]
         json: bool,
+        /// Refuse changes if the observed Worker version no longer matches.
+        #[arg(long)]
+        expected_version: Option<u64>,
     },
     /// Open the Worker's Runtime session in the interactive TUI.
     Open { bot: String, worker: String },
@@ -4025,4 +4173,75 @@ pub enum BotSoulCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod bot_group_command_tests {
+    use clap::Parser;
+    #[test]
+    fn bot_group_commands_require_target_and_version() {
+        for args in [
+            vec![
+                "create",
+                "Review",
+                "--member",
+                "alpha",
+                "--member",
+                "beta",
+                "--request-id",
+                "abc",
+            ],
+            vec!["chat", "g", "--member", "alpha"],
+            vec![
+                "update",
+                "g",
+                "--expected-version",
+                "2",
+                "--max-model-requests",
+                "8",
+                "--max-model-tokens",
+                "120000",
+                "--max-duration-secs",
+                "160",
+            ],
+            vec![
+                "update",
+                "g",
+                "--expected-version",
+                "1",
+                "--mode",
+                "leader",
+                "--leader",
+                "alpha",
+                "--role",
+                "beta=QA",
+            ],
+            vec!["dissolve", "g", "--expected-version", "4"],
+            vec!["list"],
+            vec!["members", "g"],
+            vec!["history", "g"],
+            vec!["handoffs", "g"],
+            vec!["show", "g"],
+        ] {
+            let parsed = super::Cli::try_parse_from(
+                ["leveler", "bot", "group"]
+                    .into_iter()
+                    .chain(args)
+                    .chain(["--json"]),
+            );
+            assert!(parsed.is_ok(), "{parsed:?}");
+        }
+        for args in [
+            vec!["chat", "g"],
+            vec!["update", "g", "--max-model-requests", "8"],
+            vec!["update", "g", "--name", "new"],
+            vec!["dissolve", "g"],
+            vec!["create", "Review"],
+        ] {
+            assert!(
+                super::Cli::try_parse_from(["leveler", "bot", "group"].into_iter().chain(args))
+                    .is_err()
+            );
+        }
+    }
 }
