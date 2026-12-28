@@ -27,20 +27,15 @@
     </button>
     <nav class="sidebar-panels" aria-label="全局面板">
       <button id="nav-knowledge" class="panel-row" type="button" data-panel="knowledge" aria-label="知识空间"></button>
-      <button id="nav-needs" class="panel-row" type="button" data-panel="needs"></button>
       <button id="nav-automation" class="panel-row" type="button" data-panel="automation"></button>
       <div class="bot-sections">
         <div class="bot-nav">
-          <button id="bot-fold" class="panel-row" type="button" aria-controls="bot-shortcuts"></button>
-          <button id="nav-bots" class="icon-button" type="button"></button>
-          <button id="bot-add" class="icon-button" type="button"></button>
+          <button id="bot-fold" class="panel-row" type="button" aria-controls="bot-shortcuts nav-bots"></button>
+          <button id="nav-needs" class="bot-mini warn" type="button" hidden></button>
+          <button id="bot-add" class="icon-button" type="button" aria-haspopup="menu"></button>
         </div>
         <div id="bot-shortcuts"></div>
-        <div class="bot-nav">
-          <button id="group-fold" class="panel-row" type="button" aria-controls="group-shortcuts"></button>
-          <button id="group-add" class="icon-button" type="button"></button>
-        </div>
-        <div id="group-shortcuts"></div>
+        <button id="nav-bots" class="bot-show-all" type="button" aria-haspopup="dialog" hidden></button>
       </div>
     </nav>
     <div class="sidebar-workspaces">

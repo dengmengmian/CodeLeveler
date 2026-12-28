@@ -28,8 +28,12 @@ try {
         state: 'completed', workspace: { kind: 'worktree', state: 'ready', path: '/work' }, session_id: 'worker',
         result: { attempt: 1, worker_id: 'w', task_id: 't', modified_files: ['test.md'] } }],
     };
-    const bot = { id: 'a', description: '', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: { workspace: '/workspace', permission_mode: 'full_access' } };
-    const other = { ...bot, id: 'b', name: 'Bravo', config: { workspace: '/other' }, pending: [{ state: 'pending', session_id: 'approval', kind: 'approval' }] };
+    const bot = { id: 'a', attention: [], description: '', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: {
+      workspace: '/workspace', permission_mode: 'full_access', model: { model: 'Writer 3', provider: 'Example' },
+      allowed_tools: ['read_file'], allowed_skills: ['Review <report>'], allowed_mcp: ['calendar-' + 'x'.repeat(120)],
+      knowledge_read: ['*'], knowledge_write: ['Notes/'],
+    } };
+    const other = { ...bot, id: 'b', name: 'Bravo', config: { workspace: '/other' }, attention: [{ key: 'ask', session_id: 'approval', kind: 'approval', summary: 'Review', created_at: '2026-01-01T00:00:00Z' }] };
     const api = {
       async listModels() { return { models: [], bot_tools: [] }; },
       async skillCatalog() { return { skills: [] }; },
@@ -56,6 +60,12 @@ try {
         if (request.type === 'set_soul') return { bot };
         if (request.type === 'task_list') return { tasks: request.bot_ref === 'a' ? [task] : [] };
         if (request.type === 'task_get' || request.type === 'task_create') return { task };
+        if (request.type === 'automation_update' && window.grantConflict) {
+          window.grantConflict = false;
+          bot.config_version = 7;
+          bot.config.knowledge_write = ['*'];
+          return { type: 'error', code: 'conflict', current_version: bot.config_version };
+        }
         if (request.type === 'automation_list') return { automations: [{ id: 'r', name: 'report', version: 2, trigger: { kind: 'schedule', trigger: { kind: 'daily', time: '08:30' } }, budget: { max_model_requests: 40, max_duration_secs: 900, max_model_tokens: 1500000 }, prompt: 'Create report', enabled: true, state: 'needs_grant', grant_valid: false }] };
         if (request.type === 'automation_runs') return { runs: [] };
         return {};
@@ -92,12 +102,32 @@ try {
   await page.evaluate(() => document.querySelector('#rightbar').replaceChildren());
   await view('automations');
   assert.match(await page.locator('.bot-detail').innerText(), /08:30/);
+  const checkScope = async (root, version, write) => {
+    const scope = page.locator(root + ' .bot-scope');
+    const text = await scope.innerText();
+    for (const value of ['Writer 3', 'Bot configuration v' + version, '/workspace', 'Full', 'Example', 'read_file',
+      'Review <report>', 'calendar-' + 'x'.repeat(120), 'Entire MindSpace', write]) {
+      assert.ok(text.includes(value), 'Missing scope value ' + value);
+    }
+    const fields = await scope.locator('.bot-kv > b').allTextContents();
+    assert.equal(fields.length, 8);
+    assert.deepEqual(fields.slice(-2), ['Entire MindSpace', write]);
+    assert.equal(await scope.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    assert.equal(await page.locator(root).evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  };
+  await page.setViewportSize({ width: 420, height: 690 });
+  await checkScope('.bot-detail', 1, 'Notes/');
   await action('rule-grant').click();
+  const confirmation = await page.locator('dialog.confirm-modal .confirm-body').innerText();
+  assert.match(confirmation, /Bot configuration v1/);
+  assert.match(confirmation, /Rule v2/);
   await page.locator('dialog.confirm-modal .button.primary').click();
   const grant = await request('automation_update');
   assert.equal(grant?.expected_version, 2);
-  assert.deepEqual(grant.update, { grant_unattended: true, allow_external_side_effects: true });
+  assert.deepEqual(grant.update, { expected_bot_version: 1, grant_unattended: true, allow_external_side_effects: true });
   await action('new-rule').click();
+  await checkScope('.bot-modal', 1, 'Notes/');
+  await page.setViewportSize({ width: 920, height: 690 });
   await field('ruleName').fill('Scheduled report');
   await field('rulePrompt').fill('Create report');
   await field('ruleKind').selectOption('weekly');
@@ -111,6 +141,28 @@ try {
   const rule = (await request('automation_create')).create;
   assert.deepEqual(rule.trigger, { kind: 'schedule', trigger: { kind: 'weekly', time: '09:45', weekdays: 'mon,fri' } });
   assert.equal(rule.budget.max_model_tokens, 45000);
+  assert.equal(rule.expected_bot_version, 1);
+  await action('edit-rule').click();
+  await checkScope('.bot-modal', 1, 'Notes/');
+  await field('ruleName').fill('Updated report');
+  await field('ruleGrant').check();
+  await field('ruleExternal').check();
+  await page.evaluate(() => { window.grantConflict = true; });
+  await action('create-rule').click();
+  await page.locator('.bot-modal [role="alert"]').waitFor();
+  assert.equal((await request('automation_update')).update.expected_bot_version, 1);
+  assert.equal(await field('ruleName').inputValue(), 'Updated report');
+  await checkScope('.bot-modal', 7, 'Entire MindSpace');
+  assert.equal(await field('ruleGrant').isChecked(), false);
+  assert.equal(await field('ruleExternal').isChecked(), false);
+  await field('ruleGrant').check();
+  await field('ruleExternal').check();
+  await action('create-rule').click();
+  const scheduled = await request('automation_update');
+  assert.equal(scheduled.expected_version, 2);
+  assert.equal(scheduled.update.name, 'Updated report');
+  assert.equal(scheduled.update.expected_bot_version, 7);
+  assert.equal(scheduled.update.grant_unattended, true);
   await action('edit-rule').click();
   await field('ruleKind').selectOption('event');
   assert.equal(await field('ruleGrant').count(), 0);
@@ -119,6 +171,7 @@ try {
   const edited = await request('automation_update');
   assert.equal(edited.expected_version, 2);
   assert.equal(edited.update.allow_external_side_effects, false);
+  assert.equal(edited.update.expected_bot_version, undefined);
   assert.deepEqual(edited.update.trigger, { kind: 'event', rule: { kinds: ['interaction_resolved'] } });
   await page.evaluate(() => { window.lost = true; });
   await action('rule-trigger').click();
@@ -136,14 +189,14 @@ try {
   await page.getByText('Latest', { exact: true }).first().waitFor();
   assert.equal(await field('name').inputValue(), 'My draft');
   await action('save-config').click();
-  assert.equal((await request('update')).expected_version, 1);
+  assert.equal((await request('update')).expected_version, 7);
   await field('soul').fill('blocked test draft');
   await action('save-soul').click();
   assert.equal(await request('set_soul'), undefined);
   assert.equal(await field('soul').inputValue(), 'blocked test draft');
   await field('soul').fill('new instructions');
   await action('save-soul').click();
-  assert.equal((await request('set_soul')).expected_version, 2);
+  assert.equal((await request('set_soul')).expected_version, 8);
   await view('tasks');
   await field('search').fill('unknown project');
   assert.equal(await action('open-task').count(), 0);
@@ -208,7 +261,7 @@ try {
   assert.equal(await page.locator('.bot-page').count(), 0);
   assert.equal(await page.evaluate(() => window.subscribed), false);
   assert.deepEqual(errors, []);
-  console.log('Bots projection passed: schedule wire, event edit, lost response, draft CAS, Worker search, evidence, pending owner, disconnect and stale responses.');
+  console.log('Bots projection passed: schedule wire, narrow grant scope, grant conflict, event edit, lost response, draft CAS, Worker search, evidence, pending owner, disconnect and stale responses.');
 } finally {
   await browser.close();
 }

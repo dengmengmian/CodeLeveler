@@ -69,4 +69,121 @@ test('Global automation creation can retry when the initial Bot list fails', asy
   offline = false;
   await page.refresh();
   assert.match(host.innerHTML, /data-bot-act="create-rule"/);
+  assert.match(host.innerHTML, /Use default model/);
+  assert.match(host.innerHTML, /MindSpace write<\/span><b>None/);
+  assert.doesNotMatch(host.innerHTML, /vundefined|\[object Object\]/);
+});
+
+test('Inbox opens the exact task or session for automated work and hides private projection data', async t => {
+  const { createBotsPage } = await import('../src/bots.mjs');
+  globalThis.document = { activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const host = {
+    addEventListener() {}, removeEventListener() {}, replaceChildren() {},
+    contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+  };
+  const work = { automation_id: 'rule', task_id: 'task', group_id: 'team', task_title: 'Validate changes', worker_id: 'child' };
+  const bot = { id, name: 'Member', accessible_here: true, config: { workspace: '/fixture' }, attention: [
+    { ...work, key: 'a', kind: 'approval', session_id: 'chat', summary: '{"actor_id":"private"}' },
+    { ...work, key: 'b', kind: 'worker', summary: 'Review changes', worker_title: 'bworker_' + id },
+    { key: 'c', kind: 'grant', summary: 'Every morning', automation_id: 'rule' },
+  ] };
+  const other = { ...bot, id: 'other', name: 'Other workspace', accessible_here: false,
+    attention: [{ key: 'other', kind: 'grant', summary: 'Private automation' }] };
+  const page = createBotsPage({
+    locale: () => 'en', source: () => 'fixture', sharedSubscription: true, groupName: () => 'Review team',
+    api: { onEvent() {}, async bots() { return { bots: [other, bot] }; } },
+  });
+  t.after(() => page.close());
+  await page.open(host, { view: 'needs' });
+  const html = host.innerHTML;
+  assert.equal(html.match(/data-bot-act="select-bot-task"[^>]*data-id="task"[^>]*data-worker="child"[^>]*data-group="team"/g)?.length, 2);
+  assert.match(html, /data-bot-act="open-session"[^>]*data-session="chat"/);
+  assert.match(html, /data-bot-act="select-bot-rule"[^>]*data-id="rule"/);
+  assert.match(html, /Review team · Member · fixture · Validate changes/);
+  assert.doesNotMatch(html, /actor_id|bworker_|Private automation|Other workspace/);
+  await page.open(host, { view: 'needs', attentionOwner: 'team' });
+  assert.match(host.innerHTML, /Review changes/);
+  assert.doesNotMatch(host.innerHTML, /Every morning/);
+});
+
+test('Inbox waits for both channels and a fresh list, discarding pre-disconnect reads', async t => {
+  const { createBotsPage } = await import('../src/bots.mjs');
+  globalThis.document = { activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  let notify, action, read;
+  const host = {
+    addEventListener() {}, removeEventListener() {}, replaceChildren() {},
+    contains: () => false, querySelector: () => null,
+    querySelectorAll: selector => selector === '[data-bot-act]' ? [action] : [],
+    set innerHTML(value) { this.html = value; action = { dataset: { botAct: 'open-session' }, disabled: false }; },
+  };
+  const result = summary => ({ bots: [{ id, name: 'Member', accessible_here: true, config: { workspace: '/fixture' },
+    attention: [{ key: 'approval', kind: 'approval', session_id: 'chat', summary }] }] });
+  const page = createBotsPage({
+    locale: () => 'en', source: () => 'fixture', sharedSubscription: true,
+    api: { onEvent(handler) { notify = handler; }, bots() { return read(); } },
+  });
+  t.after(() => page.close());
+  const connection = (runtime, state = 'connected') => notify({ event: 'connection', state, runtime: { state: runtime } });
+  const stream = reason => notify({ event: 'bots_changed', data: { reason } });
+  read = () => result('Original');
+  await page.open(host, { view: 'needs' });
+  assert.equal(action.disabled, false);
+  const stale = Promise.withResolvers();
+  read = () => stale.promise;
+  const old = page.refresh();
+  connection('reconnecting');
+  assert.equal(action.disabled, true);
+  assert.match(host.html, /Disconnected/);
+  stale.resolve(result('Stale'));
+  await old;
+  assert.doesNotMatch(host.html, /Stale/);
+  assert.equal(action.disabled, true);
+  for (const state of ['closed', 'failed', 'restore_failed']) {
+    connection('ready', state);
+    assert.equal(action.disabled, true, state);
+  }
+  let calls = 0;
+  const fresh = Promise.withResolvers();
+  read = () => { ++calls; return fresh.promise; };
+  stream('disconnected');
+  connection('ready');
+  await page.refresh();
+  assert.equal(calls, 0);
+  connection('handshaking');
+  stream('resync');
+  await page.refresh();
+  assert.equal(calls, 0);
+  connection('ready');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.equal(action.disabled, true);
+  fresh.reject(new Error('List failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(host.html, /List failed/);
+  assert.equal(action.disabled, true);
+  read = () => result('Fresh');
+  await page.refresh();
+  assert.match(host.html, /Fresh/);
+  assert.doesNotMatch(host.html, /Disconnected/);
+  assert.equal(action.disabled, false);
+  for (const [runtime, bridge] of [['unavailable'], ['restore_failed'], ['incompatible'], ['ready', 'closed'], ['ready', 'failed'], ['ready', 'restore_failed']]) {
+    connection(runtime, bridge);
+    assert.equal(action.disabled, true, bridge || runtime);
+    connection('ready');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(action.disabled, false);
+  }
+  const firstList = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  read = () => { started.resolve(); return firstList.promise; };
+  const opening = page.open(host, { view: 'needs' });
+  await started.promise;
+  connection('unavailable');
+  firstList.resolve(result('Old startup snapshot'));
+  await opening;
+  assert.match(host.html, /Disconnected/);
+  assert.match(host.html, /close-bots/);
+  assert.doesNotMatch(host.html, /Old startup snapshot|Nothing needs your attention/);
 });

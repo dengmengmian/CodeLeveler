@@ -66,14 +66,44 @@ test('an unbudgeted task reports real usage without fabricated limits or exotic 
   assert.match(format, /exhausted: duration/);
 });
 
-test('each section preserves pinned ordering without starving the other or the project tree', async () => {
+test('one mixed shortcut budget preserves pins and recent order when status changes', async () => {
   const { shortcutSections } = await import('../src/bot-sidebar.mjs');
   const many = Array.from({length: 20}, (_, i) => create(String(i), '2026'));
-  const sections = shortcutSections(many, [group], {pins:['18','team'], recent:['4']});
-  assert.deepEqual(sections.bots.slice(0,2).map(b => b.id), ['18','4']);
-  assert.equal(sections.bots.length, 4);
-  assert.deepEqual(sections.groups, [group]);
-  assert.equal(sections.botCount, 20);
+  const prefs = {pins:['team','18'], recent:['4','team']};
+  const shortcuts = shortcutSections(many, [group], prefs);
+  assert.deepEqual(shortcuts.items.map(b => b.id), ['team','18','4','0','1','2']);
+  assert.equal(shortcuts.total, 21);
+  const changed = many.map(b => ({...b, runtime_state:'running', updated_at:'2027'}));
+  assert.deepEqual(shortcutSections(changed, [group], prefs).items.map(b => b.id), shortcuts.items.map(b => b.id));
+  assert.equal(shortcutSections([], [], prefs).total, 0);
+});
+
+test('a mixed directory counts the complete Host projection once with exclusive ownership', async () => {
+  const { attentionIndex } = await import('../src/bot-sidebar.mjs');
+  const item = { key:'approval-1', kind:'approval', group_id:'team', member_id:'two', task_id:'task' };
+  const solo = { key:'grant-1', kind:'grant', automation_id:'rule' };
+  const index = attentionIndex([
+    { ...first, attention:[item, {...item, key:'approval-2'}, solo] },
+    { ...second, attention:[item], pending:[{state:'pending'}] },
+    { ...first, id:'hidden', accessible_here:false, attention:[{key:'not-visible'}] },
+  ]);
+  assert.equal(index.complete, true);
+  assert.equal(index.rows.length, 3);
+  assert.equal(index.counts.get('team'), 2);
+  assert.equal(index.counts.get('one'), 1);
+  assert.equal(index.counts.has('two'), false);
+  assert.equal(index.counts.has('hidden'), false);
+  assert.equal(index.rows[0].bot.id, 'one');
+});
+
+test('missing projections stay unknown and cannot be guessed from unrelated history', async () => {
+  const { attentionIndex } = await import('../src/bot-sidebar.mjs');
+  const current = { ...first, attention:[], pending:[{state:'pending'}] };
+  assert.equal(attentionIndex([current]).complete, true);
+  assert.equal(attentionIndex([current]).rows.length, 0);
+  assert.equal(attentionIndex([current, second]).complete, false);
+  assert.equal(attentionIndex([current, {...second, accessible_here:false}]).complete, true);
+  assert.equal(attentionIndex([{ ...first, attention:[{summary:'No identity'}] }]).complete, false);
 });
 
 test('transfer offers only active same-project recipients, including eligible groups', async () => {

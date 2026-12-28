@@ -300,7 +300,7 @@ const botNav = botSidebar({
 const botsPage = createBotsPage({
   sharedSubscription: true, entryName: botNav.entryName,
   openTasks: openBotTasks, isGroupSession: botNav.isGroupSession,
-  onAttention: botNav.setAttention,
+  groupName: botNav.groupName,
   async archiveSession(id, archived) {
     const source = botNav.source() || currentSource;
     const index = await api.listTasks({ include_archived: true });
@@ -15276,7 +15276,7 @@ function openPage(kind, route) {
   host.classList.toggle('bot-entry', kind === 'bots');
   if (kind === 'automation') openSchedulesPage();
   if (kind === 'bots') {
-    for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === (route?.view === 'needs' ? 'needs' : route?.view === 'automations' ? 'automation' : 'bots') ? 'page' : 'false');
+    for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === (route?.view === 'automations' ? 'automation' : 'bots') ? 'page' : 'false');
     void botsPage.open(host, route);
   } else {
     renderEntryPage();
@@ -18334,7 +18334,6 @@ function boot() {
   $('sidebar-toggle').addEventListener('click', toggleSidebar);
   $('leading-toggle').addEventListener('click', toggleSidebar);
   $('nav-automation').addEventListener('click', () => openPage('automation'));
-  $('nav-needs').addEventListener('click', () => openPage('bots', { view: 'needs' }));
   $('nav-knowledge').addEventListener('click', () => openPage('knowledge'));
   $('session-search').addEventListener('click', openSidebarSearch);
   $('view-options').addEventListener('click', event => openViewOptions(event.currentTarget));

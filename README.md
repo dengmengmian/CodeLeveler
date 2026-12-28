@@ -59,17 +59,21 @@ Try asking “Find the test entry points for this project and run the smallest r
 
 ## Persistent Bots
 
-Open **My Bots** on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
+Open **Bots** on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
 
-On Desktop, choose a project and click **+** next to **My Bots**. Create a general assistant or describe its role in one sentence. Chat opens immediately. Use the header for tasks, history and settings. In an ordinary chat, use **Hand off to a Bot** to preview text, append it to the destination draft and send it when ready.
+On Desktop, choose a project and click **+** next to **Bots**, then select **New Bot**. Create a general assistant or describe its role in one sentence. Chat opens immediately. Use the header for tasks, history and settings. In an ordinary chat, use **Hand off to a Bot** to preview text, append it to the destination draft and send it when ready.
 
-In the terminal, enter `/bots`, press `c`, then press Enter to create a general assistant and start chatting. You can also describe its role, use Tab to edit its name or press F2 for advanced options. Select a Bot and press Enter to chat, `e` to edit settings or `s` to edit SOUL separately. Space opens the picker for a configurable choice. The initial description becomes part of SOUL. Later description edits preserve existing instructions.
+Bots and groups share one list. Pin either type, or open **View all** to search and filter. The number beside **Bots** opens pending items across accessible entries, including hidden shortcuts. A row's number shows only its items. Approvals and questions open in the original chat.
 
-In `/bots`, press `t` for tasks, `w` for Workers, `!` for a pending conversation or `A` for automations. You can also enter `/bot-tasks`, `/bot-workers` or `/bot-automations` with an optional name or ID. Omit the argument to use the current Bot or choose one from an ordinary session. To renew a schedule grant, review the unattended actions and external effects before pressing `y`. Esc cancels.
+In the terminal, enter `/bots`. Use `N` to choose what to create, `/` to search, `f` to filter and `I` to see all pending items. For quick creation, press `c`, then press Enter to create a general assistant and start chatting. You can also describe its role, use Tab to edit its name or press F2 for advanced options. Select a Bot and press Enter to chat, `e` to edit settings or `s` to edit SOUL separately. Space opens the picker for a configurable choice. The initial description becomes part of SOUL. Later description edits preserve existing instructions.
+
+In `/bots`, press `t` for tasks, `w` for Workers, `!` for the selected entry’s pending items or `A` for automations. You can also enter `/bot-tasks`, `/bot-workers` or `/bot-automations` with an optional name or ID. Omit the argument to use the current Bot or choose one from an ordinary session. To renew a schedule grant, review the unattended actions and external effects before pressing `y`. Esc cancels.
+
+Before granting unattended execution, review the Bot’s settings. Scripts can pass the `config_version` from `leveler bot show <BOT> --json` as `--expected-bot-version` to `leveler bot automation create`, `update` or `grant`. Use the stable Bot ID. If the version has changed, review the current permissions before trying again. If omitted, grants use the version the command reads at startup.
 
 For scripts, use `leveler bot create "Reviewer" --description "Check for missing tests and regressions" --json`. All three clients rely on the project Host for the default model, request-approval permissions and tool scope. Use the returned ID to distinguish Bots with the same name.
 
-Use **+** next to **Groups** to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
+Choose **Bots → + → Create group** to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
 
 Groups start in manual mode. Open group settings to assign responsibilities or use Bot descriptions. Collaborative mode lets members delegate tasks. Leader mode limits delegation to one chosen member. Routing uses persistent member IDs and stays in the group. The originating task owns the isolated Worker, which uses the selected member’s role and model and the intersection of both Bots’ permissions. Supply a committed revision for code review. Local edits do not automatically reach the Worker. Verify task evidence after the Worker finishes.
 

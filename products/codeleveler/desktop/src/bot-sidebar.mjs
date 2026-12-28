@@ -8,7 +8,13 @@ function preferences() {
   let value;
   try { value = JSON.parse(localStorage.getItem(prefsKey)); } catch { /* optional view state */ }
   const ids = list => Array.isArray(list) ? [...new Set(list.filter(id => typeof id === 'string'))] : [];
-  return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true, groupsFolded: value?.groupsFolded ?? value?.folded === true };
+  return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true };
+}
+
+export function botConnectionBlocked(frame) {
+  const reason = frame.data?.reason || frame.state;
+  return ['disconnected', 'reconnecting', 'connecting', 'restore_failed', 'failed', 'closed'].includes(reason)
+    || (frame.event === 'connection' && RUNTIME_BLOCKING_STATES.includes(frame.runtime?.state));
 }
 
 export function orderedEntries(bots, groups, { pins, recent }) {
@@ -41,9 +47,27 @@ export function directoryLabels(entries) {
 
 export function shortcutSections(bots, groups, prefs) {
   const items = orderedEntries(bots, groups, prefs);
-  const personal = items.filter(entry => !entry.members);
-  const teams = items.filter(entry => entry.members);
-  return { bots: personal.slice(0, 4), groups: teams.slice(0, 3), botCount: personal.length, groupCount: teams.length };
+  return { items: items.slice(0, 6), total: items.length };
+}
+
+// Host supplies eligibility, group attribution and stable keys. Never infer an
+// action from a status, a member name or an old Bot's interaction history.
+export function attentionIndex(bots) {
+  const rows = [], counts = new Map(), seen = new Set();
+  let complete = true;
+  for (const bot of bots) {
+    if (!bot.accessible_here) continue;
+    if (!Array.isArray(bot.attention)) { complete = false; continue; }
+    for (const item of bot.attention) {
+      if (!item?.key) { complete = false; continue; }
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      const owner = item.group_id || bot.id;
+      rows.push({ ...item, bot, owner });
+      counts.set(owner, (counts.get(owner) || 0) + 1);
+    }
+  }
+  return { rows, counts, complete };
 }
 
 export function sessionInSource(rows, id, source) {
@@ -111,13 +135,15 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   let choice;
   let bots = [], groups = [], transcript = null, selected = null;
   let epoch = 0, navigating = 0, refreshTimer, connected = false, sessionId;
-  let liveDialog, listRender, requestVersion = 0, attentionCount;
+  let liveDialog, listRender, requestVersion = 0;
+  let attention = attentionIndex([]);
   const membersById = new Map();
   let label = directoryLabels([]);
   const bot = id => membersById.get(id);
   const display = id => bot(id) ? label(bot(id)) : ui('已移除', 'Removed');
   function setDirectory(items, teams) {
     bots = items;
+    attention = attentionIndex(items);
     groups = teams;
     membersById.clear();
     for (const item of items) membersById.set(item.id, item);
@@ -228,6 +254,9 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       },
     }];
     if (entry.members) {
+      const member = entry.leader || entry.members.find(id => bot(id)?.lifecycle === 'active');
+      items.push({ label: ui('群组任务', 'Group tasks'), icon: 'list', disabled: !member,
+        onSelect: () => manage({ selectedBot: member, groupId: entry.id, view: 'tasks' }) });
       items.push({ label: ui('群组设置', 'Group settings'), icon: 'settings', onSelect: () => edit(entry) });
       items.push({ label: ui('解散群组', 'Dissolve group'), danger: true, onSelect: async () => {
         if (!await confirmDialog({
@@ -257,11 +286,13 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   function row(entry, dialog, existing) {
     const wrapper = existing || el('div', 'bot-quick-row');
     wrapper.dataset.entryId = entry.id;
+    wrapper.dataset.entryType = entry.members ? 'group' : 'bot';
     const button = wrapper.firstElementChild || el('button', 'bot-quick');
     button.type = 'button';
     const name = label(entry);
     button.dataset.tooltip = name;
     button.setAttribute('aria-label', name);
+    button.setAttribute('aria-description', entry.members ? ui('群组', 'Group') : 'Bot');
     if (entry.id === selected) wrapper.setAttribute('aria-current', 'true');
     else wrapper.removeAttribute('aria-current');
     const contents = [avatar(entry), el('span', 'bot-quick-name', name)];
@@ -274,12 +305,8 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const members = entry.members ? entry.members.map(bot).filter(Boolean) : [entry];
     const sessions = new Set(entry.members ? Object.values(entry.sessions) : groups.flatMap(g => Object.values(g.sessions)));
     const matches = sid => entry.members ? sessions.has(sid) : !sessions.has(sid);
-    const pending = members.flatMap(b => b.pending || []).filter(n => n.state === 'pending' && matches(n.session_id)).length;
-    if (pending) {
-      const badge = el('span', 'bot-mini warn', String(pending));
-      badge.setAttribute('aria-label', ui('待处理 ', 'Pending ') + pending);
-      contents.push(badge);
-    } else if (members.some(b => b.sessions?.some(s => matches(s.session_id) && s.runtime_state === 'running'))) {
+    const pending = attention.counts.get(entry.id);
+    if (!pending && members.some(b => b.sessions?.some(s => matches(s.session_id) && s.runtime_state === 'running'))) {
       const dot = el('span', 'bot-dot working');
       dot.setAttribute('aria-label', ui('工作中', 'Working'));
       contents.push(dot);
@@ -291,6 +318,16 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       wrapper.append(button);
       wrapper.append(iconButton('more', ui('更多操作', 'More'), { size: 14 }));
     }
+    let badge = wrapper.querySelector('.bot-mini');
+    if (pending) {
+      if (!badge) {
+        badge = el('button', 'bot-mini warn');
+        badge.type = 'button';
+        wrapper.insertBefore(badge, wrapper.lastElementChild);
+      }
+      setBadge(badge, pending, name);
+      badge.onclick = () => { dialog?.close(); manage({ view: 'needs', attentionOwner: entry.id }); };
+    } else badge?.remove();
     const more = () => {
       const rect = wrapper.getBoundingClientRect();
       dialog?.close();
@@ -304,45 +341,51 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     return wrapper;
   }
 
+  function setBadge(button, count, name) {
+    const value = count == null ? '?' : String(count);
+    const purpose = count == null ? ui('待处理数量暂不可用', 'Pending count unavailable')
+      : ui('待我处理 ', 'Needs you ') + value;
+    button.dataset.count = count == null ? 'unknown' : value;
+    button.dataset.tooltip = name + ' · ' + purpose;
+    button.setAttribute('aria-label', button.dataset.tooltip);
+    if (button.textContent !== value) button.textContent = value;
+  }
+
   function draw() {
-    for (const [id, label] of [['nav-bots', ui('查看全部', 'View all')], ['bot-add', ui('创建 Bot', 'Create Bot')], ['group-add', ui('创建群组', 'Create group')]]) {
-      $(id).dataset.tooltip = label;
-      $(id).setAttribute('aria-label', label);
+    const fold = $('bot-fold');
+    if (fold.getAttribute('aria-expanded') !== String(!prefs.folded)) {
+      fold.setAttribute('aria-expanded', String(!prefs.folded));
+      fold.replaceChildren(iconNode('bot'), el('span', '', 'Bots'), iconNode(prefs.folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
     }
-    const pending = attentionCount ?? bots.filter(b => b.accessible_here).flatMap(b => b.pending || []).filter(n => n.state === 'pending').length;
+    fold.dataset.locale = locale();
+    fold.dataset.tooltip = prefs.folded ? ui('展开 Bots', 'Expand Bots') : ui('折叠 Bots', 'Collapse Bots');
+    const add = $('bot-add');
+    add.dataset.tooltip = ui('新建 Bot 或群组', 'New Bot or group');
+    add.setAttribute('aria-label', add.dataset.tooltip);
     const inbox = $('nav-needs');
-    const label = ui('待我处理', 'Needs you');
-    inbox.dataset.tooltip = attentionCount == null ? ui('打开查看全部事项，数字为实时会话请求', 'Open all items. Count shows live session requests.') : label;
-    if (inbox.dataset.count !== String(pending) || inbox.dataset.label !== label) {
-      inbox.dataset.count = String(pending);
-      inbox.dataset.label = label;
-      inbox.replaceChildren(iconNode('inbox'), el('span', '', label));
-      if (pending) inbox.append(el('span', 'bot-mini warn', String(pending)));
-    }
-    const sections = shortcutSections(bots, groups, { pins: prefs.pins, recent: shortcutRecent });
-    drawSection('bot', ui('我的 Bot', 'My Bots'), prefs.folded, sections.bots, sections.botCount);
-    drawSection('group', ui('群组', 'Groups'), prefs.groupsFolded, sections.groups, sections.groupCount);
+    const pending = connected && attention.complete ? attention.rows.length : null;
+    setBadge(inbox, pending, 'Bots');
+    inbox.hidden = pending === 0;
+    inbox.disabled = !connected;
+    const { items } = shortcutSections(bots, groups, { pins: prefs.pins, recent: shortcutRecent });
+    quick.hidden = prefs.folded;
+    const existing = new Map([...quick.children].map(node => [node.dataset.entryId, node]));
+    const rows = items.map(entry => row(entry, null, existing.get(entry.id)));
+    if (rows.length !== quick.children.length || rows.some((node, i) => node !== quick.children[i])) quick.replaceChildren(...rows);
+    const more = $('nav-bots');
+    const total = bots.length + groups.length;
+    more.hidden = prefs.folded || !total;
+    const text = ui('查看全部', 'View all') + ' (' + total + ')';
+    if (more.textContent !== text) more.textContent = text;
     listRender?.();
   }
 
-  function drawSection(id, label, folded, entries, count) {
-    const fold = $(id + '-fold');
-    if (fold.getAttribute('aria-expanded') !== String(!folded) || fold.dataset.label !== label) {
-      fold.dataset.label = label;
-      fold.setAttribute('aria-expanded', String(!folded));
-      fold.replaceChildren(iconNode(id === 'bot' ? 'bot' : 'network'), el('span', '', label), iconNode(folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
-    }
-    const box = $(id + '-shortcuts');
-    box.hidden = folded;
-    const existing = new Map([...box.children].map(node => [node.dataset.entryId, node]));
-    const rows = entries.map(entry => row(entry, null, existing.get(entry.id)));
-    if (count > rows.length) {
-      const more = box.querySelector('.bot-show-all') || el('button', 'bot-show-all');
-      more.textContent = ui('查看全部', 'View all') + ' (' + count + ')';
-      more.onclick = () => showAll(id === 'bot' ? 1 : 2);
-      rows.push(more);
-    }
-    if (rows.length !== box.children.length || rows.some((node, i) => node !== box.children[i])) box.replaceChildren(...rows);
+  function createMenu(anchor, dialog) {
+    const select = fn => () => { dialog?.close(); fn(); };
+    openMenu({ anchor, width: 190, items: [
+      { label: ui('新建 Bot', 'New Bot'), icon: 'bot', onSelect: select(() => manage({ modal: { type: 'new-bot' } })) },
+      { label: ui('创建群组', 'Create group'), icon: 'network', onSelect: select(() => edit(null)) },
+    ] });
   }
 
   function dialogBox(id, title) {
@@ -368,7 +411,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     document.body.append(dialog);
     return dialog;
   }
-  function showAll(kind = 0) {
+  function showAll() {
     const dialog = dialogBox('bot-directory', 'Bots');
     const search = el('input');
     search.type = 'search';
@@ -376,22 +419,27 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     search.setAttribute('aria-label', search.placeholder);
     const filter = el('select');
     filter.setAttribute('aria-label', ui('类型', 'Type'));
-    for (const label of [ui('全部', 'All'), 'Bot', ui('群组', 'Groups'), ui('已暂停', 'Paused'), ui('其他项目', 'Other projects'), ui('已归档', 'Archived')]) filter.append(el('option', '', label));
-    filter.selectedIndex = kind;
+    for (const label of [ui('全部', 'All'), 'Bot', ui('群组', 'Groups'), ui('已暂停', 'Paused'), ui('其他项目', 'Other projects'), ui('已归档', 'Archived'), ui('待我处理', 'Needs you')]) filter.append(el('option', '', label));
     const list = el('div', 'bot-sheet-list');
     const bar = el('div', 'bot-nav');
     bar.append(search, filter);
     const add = el('button', 'button secondary small', ui('新建', 'New'));
-    add.onclick = () => { dialog.close(); if (filter.selectedIndex === 2) edit(null); else manage({ modal: { type: 'new-bot' } }); };
+    add.setAttribute('aria-haspopup', 'menu');
+    add.onclick = () => createMenu(add, dialog);
     bar.append(add);
-    dialog.append(bar, list);
+    const history = el('button', 'button secondary small bot-attention-history', ui('待处理与历史记录', 'Needs you and history'));
+    history.onclick = () => { dialog.close(); manage({ view: 'needs' }); };
+    dialog.append(bar, list, history);
     listRender = () => {
       const q = search.value.trim().toLowerCase();
       const matches = entries().concat(bots.filter(b => !b.accessible_here || b.lifecycle === 'archived')).filter(item =>
-        [true, !item.members, !!item.members, item.lifecycle === 'paused', !item.members && !item.accessible_here, item.lifecycle === 'archived'][filter.selectedIndex] &&
+        [true, !item.members, !!item.members, item.lifecycle === 'paused', !item.members && !item.accessible_here, item.lifecycle === 'archived', attention.counts.has(item.id)][filter.selectedIndex] &&
         [item.name, item.description, item.config?.workspace, ...Object.values(item.roles || {})].join(' ').toLowerCase().includes(q));
-      list.replaceChildren(...matches.map(item => row(item, dialog)));
-      if (!matches.length) list.textContent = ui('没有匹配项', 'No matches');
+      const existing = new Map([...list.children].map(node => [node.dataset.entryId, node]));
+      const rows = matches.map(item => row(item, dialog, existing.get(item.id)));
+      if (!rows.length || rows.length !== list.children.length || rows.some((node, i) => node !== list.children[i])) list.replaceChildren(...rows);
+      if (!matches.length) list.textContent = filter.selectedIndex === 6 && !attention.complete
+        ? ui('暂时无法读取全部事项。', 'Some items are unavailable.') : ui('没有匹配项', 'No matches');
     };
     search.oninput = filter.onchange = listRender;
     listRender();
@@ -428,6 +476,16 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       line.append(role);
       list.append(line);
       members.set(item.id, { check, role });
+    }
+    if (!group && members.size < 2) {
+      const explain = el('p', 'bot-muted', ui('创建群组需要至少两个同项目的可用 Bot。请先新建 Bot 或恢复已暂停的成员。',
+        'A group needs at least two active Bots in this project. Create a Bot or resume a paused member first.'));
+      const create = el('button', 'button primary bot-create-member', ui('新建 Bot', 'New Bot'));
+      create.onclick = () => { dialog.close(); manage({ modal: { type: 'new-bot' } }); };
+      dialog.append(explain, create);
+      dialog.showModal();
+      create.focus();
+      return;
     }
     const mode = el('select'), leader = el('select');
     mode.setAttribute('aria-label', ui('协作模式', 'Mode'));
@@ -532,7 +590,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         }) : { group: target };
         if (!dialog.open) return;
         dialog.close();
-        prefs.groupsFolded = false; save();
+        prefs.folded = false; save();
         await refresh();
         if (!group) await visit(result.group);
       } catch (e) {
@@ -578,7 +636,6 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     ++epoch; ++requestVersion; ++navigating;
     clearTimeout(refreshTimer);
     connected = false;
-    attentionCount = undefined;
     selected = null;
     resetSearch();
     choice = null;
@@ -589,7 +646,6 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     setDirectory([], []);
     transcript = null;
     syncTasks({});
-    $('group-shortcuts').replaceChildren();
     draw();
     quick.replaceChildren();
     $('group-recipient').hidden = true;
@@ -600,10 +656,9 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   }
   function invalidate(frame) {
     const reason = frame.data?.reason || frame.state;
-    if (['disconnected', 'reconnecting', 'connecting', 'restore_failed', 'failed', 'closed'].includes(reason)) { clear(); return; }
+    if (botConnectionBlocked(frame)) { clear(); return; }
     if (frame.event === 'connection') {
       const runtime = frame.runtime;
-      if (RUNTIME_BLOCKING_STATES.includes(runtime?.state)) { clear(); return; }
       // Opening any session reattaches the bridge. Its resync arrives before
       // ready identifies the source, even when the database hasn't changed.
       if (runtime?.state === 'handshaking') {
@@ -623,7 +678,6 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       return;
     }
     if (attaching) return;
-    attentionCount = undefined;
     if (reason === 'resync') clear();
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(refresh, 100);
@@ -849,20 +903,17 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   }
 
   function init() {
-    $('nav-bots').append(iconNode('grid', { size: 14 }));
     $('bot-add').append(iconNode('plus', { size: 16 }));
-    $('group-add').append(iconNode('plus', { size: 16 }));
-    $('nav-bots').onclick = () => showAll();
-    $('bot-add').onclick = () => manage({ modal: { type: 'new-bot' } });
-    $('group-add').onclick = () => edit(null);
-    $('group-fold').onclick = () => { prefs.groupsFolded = !prefs.groupsFolded; save(); draw(); };
+    $('nav-bots').onclick = showAll;
+    $('nav-needs').onclick = () => manage({ view: 'needs' });
+    $('bot-add').onclick = () => createMenu($('bot-add'));
     $('bot-fold').onclick = () => { prefs.folded = !prefs.folded; save(); draw(); };
     $('group-recipient').onclick = pickRecipient;
     draw();
     void connect();
   }
   return { init, draw, invalidate, openCreated, owner, transferDraft, welcome, visit, request,
-    setAttention(count) { attentionCount = count; draw(); },
+    groupName: id => { const group = groups.find(g => g.id === id); return group && label(group); },
     entries, search, searchTasks, entryName: entry => label(entry), source: () => sourceId, bots: () => bots, manage, refresh,
     isBotSession: id => bots.some(b => b.sessions?.some(s => s.session_id === id)), syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
     isGroupSession: id => !!groupRecipient(groups, id),
