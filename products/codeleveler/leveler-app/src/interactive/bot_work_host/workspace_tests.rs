@@ -285,15 +285,41 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
     host.verify_task_evidence(&store, &bot, &task, &proof)
         .await
         .unwrap();
+    // Content binding lives in the unified settlement digest: file evidence
+    // and the structured acceptance check both verify the current bytes
+    // against the digest captured when the Worker settled.
+    let file_proof = BotTaskEvidence::File {
+        worker_id: worker.id.clone(),
+        path: "file.py".into(),
+    };
+    host.verify_task_evidence(&store, &bot, &task, &file_proof)
+        .await
+        .unwrap();
+    let check = host
+        .verify_acceptance_item(&store, &bot, &task, &task.acceptance[0], USER_ACTOR, false)
+        .await
+        .unwrap();
+    assert!(
+        check.passed,
+        "settled content must satisfy the acceptance check: {check:?}"
+    );
     // Replacing both files after the test must not retroactively validate the new revision.
     for path in [&root, &copy] {
         std::fs::write(path.join("file.py"), "new").unwrap()
     }
     assert!(
-        host.verify_task_evidence(&store, &bot, &task, &proof)
+        host.verify_task_evidence(&store, &bot, &task, &file_proof)
             .await
             .is_err(),
-        "old Worker result accepted new content"
+        "old Worker file evidence accepted new content"
+    );
+    let check = host
+        .verify_acceptance_item(&store, &bot, &task, &task.acceptance[0], USER_ACTOR, false)
+        .await
+        .unwrap();
+    assert!(
+        !check.passed,
+        "old Worker result accepted new content: {check:?}"
     );
     for n in 1..8 {
         let (w, _) = store

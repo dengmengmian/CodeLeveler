@@ -13139,11 +13139,18 @@ fn structured_scope_text(
     }
     text.push_str(&format!("Objective (verbatim user text): {objective}\n"));
     if items.is_empty() {
-        text.push_str(
-            "No structured requirements are recorded for this goal. Completion rests on the \
-             acceptance plan below; a user requirement stated later must be declared with \
-             declare_scope and a verbatim user quote.\n",
-        );
+        if acceptance.is_empty() {
+            text.push_str(
+                "No structured requirements are recorded for this goal; a user requirement \
+                 stated later must be declared with declare_scope and a verbatim user quote.\n",
+            );
+        } else {
+            text.push_str(
+                "No structured requirements are recorded for this goal. Completion rests on the \
+                 acceptance plan below; a user requirement stated later must be declared with \
+                 declare_scope and a verbatim user quote.\n",
+            );
+        }
     }
     for item in slice {
         let mut line = format!(
@@ -15953,5 +15960,58 @@ mod completion_staleness_tests {
             &verified(RequirementKind::Tests, 5),
             5
         ));
+    }
+}
+
+#[cfg(test)]
+mod scope_text_tests {
+    use super::structured_scope_text;
+    use std::collections::HashMap;
+
+    /// The empty-scope guidance must not point the model at an acceptance
+    /// plan section that is not printed when the goal carries no candidate
+    /// acceptance entries.
+    #[test]
+    fn empty_scope_without_acceptance_does_not_point_to_a_missing_plan() {
+        let text = structured_scope_text(
+            "Do the task",
+            &[],
+            &[],
+            &[],
+            &HashMap::new(),
+            false,
+            0,
+            20,
+        );
+        assert!(
+            text.contains("No structured requirements are recorded for this goal"),
+            "{text}"
+        );
+        assert!(!text.contains("acceptance plan below"), "{text}");
+    }
+
+    /// When candidate acceptance entries exist the guidance may point at the
+    /// section it prints below.
+    #[test]
+    fn empty_scope_with_acceptance_points_to_the_printed_plan() {
+        let acceptance = vec!["tests: cargo test".to_string()];
+        let text = structured_scope_text(
+            "Do the task",
+            &acceptance,
+            &[],
+            &[],
+            &HashMap::new(),
+            false,
+            0,
+            20,
+        );
+        assert!(
+            text.contains("Completion rests on the acceptance plan below"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Acceptance (the model's candidate checks"),
+            "{text}"
+        );
     }
 }
