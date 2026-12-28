@@ -53,7 +53,10 @@ try:
                 paste(description)
                 expect(description)
             term.key('\r')
-            expect('Bot ' + (description or '通用助手'), f'chat-{index}')
+            # The directory also briefly says “Created Bot <name>”.
+            # Wait for both the bound chat header and its live composer.
+            expect(' · Bot ' + (description or '通用助手') + ' · ')
+            expect('输入消息，/ 查看命令', f'chat-{index}')
     elif phase == 'resume':
         command('bot Review docs')
         expect('Typography checked', 'history')

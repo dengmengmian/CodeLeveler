@@ -307,7 +307,11 @@ function paint(silent = false) {
     }
   }
   if (state.error || state.disconnected) {
+    // Retrying the failed project attachment restores the connection. This
+    // path already owns a committed Bot and cannot submit another create.
+    const reopen = state.modal?.type === 'new-bot' && state.modal.created?.id && state.modal.openError;
     for (const button of host.querySelectorAll('[data-bot-act]')) {
+      if (reopen && button.dataset.botAct === 'create-bot') continue;
       if (!['refresh', 'close-bots', 'close-modal', 'view'].includes(button.dataset.botAct)) button.disabled = true;
     }
   }

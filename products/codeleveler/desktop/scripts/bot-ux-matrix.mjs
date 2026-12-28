@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { botJourney } from './bot-ux-fixture.mjs';
 import { shortcut } from './shortcut.mjs';
 
@@ -248,7 +249,20 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await frames('19-approval');
   await page.locator('.approval-card').getByText('拒绝', { exact: true }).click();
   await page.locator('.approval-card').waitFor({ state: 'hidden' });
+  // Denial consumes the approval before the Worker finishes and its
+  // independent manual review becomes actionable. Compare settled snapshots.
+  const deadline = Date.now() + 12000;
+  let settled;
+  do {
+    const tasks = (await query({ type: 'task_list', bot_ref, include_closed: true })).tasks;
+    settled = tasks.find(t => t.workers.some(w => w.id === active.id && w.state === 'completed'));
+    if (settled?.state === 'waiting') break;
+    await delay(100);
+  } while (Date.now() < deadline);
+  assert.equal(settled?.state, 'waiting');
   const after = (await query({type: 'list'})).bots.flatMap(b => b.attention);
+  assert.equal(after.filter(item => item.kind === 'review' && item.task_id === settled.id).length, 1);
+  evidence.afterDenial = after.map(item => [item.kind, item.key]);
   assert.ok(after.every(item => item.kind !== 'approval'));
   await page.waitForFunction(n => document.querySelector('#nav-needs').dataset.count === String(n), after.length);
   const current = (await query({ type: 'get', bot_ref })).bot;

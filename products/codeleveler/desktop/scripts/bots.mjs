@@ -43,6 +43,7 @@ try {
       async botsUnsubscribe() { window.subscribed = false; },
       async bots({ request }) {
         window.sent.push(request);
+        if (request.type === 'create') return { bot: { id: 'committed', ...request.create } };
         if (request.type === 'list') {
           const snapshot = structuredClone({ bots: [bot, other] });
           if (window.defer) {
@@ -77,6 +78,14 @@ try {
     const rightbar = document.querySelector('#rightbar');
     const context = { api, locale: () => 'en', source: () => 'fixture', isGroupSession: () => false,
       folder: () => ({ id: 'project' }), workspace: () => '/workspace', session: () => 'home',
+      async openCreated(created) {
+        (window.binds ??= []).push(created.id);
+        if (window.binds.length === 1) {
+          window.eventHandler({ event: 'connection', state: 'connected', runtime: { state: 'unavailable' } });
+          throw new Error('Permission denied');
+        }
+        return true;
+      },
       openSession(...args) { window.opened = args; }, persist() {},
       openTab(kind, tab) { rightbar.replaceChildren(tasks.view(tab)); },
       openTasks(route) { tasks.open(route); },
@@ -260,6 +269,17 @@ try {
   });
   assert.equal(await page.locator('.bot-page').count(), 0);
   assert.equal(await page.evaluate(() => window.subscribed), false);
+  await page.evaluate(() => window.app.open(document.querySelector('#entry-page'), {
+    modal: { type: 'new-bot', workspace: '/workspace' },
+  }));
+  await action('create-bot').click();
+  await page.getByRole('alert').filter({ hasText: 'Permission denied' }).waitFor();
+  const reopen = page.getByRole('button', { name: 'Reopen chat' });
+  assert.equal(await reopen.isEnabled(), true);
+  await reopen.click();
+  assert.deepEqual(await page.evaluate(() => window.binds), ['committed', 'committed']);
+  assert.equal(await page.evaluate(() => window.sent.filter(r => r.type === 'create').length), 1);
+  await page.evaluate(() => window.app.close());
   assert.deepEqual(errors, []);
   console.log('Bots projection passed: schedule wire, narrow grant scope, grant conflict, event edit, lost response, draft CAS, Worker search, evidence, pending owner, disconnect and stale responses.');
 } finally {

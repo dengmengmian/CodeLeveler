@@ -65,7 +65,7 @@ auto_dream=false
       await chmod(projects, 0o500);
       await act('create-bot').click();
       await page.getByRole('button', { name: '重新打开对话' }).waitFor();
-      assert.ok((await page.locator('.bot-create .bot-error').innerText()).length);
+      assert.ok((await page.locator('.bot-create .bot-error[role=alert]').innerText()).length);
       const result = await query({ type: 'list' });
       assert.equal(result.bots.length, 1);
       assert.equal(result.bots[0].sessions.length, 0);
