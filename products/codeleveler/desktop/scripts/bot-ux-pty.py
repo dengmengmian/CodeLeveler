@@ -1,0 +1,156 @@
+"""Real PTY half of bot-ux-clients.mjs. Run only inside its temporary fixture."""
+from pathlib import Path
+import os
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'scripts'))
+from pty_dogfood import Pty
+
+home = Path(os.environ['HOME']).resolve()
+workspace = Path.cwd().resolve()
+profile = Path(os.environ['LEVELER_HOME']).resolve()
+if (not home.name.startswith('desktop-journeys-') or workspace != home / 'workspace'
+        or profile != home / 'leveler' or not re.search(
+            r'^base_url="http://127\.0\.0\.1:\d+"$', (profile / 'config.toml').read_text(), re.M)):
+    raise RuntimeError('Expected an isolated Desktop Bot journey')
+
+phase, folder = sys.argv[1:]
+binary = os.environ['LEVELER_BINARY']
+term = Pty([binary, '--repo', str(workspace), 'tui', '--permission', 'request-approval'],
+           dict(os.environ), 110, 34)
+
+
+def snapshot(name):
+    (Path(folder) / f'{phase}-{name}.txt').write_text(term.screen.text())
+
+
+def expect(text, name=None):
+    if not term.wait_for(text, 10):
+        raise AssertionError(f'Expected {text} in {phase}')
+    if name:
+        snapshot(name)
+
+
+def command(name):
+    term.write('/' + name)
+    term.key('\r')
+
+
+def paste(text):
+    term.write('\033[200~' + text + '\033[201~')
+
+
+try:
+    expect('CodeLeveler')
+    if phase == 'create':
+        for index, description in enumerate(['Review docs', '']):
+            command('bots')
+            expect('CLI reader')
+            term.key('c')
+            expect('新建 Bot', f'form-{index}')
+            if description:
+                paste(description)
+                expect(description)
+            term.key('\r')
+            expect('Bot ' + (description or '通用助手'), f'chat-{index}')
+    elif phase == 'resume':
+        command('bot Review docs')
+        expect('Typography checked', 'history')
+        expect('Bot Review docs')
+    elif phase == 'manage':
+        command('bots')
+        expect('CLI guide', 'list')
+        for _ in range(4):
+            term.key('e')
+            expect('编辑 Bot')
+            if 'CLI guide' in term.screen.text():
+                break
+            term.key('\033', 'j')
+        expect('CLI guide', 'edit')
+        term.key('\t', '\t', '\t', ' ')
+        expect('alternate', 'models')
+        term.key('\033', '\t', ' ')
+        expect('完全访问', 'permissions')
+        term.key('\033[B', '\033[B', '\r')
+        expect('跳过沙箱限制', 'full-warning')
+        term.key('\033', '\t', ' ')
+        expect('read', 'tools')
+        term.key('\033')
+        for _ in range(5):
+            term.key('\033[Z')
+        term.key('\x15')
+        paste('Updated guide')
+        expect('Updated guide')
+        term.key('\r')
+        expect('已更新 Bot', 'saved')
+        for subcommand in ('bot-tasks', 'bot-workers', 'bot-automations'):
+            term.key('\033')
+            expect('CodeLeveler')
+            command(subcommand + ' Updated guide')
+            expect({'bot-tasks': 'Check links', 'bot-workers': 'Worker',
+                    'bot-automations': 'Future review'}[subcommand], subcommand)
+        term.key('g')
+        expect('授权无人值守运行与外部操作', 'grant')
+        term.key('\033')
+        expect('g 授权', 'cancel-grant')
+    elif phase == 'regrant':
+        command('bot-automations Updated guide')
+        expect('需要授权')
+        term.key('g')
+        expect('授权无人值守运行与外部操作')
+        expect('Changed schedule', 'scope')
+        term.key('y')
+        expect('已授权', 'disabled')
+    elif phase == 'group':
+        command('bots')
+        expect('Updated guide')
+        term.key('g')
+        expect('新建群组')
+        term.write('Readers')
+        term.key('\t', ' ', '\t', ' ')
+        expect('Readers', 'members')
+        term.key('\r')
+        expect('手动指定', 'created')
+        term.key('e', '\033OQ')
+        expect('协作模式')
+        term.key(' ', ' ', '\t', ' ')
+        expect('负责人协调', 'leader')
+        term.key('\r')
+        expect('负责人协调')
+        term.wait_stable(.3, 2)
+        snapshot('updated')
+    elif phase == 'worker':
+        command('bot-tasks Updated guide')
+        expect('Check links', 'task')
+        term.key('w')
+        expect('Inspect links', 'detail')
+        term.key('\r')
+        expect('拒绝', 'approval')
+        term.key('\033')
+        term.wait_stable(.3, 2)
+        snapshot('denied')
+    elif phase == 'english':
+        term.resize(80, 24)
+        for subcommand in ('bot-tasks', 'bot-workers', 'bot-automations'):
+            command(subcommand)
+            expect('Updated guide', subcommand + '-picker')
+            term.key('\r')
+            expect({'bot-tasks': 'Bot Tasks', 'bot-workers': 'Bot Workers',
+                    'bot-automations': 'Bot Automations'}[subcommand])
+            if subcommand == 'bot-automations':
+                expect('Updated guide')
+                expect('Changed schedule')
+            snapshot(subcommand)
+            term.key('\033')
+            if 'CodeLeveler' not in term.screen.text():
+                term.key('\033')
+            expect('CodeLeveler')
+    else:
+        raise ValueError('Unsupported acceptance phase')
+    print(phase + ' passed')
+except Exception:
+    snapshot('failure')
+    raise
+finally:
+    term.close()
