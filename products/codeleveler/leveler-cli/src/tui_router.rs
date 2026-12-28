@@ -371,9 +371,7 @@ impl TuiRouterClient {
         let delivered = target
             .deliver_protocol(ProtocolEnvelope::wrap(envelope))
             .await;
-        if delivered.is_err() {
-            return delivered;
-        }
+        delivered?;
         let routes = self.routes.clone();
         let channels = self.channels.clone();
         tokio::spawn(async move {
