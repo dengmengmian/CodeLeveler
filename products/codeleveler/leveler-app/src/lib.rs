@@ -3359,7 +3359,6 @@ impl Application {
         // serving Bot sessions.
         if let Some(bot) = &bot_context
             && bot.worker.is_none()
-            && !bot.automation_run
             && let Some(host) = self.bot_work_host_client()
         {
             crate::bot::tools::register_bot_work_tools(

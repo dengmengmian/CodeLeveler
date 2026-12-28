@@ -2176,17 +2176,33 @@ async fn automation_run_inherits_shared_tools_and_exposes_no_automation_manageme
             "automation run inherits the shared Agent tool {shared}: {tools:?}"
         );
     }
-    for management in [
+    // Authorized execution of this run keeps its domain orchestration tools:
+    // the run prompt asks the model to update its own BotTask and dispatch
+    // Workers; the host restricts those operations to this run's task and
+    // budget. Policy/automation management tools never exist in the registry.
+    for authorized in [
+        "task_inspect",
         "task_manage",
         "worker_create",
-        "group_inspect",
-        "automation_create",
-        "automation_trigger",
-        "bot_update",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
     ] {
         assert!(
-            !tools.iter().any(|name| name == management),
-            "no automation management surface for the model: {management} in {tools:?}"
+            tools.iter().any(|name| name == authorized),
+            "authorized Automation run orchestration tool {authorized} is missing: {tools:?}"
+        );
+    }
+    for forbidden in [
+        "automation_create",
+        "automation_trigger",
+        "automation_update",
+        "bot_update",
+        "set_permission",
+    ] {
+        assert!(
+            !tools.iter().any(|name| name == forbidden),
+            "no unattended policy management surface for the model: {forbidden} in {tools:?}"
         );
     }
     // The automation did not modify the Bot's configuration or permission mode.
@@ -2205,6 +2221,63 @@ async fn automation_run_inherits_shared_tools_and_exposes_no_automation_manageme
         leveler_client_protocol::PermissionProfile::RequestApproval
     );
     assert_eq!(after.config, bot.config);
+}
+
+
+#[tokio::test]
+async fn automation_run_model_dispatches_authorized_task_inspection_on_its_own_task() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        tool_call_response(
+            "run-task-inspect",
+            "task_inspect",
+            serde_json::json!({"action": "list", "include_closed": true}),
+        ),
+        text_response("INSPECTED"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Orchestrating Automator").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Owned task",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Inspect your run task and report.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    let task_id = done.task_id.expect("run task id");
+    let bodies = h.main_server.request_bodies().await;
+    assert_eq!(bodies.len(), 2, "task_inspect tool round plus final answer");
+    let tools = provider_tool_names(&bodies[0]);
+    assert!(
+        tools.iter().any(|name| name == "task_manage")
+            && tools.iter().any(|name| name == "worker_create"),
+        "automation run keeps authorized orchestration tools: {tools:?}"
+    );
+    let second: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    let tool_result = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        tool_result.contains(task_id.as_str()),
+        "task_inspect executed inside the run and returned its assigned task: {tool_result}"
+    );
+    assert!(
+        !tool_result.contains("origin_run"),
+        "no error envelope replaced the result: {tool_result}"
+    );
 }
 
 #[tokio::test]

@@ -57,9 +57,6 @@ pub(crate) struct BotRuntimeContext {
     /// narrowed by a Worker's creation snapshot (never widened by it).
     pub(crate) effective_config: BotConfig,
     pub(crate) worker: Option<WorkerRuntimeContext>,
-    /// True for an Automation Run session. Unattended domain execution never
-    /// receives Bot orchestration management tools.
-    pub(crate) automation_run: bool,
 }
 
 impl BotRuntimeContext {

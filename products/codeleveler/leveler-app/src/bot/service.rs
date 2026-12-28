@@ -395,10 +395,6 @@ impl Application {
             }
             None => (host_root, record.config.clone(), None),
         };
-        let automation_run = store
-            .automation_for_session(session_id)
-            .map_err(|e| AppError::Bot(e.to_string()))?
-            .is_some();
         let group = if let Some((group_id, conversation_id, _)) = store
             .conversation_for_session(session_id)
             .map_err(|e| AppError::Bot(e.to_string()))?
@@ -421,7 +417,6 @@ impl Application {
             execution_root,
             effective_config,
             worker,
-            automation_run,
         }))
     }
     pub(crate) async fn group_brief(

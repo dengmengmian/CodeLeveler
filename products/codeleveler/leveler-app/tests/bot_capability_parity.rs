@@ -191,6 +191,48 @@ fn tool_definitions(body: &str) -> serde_json::Value {
     parsed["tools"].clone()
 }
 
+const MCP_ECHO_SERVER: &str = r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    request = json.loads(line)
+    method = request.get("method", "")
+    if method == "initialize":
+        result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "echo", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "description": "echo tool", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "MCP_ECHO_OK"}]}
+    else:
+        result = {}
+    if "id" in request:
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#;
+
+fn tool_call_plain(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0, "id": id, "type": "function",
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
+fn python_binary() -> Option<String> {
+    ["/usr/bin/python3", "/opt/homebrew/bin/python3", "python3", "python"]
+        .into_iter()
+        .find(|candidate| {
+            std::process::Command::new(candidate)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
+        .map(str::to_string)
+}
+
 #[tokio::test]
 async fn chat_and_bot_share_tool_schema_project_rules_and_one_request_per_turn() {
     let _guard = ENV_LOCK.lock().await;
@@ -420,4 +462,228 @@ fn bot_config_schema_contains_only_model_default_workspace_and_permission() {
         serde_json::from_value::<BotCreate>(create).is_err(),
         "legacy BotCreate restrictions are rejected instead of widening a Bot"
     );
+}
+
+
+#[tokio::test]
+async fn a_new_mcp_capability_is_discovered_and_executed_by_chat_and_bot_without_bot_config() {
+    let _guard = ENV_LOCK.lock().await;
+    let Some(python) = python_binary() else {
+        eprintln!("skipping MCP inheritance test: no python available");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-parity-key");
+    }
+    write_home(home.path());
+    let script = home.path().join("echo.py");
+    std::fs::write(&script, MCP_ECHO_SERVER).unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+lang = "en"
+
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[mindspace]
+enabled = false
+
+[[mcp_servers]]
+name = "echo"
+command = "{}"
+args = ["-u", "{}"]
+"#,
+            python,
+            script.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let server = MockServer::start(vec![
+        tool_call_plain(
+            "ord-enable",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "external_tools"}),
+        ),
+        plain("ord-enabled"),
+        tool_call_plain("ord-mcp", "mcp__echo__echo", serde_json::json!({})),
+        plain("ord-called"),
+        tool_call_plain(
+            "bot-enable",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "external_tools"}),
+        ),
+        plain("bot-enabled"),
+        tool_call_plain("bot-mcp", "mcp__echo__echo", serde_json::json!({})),
+        plain("bot-called"),
+    ])
+    .await;
+    let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
+    let app = Arc::new(
+        Application::assemble(project_layout(workspace.path(), home.path())).unwrap(),
+    );
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    let ordinary = app.create_session(&model, "ordinary mcp parity").await.unwrap();
+    let bot = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: "MCP Parity Bot".into(),
+                    description: String::new(),
+                    soul: Some("# MCP Parity SOUL\n".into()),
+                    model: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
+                    permission_mode: Some(PermissionProfile::Assisted),
+                },
+            },
+        )
+        .await,
+    );
+    let bot_session = expect_chat(
+        ask_bots(
+            &client,
+            BotRequest::OpenChat {
+                bot_ref: bot.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    submit_turn(&client, &ordinary, "Enable MCP and call echo.").await;
+    submit_turn(&client, &ordinary, "Call echo again.").await;
+    submit_turn(&client, &bot_session, "Enable MCP and call echo.").await;
+    submit_turn(&client, &bot_session, "Call echo again.").await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 8, "two tool rounds per context");
+    assert!(
+        bodies[1].contains("\"name\":\"mcp__echo__echo\"")
+            && bodies[5].contains("\"name\":\"mcp__echo__echo\""),
+        "a newly configured MCP tool becomes discoverable to both Chat and Bot"
+    );
+    assert!(
+        bodies[3].contains("MCP_ECHO_OK") && bodies[7].contains("MCP_ECHO_OK"),
+        "both dispatch the MCP tool through the same shared path"
+    );
+    assert_eq!(
+        tool_names(&bodies[0]),
+        tool_names(&bodies[4]),
+        "initial generic surface before MCP activation matches"
+    );
+    assert_eq!(
+        tool_names(&bodies[1]),
+        tool_names(&bodies[5]),
+        "activated MCP surface matches without any Bot-specific list"
+    );
+}
+
+#[tokio::test]
+async fn bot_keeps_domain_orchestration_tools_while_ordinary_chat_never_receives_them() {
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-parity-key");
+    }
+    write_home(home.path());
+    let server = MockServer::start(vec![plain("ordinary-answer"), plain("bot-answer")]).await;
+    let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
+    let app = Arc::new(
+        Application::assemble(project_layout(workspace.path(), home.path())).unwrap(),
+    );
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    let ordinary = app.create_session(&model, "ordinary no orchestration").await.unwrap();
+    let bot = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: "Orchestration Bot".into(),
+                    description: String::new(),
+                    soul: Some("# Orchestration SOUL\n".into()),
+                    model: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
+                    permission_mode: None,
+                },
+            },
+        )
+        .await,
+    );
+    let bot_session = expect_chat(
+        ask_bots(
+            &client,
+            BotRequest::OpenChat {
+                bot_ref: bot.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    submit_turn(&client, &ordinary, "Hello.").await;
+    submit_turn(&client, &bot_session, "Hello.").await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 2);
+    let ordinary_tools = tool_names(&bodies[0]);
+    let bot_tools = tool_names(&bodies[1]);
+    let orchestration = [
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
+    ];
+    for name in orchestration {
+        assert!(
+            !ordinary_tools.iter().any(|tool| tool == name),
+            "ordinary Chat must not gain Bot orchestration privilege: {name}"
+        );
+    }
+    let filtered_bot: Vec<String> = bot_tools
+        .iter()
+        .filter(|name| !orchestration.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        filtered_bot, ordinary_tools,
+        "Bot domain tools are additive; the generic surface stays identical"
+    );
+    // A simple answer stays a simple answer: no task row is invented.
+    let BotResponse::Tasks { tasks } = ask_bots(
+        &client,
+        BotRequest::TaskList {
+            bot_ref: bot.id.to_string(),
+            include_closed: true,
+        },
+    )
+    .await
+    else {
+        panic!("task list failed");
+    };
+    assert!(tasks.is_empty(), "ordinary Bot chat must not force a BotTask");
 }
